@@ -1,0 +1,392 @@
+import { useEffect, useState } from "react";
+import {
+  AlertTriangle,
+  Copy,
+  Download,
+  Play,
+  Plus,
+  RefreshCw,
+  ShieldAlert,
+  Trash2,
+  Upload,
+} from "lucide-react";
+import { api } from "../api/client";
+import type { ParadoxStatus, PlaysetSummary, StatusResponse } from "../api/types";
+
+interface TopBarProps {
+  status: StatusResponse | null;
+  playsets: PlaysetSummary[];
+  activeSlug: string | null;
+  busyAction: string | null;
+  onSelectPlayset: (slug: string) => void;
+  onCreatePlayset: (name: string, cloneFrom?: string) => Promise<void>;
+  onDeletePlayset: (slug: string) => Promise<void>;
+  onExportPlayset: (slug: string) => Promise<void>;
+  onReindex: (full: boolean) => Promise<void>;
+  onApplyToParadox: (slug: string) => Promise<void>;
+  onLaunch: (mode: "steam" | "direct") => Promise<void>;
+}
+
+export function TopBar({
+  status,
+  playsets,
+  activeSlug,
+  busyAction,
+  onSelectPlayset,
+  onCreatePlayset,
+  onDeletePlayset,
+  onExportPlayset,
+  onReindex,
+  onApplyToParadox,
+  onLaunch,
+}: TopBarProps) {
+  const [paradoxStatus, setParadoxStatus] = useState<ParadoxStatus>({
+    stellaris_running: false,
+    launcher_running: false,
+    blocked_apply: false,
+  });
+  const [showCreateDialog, setShowCreateDialog] = useState(false);
+  const [createMode, setCreateMode] = useState<"new" | "clone">("new");
+  const [newPlaysetName, setNewPlaysetName] = useState("");
+  const [launchMenuOpen, setLaunchMenuOpen] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    const poll = async () => {
+      if (document.visibilityState !== "visible") return;
+      try {
+        const res = await api.getParadoxStatus();
+        if (!cancelled) {
+          setParadoxStatus(res);
+        }
+      } catch {
+        // Ignore transient polling errors
+      }
+    };
+
+    void poll();
+    const timer = window.setInterval(() => {
+      void poll();
+    }, 3000);
+
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") {
+        void poll();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, []);
+
+  const handleOpenCreate = (mode: "new" | "clone") => {
+    setCreateMode(mode);
+    const active = playsets.find((p) => p.slug === activeSlug);
+    setNewPlaysetName(mode === "clone" && active ? `${active.name} (Copy)` : "");
+    setShowCreateDialog(true);
+  };
+
+  const handleCreateSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = newPlaysetName.trim();
+    if (!trimmed) return;
+    await onCreatePlayset(
+      trimmed,
+      createMode === "clone" && activeSlug ? activeSlug : undefined,
+    );
+    setShowCreateDialog(false);
+    setNewPlaysetName("");
+  };
+
+  const applyDisabled =
+    !activeSlug || paradoxStatus.blocked_apply || busyAction !== null;
+
+  return (
+    <header className="border-b border-slate-800/90 bg-slate-900/95 backdrop-blur">
+      <div className="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-3 px-4 py-3">
+        {/* Brand + Playset Switcher */}
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-cyan-500/15 ring-1 ring-cyan-400/30">
+              <span className="text-sm font-bold tracking-wider text-cyan-300">SC</span>
+            </div>
+            <div>
+              <div className="flex items-center gap-2">
+                <h1 className="text-sm font-semibold tracking-wide text-slate-100">
+                  Stellaris Codex
+                </h1>
+                {status?.game_version && (
+                  <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[11px] text-cyan-300 ring-1 ring-slate-700">
+                    v{status.game_version.version}
+                  </span>
+                )}
+              </div>
+              <p className="text-[11px] text-slate-400">
+                VFS Load Order &amp; Conflict Analyzer
+              </p>
+            </div>
+          </div>
+
+          <div className="h-6 w-px bg-slate-800" />
+
+          {/* Playset selector + actions */}
+          <div className="flex items-center gap-1.5">
+            <select
+              aria-label="Active Playset"
+              value={activeSlug ?? ""}
+              onChange={(e) => {
+                if (e.target.value) onSelectPlayset(e.target.value);
+              }}
+              disabled={playsets.length === 0 || busyAction !== null}
+              className="h-8 rounded-md border border-slate-700 bg-slate-950 px-2.5 text-xs font-medium text-slate-100 focus:border-cyan-500 focus:outline-none"
+            >
+              {playsets.length === 0 ? (
+                <option value="">No Playsets</option>
+              ) : (
+                playsets.map((ps) => (
+                  <option key={ps.slug} value={ps.slug}>
+                    {ps.name} ({ps.enabled_count}/{ps.mod_count})
+                  </option>
+                ))
+              )}
+            </select>
+
+            <button
+              type="button"
+              title="New Playset"
+              onClick={() => handleOpenCreate("new")}
+              disabled={busyAction !== null}
+              className="inline-flex h-8 items-center gap-1 rounded-md border border-slate-700 bg-slate-800/80 px-2 text-xs text-slate-200 hover:bg-slate-700 disabled:opacity-50"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">New</span>
+            </button>
+
+            <button
+              type="button"
+              title="Clone Active Playset"
+              onClick={() => handleOpenCreate("clone")}
+              disabled={!activeSlug || busyAction !== null}
+              className="inline-flex h-8 items-center gap-1 rounded-md border border-slate-700 bg-slate-800/80 px-2 text-xs text-slate-200 hover:bg-slate-700 disabled:opacity-50"
+            >
+              <Copy className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Clone</span>
+            </button>
+
+            <button
+              type="button"
+              title="Export Active Playset as Paradox JSON"
+              onClick={() => activeSlug && void onExportPlayset(activeSlug)}
+              disabled={!activeSlug || busyAction !== null}
+              className="inline-flex h-8 items-center gap-1 rounded-md border border-slate-700 bg-slate-800/80 px-2 text-xs text-slate-200 hover:bg-slate-700 disabled:opacity-50"
+            >
+              <Download className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Export</span>
+            </button>
+
+            <button
+              type="button"
+              title="Delete Active Playset"
+              onClick={() => {
+                if (!activeSlug) return;
+                if (
+                  window.confirm(
+                    `Delete playset "${status?.active_playset_name ?? activeSlug}"?`,
+                  )
+                ) {
+                  void onDeletePlayset(activeSlug);
+                }
+              }}
+              disabled={!activeSlug || busyAction !== null}
+              className="inline-flex h-8 items-center rounded-md border border-slate-700 bg-slate-800/80 px-2 text-xs text-rose-300 hover:border-rose-500/50 hover:bg-rose-950/50 disabled:opacity-50"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+
+        {/* Summary Pills */}
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-1.5 rounded-full border border-slate-700/80 bg-slate-950/80 px-3 py-1 text-xs">
+            <span className="text-slate-400">Active Mods</span>
+            <span className="font-mono font-semibold text-cyan-300">
+              {status?.active_mods ?? 0}
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5 rounded-full border border-amber-500/30 bg-amber-500/10 px-3 py-1 text-xs">
+            <span className="text-amber-200/80">Mod Conflicts</span>
+            <span className="font-mono font-semibold text-amber-300">
+              {status?.mod_conflicts ?? 0}
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5 rounded-full border border-indigo-500/30 bg-indigo-500/10 px-3 py-1 text-xs">
+            <span className="text-indigo-200/80">Vanilla Overrides</span>
+            <span className="font-mono font-semibold text-indigo-300">
+              {status?.vanilla_overrides ?? 0}
+            </span>
+          </div>
+        </div>
+
+        {/* Primary Action Buttons */}
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void onReindex(false)}
+            disabled={busyAction !== null}
+            className="inline-flex h-8 items-center gap-1.5 rounded-md border border-slate-700 bg-slate-800 px-3 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-50"
+          >
+            <RefreshCw
+              className={`h-3.5 w-3.5 ${busyAction === "reindex" ? "animate-spin text-cyan-400" : ""}`}
+            />
+            Re-index
+          </button>
+
+          <button
+            type="button"
+            onClick={() => activeSlug && void onApplyToParadox(activeSlug)}
+            disabled={applyDisabled}
+            title={
+              paradoxStatus.blocked_apply
+                ? "Disabled while Stellaris or Paradox Launcher is running"
+                : "Write active load order to dlc_load.json and launcher-v2.sqlite"
+            }
+            className={`relative inline-flex h-8 items-center gap-1.5 rounded-md px-3 text-xs font-semibold transition ${
+              paradoxStatus.blocked_apply
+                ? "cursor-not-allowed border border-rose-500/30 bg-rose-950/40 text-rose-300/60"
+                : "border border-cyan-400/40 bg-cyan-600 text-white hover:bg-cyan-500 disabled:opacity-50"
+            }`}
+          >
+            <Upload className="h-3.5 w-3.5" />
+            Apply to Paradox
+            {status?.has_unapplied_changes && !paradoxStatus.blocked_apply && (
+              <span className="ml-1 inline-flex items-center gap-1 rounded-full bg-amber-400 px-1.5 py-0.2 text-[10px] font-bold text-slate-950">
+                Unapplied
+              </span>
+            )}
+          </button>
+
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setLaunchMenuOpen((prev) => !prev)}
+              disabled={busyAction !== null}
+              className="inline-flex h-8 items-center gap-1.5 rounded-md border border-emerald-500/40 bg-emerald-600/90 px-3 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+            >
+              <Play className="h-3.5 w-3.5" />
+              Launch Stellaris
+            </button>
+            {launchMenuOpen && (
+              <div
+                onMouseLeave={() => setLaunchMenuOpen(false)}
+                className="absolute right-0 z-30 mt-1 w-44 rounded-md border border-slate-700 bg-slate-900 py-1 shadow-xl"
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLaunchMenuOpen(false);
+                    void onLaunch("steam");
+                  }}
+                  className="flex w-full items-center justify-between px-3 py-1.5 text-left text-xs text-slate-200 hover:bg-slate-800"
+                >
+                  <span>Launch via Steam</span>
+                  <span className="text-[10px] text-slate-400">URI</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLaunchMenuOpen(false);
+                    void onLaunch("direct");
+                  }}
+                  className="flex w-full items-center justify-between px-3 py-1.5 text-left text-xs text-slate-200 hover:bg-slate-800"
+                >
+                  <span>Direct Executable</span>
+                  <span className="text-[10px] text-slate-400">EXE</span>
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Live Safety Banner when Stellaris or Paradox Launcher is running */}
+      {paradoxStatus.blocked_apply && (
+        <div className="border-t border-rose-500/40 bg-rose-950/70 px-4 py-2 text-xs text-rose-200">
+          <div className="mx-auto flex max-w-[1600px] items-center gap-2">
+            <ShieldAlert className="h-4 w-4 shrink-0 text-rose-400" />
+            <span>
+              <strong>Apply to Paradox is locked:</strong>{" "}
+              {paradoxStatus.stellaris_running && paradoxStatus.launcher_running
+                ? "Stellaris and Paradox Launcher are currently running."
+                : paradoxStatus.stellaris_running
+                  ? "Stellaris (stellaris.exe) is currently running."
+                  : "Paradox Launcher (dowser / Paradox Launcher.exe) is currently running."}{" "}
+              Close them before writing to <code>dlc_load.json</code> or{" "}
+              <code>launcher-v2.sqlite</code>.
+            </span>
+          </div>
+        </div>
+      )}
+
+      {/* Unapplied changes subtle reminder when not blocked */}
+      {!paradoxStatus.blocked_apply && status?.has_unapplied_changes && (
+        <div className="border-t border-amber-500/30 bg-amber-950/30 px-4 py-1.5 text-xs text-amber-200/90">
+          <div className="mx-auto flex max-w-[1600px] items-center gap-2">
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+            <span>
+              Your active Codex playset differs from Paradox Launcher&apos;s{" "}
+              <code>dlc_load.json</code>. Click <strong>Apply to Paradox</strong> to sync.
+            </span>
+          </div>
+        </div>
+      )}
+
+      {/* Create / Clone Playset Dialog */}
+      {showCreateDialog && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm">
+          <form
+            onSubmit={(e) => void handleCreateSubmit(e)}
+            className="w-full max-w-md rounded-xl border border-slate-700 bg-slate-900 p-5 shadow-2xl"
+          >
+            <h2 className="text-sm font-semibold text-slate-100">
+              {createMode === "clone" ? "Clone Active Playset" : "Create New Playset"}
+            </h2>
+            <p className="mt-1 text-xs text-slate-400">
+              {createMode === "clone"
+                ? "Creates an independent copy of the current load order and separators."
+                : "Creates an empty playset ready for mods and separators."}
+            </p>
+            <input
+              type="text"
+              autoFocus
+              value={newPlaysetName}
+              onChange={(e) => setNewPlaysetName(e.target.value)}
+              placeholder="Playset name..."
+              className="mt-3 w-full rounded-md border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 focus:border-cyan-500 focus:outline-none"
+            />
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowCreateDialog(false)}
+                className="rounded-md border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs text-slate-300 hover:bg-slate-700"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={!newPlaysetName.trim()}
+                className="rounded-md bg-cyan-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-cyan-500 disabled:opacity-50"
+              >
+                {createMode === "clone" ? "Clone Playset" : "Create Playset"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+    </header>
+  );
+}
