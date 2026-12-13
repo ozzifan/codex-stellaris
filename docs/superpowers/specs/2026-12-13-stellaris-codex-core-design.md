@@ -3,6 +3,7 @@
 **Date:** 2026-12-13
 **Status:** Draft for review
 **License Target:** MIT (open-source public release after testing)
+**Credits:** Authored by Gemini; external review by GLM.
 
 ## 1. Overview & Phased Roadmap
 
@@ -31,6 +32,7 @@ Stellaris Codex is structured from day one for clean MIT open-source release:
 - **`NOTICE.md`**:
   - States that *Stellaris* and the Clausewitz engine are copyright Paradox Interactive AB, and that Stellaris Codex is an unofficial, non-affiliated fan tool.
   - Acknowledges *Irony Mod Manager* and the *Stellaris Wiki* Modding documentation as prior art for Stellaris per-folder FIOS/LIOS override semantics.
+  - Acknowledges Gemini as author and GLM as external reviewer.
 - **`config.example.json`**: Template configuration showing optional `game_dir`, `user_dir`, and `workshop_dir` keys; real `config.json` is gitignored.
 - **`README.md`**: Primary user and contributor documentation covering:
   - Installation (`pip install -e .`, `pip install -e ".[dev]"`, optional `web/` Node build) and startup (`python run.py`).
@@ -38,7 +40,7 @@ Stellaris Codex is structured from day one for clean MIT open-source release:
   - `config.json` and cross-platform path discovery precedence.
   - **How Stellaris Overrides Work:** Plain-English explanation of load order (file-path overwrites + `replace_path`) vs. per-folder ASCII filename sorting (**FIOS** vs. **LIOS** vs. **Additive Merge**), and when reordering fixes a conflict vs. when a patch mod is needed.
   - Playsets, MO2-style collapsible separators, Paradox Launcher sync (`.codex.bak` backups + running-process safety guard), and Steam Workshop collection import.
-  - Development, `pytest`, TypeScript type-checking, and Vite build commands.
+  - Development, `pytest`, TypeScript type-checking, Vite build commands, and authorship/review acknowledgements (Gemini as author, external review by GLM).
 - **Repository Hygiene:** `.stellariscodex_cache/`, `playsets/`, and `config.json` are excluded via `.gitignore` so personal paths, game assets, and user playsets are never committed. Zero personal or machine-specific paths appear in source code or tests.
 
 ---
