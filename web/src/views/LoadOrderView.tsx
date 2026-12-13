@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   ArrowDown,
@@ -9,9 +9,11 @@ import {
   ChevronDown,
   ChevronRight,
   Clock,
+  Crosshair,
   ExternalLink,
   FileJson,
   FolderInput,
+  FolderSymlink,
   Globe,
   GripVertical,
   Hash,
@@ -20,6 +22,7 @@ import {
   Plus,
   RefreshCw,
   Search,
+  Tag,
   Trash2,
   X,
 } from "lucide-react";
@@ -131,6 +134,29 @@ function renderVersionBadge(status: VersionStatus, supportedVersion: string) {
   }
 }
 
+function getModTags(mod: ModSummary | undefined): string[] {
+  if (!mod) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const push = (raw: unknown) => {
+    let val = "";
+    if (typeof raw === "string") {
+      val = raw.trim();
+    } else if (raw && typeof raw === "object" && "tag" in raw) {
+      val = String((raw as { tag?: unknown }).tag ?? "").trim();
+    }
+    if (!val) return;
+    const key = val.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(val);
+    }
+  };
+  for (const t of mod.tags) push(t);
+  for (const t of mod.steam?.tags ?? []) push(t);
+  return out;
+}
+
 export function LoadOrderView({
   playset,
   mods,
@@ -142,8 +168,12 @@ export function LoadOrderView({
 }: LoadOrderViewProps) {
   const [search, setSearch] = useState("");
   const [quickFilter, setQuickFilter] = useState<QuickFilter>("all");
+  const [selectedTag, setSelectedTag] = useState("");
   const [dragIndex, setDragIndex] = useState<number | null>(null);
   const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
+
+  const [targetSepKey, setTargetSepKey] = useState<string | null>(null);
+  const [pickingSepForIndex, setPickingSepForIndex] = useState<number | null>(null);
 
   const [addingSeparator, setAddingSeparator] = useState(false);
   const [newSepTitle, setNewSepTitle] = useState("");
@@ -165,6 +195,45 @@ export function LoadOrderView({
 
   const items = playset?.items ?? [];
 
+  useEffect(() => {
+    setTargetSepKey(null);
+    setPickingSepForIndex(null);
+    setMovingPosIndex(null);
+  }, [playset?.slug]);
+
+  const separators = useMemo(
+    () =>
+      items
+        .map((item, index) => ({
+          item,
+          index,
+          key: item.id ?? `sep-${index}`,
+        }))
+        .filter((entry) => entry.item.type === "separator"),
+    [items],
+  );
+
+  const targetSep = useMemo(
+    () => separators.find((s) => s.key === targetSepKey) ?? null,
+    [separators, targetSepKey],
+  );
+
+  const allTags = useMemo(() => {
+    const seen = new Set<string>();
+    const tags: string[] = [];
+    for (const item of items) {
+      if (item.type !== "mod" || !item.registry_id) continue;
+      for (const t of getModTags(modsById.get(item.registry_id))) {
+        const lower = t.toLowerCase();
+        if (!seen.has(lower)) {
+          seen.add(lower);
+          tags.push(t);
+        }
+      }
+    }
+    return tags.sort((a, b) => a.localeCompare(b));
+  }, [items, modsById]);
+
   // Compute 1..N priority index for enabled mod items
   const priorityByIndex = useMemo(() => {
     const priorities = new Map<number, number>();
@@ -177,10 +246,11 @@ export function LoadOrderView({
     return priorities;
   }, [items]);
 
-  // Determine visible rows considering collapsed separators, search, and quick filters
+  // Determine visible rows considering collapsed separators, search, tag, and quick filters
   const visibleRows = useMemo(() => {
     const query = search.trim().toLowerCase();
-    const isFiltering = query.length > 0 || quickFilter !== "all";
+    const tagLower = selectedTag.trim().toLowerCase();
+    const isFiltering = query.length > 0 || quickFilter !== "all" || tagLower.length > 0;
     const rows: Array<{ item: PlaysetItemDto; index: number }> = [];
     let insideCollapsed = false;
 
@@ -198,6 +268,7 @@ export function LoadOrderView({
       }
 
       const mod = item.registry_id ? modsById.get(item.registry_id) : undefined;
+      const modTags = getModTags(mod);
       if (quickFilter === "enabled" && !item.enabled) return;
       if (quickFilter === "disabled" && item.enabled) return;
       if (
@@ -212,19 +283,23 @@ export function LoadOrderView({
       ) {
         return;
       }
+      if (tagLower && !modTags.some((t) => t.toLowerCase() === tagLower)) {
+        return;
+      }
 
       if (query) {
         const nameMatch = (mod?.name ?? "").toLowerCase().includes(query);
         const regMatch = (item.registry_id ?? "").toLowerCase().includes(query);
         const steamMatch = (mod?.remote_file_id ?? "").toLowerCase().includes(query);
-        if (!nameMatch && !regMatch && !steamMatch) return;
+        const tagMatch = modTags.some((t) => t.toLowerCase().includes(query));
+        if (!nameMatch && !regMatch && !steamMatch && !tagMatch) return;
       }
 
       rows.push({ item, index });
     });
 
     return rows;
-  }, [items, modsById, search, quickFilter]);
+  }, [items, modsById, search, quickFilter, selectedTag]);
 
   const moveItem = (fromIdx: number, toIdx: number) => {
     if (
@@ -261,6 +336,22 @@ export function LoadOrderView({
     }
 
     moveItem(fromIdx, targetIdx);
+  };
+
+  const moveToSeparatorBottom = (fromIdx: number, sepKey: string) => {
+    setPickingSepForIndex(null);
+    const sepEntry = separators.find((s) => s.key === sepKey);
+    if (!sepEntry) return;
+
+    let nextSepIdx = items.length;
+    for (let i = sepEntry.index + 1; i < items.length; i += 1) {
+      if (items[i].type === "separator") {
+        nextSepIdx = i;
+        break;
+      }
+    }
+    const destIdx = fromIdx < nextSepIdx ? nextSepIdx - 1 : nextSepIdx;
+    moveItem(fromIdx, destIdx);
   };
 
   const toggleModEnabled = (idx: number) => {
@@ -368,6 +459,38 @@ export function LoadOrderView({
               </button>
             ))}
           </div>
+
+          <div className="relative flex items-center">
+            <Tag className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-slate-400" />
+            <select
+              value={selectedTag}
+              onChange={(e) => setSelectedTag(e.target.value)}
+              aria-label="Filter by Workshop category"
+              className="h-8 rounded-md border border-slate-700 bg-slate-950 pr-6 pl-8 text-xs text-slate-200 focus:border-cyan-500 focus:outline-none"
+            >
+              <option value="">All Categories ({allTags.length})</option>
+              {allTags.map((tag) => (
+                <option key={tag} value={tag}>
+                  {tag}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {targetSep && (
+            <span className="inline-flex h-8 items-center gap-1.5 rounded-md border border-cyan-500/40 bg-cyan-500/15 px-2.5 text-xs font-medium text-cyan-200">
+              <Crosshair className="h-3.5 w-3.5 text-cyan-300" />
+              Target: {targetSep.item.title || "Untitled Section"}
+              <button
+                type="button"
+                title="Clear target separator"
+                onClick={() => setTargetSepKey(null)}
+                className="ml-0.5 rounded p-0.5 text-cyan-300 hover:bg-cyan-500/20"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </span>
+          )}
         </div>
 
         {/* Action buttons */}
@@ -496,6 +619,8 @@ export function LoadOrderView({
               if (item.type === "separator") {
                 const theme = getSeparatorTheme(item.color);
                 const isEditing = editingSepIndex === index;
+                const sepKey = item.id ?? `sep-${index}`;
+                const isTargetSep = targetSep?.key === sepKey;
 
                 return (
                   <div
@@ -567,9 +692,16 @@ export function LoadOrderView({
                           </button>
                         </div>
                       ) : (
-                        <span className={`text-xs font-semibold tracking-wide ${theme.text}`}>
-                          {item.title || "Untitled Section"}
-                        </span>
+                        <div className="flex items-center gap-2">
+                          <span className={`text-xs font-semibold tracking-wide ${theme.text}`}>
+                            {item.title || "Untitled Section"}
+                          </span>
+                          {isTargetSep && (
+                            <span className="rounded border border-cyan-400/50 bg-cyan-500/20 px-1.5 py-0.5 text-[10px] font-semibold tracking-wider text-cyan-200 uppercase">
+                              Target
+                            </span>
+                          )}
+                        </div>
                       )}
                     </div>
 
@@ -590,6 +722,23 @@ export function LoadOrderView({
                           />
                         ))}
                       </div>
+
+                      <button
+                        type="button"
+                        title={
+                          isTargetSep
+                            ? "Clear Target Separator"
+                            : "Flag as Target Separator for one-click Send to Category"
+                        }
+                        onClick={() => setTargetSepKey(isTargetSep ? null : sepKey)}
+                        className={`rounded p-1 transition ${
+                          isTargetSep
+                            ? "bg-cyan-500/25 text-cyan-200 ring-1 ring-cyan-400/50"
+                            : "text-slate-400 hover:bg-slate-800 hover:text-cyan-300"
+                        }`}
+                      >
+                        <Crosshair className="h-3.5 w-3.5" />
+                      </button>
 
                       <button
                         type="button"
@@ -640,6 +789,7 @@ export function LoadOrderView({
               const regId = item.registry_id ?? "";
               const mod = regId ? modsById.get(regId) : undefined;
               const priority = priorityByIndex.get(index);
+              const modTags = getModTags(mod);
 
               return (
                 <div
@@ -741,8 +891,39 @@ export function LoadOrderView({
                       )}
                     </div>
 
-                    <div className="mt-0.5 truncate font-mono text-[11px] text-slate-500">
-                      {regId}
+                    <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
+                      <span className="truncate font-mono text-[11px] text-slate-500">
+                        {regId}
+                      </span>
+                      {modTags.slice(0, 4).map((tag) => {
+                        const isActiveTag = selectedTag.toLowerCase() === tag.toLowerCase();
+                        return (
+                          <button
+                            key={tag}
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setSelectedTag(isActiveTag ? "" : tag);
+                            }}
+                            title={`Filter by ${tag}`}
+                            className={`rounded px-1.5 py-0.2 text-[10px] transition ${
+                              isActiveTag
+                                ? "border border-cyan-400/50 bg-cyan-500/20 text-cyan-200"
+                                : "border border-slate-700/80 bg-slate-800/70 text-slate-300 hover:border-slate-600 hover:text-slate-100"
+                            }`}
+                          >
+                            {tag}
+                          </button>
+                        );
+                      })}
+                      {modTags.length > 4 && (
+                        <span
+                          title={modTags.join(", ")}
+                          className="rounded border border-slate-800 bg-slate-900 px-1.5 py-0.2 text-[10px] text-slate-400"
+                        >
+                          +{modTags.length - 4}
+                        </span>
+                      )}
                     </div>
                   </div>
 
@@ -819,6 +1000,64 @@ export function LoadOrderView({
                       >
                         <ArrowDownToLine className="h-3.5 w-3.5" />
                       </button>
+
+                      {separators.length > 0 && (
+                        targetSep ? (
+                          <button
+                            type="button"
+                            title={`Send to bottom of "${targetSep.item.title || "Untitled Section"}"`}
+                            onClick={() => moveToSeparatorBottom(index, targetSep.key)}
+                            className="rounded p-1 text-cyan-300 hover:bg-cyan-500/20 hover:text-cyan-200"
+                          >
+                            <FolderSymlink className="h-3.5 w-3.5" />
+                          </button>
+                        ) : pickingSepForIndex === index ? (
+                          <div className="ml-1 flex items-center gap-1">
+                            <select
+                              autoFocus
+                              defaultValue=""
+                              aria-label="Choose target separator"
+                              onChange={(e) => {
+                                if (e.target.value) {
+                                  moveToSeparatorBottom(index, e.target.value);
+                                }
+                              }}
+                              onKeyDown={(e) => {
+                                if (e.key === "Escape") {
+                                  setPickingSepForIndex(null);
+                                }
+                              }}
+                              className="h-6 max-w-[160px] rounded border border-cyan-500/60 bg-slate-950 px-1.5 text-[11px] text-slate-100 focus:outline-none"
+                            >
+                              <option value="" disabled>
+                                Send to section...
+                              </option>
+                              {separators.map((sep) => (
+                                <option key={sep.key} value={sep.key}>
+                                  {sep.item.title || "Untitled Section"}
+                                </option>
+                              ))}
+                            </select>
+                            <button
+                              type="button"
+                              title="Cancel"
+                              onClick={() => setPickingSepForIndex(null)}
+                              className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-200"
+                            >
+                              <X className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            title="Move to Separator..."
+                            onClick={() => setPickingSepForIndex(index)}
+                            className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-cyan-300"
+                          >
+                            <FolderSymlink className="h-3.5 w-3.5" />
+                          </button>
+                        )
+                      )}
 
                       {movingPosIndex === index ? (
                         <form
