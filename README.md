@@ -1,0 +1,171 @@
+# Stellaris Codex
+
+**Stellaris Codex** is a local, load-order-aware mod manager and Clausewitz conflict inspector for *Stellaris*. It lets you organize mods into named playsets with Mod Organizer 2–style collapsible section separators, sync your active load order safely to the Paradox Launcher, import Steam Workshop collections, and inspect exact file-level and object-level conflicts across your entire load order.
+
+---
+
+## Features
+
+- **Playsets & MO2-Style Separators:** Create, duplicate, reorder, and filter named playsets (`playsets/<slug>.json`) with collapsible, color-coded section separators for organizing large mod lists.
+- **Safe Paradox Launcher Sync:** Import from and apply directly to `dlc_load.json` and `launcher-v2.sqlite` with:
+  - Automatic `.codex.bak` backups before any write.
+  - A **running-process safety guard** that blocks writes (`409 Conflict`) while `stellaris.exe`, `Paradox Launcher.exe`, or `dowser.exe` (or their macOS/Linux equivalents) are running.
+  - A `PRAGMA table_info` **schema guard** that verifies expected `launcher-v2.sqlite` tables and columns before touching the database.
+- **Steam Workshop Metadata & Collection Import:** Cached Steam Workshop HTTP metadata lookup, Steam Workshop collection import by URL or ID, and `appworkshop_281990.acf` staleness detection (`Stale Download` badges).
+- **Paradox & Irony JSON Import/Export:** Import existing Paradox Launcher playsets or Irony Mod Manager JSON exports, and export playsets for sharing.
+- **Two-Tier Conflict Inspector:** Models both Tier 1 file-path overrides and Tier 2 Clausewitz object-level overrides (`FIOS`, `LIOS`, `MERGE`, `DUPL`, `LOCA_REPLACE`, `LOCA_ORDINARY`, `REPLACE_PATH`, `LOAD_ORDER`) with ordered provenance timelines and on-demand unified/side-by-side diffs.
+- **Zero-Node End-User Runtime:** Ships with a pre-built production web UI in `stellaris_codex/static/` so Python-only users can run the app without Node.js.
+
+---
+
+## How Stellaris Overrides Work
+
+Understanding *why* a mod wins in Stellaris determines whether you can fix a conflict by dragging mods in your load order or whether you need a compatibility patch. Stellaris resolves mods in **two tiers**:
+
+### Tier 1: Virtual File System (Load Order & `replace_path`)
+
+1. **Same Relative File Path (`LOAD_ORDER`):** If two mods ship the exact same relative file path (for example, `common/defines/00_defines.txt`), the mod loaded **later** (higher load-order index / lower in the list) completely overwrites the earlier file. **Reordering fixes Tier 1 file conflicts.**
+2. **`replace_path` (`REPLACE_PATH`):** A mod's `.mod` descriptor can declare `replace_path = "common/buildings"`, which suppresses all vanilla and earlier-mod files in that folder. Only files from that mod (and mods loaded after it) survive.
+
+### Tier 2: Clausewitz Object Resolution (ASCII Filename Sorting)
+
+When two mods use **different filenames** inside the same folder (for example, `common/buildings/mod_a.txt` and `common/buildings/mod_b.txt`) and define the same top-level object ID (such as `building_research_lab_1`), **load order does not decide the winner**. Instead, Stellaris sorts filenames in **ASCII order** (`0-9`, `A-Z`, `_`, `a-z`) and applies the folder's rule:
+
+- **`LIOS` (Last In, Only Served):** Most `common/` folders (buildings, technologies, civics, traits, districts, edicts, defines, etc.). The **last** filename in ASCII order (`z_` beats `a_`) wins for that object ID.
+- **`FIOS` (First In, Only Served):** Folders such as `events/` and `common/on_actions/`. The **first** filename in ASCII order (`00_` beats `zz_`) wins for that object ID.
+- **`MERGE` (Additive Merge):** Folders where blocks with the same key are merged additively across files rather than one overwriting the other (for example, `common/on_actions` blocks or additive modifiers).
+- **`DUPL` (Duplicate Allowed):** Folders where duplicate definitions are permitted or handled independently by the engine.
+- **Localisation (`LOCA_ORDINARY` vs. `LOCA_REPLACE`):** Keys in `localisation/` follow ordinary load/filename rules, whereas files under `localisation/replace/` take precedence over standard localisation keys.
+
+> **When does reordering fix a conflict?**
+> Reordering only changes the outcome for **Tier 1** (`LOAD_ORDER` / `REPLACE_PATH`) conflicts where mods share the exact same file path or `replace_path`. For **Tier 2** (`LIOS` / `FIOS`) conflicts across different filenames, reordering your playset has no effect—the winner is determined by ASCII filename sorting, so resolving the conflict requires a patch mod or filename adjustment.
+
+---
+
+## Requirements & Installation
+
+- **Python:** 3.11 or newer
+- **Runtime dependencies** (declared in `pyproject.toml`): `fastapi>=0.115`, `uvicorn>=0.30`, `httpx>=0.27`
+- **Dev dependencies** (`[dev]`): `pytest>=8.0`
+- **Optional (UI development only):** Node.js 18+ and npm (only needed if you modify `web/`)
+
+Install in editable mode from the repository root:
+
+```bash
+pip install -e .
+```
+
+Or include test dependencies for development:
+
+```bash
+pip install -e ".[dev]"
+```
+
+If you want to rebuild the frontend bundle from `web/`:
+
+```bash
+cd web
+npm install
+npx tsc --noEmit
+npm run build
+```
+
+---
+
+## Usage
+
+Start Stellaris Codex and open the web UI in your default browser:
+
+```bash
+python run.py
+```
+
+You can also run it as a Python module:
+
+```bash
+python -m stellaris_codex
+```
+
+### CLI Flags
+
+| Flag | Default | Description |
+| :--- | :--- | :--- |
+| `--check` | `false` | Verify paths, descriptors, active playset, and conflict counts without starting the server (read-only) |
+| `--rebuild` | `false` | Force rebuild of the incremental layer manifest cache |
+| `--no-open` | `false` | Start the server without opening the web UI in the default browser |
+| `--host` | `127.0.0.1` | Bind host address |
+| `--port` | `8765` | Bind port (auto-picks the next available port in a 50-port range if busy) |
+| `--game-dir` | auto | Override the Stellaris game installation directory |
+| `--user-dir` | auto | Override the Paradox Interactive Stellaris user data directory |
+| `--workshop-dir` | auto | Override the Steam Workshop `281990` content directory |
+| `--data-root` | cwd | Directory where Codex stores `playsets/` and `.stellariscodex_cache/` |
+
+### Configuration & Path Discovery Precedence
+
+Stellaris Codex resolves `game_dir`, `user_dir`, and `workshop_dir` in the following order (highest priority first):
+
+1. **CLI flags:** `--game-dir`, `--user-dir`, `--workshop-dir`
+2. **Environment variables:** `STELLARIS_GAME`, `STELLARIS_USER`, `STELLARIS_WORKSHOP`
+3. **`config.json`:** Placed in the current working directory (or repository root). Copy `config.example.json` to `config.json` and edit the paths:
+   ```json
+   {
+     "game_dir": "D:\\Steam\\steamapps\\common\\Stellaris",
+     "user_dir": "C:\\Users\\YourName\\Documents\\Paradox Interactive\\Stellaris",
+     "workshop_dir": "D:\\Steam\\steamapps\\workshop\\content\\281990"
+   }
+   ```
+4. **Cross-platform OS & Steam auto-discovery:**
+   - **Windows:** Reads Steam install paths from the Windows Registry and `libraryfolders.vdf`, checks GOG (`C:\GOG Games\Stellaris`) and Xbox (`C:\XboxGames\Stellaris\Content`) fallbacks, and resolves the Documents folder via `SHGetFolderPathW`.
+   - **macOS:** Checks `~/Library/Application Support/Steam` and `~/Documents/Paradox Interactive/Stellaris`.
+   - **Linux:** Checks `~/.local/share/Steam`, `~/.steam/steam`, Flatpak Steam, native `~/.local/share/Paradox Interactive/Stellaris`, and Proton `compatdata/281990` prefixes.
+
+---
+
+## Architecture
+
+```text
+run.py / stellaris_codex/__main__.py
+  ├── cli.py                 # CLI argument parser & Uvicorn launcher
+  ├── env.py                 # Cross-platform path & game version discovery
+  ├── model/types.py         # Core dataclasses (ModDescriptor, Playset, ConflictRecord, etc.)
+  ├── formats/               # Parsers: descriptor.py, clausewitz.py, localisation.py, vdf.py
+  ├── playsets/              # store.py, paradox_sync.py, steam_api.py
+  ├── index/                 # rules.py, vfs.py, cache.py, resolver.py (Tier 1 & Tier 2 engine)
+  ├── api/app.py             # FastAPI REST endpoints & SPA static serving
+  └── static/                # Pre-built Vite/React/Tailwind production bundle
+web/                         # React + TypeScript + Tailwind frontend source
+tests/                       # Pytest unit and FastAPI integration suite
+```
+
+---
+
+## Development & Testing
+
+Run the Python unit and API test suite:
+
+```bash
+pytest -v
+```
+
+Type-check and build the React/TypeScript frontend into `stellaris_codex/static/`:
+
+```bash
+cd web
+npx tsc --noEmit
+npm run build
+```
+
+Run a read-only smoke check against your local Stellaris installation:
+
+```bash
+python run.py --check
+```
+
+---
+
+## License & Acknowledgements
+
+- **License:** Released under the [MIT License](LICENSE).
+- **Trademarks & Affiliation:** See [NOTICE.md](NOTICE.md). *Stellaris* and the *Clausewitz* engine are trademarks and copyright of Paradox Interactive AB. Stellaris Codex is an unofficial, non-affiliated fan tool.
+- **Prior Art:** Inspired by **Irony Mod Manager** and the **Stellaris Wiki (Modding)** community documentation on FIOS, LIOS, Additive Merge, and `replace_path` semantics.
+- **Authorship & Review:** Authored by **Gemini** with external design and code review by **GLM**.
