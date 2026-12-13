@@ -193,6 +193,7 @@ for _p in _LIOS_COMMON_FOLDERS:
 _BASE_RULES["common/technology"] = RuleSpec(
     "LIOS", "LIOS with partial field merge for matching technology keys."
 )
+_BASE_RULES["prescripted_countries"] = RuleSpec("LIOS", "Prescripted empires")
 for _p in _FIOS_FOLDERS:
     _BASE_RULES[_p] = RuleSpec("FIOS")
 for _p in _MERGE_FOLDERS:
@@ -207,10 +208,6 @@ _BASE_RULES["localisation/replace"] = RuleSpec(
     "LOCA_REPLACE", "Overrides ordinary localisation using LIOS."
 )
 _BASE_RULES["localisation/english"] = RuleSpec(
-    "LOCA_ORDINARY",
-    "Ordinary localisation collisions do not follow reliable filename LIOS (smallest UTF-8 byte sequence wins).",
-)
-_BASE_RULES["localisation"] = RuleSpec(
     "LOCA_ORDINARY",
     "Ordinary localisation collisions do not follow reliable filename LIOS (smallest UTF-8 byte sequence wins).",
 )

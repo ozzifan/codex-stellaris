@@ -54,7 +54,7 @@ def resolve_world_index(
         category, rule_spec = lookup_folder_rule(relpath, compat_version=compat_version)
         if rule_spec.rule == "FILE_ONLY":
             continue
-        group_cat = "localisation" if rule_spec.rule in ("LOCA_REPLACE", "LOCA_ORDINARY") else category
+        group_cat = "localisation/english" if rule_spec.rule in ("LOCA_REPLACE", "LOCA_ORDINARY") else category
         for obj in fe.objects:
             grouped[(group_cat, obj.object_id)].append((layer_idx, fe, obj, rule_spec))
 

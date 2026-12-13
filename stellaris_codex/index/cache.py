@@ -98,15 +98,18 @@ class LayerManifest:
 
 def _safe_cache_filename(layer_key: str) -> str:
     cleaned = _SAFE_KEY_RE.sub("_", layer_key).strip("._") or "layer"
-    return f"{cleaned}.json"
+    digest = hashlib.sha256(layer_key.encode("utf-8")).hexdigest()[:12]
+    return f"{cleaned}_{digest}.json"
 
 
-def _load_cached_manifest(cache_file: Path) -> LayerManifest | None:
+def _load_cached_manifest(cache_file: Path, layer_key: str) -> LayerManifest | None:
     if not cache_file.is_file():
         return None
     try:
         data = json.loads(cache_file.read_text(encoding="utf-8"))
         if int(data.get("cache_version", -1)) != CACHE_VERSION:
+            return None
+        if data.get("layer_key") != layer_key:
             return None
         return LayerManifest.from_dict(data)
     except (OSError, ValueError, KeyError, TypeError):
@@ -128,12 +131,24 @@ def _should_skip_relpath(relpath: str) -> bool:
     return False
 
 
+def _is_english_localisation(relpath: str) -> bool:
+    if not relpath.endswith(".yml"):
+        return False
+    if relpath.startswith("localisation/english/"):
+        return True
+    if relpath.startswith("localisation/replace/"):
+        if relpath.startswith("localisation/replace/english/"):
+            return True
+        return relpath.endswith("_l_english.yml")
+    return False
+
+
 def _parse_file_objects(raw: bytes, relpath: str) -> tuple[tuple[ObjectDef, ...], list[str]]:
     if relpath.endswith(".txt") and relpath.startswith(_CLAUSEWITZ_ROOTS):
         text = raw.decode("utf-8-sig", errors="replace")
         objs, warns = extract_clausewitz_objects(text, relpath)
         return tuple(objs), warns
-    if relpath.endswith(".yml") and relpath.startswith("localisation/"):
+    if _is_english_localisation(relpath):
         text = raw.decode("utf-8-sig", errors="replace")
         objs, warns = parse_localisation_yml(text, relpath)
         return tuple(objs), warns
@@ -149,7 +164,7 @@ def build_or_load_layer_manifest(
 ) -> tuple[LayerManifest, list[str]]:
     """Build or incrementally load a `LayerManifest` for a loose folder or `.zip` archive."""
     cache_file = cache_dir / _safe_cache_filename(layer_key)
-    cached = None if force_rebuild else _load_cached_manifest(cache_file)
+    cached = None if force_rebuild else _load_cached_manifest(cache_file, layer_key)
     warnings: list[str] = []
 
     if archive_path is not None:
