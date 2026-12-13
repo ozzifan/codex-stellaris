@@ -32,10 +32,10 @@ Understanding *why* a mod wins in Stellaris determines whether you can fix a con
 When two mods use **different filenames** inside the same folder (for example, `common/buildings/mod_a.txt` and `common/buildings/mod_b.txt`) and define the same top-level object ID (such as `building_research_lab_1`), **load order does not decide the winner**. Instead, Stellaris sorts filenames in **ASCII order** (`0-9`, `A-Z`, `_`, `a-z`) and applies the folder's rule:
 
 - **`LIOS` (Last In, Only Served):** Most `common/` folders (buildings, technologies, civics, traits, districts, edicts, defines, etc.). The **last** filename in ASCII order (`z_` beats `a_`) wins for that object ID.
-- **`FIOS` (First In, Only Served):** Folders such as `events/` and `common/on_actions/`. The **first** filename in ASCII order (`00_` beats `zz_`) wins for that object ID.
-- **`MERGE` (Additive Merge):** Folders where blocks with the same key are merged additively across files rather than one overwriting the other (for example, `common/on_actions` blocks or additive modifiers).
-- **`DUPL` (Duplicate Allowed):** Folders where duplicate definitions are permitted or handled independently by the engine.
-- **Localisation (`LOCA_ORDINARY` vs. `LOCA_REPLACE`):** Keys in `localisation/` follow ordinary load/filename rules, whereas files under `localisation/replace/` take precedence over standard localisation keys.
+- **`FIOS` (First In, Only Served):** Folders such as `events/`, `common/component_templates/`, `common/scripted_variables/`, and `common/solar_system_initializers/`. The **first** filename in ASCII order (`00_` beats `zz_`) wins for that object ID.
+- **`MERGE` (Additive Merge):** Folders where blocks with the same key are merged additively across files rather than one overwriting the other (`common/on_actions`, `common/country_limits/ownership_limits`, and `common/random_names/base`).
+- **`DUPL` (Duplicate Allowed):** Folders where duplicate definitions are permitted or handled independently by the engine (`common/name_lists`, `common/diplo_phrases`, `common/strategic_resources`, `common/terraform`).
+- **Localisation (`LOCA_ORDINARY` vs. `LOCA_REPLACE`):** Ordinary `localisation/english/` keys do not follow reliable filename `LIOS` (smallest UTF-8 byte sequence wins), whereas files under `localisation/replace/` load afterward using `LIOS` and reliably override standard keys.
 
 > **When does reordering fix a conflict?**
 > Reordering only changes the outcome for **Tier 1** (`LOAD_ORDER` / `REPLACE_PATH`) conflicts where mods share the exact same file path or `replace_path`. For **Tier 2** (`LIOS` / `FIOS`) conflicts across different filenames, reordering your playset has no effect—the winner is determined by ASCII filename sorting, so resolving the conflict requires a patch mod or filename adjustment.
