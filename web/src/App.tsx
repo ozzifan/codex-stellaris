@@ -153,7 +153,7 @@ export default function App() {
       await refreshAll();
       showToast(
         "ok",
-        `Applied ${res.applied_mods ?? 0} enabled mod(s) to Paradox Launcher.`,
+        `Applied ${res.enabled_count ?? res.applied_mods ?? 0} enabled mod(s) to Paradox Launcher.`,
       );
     } catch (err) {
       showToast(

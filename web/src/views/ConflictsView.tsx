@@ -59,7 +59,7 @@ const COMMON_CATEGORIES = [
   "common/traits",
   "common/buildings",
   "common/districts",
-  "common/technologies",
+  "common/technology",
   "common/traditions",
   "common/edicts",
   "common/policies",

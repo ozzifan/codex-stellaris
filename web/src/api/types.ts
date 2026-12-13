@@ -96,6 +96,7 @@ export interface ExportPlaysetResponse {
 }
 
 export interface ApplyPlaysetResponse {
+  enabled_count?: number;
   applied_mods?: number;
   disabled_mods?: number;
   backups?: string[];

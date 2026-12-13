@@ -23,5 +23,8 @@ dev = [
 [tool.setuptools.packages.find]
 include = ["stellaris_codex*"]
 
+[tool.setuptools.package-data]
+stellaris_codex = ["static/**/*", "static/*"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
