@@ -16,6 +16,8 @@ Its purpose is to let users resolve both **Tier 1 (file-path)** and **Tier 2 (Cl
 
 **Scope boundary:** Sub-project 2 covers patch authoring, Git history/revert, safe deployment, playset integration, and conflict-to-patch UI. Baseline Health Audit & What-If Sandbox belong to Sub-project 3; Encyclopedia browsing belongs to Sub-project 4.
 
+**Sub-project 1 Prerequisite Alignment:** Because the materializer relies on accurate folder rules, Sub-project 2 includes a targeted sync of Sub-project 1's `stellaris_codex/index/rules.py` (adding the 41 missing Stellaris 4.5.4 wiki-documented folders such as `agreement_term_values`, `scripted_actions`, `council_agendas`, `portrait_categories`, `portrait_sets`, `frontend_backgrounds`, and correcting the 10 wiki mismatches such as `ambient_objects`, `colors`, `inline_scripts`, `opinion_modifiers`, `planet_classes`, `section_templates`, etc.) plus updating `paradox_sync.py` so updating an existing playset row preserves its original `createdOn` timestamp.
+
 ---
 
 ## 2. Git Workspace & Patch Schema (`stellaris_codex/patch/workspace.py`)
@@ -23,15 +25,20 @@ Its purpose is to let users resolve both **Tier 1 (file-path)** and **Tier 2 (Cl
 All patch mods live inside a single local Git repository at `<data_root>/codex_patches/` (excluded from the main tool repo via `/codex_patches/` in `.gitignore` so personal patches are never committed).
 
 ### 2.1 Repository Initialization & Layout
-- On first patch creation, `PatchWorkspace` runs `git init -b main` in `<data_root>/codex_patches/` and configures repo-local `user.name` (`Stellaris Codex`) and `user.email` (`codex@local`) so commits succeed even if the user has no global Git identity.
+- On first patch creation, `PatchWorkspace` checks `shutil.which("git")` (returning `HTTP 503` with a clear install message if `git` is missing), runs `git init -b main` in `<data_root>/codex_patches/`, configures repo-local `user.name` (`Stellaris Codex`) and `user.email` (`codex@local`), and writes `<data_root>/codex_patches/.gitignore` containing `.deploy_state.json`.
+- All `PatchWorkspace` mutations and `CodexState` re-index calls are serialized with a `threading.Lock` so concurrent FastAPI threadpool requests never race on Git or `WorldIndex`.
 - Patch slugs are strictly validated against `^[a-z0-9][a-z0-9_-]*$` (reusing `validate_slug`). Entry IDs are validated against `^[a-z0-9][a-z0-9_-]*$`. Commit SHAs are validated against `^[0-9a-f]{7,40}$`.
 
 ```text
 codex_patches/
+  .gitignore                # Ignores .deploy_state.json so the Git tree stays clean
+  .deploy_state.json        # Untracked deployment tracking: { slug: { last_deployed_sha, last_deployed_at } }
   <patch-slug>/
-    patch.json              # Patch metadata & deployment tracking
+    patch.json              # Patch metadata (cleanly tracked in Git)
     entries/
       <entry_id>.json       # Individual override records (1 file per resolved object/file)
+    blobs/
+      <entry_id>.bin        # Raw binary payload for binary Tier-1 overrides (.dds, .wav, .mesh, etc.)
     mod_tree/               # Deterministically materialized Stellaris mod payload
 ```
 
@@ -45,8 +52,7 @@ codex_patches/
     "supported_version": "v4.5.*",
     "tags": ["Fixes", "Balance"],
     "created_at": "2026-12-14T04:30:00Z",
-    "updated_at": "2026-12-14T04:35:00Z",
-    "last_deployed_sha": null
+    "updated_at": "2026-12-14T04:35:00Z"
   }
   ```
 - **`entries/<entry_id>.json`:**
@@ -61,37 +67,47 @@ codex_patches/
     "source_mod": "Mod A",
     "source_relpath": "common/buildings/00_buildings.txt",
     "target_filename": "~zz_codex_balance-fixes.txt",
+    "content_kind": "text",
+    "local_vars": { "@base_cost": "100" },
     "content": "building_research_lab_1 = {\n\t...\n}\n",
+    "blob_path": null,
     "updated_at": "2026-12-14T04:35:00Z"
   }
   ```
+  - **Binary Tier-1 files (`content_kind: "binary"`):** For non-UTF-8 assets (`.dds`, `.wav`, `.mesh`, `.png`, etc.), `content` is empty and `blob_path` points to `blobs/<entry_id>.bin` storing raw bytes copied directly from the source layer (loose folder or `.zip` archive).
+  - **File-scoped `@var` preservation (`local_vars`):** When resolving a Clausewitz object conflict outside `common/scripted_variables/`, Codex scans the source file's top-level `@var = ...` definitions and captures every `@var` transitively referenced by the copied block in `local_vars` so the materialized patch file remains valid Clausewitz script.
   - For `tier: "file"` (`LOAD_ORDER` or custom raw file entries), `target_filename` holds the exact normalized relative path (e.g. `common/buildings/00_buildings.txt`) inside `mod_tree/`.
   - `entry_id` defaults to `conflict_id` when resolving a `WorldIndex` conflict (so re-resolving the same conflict inside the same patch cleanly updates that entry in place rather than creating duplicates), or `sha256(f"{tier}:{category}:{key}")[:16]` for custom entries.
 
 ### 2.3 Git History, Diff, Revert & Restore
-- Every mutating workspace operation (create/update/delete patch, add/update/delete entry, resolve conflict) re-materializes that patch's `mod_tree/`, stages `<patch-slug>/`, and creates a focused Git commit (`patch(<slug>): <action>`).
+- Every mutating workspace operation (create/update/delete patch, add/update/delete entry, resolve conflict) re-materializes that patch's `mod_tree/`, stages `<patch-slug>/`, and creates a focused Git commit (`patch(<slug>): <action>`). Because `.deploy_state.json` is gitignored, the working tree is always clean for Git operations.
 - **History (`GET /api/patches/history`):** Returns `git log` entries (`sha`, `short_sha`, `message`, `author_date`, `files_changed`), optionally filtered to `<slug>/`.
 - **Diff (`GET /api/patches/history/{sha}/diff`):** Returns `git show --no-color` unified diff text for a validated SHA.
 - **Revert / Restore (`POST /api/patches/history/{sha}/revert`):**
-  - `mode: "revert"`: Runs `git revert --no-edit <sha>` (returning `409 Conflict` with a clean error and aborting `git revert --abort` if a conflict occurs).
-  - `mode: "restore"`: Checks out the tree state at `<sha>` (`git checkout <sha> -- .`) and records a new commit (`patch(<slug|all>): restore tree to <short_sha>`) so history remains non-destructive and reversible.
+  - `mode: "revert"`: Runs `git revert --no-edit <sha>` (returning `409 Conflict` with a clean error and running `git revert --abort` if a conflict occurs).
+  - `mode: "restore"`: Runs `git read-tree --reset -u <sha>` (removing any files added after `<sha>` while leaving untracked `.deploy_state.json` intact) and creates a new commit (`patch: restore tree to <short_sha>`) so history remains non-destructive and reversible.
 
 ---
 
 ## 3. Deterministic Stellaris File Materializer (`stellaris_codex/patch/materializer.py`)
 
-`materialize_patch_tree(patch_dir: Path, slug: str, entries: list[PatchEntry]) -> list[str]` rebuilds `mod_tree/` deterministically from `entries/` on every write:
+`materialize_patch_tree(patch_dir: Path, slug: str, entries: list[PatchEntry]) -> list[str]` rebuilds `mod_tree/` deterministically from `entries/` and `blobs/` alone on every write (`target_filename` is chosen **once** at entry creation/resolution time from `WorldIndex` or user override and persisted in `entries/<entry_id>.json`):
+
 1. **Stale-file cleanup:** Clears existing files inside `mod_tree/` before writing so deleted or renamed entries never leave orphan overrides behind.
-2. **Dynamic ASCII-winning filename selection** (`choose_target_filename(rule, category, slug, existing_basenames)`):
-   - **`LIOS`** (all `LIOS` `common/*` folders, `interface`, `fonts`): Needs a filename sorting strictly *after* all active conflicting basenames in ASCII order. Defaults to `~zz_codex_<slug>.txt`; if any conflicting basename already starts with `~` (ASCII `126`), prepends additional `~` characters until `target > max(existing_basenames)` in UTF-8/ASCII byte order.
-   - **`FIOS`** (`events`, `common/component_templates`, `common/scripted_variables`, etc.): Needs a filename sorting strictly *before* all active conflicting basenames in ASCII order. Defaults to `!00_codex_<slug>.txt` (ASCII `33`); if any conflicting basename already starts with `!`, prepends additional `!` characters until `target < min(existing_basenames)`.
-   - **`LOCA_REPLACE` / `LOCA_ORDINARY`:** Writes to `localisation/replace/~zz_codex_<slug>_l_english.yml` (adjusting `~` prefix if needed against existing `localisation/replace/` filenames).
+2. **Rule eligibility guard:**
+   - Object-level new-file patching is supported for `LIOS`, `FIOS`, `LOCA_REPLACE`, `LOCA_ORDINARY`, and `UNKNOWN_DEFAULT` (with a warning).
+   - **`MERGE`, `DUPL`, and `REPLACE_PATH`:** `resolve-conflict` rejects object-level new-file patching with **`HTTP 400`** and a clear explanation (creating a new file in `MERGE`/`DUPL` folders such as `common/on_actions` or `common/name_lists` causes duplicate execution rather than overriding; users should resolve those via Tier 1 full-file override if needed).
+3. **Dynamic ASCII / UTF-8 byte-order filename selection** (`choose_target_filename(rule, category, slug, existing_basenames)`):
+   - **`LIOS`:** Compares basenames in UTF-8 byte order. If all conflicting basenames are ASCII (`<= 0x7E`), defaults to `~zz_codex_<slug>.txt` and escalates leading `~` count (`~` * (max_tildes + 1)) to outrank any existing `~`-prefixed mod files. If any conflicting basename starts with a non-ASCII byte (`> 0x7E`), returns `fallback_exact_path = True` with a warning so the entry uses a Tier 1 exact-path file override instead (since ASCII `~` cannot outrank UTF-8 multi-byte leading characters).
+   - **`FIOS`:** Compares basenames in UTF-8 byte order. Defaults to `!00_codex_<slug>.txt` (ASCII `33`) and escalates leading `!` count (`!` * (max_bangs + 1)) to sort before `!`-prefixed mod files (falling back to Tier 1 exact-path if any basename starts with byte `< 0x21`).
+   - **`LOCA_REPLACE` / `LOCA_ORDINARY`:** Writes to `localisation/replace/~zz_codex_<slug>_l_english.yml` (escalating `~` prefix if needed against existing `localisation/replace/` filenames).
    - **`LOAD_ORDER` (`tier: "file"`):** Writes to the exact conflicting relative path (e.g. `common/buildings/00_buildings.txt`), controlled by the patch mod's load-order position.
-   - **`UNKNOWN_DEFAULT` / `MERGE` / `DUPL`:** Defaults to `~zz_codex_<slug>.txt` while allowing manual filename override in the Patch Editor.
-3. **Automatic Stellaris Syntax Wrappers:**
-   - **`common/defines/*.txt`:** Groups `NGroup.KEY` entries sharing the same `target_filename` by `NGroup` and emits `NGroup = {\n\t<KEY = val>\n}\n`. (If a user provides a full `NGroup = { ... }` block directly, it is emitted as-is.)
-   - **`events/*.txt`:** Scans `id = <ns>.<num>` across all event blocks in the target file and prepends unique `namespace = <ns>` declarations once at the top of the file (avoiding duplicate namespace lines if already present in `content`).
-   - **`localisation/replace/*.yml`:** Emits a UTF-8 BOM (`\ufeff`), `l_english:\n` header, and 1-space indented `key:0 "text"` entries (stripping duplicate `l_english:` headers if pasted from a source `.yml`).
+4. **Automatic Stellaris Syntax Wrappers & `@var` Isolation:**
+   - **File-scoped `@var` emission & conflict split:** Emits collected `local_vars` (`@var = val`) at the top of each generated `.txt` file. If two entries sharing the same `target_filename` define the same `@var` with different values, the second entry is automatically isolated into `<stem>_<entry_id>.txt` so neither overwrites the other's `@var`.
+   - **Binary entries (`content_kind == "binary"`):** Copies `blobs/<entry_id>.bin` verbatim into `mod_tree/<target_filename>`.
+   - **`common/defines/*.txt`:** Groups `NGroup.KEY` entries sharing the same `target_filename` by `NGroup` and emits `NGroup = {\n\t<KEY = val>\n}\n` (or emits full `NGroup = { ... }` blocks as-is).
+   - **`events/*.txt`:** Groups event blocks by their namespace (`<ns>` from `id = <ns>.<num>`) and emits `namespace = <ns>` immediately before each namespace's events (so multiple namespaces in one file never shadow each other).
+   - **`localisation/replace/*.yml`:** Emits UTF-8 BOM (`\ufeff`), `l_english:\n` header, and 1-space indented `key:0 "text"` entries (stripping duplicate `l_english:` headers if pasted from a source `.yml`).
    - **All other `.txt` / raw files:** Joins entries cleanly with blank-line separators and trailing newline.
 
 ---
@@ -109,14 +125,15 @@ codex_patches/
 - Both `deploy` and `undeploy` check `get_paradox_process_status()` and return **`HTTP 409 Conflict`** if Stellaris or Paradox Launcher is running. (Local editing and Git commits in `codex_patches/` remain allowed at all times.)
 - **Deploy flow (`POST /api/patches/{slug}/deploy`):**
   1. Verify neither Stellaris nor Paradox Launcher is running (`409` if running).
-  2. Re-materialize `mod_tree/` into a staging directory `user_dir/mod/.codex_staging_<slug>`, copy in `descriptor.mod` and `.codex_managed`, then atomically swap into `user_dir/mod/codex_patch_<slug>/` and write `user_dir/mod/codex_patch_<slug>.mod` atomically (`tmp` + `os.replace`).
-  3. Record current Git `HEAD` SHA into `patch.json`'s `last_deployed_sha` (without adding a new commit, or tracked cleanly via `last_deployed_sha` vs. latest patch commit SHA to power the `Unpublished Changes` badge).
+  2. Re-materialize `mod_tree/` into a staging directory `user_dir/mod/.codex_staging_<slug>`, write `descriptor.mod` (`name`, `supported_version`, `tags`) and `.codex_managed`, then perform a **Windows-safe 3-step directory swap** into `user_dir/mod/codex_patch_<slug>/` (rename existing `.codex_managed` target to `.codex_old_<slug>`, rename `.codex_staging_<slug>` to target, remove `.codex_old_<slug>`, rolling back on error) and write `user_dir/mod/codex_patch_<slug>.mod` (`name`, `path` with POSIX `/`, `supported_version`, `tags`) atomically (`tmp` + `os.replace`).
+  3. Record current Git `HEAD` SHA into `<data_root>/codex_patches/.deploy_state.json` (gitignored sidecar, powering the `Unpublished Changes` badge without dirtying Git).
   4. **Active playset update:** In the active Codex playset:
      - If `mod/codex_patch_<slug>.mod` is already present, preserve its exact load-order position and set `enabled = true`.
      - If not present, append `{ type: "mod", registry_id: "mod/codex_patch_<slug>.mod", enabled: true }` to the bottom (highest load-order priority) and save the playset.
   5. Trigger an incremental re-index (`state.reindex(full=False)`) so `WorldIndex` immediately reflects the deployed patch (`has_unapplied_changes` becomes `true`, leaving **Apply to Paradox** as a separate explicit click).
+  6. **Paradox Launcher SQLite registration note:** `dlc_load.json` includes `mod/codex_patch_<slug>.mod` immediately on **Apply to Paradox**, whereas `launcher-v2.sqlite`'s `mods` table only gets a row for a new local `.mod` after Paradox Launcher scans `mod/`. `apply_playset_to_paradox` returns `skipped_unregistered_mods: list[str]` so the UI can inform Paradox Launcher users to launch/scan once if needed.
 - **Undeploy flow (`POST /api/patches/{slug}/undeploy`):**
-  - Verifies process guard (`409` if running), verifies `.codex_managed`, removes `codex_patch_<slug>/` and `codex_patch_<slug>.mod`, removes or disables its entry in the active playset (if requested/present), and triggers an incremental re-index.
+  - Verifies process guard (`409` if running), verifies `.codex_managed`, removes `codex_patch_<slug>/` and `codex_patch_<slug>.mod`, removes `mod/codex_patch_<slug>.mod` from the active playset, clears its entry in `.deploy_state.json`, triggers an incremental re-index, and returns `other_playsets_referencing: list[str]` if other saved Codex playsets still reference it.
 
 ---
 
@@ -142,7 +159,7 @@ codex_patches/
 | `POST /api/patches/{slug}/undeploy` | Remove `.codex_managed` mod from `user_dir/mod/` and re-index (`409` if running) |
 
 **Updates to existing Sub-project 1 conflict endpoints:**
-- `GET /api/conflicts` adds optional query parameter `hide_patched: bool = False` and annotates each returned conflict item with `patched_by: list[{ slug, name, entry_id }]` so `ConflictsView` can show `Patched` badges and filter out already-resolved conflicts.
+- `GET /api/conflicts` adds optional query parameter `hide_patched: bool = False` and annotates each returned conflict item with `patched_by: list[{ slug, name, entry_id, deployed }]` matched by `conflict_id` so `ConflictsView` can show `Patched` badges and filter out already-resolved conflicts.
 
 ---
 
@@ -154,6 +171,7 @@ codex_patches/
 2. **`ConflictDiffDrawer.tsx` resolve bar:**
    - Target Patch selector (choose an existing patch mod or `+ New Patch…` inline).
    - **1-click Pick Winner buttons:** **Take Left (`<Mod A>`)** and **Take Right (`<Mod B>`)** — calls `POST /api/patches/{slug}/resolve-conflict`, refreshes patch list and conflict badges immediately.
+   - **Rule & Binary handling:** Disables object-level 1-click patching for `MERGE` / `DUPL` / `REPLACE_PATH` conflicts with a clear explanation tooltip; for binary Tier-1 conflicts (`.dds`, `.wav`, `.mesh`, etc.), displays a binary asset notice where **Take Left / Take Right** copies raw bytes and text editing is disabled.
    - **Manual Merge / Edit button:** Opens a side-by-side `ManualMergeModal` (editable text area pre-seeded from the chosen layer alongside the opposing layer's read-only text) to combine changes manually and commit into the target patch.
 3. **New Top-Level Tab: `PatchBuilderView.tsx`:**
    - Added alongside **Load Order** and **Conflicts & Overrides** in `App.tsx` (with badge showing patch count / unpublished count).
@@ -165,8 +183,8 @@ codex_patches/
 
 ## 7. Testing & Verification Strategy
 
-- `tests/test_patch_materializer.py`: Dynamic ASCII filename selection (`LIOS` beating `zzz_`, escalating `~`; `FIOS` beating `00_`, escalating `!`), `common/defines/` `NGroup = { ... }` wrapping, `events/` `namespace` header deduplication, `localisation/replace/` UTF-8 BOM + `l_english:`, Tier 1 exact-path writes, and stale-file removal on entry deletion.
-- `tests/test_patch_workspace.py`: Auto `git init -b main` without global git config, multi-patch CRUD, strict slug/entry/SHA validation, commit history, unified diff, `revert` (`409` on conflict + clean abort), and `restore`.
-- `tests/test_patch_deploy.py`: `.codex_managed` ownership guard (refuses to touch unmanaged folders), atomic staging swap + `.mod` descriptor generation, `HTTP 409` running-process guard, active playset append vs. position-preserving redeploy, `undeploy`, and full `WorldIndex` verification that the deployed patch wins the resolved conflict.
-- `tests/test_api.py` (extended): All `/api/patches*` routes, `/api/patches/history` route precedence, `patched_by` + `hide_patched` on `/api/conflicts`, and end-to-end conflict → resolve → deploy → verify winning layer.
+- `tests/test_patch_materializer.py`: Dynamic UTF-8 byte filename selection (`LIOS` beating `zzz_`, escalating `~`, non-ASCII basename fallback to Tier 1 exact path; `FIOS` beating `00_`, escalating `!`), `MERGE`/`DUPL`/`REPLACE_PATH` `HTTP 400` guard, `@var` extraction & conflicting-`@var` file split, binary `.dds` byte preservation, `common/defines/` `NGroup = { ... }` wrapping, `events/` per-namespace `namespace = <ns>` emission, `localisation/replace/` UTF-8 BOM + `l_english:`, Tier 1 exact-path writes, and stale-file removal on entry deletion.
+- `tests/test_patch_workspace.py`: Auto `git init -b main` without global git config, `.deploy_state.json` ignored so `git revert` stays clean, `git read-tree --reset -u` `restore` deleting later files while preserving `.deploy_state.json`, multi-patch CRUD, strict slug/entry/SHA validation, commit history, unified diff, and `revert` (`409` on conflict + clean abort).
+- `tests/test_patch_deploy.py`: `.codex_managed` ownership guard (refuses to touch unmanaged folders), Windows-safe 3-step directory swap on redeploy + `.mod` descriptor generation, `HTTP 409` running-process guard, active playset append vs. position-preserving redeploy, `undeploy` (`other_playsets_referencing`), `skipped_unregistered_mods` warning, and full `WorldIndex` verification that the deployed patch wins the resolved conflict.
+- `tests/test_resolver.py` & `tests/test_api.py` (extended): Updated `rules.py` coverage (`agreement_term_values`, `scripted_actions`, `council_agendas`, `ambient_objects`, `colors`, etc.), `paradox_sync.py` `createdOn` preservation, all `/api/patches*` routes, `/api/patches/history` route precedence, `patched_by` + `hide_patched` on `/api/conflicts`, and end-to-end conflict → resolve → deploy → verify winning layer.
 - **Frontend & Docs:** `cd web && npx tsc --noEmit && npm run build` into `stellaris_codex/static/`, `pytest -v`, and update `README.md` with Sub-project 2 documentation.
