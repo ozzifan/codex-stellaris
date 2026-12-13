@@ -282,3 +282,237 @@ def test_remaining_endpoints_filters_imports_and_schema_guard(tmp_path: Path, mo
     bad_apply = client.post("/api/playsets/json-pack/apply")
     assert bad_apply.status_code == 422
 
+
+def _mock_paradox_idle(monkeypatch) -> None:
+    idle = lambda: {"stellaris_running": False, "launcher_running": False, "blocked_apply": False}
+    monkeypatch.setattr("stellaris_codex.api.app.get_paradox_process_status", idle)
+    monkeypatch.setattr("stellaris_codex.playsets.paradox_sync.get_paradox_process_status", idle)
+    monkeypatch.setattr("stellaris_codex.patch.deploy.get_paradox_process_status", idle)
+
+
+def test_history_route_not_shadowed_by_slug(tmp_path: Path, monkeypatch):
+    game, user, data = _setup_fixture_env(tmp_path)
+    _mock_paradox_idle(monkeypatch)
+    app = create_app(paths=discover_paths(game_dir=game, user_dir=user), data_root=data)
+    client = TestClient(app)
+
+    created = client.post("/api/patches", json={"name": "History Check", "slug": "history-check"})
+    assert created.status_code == 200
+
+    hist = client.get("/api/patches/history")
+    assert hist.status_code == 200
+    payload = hist.json()
+    commits = payload["commits"] if isinstance(payload, dict) else payload
+    assert isinstance(commits, list)
+    assert len(commits) >= 1
+    assert any("history-check" in c["message"] for c in commits)
+
+
+def test_patch_lifecycle_resolve_deploy_and_winning_layer(tmp_path: Path, monkeypatch):
+    game, user, data = _setup_fixture_env(tmp_path, with_sqlite=True)
+    _mock_paradox_idle(monkeypatch)
+
+    # Add a local @var to mod2 so resolve-conflict extracts local_vars too
+    mod2_b = tmp_path / "ws" / "999999999" / "common" / "buildings" / "mm_b.txt"
+    mod2_b.write_text("@base_cost = 150\nb_1 = { cost = @base_cost }\n", encoding="utf-8")
+
+    app = create_app(paths=discover_paths(game_dir=game, user_dir=user), data_root=data)
+    client = TestClient(app)
+
+    # Activate a playset with both mods so b_1 is a mod_conflict
+    client.post("/api/playsets", json={"name": "Two Mods", "slug": "two-mods"})
+    client.put(
+        "/api/playsets/two-mods",
+        json={
+            "items": [
+                {"type": "mod", "registry_id": "mod/ugc_999999999.mod", "enabled": True},
+                {"type": "mod", "registry_id": "mod/ugc_683230077.mod", "enabled": True},
+            ]
+        },
+    )
+    client.post("/api/playsets/two-mods/activate")
+
+    conflicts = client.get("/api/conflicts", params={"scope": "mod_conflict"}).json()
+    assert conflicts["total"] == 1
+    c = conflicts["items"][0]
+    cid = c["conflict_id"]
+    assert c["patched_by"] == []
+
+    # Pick losing layer (mod2, layer_index 1)
+    mod2_layer = next(e["layer_index"] for e in c["timeline"] if e["registry_id"] == "mod/ugc_999999999.mod")
+
+    created = client.post("/api/patches", json={"name": "Balance Fixes", "slug": "balance-fixes"})
+    assert created.status_code == 200
+    assert created.json()["meta"]["supported_version"] == "4.5.*"
+
+    resolved = client.post(
+        "/api/patches/balance-fixes/resolve-conflict",
+        json={"conflict_id": cid, "source_layer": mod2_layer},
+    )
+    assert resolved.status_code == 200
+    entry = resolved.json()["entry"]
+    assert entry["local_vars"] == {"@base_cost": "150"}
+    assert entry["target_filename"] == "~zz_codex_balance-fixes.txt"
+
+    # GET /api/conflicts shows patched_by and hide_patched=true filters it
+    annotated = client.get("/api/conflicts", params={"scope": "mod_conflict"}).json()
+    assert len(annotated["items"][0]["patched_by"]) == 1
+    assert annotated["items"][0]["patched_by"][0]["slug"] == "balance-fixes"
+    assert annotated["items"][0]["patched_by"][0]["deployed"] is False
+
+    hidden = client.get("/api/conflicts", params={"scope": "mod_conflict", "hide_patched": "true"}).json()
+    assert hidden["total"] == 0
+
+    # Deploy patch -> WorldIndex now shows codex_patch_balance-fixes as winner_layer
+    dep = client.post("/api/patches/balance-fixes/deploy")
+    assert dep.status_code == 200
+    assert dep.json()["deployed"] is True
+
+    after_deploy = client.get("/api/conflicts", params={"scope": "mod_conflict"}).json()
+    win_idx = after_deploy["items"][0]["winner_layer"]
+    winner_reg = next(
+        e["registry_id"] for e in after_deploy["items"][0]["timeline"] if e["layer_index"] == win_idx
+    )
+    assert winner_reg == "mod/codex_patch_balance-fixes.mod"
+    assert after_deploy["items"][0]["patched_by"][0]["deployed"] is True
+
+    # Apply to Paradox surfaces skipped_unregistered_mods for the new local patch mod
+    applied = client.post("/api/playsets/two-mods/apply")
+    assert applied.status_code == 200
+    assert "mod/codex_patch_balance-fixes.mod" in applied.json()["skipped_unregistered_mods"]
+
+    # History, diff, and revert
+    hist = client.get("/api/patches/history", params={"slug": "balance-fixes"}).json()["commits"]
+    assert len(hist) >= 2
+    latest_sha = hist[0]["sha"]
+    diff = client.get(f"/api/patches/history/{latest_sha}/diff")
+    assert diff.status_code == 200
+    assert "balance-fixes" in diff.json()["diff"]
+
+    rev = client.post(f"/api/patches/history/{latest_sha}/revert", json={"mode": "revert"})
+    assert rev.status_code == 200
+
+    # Undeploy & delete
+    undep = client.post("/api/patches/balance-fixes/undeploy")
+    assert undep.status_code == 200
+    assert undep.json()["undeployed"] is True
+
+    deleted = client.delete("/api/patches/balance-fixes")
+    assert deleted.status_code == 200
+
+
+def test_binary_tier1_resolve_and_deploy(tmp_path: Path, monkeypatch):
+    game, user, data = _setup_fixture_env(tmp_path)
+    _mock_paradox_idle(monkeypatch)
+
+    dds_a = b"DDS \x00\xff\xfe\x80\x01\x02\x03"
+    dds_b = b"DDS \x00\xaa\xbb\xcc\xdd\xee\xff"
+    (tmp_path / "ws" / "999999999" / "gfx" / "interface").mkdir(parents=True)
+    (tmp_path / "ws" / "999999999" / "gfx" / "interface" / "icon.dds").write_bytes(dds_a)
+    (tmp_path / "ws" / "683230077" / "gfx" / "interface").mkdir(parents=True)
+    (tmp_path / "ws" / "683230077" / "gfx" / "interface" / "icon.dds").write_bytes(dds_b)
+
+    app = create_app(paths=discover_paths(game_dir=game, user_dir=user), data_root=data)
+    client = TestClient(app)
+
+    client.post("/api/playsets", json={"name": "Two Mods", "slug": "two-mods"})
+    client.put(
+        "/api/playsets/two-mods",
+        json={
+            "items": [
+                {"type": "mod", "registry_id": "mod/ugc_999999999.mod", "enabled": True},
+                {"type": "mod", "registry_id": "mod/ugc_683230077.mod", "enabled": True},
+            ]
+        },
+    )
+    client.post("/api/playsets/two-mods/activate")
+
+    conflicts = client.get("/api/conflicts", params={"tier": "file"}).json()
+    dds_conflict = next(c for c in conflicts["items"] if c["key"] == "gfx/interface/icon.dds")
+    mod1_layer = next(
+        e["layer_index"] for e in dds_conflict["timeline"] if e["registry_id"] == "mod/ugc_999999999.mod"
+    )
+
+    client.post("/api/patches", json={"name": "Art Patch", "slug": "art-patch"})
+    res = client.post(
+        "/api/patches/art-patch/resolve-conflict",
+        json={"conflict_id": dds_conflict["conflict_id"], "source_layer": mod1_layer},
+    )
+    assert res.status_code == 200
+    entry = res.json()["entry"]
+    assert entry["content_kind"] == "binary"
+    assert entry["content"] == ""
+    assert entry["blob_path"] == f"blobs/{entry['entry_id']}.bin"
+
+    dep = client.post("/api/patches/art-patch/deploy")
+    assert dep.status_code == 200
+    deployed_dds = user / "mod" / "codex_patch_art-patch" / "gfx" / "interface" / "icon.dds"
+    assert deployed_dds.read_bytes() == dds_a
+
+
+def test_merge_400_and_non_ascii_lios_409(tmp_path: Path, monkeypatch):
+    game, user, data = _setup_fixture_env(tmp_path)
+    _mock_paradox_idle(monkeypatch)
+
+    # MERGE object conflict in common/on_actions (different filenames -> Tier 2 object conflict)
+    for wid, fname, val in [("999999999", "00_oa.txt", "10"), ("683230077", "01_oa.txt", "20")]:
+        oa_dir = tmp_path / "ws" / wid / "common" / "on_actions"
+        oa_dir.mkdir(parents=True)
+        (oa_dir / fname).write_text(f"on_game_start = {{ events = {{ test.{val} }} }}\n", encoding="utf-8")
+
+    # Non-ASCII LIOS conflict in common/buildings
+    b1 = tmp_path / "ws" / "999999999" / "common" / "buildings"
+    (b1 / "00_t.txt").write_text("b_non_ascii_test = { cost = 1 }\n", encoding="utf-8")
+    b2 = tmp_path / "ws" / "683230077" / "common" / "buildings"
+    (b2 / "伞ow.txt").write_text("b_non_ascii_test = { cost = 2 }\n", encoding="utf-8")
+
+    app = create_app(paths=discover_paths(game_dir=game, user_dir=user), data_root=data)
+    client = TestClient(app)
+
+    client.post("/api/playsets", json={"name": "Two Mods", "slug": "two-mods"})
+    client.put(
+        "/api/playsets/two-mods",
+        json={
+            "items": [
+                {"type": "mod", "registry_id": "mod/ugc_999999999.mod", "enabled": True},
+                {"type": "mod", "registry_id": "mod/ugc_683230077.mod", "enabled": True},
+            ]
+        },
+    )
+    client.post("/api/playsets/two-mods/activate")
+
+    client.post("/api/patches", json={"name": "Guards", "slug": "guards"})
+    conflicts = client.get("/api/conflicts").json()["items"]
+
+    oa_conflict = next(c for c in conflicts if c["category"] == "common/on_actions")
+    r_merge = client.post(
+        "/api/patches/guards/resolve-conflict",
+        json={"conflict_id": oa_conflict["conflict_id"], "source_layer": oa_conflict["timeline"][0]["layer_index"]},
+    )
+    assert r_merge.status_code == 400
+
+    b_conflict = next(c for c in conflicts if c["category"] == "common/buildings" and c["key"] == "b_non_ascii_test")
+    r_non_ascii = client.post(
+        "/api/patches/guards/resolve-conflict",
+        json={"conflict_id": b_conflict["conflict_id"], "source_layer": b_conflict["timeline"][0]["layer_index"]},
+    )
+    assert r_non_ascii.status_code == 409
+    assert r_non_ascii.json()["detail"]["blocking_relpath"] == "伞ow.txt"
+
+    # Tier 1 fallback succeeds
+    non_ascii_layer = next(
+        e["layer_index"] for e in b_conflict["timeline"] if e["relpath"].endswith("伞ow.txt")
+    )
+    r_tier1 = client.post(
+        "/api/patches/guards/resolve-conflict",
+        json={
+            "conflict_id": b_conflict["conflict_id"],
+            "source_layer": non_ascii_layer,
+            "tier_override": "file",
+        },
+    )
+    assert r_tier1.status_code == 200
+    assert r_tier1.json()["entry"]["tier"] == "file"
+    assert r_tier1.json()["entry"]["target_filename"] == "common/buildings/伞ow.txt"
+
+

@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
 import sys
+import threading
 import webbrowser
+from contextlib import contextmanager
 from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator, Literal
 
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, JSONResponse
@@ -24,10 +27,24 @@ from stellaris_codex.index.cache import LayerManifest, build_or_load_layer_manif
 from stellaris_codex.index.resolver import (
     VfsLayerInput,
     WorldIndex,
+    read_layer_bytes,
     read_layer_lines,
     resolve_world_index,
 )
 from stellaris_codex.model.types import ConflictRecord, ModDescriptor, Playset, PlaysetItem, StellarisPaths
+from stellaris_codex.patch.deploy import UnmanagedModError, deploy_patch, undeploy_patch
+from stellaris_codex.patch.materializer import (
+    FilenameSelectionError,
+    PatchEntry,
+    choose_target_filename,
+    extract_referenced_local_vars,
+)
+from stellaris_codex.patch.workspace import (
+    GitConflictError,
+    GitUnavailableError,
+    PatchWorkspace,
+    validate_entry_id,
+)
 from stellaris_codex.playsets.paradox_sync import (
     ParadoxRunningError,
     SchemaMismatchError,
@@ -89,6 +106,73 @@ class LaunchRequest(BaseModel):
     mode: str = "steam"
 
 
+class CreatePatchRequest(BaseModel):
+    name: str
+    slug: str | None = None
+    description: str = ""
+    supported_version: str | None = None
+    tags: list[str] | None = None
+
+
+class UpdatePatchRequest(BaseModel):
+    name: str | None = None
+    description: str | None = None
+    supported_version: str | None = None
+    tags: list[str] | None = None
+
+
+class RevertPatchRequest(BaseModel):
+    mode: Literal["revert", "restore"] = "revert"
+    slug: str | None = None
+
+
+class ResolveConflictRequest(BaseModel):
+    conflict_id: str
+    source_layer: int
+    custom_content: str | None = None
+    target_filename: str | None = None
+    tier_override: Literal["file"] | None = None
+
+
+class CreatePatchEntryRequest(BaseModel):
+    tier: Literal["file", "object"] = "object"
+    category: str
+    key: str
+    rule: str = "LIOS"
+    content: str = ""
+    target_filename: str | None = None
+    source_mod: str = "Custom"
+    source_relpath: str = ""
+    local_vars: dict[str, str] = Field(default_factory=dict)
+
+
+class UpdatePatchEntryRequest(BaseModel):
+    content: str | None = None
+    target_filename: str | None = None
+    local_vars: dict[str, str] | None = None
+
+
+@contextmanager
+def _patch_http_errors() -> Iterator[None]:
+    try:
+        yield
+    except HTTPException:
+        raise
+    except FilenameSelectionError as exc:
+        raise HTTPException(
+            status_code=exc.status_code,
+            detail={"reason": exc.reason, "blocking_relpath": exc.blocking_relpath},
+        ) from exc
+    except GitUnavailableError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except (GitConflictError, ParadoxRunningError, UnmanagedModError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except (FileNotFoundError, KeyError) as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
 class CodexState:
     """In-memory application state coordinating descriptors, playsets, caches, and WorldIndex."""
 
@@ -105,7 +189,9 @@ class CodexState:
         self.state_file: Path = self.cache_dir / "active_playset.json"
 
         self.store = PlaysetStore(self.playsets_dir)
+        self.workspace = PatchWorkspace(self.data_root / "codex_patches")
         self.steam_client = SteamWorkshopClient(self.cache_dir / "steam_meta.json")
+        self._lock = threading.Lock()
 
         self.descriptors: list[ModDescriptor] = []
         self.descriptor_map: dict[str, ModDescriptor] = {}
@@ -234,7 +320,7 @@ class CodexState:
             idx += 1
         return f"{base}-{idx}"
 
-    def reindex(self, full: bool = False) -> None:
+    def _reindex_unlocked(self, full: bool = False) -> None:
         self._refresh_descriptors()
         self._load_acf_times()
         self.manifest_warnings = []
@@ -256,6 +342,10 @@ class CodexState:
             self.vanilla_manifest = LayerManifest(layer_key="vanilla", source_kind="dir")
 
         self.resolve_active(force_rebuild=full)
+
+    def reindex(self, full: bool = False) -> None:
+        with self._lock:
+            self._reindex_unlocked(full=full)
 
     def resolve_active(self, force_rebuild: bool = False) -> WorldIndex:
         if self.vanilla_manifest is None:
@@ -459,7 +549,10 @@ class CodexState:
         }
 
 
-def _serialize_conflict(c: ConflictRecord) -> dict[str, Any]:
+def _serialize_conflict(
+    c: ConflictRecord,
+    patched_by: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     return {
         "conflict_id": c.conflict_id,
         "tier": c.tier,
@@ -472,6 +565,7 @@ def _serialize_conflict(c: ConflictRecord) -> dict[str, Any]:
         "winner_layer": c.winner_layer,
         "losing_layers": list(c.losing_layers),
         "timeline": [asdict(entry) for entry in c.timeline],
+        "patched_by": list(patched_by or []),
     }
 
 
@@ -792,6 +886,7 @@ def create_app(
         mod: str | None = Query(default=None),
         search: str | None = Query(default=None),
         hide_identical: bool = Query(default=False),
+        hide_patched: bool = Query(default=False),
         limit: int = Query(default=100, ge=1, le=500),
         offset: int = Query(default=0, ge=0),
     ) -> dict[str, Any]:
@@ -799,6 +894,7 @@ def create_app(
         search_lower = search.strip().lower() if search and search.strip() else None
         cat_lower = category.strip().lower() if category and category.strip() else None
         mod_lower = mod.strip().lower() if mod and mod.strip() else None
+        patched_map = state.workspace.resolve_patched_conflicts()
 
         for c in state.world_index.conflicts:
             if scope and scope.lower() != "all" and c.scope != scope:
@@ -808,6 +904,8 @@ def create_app(
             if rule and rule.lower() != "all" and c.rule.upper() != rule.upper():
                 continue
             if hide_identical and c.identical:
+                continue
+            if hide_patched and c.conflict_id in patched_map:
                 continue
             if cat_lower and not c.category.lower().startswith(cat_lower):
                 continue
@@ -830,7 +928,7 @@ def create_app(
             "total": total,
             "limit": limit,
             "offset": offset,
-            "items": [_serialize_conflict(c) for c in page],
+            "items": [_serialize_conflict(c, patched_by=patched_map.get(c.conflict_id, [])) for c in page],
         }
 
     @app.get("/api/conflicts/{conflict_id}/diff")
@@ -878,6 +976,295 @@ def create_app(
             "right_text": right_text,
             "timeline": [asdict(e) for e in conflict.timeline],
         }
+
+    # --- Patch Builder Endpoints (/api/patches/history* MUST precede /api/patches/{slug}) ---
+
+    @app.get("/api/patches")
+    def list_patches() -> dict[str, Any]:
+        with _patch_http_errors():
+            return {"patches": state.workspace.list_patches()}
+
+    @app.post("/api/patches")
+    def create_patch(req: CreatePatchRequest) -> dict[str, Any]:
+        supported_version = req.supported_version
+        if supported_version is None:
+            compat = state._compat_version()
+            supported_version = f"{compat}.*" if compat else ""
+        with _patch_http_errors(), state._lock:
+            return state.workspace.create_patch(
+                name=req.name,
+                slug=req.slug,
+                description=req.description,
+                supported_version=supported_version,
+                tags=req.tags,
+            )
+
+    @app.get("/api/patches/history")
+    def get_patches_history(
+        slug: str | None = Query(default=None),
+        limit: int = Query(default=50, ge=1, le=500),
+    ) -> dict[str, Any]:
+        valid_slug = _validate_slug_or_400(slug) if slug is not None else None
+        with _patch_http_errors():
+            return {"commits": state.workspace.get_history(slug=valid_slug, limit=limit)}
+
+    @app.get("/api/patches/history/{sha}/diff")
+    def get_patch_commit_diff(sha: str) -> dict[str, Any]:
+        with _patch_http_errors():
+            return {"sha": sha, "diff": state.workspace.get_commit_diff(sha)}
+
+    @app.post("/api/patches/history/{sha}/revert")
+    def revert_patch_commit(sha: str, req: RevertPatchRequest) -> dict[str, Any]:
+        valid_slug = _validate_slug_or_400(req.slug) if req.slug is not None else None
+        with _patch_http_errors(), state._lock:
+            return state.workspace.revert_or_restore(sha, mode=req.mode, slug=valid_slug)
+
+    @app.get("/api/patches/{slug}")
+    def get_patch(slug: str) -> dict[str, Any]:
+        valid = _validate_slug_or_400(slug)
+        with _patch_http_errors():
+            return state.workspace.get_patch(valid)
+
+    @app.put("/api/patches/{slug}")
+    def update_patch(slug: str, req: UpdatePatchRequest) -> dict[str, Any]:
+        valid = _validate_slug_or_400(slug)
+        with _patch_http_errors(), state._lock:
+            return state.workspace.update_patch_meta(
+                valid,
+                name=req.name,
+                description=req.description,
+                supported_version=req.supported_version,
+                tags=req.tags,
+            )
+
+    @app.delete("/api/patches/{slug}")
+    def delete_patch(slug: str, undeploy: bool = Query(default=False)) -> dict[str, Any]:
+        valid = _validate_slug_or_400(slug)
+        with _patch_http_errors(), state._lock:
+            if undeploy:
+                if state.paths.user_dir is None:
+                    raise HTTPException(status_code=400, detail="Stellaris user_dir is not configured.")
+                undep = undeploy_patch(
+                    state.workspace,
+                    valid,
+                    state.paths.user_dir,
+                    state.store,
+                    state.active_slug,
+                )
+                state.workspace.delete_patch(valid)
+                state._reindex_unlocked(full=False)
+                return {"deleted": valid, **undep}
+            state.workspace.delete_patch(valid)
+            return {"deleted": valid, "undeployed": False}
+
+    @app.post("/api/patches/{slug}/resolve-conflict")
+    def resolve_conflict_to_patch(slug: str, req: ResolveConflictRequest) -> dict[str, Any]:
+        valid = _validate_slug_or_400(slug)
+        with _patch_http_errors():
+            conflict = next(
+                (c for c in state.world_index.conflicts if c.conflict_id == req.conflict_id),
+                None,
+            )
+            if conflict is None:
+                raise HTTPException(status_code=404, detail=f"Conflict not found: {req.conflict_id}")
+
+            entry_prov = next(
+                (e for e in conflict.timeline if e.layer_index == req.source_layer),
+                None,
+            )
+            if entry_prov is None:
+                raise HTTPException(
+                    status_code=404,
+                    detail=f"Layer {req.source_layer} does not participate in conflict {req.conflict_id}.",
+                )
+
+            layer_input = next(
+                (l for l in state.world_index.layers if l.layer_index == req.source_layer),
+                None,
+            )
+            if layer_input is None:
+                raise HTTPException(status_code=404, detail=f"Layer not found: {req.source_layer}")
+
+            tier: Literal["file", "object"] = "file" if req.tier_override == "file" else conflict.tier
+            rule = "LOAD_ORDER" if tier == "file" else conflict.rule
+            existing_basenames = [
+                Path(e.relpath.replace("\\", "/")).name for e in conflict.timeline if e.relpath
+            ]
+
+            if req.target_filename is not None:
+                if tier == "object" and rule.strip().upper() in {"MERGE", "DUPL", "REPLACE_PATH"}:
+                    raise FilenameSelectionError(
+                        status_code=400,
+                        reason=(
+                            f"Object-level new-file patching is not supported for {rule.strip().upper()} folders "
+                            f"({conflict.category}): creating a new file causes duplicate execution / double-firing. "
+                            "Use a Tier 1 full-file override instead."
+                        ),
+                    )
+                target_filename = req.target_filename
+            else:
+                target_filename = choose_target_filename(
+                    rule,
+                    conflict.category,
+                    valid,
+                    existing_basenames,
+                    source_relpath=entry_prov.relpath,
+                )
+
+            raw_bytes = read_layer_bytes(layer_input, entry_prov.relpath)
+            is_binary = b"\x00" in raw_bytes
+            if not is_binary and tier == "file":
+                try:
+                    raw_bytes.decode("utf-8")
+                except UnicodeDecodeError:
+                    is_binary = True
+
+            blob_bytes: bytes | None = None
+            local_vars: dict[str, str] = {}
+            if is_binary and req.custom_content is None:
+                content_kind: Literal["text", "binary"] = "binary"
+                blob_bytes = raw_bytes
+                content = ""
+            else:
+                content_kind = "text"
+                if req.custom_content is not None:
+                    content = req.custom_content
+                else:
+                    content = read_layer_lines(
+                        layer_input,
+                        entry_prov.relpath,
+                        entry_prov.start_line,
+                        entry_prov.end_line,
+                    )
+                cat_lower = conflict.category.lower()
+                if (
+                    tier == "object"
+                    and not cat_lower.startswith("common/scripted_variables")
+                    and not cat_lower.startswith("localisation")
+                ):
+                    full_file_text = raw_bytes.decode("utf-8-sig", errors="replace")
+                    local_vars = extract_referenced_local_vars(full_file_text, content)
+
+            entry_id = validate_entry_id(conflict.conflict_id)
+            entry = PatchEntry(
+                entry_id=entry_id,
+                tier=tier,
+                category=conflict.category,
+                key=conflict.key,
+                rule=rule,
+                conflict_id=conflict.conflict_id,
+                source_mod=entry_prov.mod_name,
+                source_relpath=entry_prov.relpath,
+                target_filename=target_filename,
+                content_kind=content_kind,
+                local_vars=local_vars,
+                content=content,
+            )
+            with state._lock:
+                saved = state.workspace.upsert_entry(valid, entry, blob_bytes=blob_bytes)
+                patch_detail = state.workspace.get_patch(valid)
+                return {"entry": asdict(saved), "patch": patch_detail}
+
+    @app.post("/api/patches/{slug}/entries")
+    def create_patch_entry(slug: str, req: CreatePatchEntryRequest) -> dict[str, Any]:
+        valid = _validate_slug_or_400(slug)
+        with _patch_http_errors():
+            entry_id = hashlib.sha256(
+                f"{req.tier}:{req.category}:{req.key}".encode("utf-8")
+            ).hexdigest()[:16]
+            rule = "LOAD_ORDER" if req.tier == "file" else req.rule
+            if req.target_filename is not None:
+                target_filename = req.target_filename
+            else:
+                target_filename = choose_target_filename(
+                    rule,
+                    req.category,
+                    valid,
+                    [],
+                    source_relpath=req.source_relpath,
+                )
+            entry = PatchEntry(
+                entry_id=entry_id,
+                tier=req.tier,
+                category=req.category,
+                key=req.key,
+                rule=rule,
+                conflict_id=None,
+                source_mod=req.source_mod,
+                source_relpath=req.source_relpath,
+                target_filename=target_filename,
+                content_kind="text",
+                local_vars=dict(req.local_vars),
+                content=req.content,
+            )
+            with state._lock:
+                saved = state.workspace.upsert_entry(valid, entry)
+                patch_detail = state.workspace.get_patch(valid)
+                return {"entry": asdict(saved), "patch": patch_detail}
+
+    @app.put("/api/patches/{slug}/entries/{entry_id}")
+    def update_patch_entry(
+        slug: str,
+        entry_id: str,
+        req: UpdatePatchEntryRequest,
+    ) -> dict[str, Any]:
+        valid = _validate_slug_or_400(slug)
+        with _patch_http_errors(), state._lock:
+            valid_eid = validate_entry_id(entry_id)
+            entries = state.workspace._load_entries(valid)
+            existing = next((e for e in entries if e.entry_id == valid_eid), None)
+            if existing is None:
+                raise FileNotFoundError(f"Entry '{valid_eid}' not found in patch '{valid}'.")
+            if req.content is not None:
+                existing.content = req.content
+            if req.target_filename is not None:
+                existing.target_filename = req.target_filename
+            if req.local_vars is not None:
+                existing.local_vars = dict(req.local_vars)
+            saved = state.workspace.upsert_entry(valid, existing)
+            patch_detail = state.workspace.get_patch(valid)
+            return {"entry": asdict(saved), "patch": patch_detail}
+
+    @app.delete("/api/patches/{slug}/entries/{entry_id}")
+    def delete_patch_entry(slug: str, entry_id: str) -> dict[str, Any]:
+        valid = _validate_slug_or_400(slug)
+        with _patch_http_errors(), state._lock:
+            valid_eid = validate_entry_id(entry_id)
+            state.workspace.delete_entry(valid, valid_eid)
+            patch_detail = state.workspace.get_patch(valid)
+            return {"deleted": valid_eid, "slug": valid, "patch": patch_detail}
+
+    @app.post("/api/patches/{slug}/deploy")
+    def deploy_patch_endpoint(slug: str) -> dict[str, Any]:
+        valid = _validate_slug_or_400(slug)
+        if state.paths.user_dir is None:
+            raise HTTPException(status_code=400, detail="Stellaris user_dir is not configured.")
+        with _patch_http_errors(), state._lock:
+            result = deploy_patch(
+                state.workspace,
+                valid,
+                state.paths.user_dir,
+                state.store,
+                state.active_slug,
+            )
+            state._reindex_unlocked(full=False)
+            return result
+
+    @app.post("/api/patches/{slug}/undeploy")
+    def undeploy_patch_endpoint(slug: str) -> dict[str, Any]:
+        valid = _validate_slug_or_400(slug)
+        if state.paths.user_dir is None:
+            raise HTTPException(status_code=400, detail="Stellaris user_dir is not configured.")
+        with _patch_http_errors(), state._lock:
+            result = undeploy_patch(
+                state.workspace,
+                valid,
+                state.paths.user_dir,
+                state.store,
+                state.active_slug,
+            )
+            state._reindex_unlocked(full=False)
+            return result
 
     static_dir = Path(__file__).resolve().parent.parent / "static"
     index_html = static_dir / "index.html"
