@@ -155,3 +155,40 @@ def test_apply_to_paradox_sqlite_epoch_ms_and_schema_guard(tmp_path: Path, monke
     )
     with pytest.raises(SchemaMismatchError):
         apply_playset_to_paradox(ps, user_dir)
+
+
+def test_apply_preserves_existing_created_on_and_reports_unregistered_mods(tmp_path: Path, monkeypatch):
+    user_dir = tmp_path / "user"
+    user_dir.mkdir()
+    (user_dir / "dlc_load.json").write_text(
+        json.dumps({"disabled_dlcs": [], "enabled_mods": []}),
+        encoding="utf-8",
+    )
+    _init_mock_sqlite(user_dir / "launcher-v2.sqlite")
+
+    monkeypatch.setattr(
+        "stellaris_codex.playsets.paradox_sync.get_paradox_process_status",
+        lambda: {"stellaris_running": False, "launcher_running": False, "blocked_apply": False},
+    )
+
+    ps = Playset(
+        "old",
+        "Old",
+        "manual",
+        "2026-12-14T00:00:00Z",
+        [
+            PlaysetItem(type="mod", registry_id="mod/ugc_100.mod", enabled=True),
+            PlaysetItem(type="mod", registry_id="mod/codex_patch_x.mod", enabled=True),
+            PlaysetItem(type="mod", registry_id="mod/codex_patch_disabled.mod", enabled=False),
+        ],
+    )
+    result = apply_playset_to_paradox(ps, user_dir)
+    assert result["skipped_unregistered_mods"] == [
+        "mod/codex_patch_x.mod",
+        "mod/codex_patch_disabled.mod",
+    ]
+
+    con = sqlite3.connect(user_dir / "launcher-v2.sqlite")
+    row = con.execute("SELECT isActive, loadOrder, createdOn FROM playsets WHERE name='Old'").fetchone()
+    con.close()
+    assert row == (1, "custom", 1700000000000)
