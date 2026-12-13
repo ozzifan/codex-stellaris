@@ -1,0 +1,257 @@
+"""Tests for deterministic Stellaris file materializer."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from stellaris_codex.patch.materializer import (
+    FilenameSelectionError,
+    PatchEntry,
+    choose_target_filename,
+    extract_referenced_local_vars,
+    materialize_patch_tree,
+)
+
+
+def test_rule_eligibility_and_non_ascii_lios() -> None:
+    for blocked_rule in ("MERGE", "DUPL", "REPLACE_PATH"):
+        with pytest.raises(FilenameSelectionError) as exc_info:
+            choose_target_filename(
+                rule=blocked_rule,
+                category="common/on_actions",
+                slug="balance",
+                existing_basenames=["00_on_actions.txt"],
+                source_relpath="common/on_actions/00_on_actions.txt",
+            )
+        assert exc_info.value.status_code == 400
+        assert "Tier 1" in exc_info.value.reason or "full-file" in exc_info.value.reason
+
+    # LIOS escalates leading '~' past '~~~a.txt' and preserves '.gui' extension
+    lios_name = choose_target_filename(
+        rule="LIOS",
+        category="interface",
+        slug="ui-fix",
+        existing_basenames=["00_main.gui", "~~~a.gui"],
+        source_relpath="interface/00_main.gui",
+    )
+    assert lios_name == "~~~~zz_codex_ui-fix.gui"
+    assert lios_name.encode("utf-8") > "~~~a.gui".encode("utf-8")
+
+    # Non-ASCII leading basename in LIOS raises 409 with blocking_relpath
+    with pytest.raises(FilenameSelectionError) as exc_non_ascii:
+        choose_target_filename(
+            rule="LIOS",
+            category="common/buildings",
+            slug="balance",
+            existing_basenames=["00_buildings.txt", "伞ow.txt"],
+            source_relpath="common/buildings/00_buildings.txt",
+        )
+    assert exc_non_ascii.value.status_code == 409
+    assert exc_non_ascii.value.blocking_relpath == "伞ow.txt"
+
+    # FIOS escalates leading '!' past '!00_a.txt'
+    fios_name = choose_target_filename(
+        rule="FIOS",
+        category="common/defines",
+        slug="balance",
+        existing_basenames=["00_defines.txt", "!00_a.txt"],
+        source_relpath="common/defines/00_defines.txt",
+    )
+    assert fios_name == "!!00_codex_balance.txt"
+    assert fios_name.encode("utf-8") < "!00_a.txt".encode("utf-8")
+
+    # LOCA_REPLACE / LOCA_ORDINARY and LOAD_ORDER
+    loca_name = choose_target_filename(
+        rule="LOCA_REPLACE",
+        category="localisation",
+        slug="balance",
+        existing_basenames=["00_l_english.yml"],
+        source_relpath="localisation/english/00_l_english.yml",
+    )
+    assert loca_name == "~zz_codex_balance_l_english.yml"
+
+    load_order_name = choose_target_filename(
+        rule="LOAD_ORDER",
+        category="common/buildings",
+        slug="balance",
+        existing_basenames=["00_buildings.txt"],
+        source_relpath="common/buildings/00_buildings.txt",
+    )
+    assert load_order_name == "common/buildings/00_buildings.txt"
+
+
+def test_local_vars_extraction_and_conflicting_var_split(tmp_path: Path) -> None:
+    file_text = (
+        "@unused = 999\n"
+        "@unit = 50\n"
+        "@base = @unit\n"
+        "building_a = {\n"
+        "    @inner = 10\n"
+        "    cost = @base\n"
+        "}\n"
+    )
+    block_text = "building_a = {\n    cost = @base\n}"
+    extracted = extract_referenced_local_vars(file_text, block_text)
+    assert extracted == {"@base": "@unit", "@unit": "50"}
+
+    # Two entries targeting the same .txt file with conflicting @base values
+    entry_1 = PatchEntry(
+        entry_id="e1",
+        tier="object",
+        category="common/buildings",
+        key="building_a",
+        rule="LIOS",
+        target_filename="~zz_codex_test.txt",
+        local_vars={"@base": "100"},
+        content="building_a = {\n\tcost = @base\n}",
+    )
+    entry_2 = PatchEntry(
+        entry_id="e2",
+        tier="object",
+        category="common/buildings",
+        key="building_b",
+        rule="LIOS",
+        target_filename="~zz_codex_test.txt",
+        local_vars={"@base": "200"},
+        content="building_b = {\n\tcost = @base\n}",
+    )
+
+    patch_dir = tmp_path / "test-patch"
+    patch_dir.mkdir()
+    files = materialize_patch_tree(patch_dir, "test-patch", [entry_1, entry_2])
+
+    assert files == [
+        "common/buildings/~zz_codex_test.txt",
+        "common/buildings/~zz_codex_test_e2.txt",
+    ]
+    text_1 = (patch_dir / "mod_tree" / "common/buildings/~zz_codex_test.txt").read_text(
+        encoding="utf-8"
+    )
+    text_2 = (patch_dir / "mod_tree" / "common/buildings/~zz_codex_test_e2.txt").read_text(
+        encoding="utf-8"
+    )
+    assert "@base = 100" in text_1
+    assert "building_a" in text_1
+    assert "@base = 200" in text_2
+    assert "building_b" in text_2
+
+
+def test_defines_events_loca_and_stale_cleanup(tmp_path: Path) -> None:
+    patch_dir = tmp_path / "test-patch"
+    patch_dir.mkdir()
+
+    defines_entry_1 = PatchEntry(
+        entry_id="d1",
+        tier="object",
+        category="common/defines",
+        key="NGameplay.ETHOS_MAX_POINTS",
+        rule="FIOS",
+        target_filename="!00_codex_test.txt",
+        content="ETHOS_MAX_POINTS = 5",
+    )
+    defines_entry_2 = PatchEntry(
+        entry_id="d2",
+        tier="object",
+        category="common/defines",
+        key="NGameplay.CIVIC_MAX_POINTS",
+        rule="FIOS",
+        target_filename="!00_codex_test.txt",
+        content="3",
+    )
+    event_entry_1 = PatchEntry(
+        entry_id="ev1",
+        tier="object",
+        category="events",
+        key="alpha.1",
+        rule="LIOS",
+        target_filename="~zz_codex_test.txt",
+        content="namespace = alpha\ncountry_event = {\n\tid = alpha.1\n}",
+    )
+    event_entry_2 = PatchEntry(
+        entry_id="ev2",
+        tier="object",
+        category="events",
+        key="beta.1",
+        rule="LIOS",
+        target_filename="~zz_codex_test.txt",
+        content="country_event = {\n\tid = beta.1\n}",
+    )
+    loca_entry = PatchEntry(
+        entry_id="l1",
+        tier="object",
+        category="localisation",
+        key="MY_KEY",
+        rule="LOCA_REPLACE",
+        target_filename="~zz_codex_test_l_english.yml",
+        content='l_english:\nMY_KEY:0 "Hello World"',
+    )
+
+    files = materialize_patch_tree(
+        patch_dir,
+        "test-patch",
+        [defines_entry_1, defines_entry_2, event_entry_1, event_entry_2, loca_entry],
+    )
+    assert files == [
+        "common/defines/!00_codex_test.txt",
+        "events/~zz_codex_test.txt",
+        "localisation/replace/~zz_codex_test_l_english.yml",
+    ]
+
+    defines_text = (patch_dir / "mod_tree" / "common/defines/!00_codex_test.txt").read_text(
+        encoding="utf-8"
+    )
+    assert "NGameplay = {" in defines_text
+    assert "\tETHOS_MAX_POINTS = 5" in defines_text
+    assert "\tCIVIC_MAX_POINTS = 3" in defines_text
+
+    events_text = (patch_dir / "mod_tree" / "events/~zz_codex_test.txt").read_text(
+        encoding="utf-8"
+    )
+    assert events_text.count("namespace = alpha") == 1
+    assert events_text.count("namespace = beta") == 1
+    assert events_text.index("namespace = alpha") < events_text.index("id = alpha.1")
+    assert events_text.index("namespace = beta") < events_text.index("id = beta.1")
+
+    loca_bytes = (
+        patch_dir / "mod_tree" / "localisation/replace/~zz_codex_test_l_english.yml"
+    ).read_bytes()
+    assert loca_bytes.startswith(b"\xef\xbb\xbf")
+    loca_text = loca_bytes.decode("utf-8-sig")
+    assert loca_text.count("l_english:") == 1
+    assert '\n MY_KEY:0 "Hello World"' in loca_text
+
+    # Re-materializing without the loca entry removes the stale file from mod_tree/
+    files_after = materialize_patch_tree(patch_dir, "test-patch", [defines_entry_1])
+    assert files_after == ["common/defines/!00_codex_test.txt"]
+    assert not (
+        patch_dir / "mod_tree" / "localisation/replace/~zz_codex_test_l_english.yml"
+    ).exists()
+    assert not (patch_dir / "mod_tree" / "events/~zz_codex_test.txt").exists()
+
+
+def test_binary_entry_verbatim_copy(tmp_path: Path) -> None:
+    patch_dir = tmp_path / "gfx-patch"
+    blobs_dir = patch_dir / "blobs"
+    blobs_dir.mkdir(parents=True)
+
+    raw_dds = b"DDS |\x00\x00\x00\xff\xfe\x80\x81\x00binary-payload"
+    (blobs_dir / "bin1.bin").write_bytes(raw_dds)
+
+    binary_entry = PatchEntry(
+        entry_id="bin1",
+        tier="file",
+        category="gfx/interface",
+        key="gfx/interface/icon.dds",
+        rule="LOAD_ORDER",
+        source_relpath="gfx/interface/icon.dds",
+        target_filename="gfx/interface/icon.dds",
+        content_kind="binary",
+        blob_path="blobs/bin1.bin",
+    )
+
+    files = materialize_patch_tree(patch_dir, "gfx-patch", [binary_entry])
+    assert files == ["gfx/interface/icon.dds"]
+    out_bytes = (patch_dir / "mod_tree" / "gfx/interface/icon.dds").read_bytes()
+    assert out_bytes == raw_dds
