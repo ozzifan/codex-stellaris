@@ -37,13 +37,11 @@ Its three core capabilities:
   ```
 - **Version & Workshop Confirmation Signals (`analyze_version_signals`):**
   - Extracts major/minor integers from `launcher-settings.json` `modsCompatibilityVersion` (e.g. `(4, 5)`) and extracts the release codename token from `launcher-settings.json` `version` (e.g. `"Cygnus"` from `"Cygnus v4.5.4 (1b4f)"`, ignoring generic words).
-  - Classifies `.mod` `supported_version` into granular `version_detail`:
-    - `"major_older"` (e.g. `v3.14.*` on `4.5`, where `major < game_major`)
-    - `"minor_older"` (e.g. `v4.4.*` on `4.5`, where `major == game_major` and `minor < game_minor`)
-    - `"compatible"` / `"newer"` / `"invalid"` / `"unknown"`
+  - Classifies `.mod` `supported_version` into unified `version_detail` values: `"major_older"` (e.g. `v3.14.*` on `4.5`), `"minor_older"` (e.g. `v4.4.*` on `4.5`), `"compatible"`, `"newer"`, `"invalid"`, or `"unknown"`.
   - Inspects cached Steam Workshop metadata (`steam_meta.json`, populated by **Refresh Steam**, zero HTML scraping) when available:
-    - `confirmed_for_game: bool` + `confirmed_snippet: str`: `True` if cached Steam `description` mentions the active `modsCompatibilityVersion` (e.g. `\b4\.5\b`) or game codename (e.g. `\bCygnus\b`).
-    - `author_warning: bool` + `warning_snippet: str`: `True` if cached Steam `description` contains strong deprecation terms (`discontinued`, `abandoned`, `obsolete`, `broken`, `do not use`).
+    - `confirmed_for_game: bool` + `confirmed_snippet: str`: `True` if cached Steam `description` mentions `(?<![0-9.])<major>\.<minor>(?![0-9])` (preventing `3.4.5` from matching `4.5`) OR the game codename (e.g. `\bCygnus\b`).
+    - `author_warning: bool` + `warning_snippet: str`: `True` only on strong, unambiguous deprecation signals — (a) `OBSOLETE`, `DISCONTINUED`, `ABANDONED`, or `DO NOT USE` in the mod **title**, OR (b) explicit mod-status phrases in description (`this mod is (obsolete|discontinued|abandoned|broken)`, `no longer (maintained|supported|updated)`, `deprecated — use`).
+    - `steam_delisted: bool`: `True` if cached Steam API metadata returned `result == 9` (item removed/hidden from Workshop).
     - `steam_updated_at: int | None`: cached `time_updated` Unix timestamp.
 
 ---
@@ -56,25 +54,28 @@ Its three core capabilities:
 | :--- | :--- | :--- |
 | `missing_descriptor` | `error` | Enabled playset item's `registry_id` has no `.mod` descriptor on disk |
 | `missing_mod_files` | `error` | Active mod's `path` directory or `archive` `.zip` does not exist on disk |
-| `missing_dependency` | `error` | Active mod's `.mod` `dependencies` names a mod not installed locally |
+| `missing_dependency` | `error` | Active mod's `.mod` `dependencies` names a mod not installed locally (after version-suffix normalization and near-match check) |
+| `dependency_name_mismatch` | `info` | Dependency name had no exact match, but matched an installed mod via version-suffix normalization or token Jaccard overlap (`>= 0.65`) |
 | `disabled_dependency` | `error` | Required dependency is installed locally but disabled/absent in active playset |
 | `late_dependency` | `warning` | Required dependency is enabled **after** the dependent mod in load order |
 | `duplicate_workshop_id` | `warning` | Two active mods share the same `remote_file_id` |
 | `duplicate_mod_name` | `warning` | Two active mods share the exact same normalized display name |
 | `dead_mod` | `warning` | Active mod had `>= 1` files in its manifest, but 0 surviving active files in `WorldIndex` (100% shadowed/suppressed) |
 | `replace_path_clobber` | `warning` | Active mod lost `>= 1` files to a later mod's `replace_path` |
-| `vanilla_wins_fios` | `warning` | Active mod has `>= 1` `FIOS` overrides silently beaten by Vanilla (`scope == "vanilla_wins"`) |
+| `vanilla_wins_fios` | `warning` | Active mod has `>= 1` `FIOS` overrides silently beaten by Vanilla (`c.scope == "vanilla_wins" and c.rule == "FIOS"`, excluding `LOCA_ORDINARY`/`LIOS`) |
 | `major_version_older` | `warning` | Active mod targets an older major Stellaris release (e.g. `3.x` on `4.x`) |
 | `minor_version_older` | `warning` | Active mod targets an older minor release within the same major version |
 | `version_invalid` | `warning` | Active mod has malformed/wildcard-major `supported_version` (`v4.*`) |
 | `version_newer` | `info` | Active mod targets a newer version than installed (`v4.6.*` on `4.5`) |
+| `engine_log_errors` | `info` | Read-only scan of `user_dir/logs/error.log` (if present) attributing `file: <relpath>` engine errors via `WorldIndex` to active mods (reporting `error.log` mtime) |
+| `workshop_delisted` | `info` | Cached Steam metadata shows `result == 9` (item delisted/unavailable on Workshop) |
 | `patch_needs_deploy` | `info` | A Codex patch in `codex_patches/` has commits newer than its deployed copy |
 | `patch_not_in_playset` | `info` | A deployed `codex_patch_<slug>.mod` is disabled or absent from active playset |
 | `unregistered_local_mod` | `info` | An active local mod has no row in `launcher-v2.sqlite` `mods` yet |
 
-- **Note on `.mod` `dependencies` matching:** Paradox descriptors list dependency mod names (not `registry_id`s); matching normalizes whitespace and case against installed/active descriptor names, and strips surrounding quotes.
+- **Dependency matching:** Paradox `.mod` `dependencies` list mod names (not `registry_id`s), often with stale version suffixes (e.g. `"Ethics and Civics Classic 4.6"`). Matching first normalizes case/whitespace, then strips trailing version/bracket tags (`4.6`, `(4.5)`, `[4.4+]`, `v3.14`), and finally falls back to token Jaccard overlap (`>= 0.65`) against installed mod names (emitting `dependency_name_mismatch` instead of a false `missing_dependency` error).
 - **`BaselineReport`:**
-  - `summary`: `{ errors, warnings, infos, total_findings, health_score }` where `health_score = max(0, 100 - 15 * errors - 3 * warnings)`.
+  - `summary`: `{ errors, warnings, infos, total_findings, health_score }` where `health_score = max(0, 100 - min(60, 15 * errors) - min(40, 2 * warnings))`.
   - `counts_by_code`: `dict[str, int]`
   - `findings`: ordered by severity (`error` -> `warning` -> `info`) then `code`.
 
@@ -84,20 +85,17 @@ Its three core capabilities:
 
 `scan_candidates(...) -> CandidatesReport` evaluates every installed `ModDescriptor` that is **not enabled** in the active playset (disabled items + installed mods not yet in the playset):
 
-1. **On-Demand Cached Manifests:** Normal server startup does NOT index disabled mods. When `POST /api/validate/candidates/scan` or `python run.py --validate` runs, Codex builds/loads cached `LayerManifest`s in `.stellariscodex_cache/` (`build_or_load_layer_manifest`, honoring `state._lock` for cache safety).
-2. **O(1) Hash-Set Intersection Scoring:**
-   - Builds lookup sets from the active `WorldIndex`:
-     - `active_mod_files`: `{ relpath: (layer_index, mod_name) }` for Tier 1 active files owned by mods (`layer_index > 0`).
-     - `vanilla_files`: `{ relpath }` for active Vanilla files.
-     - `active_mod_objects`: `{ (group_cat, object_id): (layer_index, mod_name, rule) }` excluding non-destructive `MERGE` and `DUPL` folders.
-     - `vanilla_objects`: `{ (group_cat, object_id) }` excluding `MERGE` and `DUPL`.
-   - Intersects each candidate's `LayerManifest` against those sets and checks `replace_path` directory overlap, `.mod` `dependencies`, target file existence, `version_detail`, and cached Steam confirmation signals.
+1. **On-Demand Cached Manifests & Non-Blocking Lock:** Normal server startup does NOT index disabled mods. When `POST /api/validate/candidates/scan` or `python run.py --validate` runs, Codex snapshots active lookup maps under `state._lock`, builds/loads cached `LayerManifest`s in `.stellariscodex_cache/` **outside** `state._lock` (so scanning 150+ mods never stalls other API routes), and caches the resulting `CandidatesReport`. Cached `CandidatesReport` is automatically invalidated whenever `reindex()`, playset save, or playset activation runs.
+2. **O(1) Hash-Set Intersection Scoring (Gameplay vs. Asset Separation):**
+   - Excludes non-gameplay root/metadata files (`descriptor.mod`, `thumbnail.*`, `readme*`, `license*`) from conflict counts.
+   - Separates **gameplay collisions** (`common/`, `events/`, `interface/`, `localisation/replace/`) from **non-gameplay asset collisions** (`gfx/`, `sound/`, `music/`, `localisation/english/`), excluding `MERGE` and `DUPL` folders from destructive object counts.
+   - Applies the same normalized dependency matcher as Baseline Audit (`missing_dependencies`, `disabled_dependencies`).
 3. **Deterministic Risk Tiers (`Blocked` > `Conflict` > `Caution` > `Clean`):**
-   - **`Blocked`:** Target `path`/`archive` missing on disk, OR requires an uninstalled dependency, OR `version_detail == "major_version_older"` (e.g. `3.x` on `4.x`).
-   - **`Conflict`:** `>= 1` active-mod Tier 1 file collision or Tier 2 destructive object collision, OR `replace_path` clobbers `>= 1` active-mod files, OR requires a dependency that is installed locally but disabled.
-   - **`Caution`:** Zero active-mod conflicts, but `>= 1` Vanilla override, OR `version_detail in ("minor_version_older", "invalid")`, OR `author_warning == True`, OR `parse_warnings` non-empty.
-   - **`Clean`:** Zero conflicts, zero Vanilla overrides, satisfied dependencies, compatible/newer version, no author warning.
-4. **`CandidateScore` fields:** `registry_id`, `name`, `risk_tier`, `reasons: list[str]`, `mod_file_conflicts`, `mod_object_conflicts`, `vanilla_overrides`, `missing_dependencies`, `disabled_dependencies`, `supported_version`, `version_detail`, `confirmed_for_game`, `confirmed_snippet`, `author_warning`, `warning_snippet`, `steam_updated_at`, `is_outdated`, `in_playset`.
+   - **`Blocked`:** Target `path`/`archive` missing on disk, OR requires an uninstalled dependency (no near-match), OR `version_detail == "major_older"` (e.g. `3.x` on `4.x`).
+   - **`Conflict`:** `>= 1` **gameplay-folder** destructive file or object collision with active mods, OR `replace_path` clobbers active mods, OR requires a `disabled_dependency`.
+   - **`Caution`:** Zero gameplay-folder active-mod conflicts, but has non-gameplay asset collisions, OR `>= 1` Vanilla override, OR `version_detail in ("minor_older", "invalid")`, OR `author_warning`, OR `steam_delisted`, OR `parse_warnings` non-empty.
+   - **`Clean`:** None of the above.
+4. **Sorting & Fields:** Sorted by `(tier_rank, -(mod_object_conflicts + mod_file_conflicts), name)`. `CandidateScore` includes `is_outdated` (local Workshop download older than Steam/`appworkshop_281990.acf` latest, matching `GET /api/mods`), `steam_delisted`, `confirmed_for_game`, `confirmed_snippet`, `author_warning`, `warning_snippet`, `steam_updated_at`, and `version_detail`.
 
 ---
 
@@ -137,7 +135,7 @@ Its three core capabilities:
 | `POST /api/validate/whatif` | Run read-only `simulate_whatif()` under `state._lock` and return `WhatIfReport` |
 
 - **CLI `--validate` (`stellaris_codex/cli.py`):**
-  - Runs `audit_baseline()` + `scan_candidates()` read-only against the active playset, prints baseline errors/warnings/health score and disabled-mod risk tier counts (`Blocked` / `Conflict` / `Caution` / `Clean`), and exits `0` without modifying any playset or Paradox file.
+  - Runs `audit_baseline()` + `scan_candidates()` read-only against the active playset, prints baseline errors/warnings/health score and disabled-mod risk tier counts (`Blocked` / `Conflict` / `Caution` / `Clean`), and exits `0` (`1` on unconfigured paths/fatal error, or `2` when `--strict` is passed and `summary.errors > 0`) without modifying any playset or Paradox file.
 
 ---
 
