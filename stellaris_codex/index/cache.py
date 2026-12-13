@@ -1,0 +1,257 @@
+"""Incremental per-layer disk manifest cache."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import zipfile
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from stellaris_codex.formats.clausewitz import extract_clausewitz_objects
+from stellaris_codex.formats.localisation import parse_localisation_yml
+from stellaris_codex.model.types import FileEntry, ObjectDef
+
+CACHE_VERSION = 1
+
+_CLAUSEWITZ_ROOTS = (
+    "common/",
+    "events/",
+    "missions/",
+    "situation_log/",
+    "prescripted_countries/",
+)
+_SAFE_KEY_RE = re.compile(r"[^A-Za-z0-9._-]+")
+
+
+@dataclass
+class LayerManifest:
+    layer_key: str
+    source_kind: str  # "dir" or "zip"
+    cache_version: int = CACHE_VERSION
+    archive_size: int | None = None
+    archive_mtime_ns: int | None = None
+    files: dict[str, FileEntry] = field(default_factory=dict)
+
+    def to_dict(self) -> dict:
+        return {
+            "cache_version": self.cache_version,
+            "layer_key": self.layer_key,
+            "source_kind": self.source_kind,
+            "archive_size": self.archive_size,
+            "archive_mtime_ns": self.archive_mtime_ns,
+            "files": {
+                relpath: {
+                    "relpath": fe.relpath,
+                    "display_path": fe.display_path,
+                    "size": fe.size,
+                    "mtime_ns": fe.mtime_ns,
+                    "sha256": fe.sha256,
+                    "objects": [
+                        {
+                            "object_id": o.object_id,
+                            "kind": o.kind,
+                            "start_line": o.start_line,
+                            "end_line": o.end_line,
+                            "normalized_hash": o.normalized_hash,
+                        }
+                        for o in fe.objects
+                    ],
+                }
+                for relpath, fe in self.files.items()
+            },
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict) -> LayerManifest:
+        files: dict[str, FileEntry] = {}
+        for relpath, item in data.get("files", {}).items():
+            objs = tuple(
+                ObjectDef(
+                    object_id=o["object_id"],
+                    kind=o["kind"],
+                    start_line=int(o["start_line"]),
+                    end_line=int(o["end_line"]),
+                    normalized_hash=o["normalized_hash"],
+                )
+                for o in item.get("objects", [])
+            )
+            files[relpath] = FileEntry(
+                relpath=item["relpath"],
+                display_path=item["display_path"],
+                size=int(item["size"]),
+                mtime_ns=int(item["mtime_ns"]),
+                sha256=item["sha256"],
+                objects=objs,
+            )
+        return cls(
+            layer_key=data["layer_key"],
+            source_kind=data["source_kind"],
+            cache_version=int(data["cache_version"]),
+            archive_size=data.get("archive_size"),
+            archive_mtime_ns=data.get("archive_mtime_ns"),
+            files=files,
+        )
+
+
+def _safe_cache_filename(layer_key: str) -> str:
+    cleaned = _SAFE_KEY_RE.sub("_", layer_key).strip("._") or "layer"
+    return f"{cleaned}.json"
+
+
+def _load_cached_manifest(cache_file: Path) -> LayerManifest | None:
+    if not cache_file.is_file():
+        return None
+    try:
+        data = json.loads(cache_file.read_text(encoding="utf-8"))
+        if int(data.get("cache_version", -1)) != CACHE_VERSION:
+            return None
+        return LayerManifest.from_dict(data)
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def _save_manifest(cache_file: Path, manifest: LayerManifest) -> None:
+    cache_file.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = cache_file.with_suffix(".json.tmp")
+    tmp_path.write_text(json.dumps(manifest.to_dict(), separators=(",", ":")), encoding="utf-8")
+    os.replace(tmp_path, cache_file)
+
+
+def _should_skip_relpath(relpath: str) -> bool:
+    if not relpath or relpath == "descriptor.mod":
+        return True
+    if relpath.startswith(".git/") or "/.git/" in relpath:
+        return True
+    return False
+
+
+def _parse_file_objects(raw: bytes, relpath: str) -> tuple[tuple[ObjectDef, ...], list[str]]:
+    if relpath.endswith(".txt") and relpath.startswith(_CLAUSEWITZ_ROOTS):
+        text = raw.decode("utf-8-sig", errors="replace")
+        objs, warns = extract_clausewitz_objects(text, relpath)
+        return tuple(objs), warns
+    if relpath.endswith(".yml") and relpath.startswith("localisation/"):
+        text = raw.decode("utf-8-sig", errors="replace")
+        objs, warns = parse_localisation_yml(text, relpath)
+        return tuple(objs), warns
+    return (), []
+
+
+def build_or_load_layer_manifest(
+    cache_dir: Path,
+    layer_key: str,
+    root_path: Path | None,
+    archive_path: Path | None,
+    force_rebuild: bool = False,
+) -> tuple[LayerManifest, list[str]]:
+    """Build or incrementally load a `LayerManifest` for a loose folder or `.zip` archive."""
+    cache_file = cache_dir / _safe_cache_filename(layer_key)
+    cached = None if force_rebuild else _load_cached_manifest(cache_file)
+    warnings: list[str] = []
+
+    if archive_path is not None:
+        if not archive_path.is_file():
+            warnings.append(f"Archive not found for {layer_key}: {archive_path}")
+            return LayerManifest(layer_key=layer_key, source_kind="zip"), warnings
+
+        st = archive_path.stat()
+        if (
+            cached is not None
+            and cached.source_kind == "zip"
+            and cached.archive_size == st.st_size
+            and cached.archive_mtime_ns == st.st_mtime_ns
+        ):
+            return cached, warnings
+
+        files: dict[str, FileEntry] = {}
+        try:
+            with zipfile.ZipFile(archive_path, "r") as zf:
+                for info in zf.infolist():
+                    if info.is_dir():
+                        continue
+                    display_path = info.filename.replace("\\", "/").lstrip("/")
+                    relpath = display_path.lower()
+                    if _should_skip_relpath(relpath):
+                        continue
+                    raw = zf.read(info.filename)
+                    sha256 = hashlib.sha256(raw).hexdigest()
+                    objs, file_warns = _parse_file_objects(raw, relpath)
+                    warnings.extend(file_warns)
+                    files[relpath] = FileEntry(
+                        relpath=relpath,
+                        display_path=display_path,
+                        size=info.file_size,
+                        mtime_ns=st.st_mtime_ns,
+                        sha256=sha256,
+                        objects=objs,
+                    )
+        except (OSError, zipfile.BadZipFile) as exc:
+            warnings.append(f"Failed to read archive {archive_path}: {exc}")
+            return LayerManifest(layer_key=layer_key, source_kind="zip"), warnings
+
+        manifest = LayerManifest(
+            layer_key=layer_key,
+            source_kind="zip",
+            cache_version=CACHE_VERSION,
+            archive_size=st.st_size,
+            archive_mtime_ns=st.st_mtime_ns,
+            files=files,
+        )
+        _save_manifest(cache_file, manifest)
+        return manifest, warnings
+
+    if root_path is None or not root_path.is_dir():
+        warnings.append(f"Directory not found for {layer_key}: {root_path}")
+        return LayerManifest(layer_key=layer_key, source_kind="dir"), warnings
+
+    cached_files = cached.files if (cached is not None and cached.source_kind == "dir") else {}
+    files = {}
+
+    for path in sorted(root_path.rglob("*")):
+        if not path.is_file():
+            continue
+        display_path = path.relative_to(root_path).as_posix()
+        relpath = display_path.lower()
+        if _should_skip_relpath(relpath):
+            continue
+
+        try:
+            st = path.stat()
+        except OSError as exc:
+            warnings.append(f"Failed to stat {path}: {exc}")
+            continue
+
+        prev = cached_files.get(relpath)
+        if prev is not None and prev.size == st.st_size and prev.mtime_ns == st.st_mtime_ns:
+            files[relpath] = prev
+            continue
+
+        try:
+            raw = path.read_bytes()
+        except OSError as exc:
+            warnings.append(f"Failed to read {path}: {exc}")
+            continue
+
+        sha256 = hashlib.sha256(raw).hexdigest()
+        objs, file_warns = _parse_file_objects(raw, relpath)
+        warnings.extend(file_warns)
+        files[relpath] = FileEntry(
+            relpath=relpath,
+            display_path=display_path,
+            size=st.st_size,
+            mtime_ns=st.st_mtime_ns,
+            sha256=sha256,
+            objects=objs,
+        )
+
+    manifest = LayerManifest(
+        layer_key=layer_key,
+        source_kind="dir",
+        cache_version=CACHE_VERSION,
+        files=files,
+    )
+    _save_manifest(cache_file, manifest)
+    return manifest, warnings
