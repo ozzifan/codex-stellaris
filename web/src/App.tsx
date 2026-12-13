@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { AlertCircle, CheckCircle2, Layers, Swords, X } from "lucide-react";
+import { AlertCircle, CheckCircle2, Layers, Swords, Wrench, X } from "lucide-react";
 import { api, ApiError } from "./api/client";
 import type {
   ConflictRecordDto,
   ModSummary,
+  ParadoxStatus,
+  PatchSummary,
   PlaysetDetail,
   PlaysetItemDto,
   PlaysetSummary,
@@ -15,17 +17,20 @@ import { ModInspectorDrawer } from "./components/ModInspectorDrawer";
 import { TopBar } from "./components/TopBar";
 import { ConflictsView } from "./views/ConflictsView";
 import { LoadOrderView } from "./views/LoadOrderView";
+import { PatchBuilderView } from "./views/PatchBuilderView";
 
-type ActiveTab = "load-order" | "conflicts";
+type ActiveTab = "load-order" | "conflicts" | "patches";
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>("load-order");
   const [conflictModFilter, setConflictModFilter] = useState<string | null>(null);
 
   const [status, setStatus] = useState<StatusResponse | null>(null);
+  const [paradoxStatus, setParadoxStatus] = useState<ParadoxStatus | null>(null);
   const [playsets, setPlaysets] = useState<PlaysetSummary[]>([]);
   const [activePlayset, setActivePlayset] = useState<PlaysetDetail | null>(null);
   const [mods, setMods] = useState<ModSummary[]>([]);
+  const [patches, setPatches] = useState<PatchSummary[]>([]);
 
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [toast, setToast] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
@@ -42,14 +47,16 @@ export default function App() {
 
   const refreshAll = useCallback(async () => {
     try {
-      const [statusRes, listRes, modsRes] = await Promise.all([
+      const [statusRes, listRes, modsRes, patchesRes] = await Promise.all([
         api.getStatus(),
         api.listPlaysets(),
         api.listMods(),
+        api.listPatches().catch(() => ({ patches: [] as PatchSummary[] })),
       ]);
       setStatus(statusRes);
       setPlaysets(listRes.playsets);
       setMods(modsRes.mods);
+      setPatches(patchesRes.patches);
 
       if (listRes.active_slug) {
         const ps = await api.getPlayset(listRes.active_slug);
@@ -67,6 +74,30 @@ export default function App() {
   useEffect(() => {
     void refreshAll();
   }, [refreshAll]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const poll = async () => {
+      if (document.visibilityState !== "visible") return;
+      try {
+        const res = await api.getParadoxStatus();
+        if (!cancelled) setParadoxStatus(res);
+      } catch {
+        // Ignore transient polling errors
+      }
+    };
+    void poll();
+    const timer = window.setInterval(() => void poll(), 3000);
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") void poll();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, []);
 
   const handleSelectPlayset = async (slug: string) => {
     setBusyAction("activate");
@@ -151,10 +182,13 @@ export default function App() {
     try {
       const res = await api.applyPlayset(slug);
       await refreshAll();
-      showToast(
-        "ok",
-        `Applied ${res.enabled_count ?? res.applied_mods ?? 0} enabled mod(s) to Paradox Launcher.`,
-      );
+      const skipped = res.skipped_unregistered_mods ?? [];
+      const baseMsg = `Applied ${res.enabled_count ?? res.applied_mods ?? 0} enabled mod(s) to Paradox Launcher.`;
+      const skippedNote =
+        skipped.length > 0
+          ? ` Unregistered local patch(es) skipped from launcher SQLite (${skipped.join(", ")}): open Paradox Launcher once to register, close it, then click Apply again.`
+          : "";
+      showToast("ok", `${baseMsg}${skippedNote}`);
     } catch (err) {
       showToast(
         "err",
@@ -206,6 +240,11 @@ export default function App() {
   const inspectedFallbackMod = useMemo(
     () => (inspectedModId ? mods.find((m) => m.registry_id === inspectedModId) ?? null : null),
     [mods, inspectedModId],
+  );
+
+  const unpublishedPatchCount = useMemo(
+    () => patches.filter((p) => p.needs_deploy).length,
+    [patches],
   );
 
   return (
@@ -285,6 +324,30 @@ export default function App() {
                 </span>
               )}
             </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab("patches")}
+              className={`inline-flex items-center gap-2 border-b-2 px-4 py-2.5 text-xs font-semibold transition ${
+                activeTab === "patches"
+                  ? "border-cyan-400 text-cyan-300"
+                  : "border-transparent text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              <Wrench className="h-3.5 w-3.5" />
+              Patch Builder
+              <span className="rounded-full bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-cyan-300">
+                {patches.length}
+              </span>
+              {unpublishedPatchCount > 0 && (
+                <span
+                  title={`${unpublishedPatchCount} patch(es) with unpublished changes`}
+                  className="rounded-full border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] text-amber-300"
+                >
+                  {unpublishedPatchCount} pending
+                </span>
+              )}
+            </button>
           </nav>
 
           {status && (
@@ -310,13 +373,20 @@ export default function App() {
             onRefreshSteam={handleRefreshSteam}
             onInspectMod={(regId) => setInspectedModId(regId)}
           />
-        ) : (
+        ) : activeTab === "conflicts" ? (
           <ConflictsView
             mods={mods}
             modFilter={conflictModFilter}
             onModFilterChange={setConflictModFilter}
             onSelectConflict={(conflict) => setSelectedConflict(conflict)}
             refreshToken={conflictRefreshToken}
+          />
+        ) : (
+          <PatchBuilderView
+            patches={patches}
+            paradoxStatus={paradoxStatus}
+            onRefresh={refreshAll}
+            onToast={showToast}
           />
         )}
       </main>
@@ -344,7 +414,12 @@ export default function App() {
 
       <ConflictDiffDrawer
         conflict={selectedConflict}
+        patches={patches}
         onClose={() => setSelectedConflict(null)}
+        onResolved={async (msg) => {
+          await refreshAll();
+          showToast("ok", msg);
+        }}
       />
     </div>
   );

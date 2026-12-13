@@ -287,6 +287,7 @@ def apply_playset_to_paradox(
 
     playset_id: str | None = None
     sqlite_updated = False
+    skipped_unregistered_mods: list[str] = []
     if db_path.is_file():
         con = sqlite3.connect(db_path, isolation_level=None)
         try:
@@ -301,8 +302,8 @@ def apply_playset_to_paradox(
             if row is not None:
                 playset_id = str(row[0])
                 con.execute(
-                    "UPDATE playsets SET isActive = 1, loadOrder = ?, createdOn = ? WHERE id = ?",
-                    ("custom", now_ms, playset_id),
+                    "UPDATE playsets SET isActive = 1, loadOrder = ? WHERE id = ?",
+                    ("custom", playset_id),
                 )
             else:
                 playset_id = str(uuid.uuid4())
@@ -320,7 +321,9 @@ def apply_playset_to_paradox(
             position = 0
             for reg_id in enabled_mods:
                 mod_id = reg_to_mod_id.get(reg_id)
-                if mod_id and mod_id not in seen_mod_ids:
+                if mod_id is None:
+                    skipped_unregistered_mods.append(reg_id)
+                elif mod_id not in seen_mod_ids:
                     con.execute(
                         "INSERT INTO playsets_mods (playsetId, modId, enabled, position) VALUES (?, ?, 1, ?)",
                         (playset_id, mod_id, position),
@@ -330,7 +333,9 @@ def apply_playset_to_paradox(
 
             for reg_id in disabled_mods:
                 mod_id = reg_to_mod_id.get(reg_id)
-                if mod_id and mod_id not in seen_mod_ids:
+                if mod_id is None:
+                    skipped_unregistered_mods.append(reg_id)
+                elif mod_id not in seen_mod_ids:
                     con.execute(
                         "INSERT INTO playsets_mods (playsetId, modId, enabled, position) VALUES (?, ?, 0, ?)",
                         (playset_id, mod_id, position),
@@ -364,4 +369,5 @@ def apply_playset_to_paradox(
         "playset_id": playset_id,
         "sqlite_updated": sqlite_updated,
         "backups": backups,
+        "skipped_unregistered_mods": skipped_unregistered_mods,
     }

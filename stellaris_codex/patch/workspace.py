@@ -1,0 +1,633 @@
+"""Git-backed workspace for managing local Stellaris Codex patch mods."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+from dataclasses import asdict, dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Literal
+
+from stellaris_codex.patch.materializer import PatchEntry, materialize_patch_tree
+from stellaris_codex.playsets.store import validate_slug
+
+_ENTRY_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*\Z")
+_SHA_RE = re.compile(r"^[0-9a-f]{7,40}\Z")
+
+
+class GitUnavailableError(RuntimeError):
+    """Raised when the Git CLI is not installed or not available on PATH."""
+
+
+class GitConflictError(RuntimeError):
+    """Raised when a Git revert or merge operation encounters a conflict."""
+
+
+@dataclass
+class PatchMeta:
+    """Metadata stored in `<patch-slug>/patch.json`."""
+
+    slug: str
+    name: str
+    description: str = ""
+    supported_version: str = ""
+    tags: list[str] = field(default_factory=list)
+    created_at: str = ""
+    updated_at: str = ""
+
+
+def validate_entry_id(entry_id: str) -> str:
+    """Validate that an entry ID matches ^[a-z0-9][a-z0-9_-]*$."""
+    if not isinstance(entry_id, str) or not _ENTRY_ID_RE.match(entry_id):
+        raise ValueError(f"Invalid entry_id: {entry_id!r}")
+    return entry_id
+
+
+def validate_sha(sha: str) -> str:
+    """Validate that a Git commit SHA matches ^[0-9a-f]{7,40}$."""
+    if not isinstance(sha, str) or not _SHA_RE.match(sha):
+        raise ValueError(f"Invalid commit SHA: {sha!r}")
+    return sha
+
+
+def _slugify_name(name: str, fallback: str = "codex-patch") -> str:
+    cleaned = re.sub(r"[^a-z0-9_-]+", "-", name.strip().lower()).strip("-_")
+    cleaned = re.sub(r"^[^a-z0-9]+", "", cleaned)
+    return cleaned or fallback
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _atomic_write_json(path: Path, data: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, indent=2, ensure_ascii=False)
+            fh.write("\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, path)
+    except Exception:
+        if tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def _entry_from_dict(raw: dict[str, Any]) -> PatchEntry:
+    entry_id = validate_entry_id(str(raw["entry_id"]))
+    return PatchEntry(
+        entry_id=entry_id,
+        tier="file" if raw.get("tier") == "file" else "object",
+        category=str(raw.get("category", "")),
+        key=str(raw.get("key", "")),
+        rule=str(raw.get("rule", "")),
+        conflict_id=raw.get("conflict_id"),
+        source_mod=str(raw.get("source_mod", "")),
+        source_relpath=str(raw.get("source_relpath", "")),
+        target_filename=str(raw.get("target_filename", "")),
+        content_kind="binary" if raw.get("content_kind") == "binary" else "text",
+        local_vars=dict(raw.get("local_vars") or {}),
+        content=str(raw.get("content", "")),
+        blob_path=raw.get("blob_path"),
+        updated_at=str(raw.get("updated_at", "")),
+    )
+
+
+def _meta_from_dict(raw: dict[str, Any]) -> PatchMeta:
+    slug = validate_slug(str(raw["slug"]))
+    return PatchMeta(
+        slug=slug,
+        name=str(raw.get("name", slug)),
+        description=str(raw.get("description", "")),
+        supported_version=str(raw.get("supported_version", "")),
+        tags=[str(t) for t in (raw.get("tags") or [])],
+        created_at=str(raw.get("created_at", "")),
+        updated_at=str(raw.get("updated_at", "")),
+    )
+
+
+class PatchWorkspace:
+    """Manages `<root>/codex_patches/` as a local Git repository of patch mods."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = Path(root)
+
+    @property
+    def _deploy_state_path(self) -> Path:
+        return self.root / ".deploy_state.json"
+
+    def _require_git(self) -> str:
+        git_exe = shutil.which("git")
+        if not git_exe:
+            raise GitUnavailableError(
+                "Git CLI ('git') is not installed or not found on PATH. "
+                "Install Git to create and manage patch mods."
+            )
+        return git_exe
+
+    def _run_git(
+        self,
+        args: list[str],
+        *,
+        check: bool = True,
+    ) -> subprocess.CompletedProcess[str]:
+        git_exe = self._require_git()
+        proc = subprocess.run(
+            [git_exe, *args],
+            cwd=self.root,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+        if check and proc.returncode != 0:
+            raise RuntimeError(
+                f"Git command failed ({' '.join(args)}): {proc.stderr.strip() or proc.stdout.strip()}"
+            )
+        return proc
+
+    def _ensure_repo(self) -> None:
+        self._require_git()
+        self.root.mkdir(parents=True, exist_ok=True)
+        git_dir = self.root / ".git"
+        gitignore_path = self.root / ".gitignore"
+
+        if not git_dir.exists():
+            self._run_git(["init", "-b", "main"])
+            self._run_git(["config", "user.name", "Stellaris Codex"])
+            self._run_git(["config", "user.email", "codex@local"])
+            gitignore_path.write_text(".deploy_state.json\n", encoding="utf-8")
+            self._run_git(["add", ".gitignore"])
+            self._run_git(["commit", "-m", "chore: initialize codex_patches workspace"])
+        else:
+            if not gitignore_path.is_file():
+                gitignore_path.write_text(".deploy_state.json\n", encoding="utf-8")
+                self._run_git(["add", ".gitignore"])
+                self._commit_if_staged("chore: add .gitignore")
+            else:
+                content = gitignore_path.read_text(encoding="utf-8")
+                lines = [ln.strip() for ln in content.splitlines()]
+                if ".deploy_state.json" not in lines:
+                    suffix = "" if not content or content.endswith("\n") else "\n"
+                    gitignore_path.write_text(
+                        f"{content}{suffix}.deploy_state.json\n",
+                        encoding="utf-8",
+                    )
+                    self._run_git(["add", ".gitignore"])
+                    self._commit_if_staged("chore: ignore .deploy_state.json")
+
+    def _commit_if_staged(self, message: str) -> str | None:
+        diff_proc = self._run_git(["diff", "--cached", "--quiet"], check=False)
+        if diff_proc.returncode == 0:
+            return None
+        self._run_git(["commit", "-m", message])
+        return self._run_git(["rev-parse", "HEAD"]).stdout.strip()
+
+    def _patch_dir(self, slug: str) -> Path:
+        validated = validate_slug(slug)
+        return self.root / validated
+
+    def _load_meta(self, slug: str) -> PatchMeta:
+        patch_dir = self._patch_dir(slug)
+        meta_path = patch_dir / "patch.json"
+        if not meta_path.is_file():
+            raise FileNotFoundError(f"Patch not found: {slug}")
+        data = json.loads(meta_path.read_text(encoding="utf-8"))
+        return _meta_from_dict(data)
+
+    def _load_entries(self, slug: str) -> list[PatchEntry]:
+        entries_dir = self._patch_dir(slug) / "entries"
+        if not entries_dir.is_dir():
+            return []
+        entries: list[PatchEntry] = []
+        for path in sorted(entries_dir.glob("*.json")):
+            if not path.is_file():
+                continue
+            data = json.loads(path.read_text(encoding="utf-8"))
+            entries.append(_entry_from_dict(data))
+        return entries
+
+    def _list_mod_tree_files(self, slug: str) -> list[str]:
+        mod_tree = self._patch_dir(slug) / "mod_tree"
+        if not mod_tree.is_dir():
+            return []
+        return sorted(
+            p.relative_to(mod_tree).as_posix()
+            for p in mod_tree.rglob("*")
+            if p.is_file()
+        )
+
+    def get_deploy_state(self) -> dict[str, dict[str, Any]]:
+        if not self._deploy_state_path.is_file():
+            return {}
+        try:
+            data = json.loads(self._deploy_state_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        if not isinstance(data, dict):
+            return {}
+        return data
+
+    def set_deploy_state(
+        self,
+        slug: str,
+        last_deployed_sha: str | None,
+        last_deployed_at: str | None = None,
+    ) -> None:
+        slug = validate_slug(slug)
+        if last_deployed_sha is not None:
+            validate_sha(last_deployed_sha)
+
+        self.root.mkdir(parents=True, exist_ok=True)
+        state = self.get_deploy_state()
+        if last_deployed_sha is None:
+            state.pop(slug, None)
+        else:
+            state[slug] = {
+                "last_deployed_sha": last_deployed_sha,
+                "last_deployed_at": last_deployed_at or _utc_now_iso(),
+            }
+        _atomic_write_json(self._deploy_state_path, state)
+
+    def get_patch_latest_sha(self, slug: str) -> str | None:
+        slug = validate_slug(slug)
+        if not (self.root / ".git").exists():
+            return None
+        proc = self._run_git(
+            ["log", "-n", "1", "--format=%H", "--", f"{slug}/"],
+            check=False,
+        )
+        if proc.returncode != 0:
+            return None
+        sha = proc.stdout.strip()
+        return sha or None
+
+    def list_patches(self) -> list[dict[str, Any]]:
+        if not self.root.is_dir():
+            return []
+        deploy_state = self.get_deploy_state()
+        patches: list[dict[str, Any]] = []
+        for child in sorted(self.root.iterdir()):
+            if not child.is_dir() or child.name.startswith("."):
+                continue
+            meta_path = child / "patch.json"
+            if not meta_path.is_file():
+                continue
+            try:
+                meta = self._load_meta(child.name)
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+            entries = self._load_entries(meta.slug)
+            latest_sha = self.get_patch_latest_sha(meta.slug)
+            dep = deploy_state.get(meta.slug, {})
+            last_deployed_sha = dep.get("last_deployed_sha")
+            deployed = bool(last_deployed_sha)
+            needs_deploy = bool(
+                last_deployed_sha and latest_sha and latest_sha != last_deployed_sha
+            )
+            patches.append(
+                {
+                    "slug": meta.slug,
+                    "name": meta.name,
+                    "description": meta.description,
+                    "supported_version": meta.supported_version,
+                    "tags": meta.tags,
+                    "entry_count": len(entries),
+                    "latest_sha": latest_sha,
+                    "last_deployed_sha": last_deployed_sha,
+                    "deployed": deployed,
+                    "needs_deploy": needs_deploy,
+                    "registry_id": f"mod/codex_patch_{meta.slug}.mod",
+                }
+            )
+        return patches
+
+    def get_patch(self, slug: str) -> dict[str, Any]:
+        slug = validate_slug(slug)
+        meta = self._load_meta(slug)
+        entries = self._load_entries(slug)
+        files = self._list_mod_tree_files(slug)
+        latest_sha = self.get_patch_latest_sha(slug)
+        deploy_state = self.get_deploy_state()
+        last_deployed_sha = deploy_state.get(slug, {}).get("last_deployed_sha")
+        deployed = bool(last_deployed_sha)
+        needs_deploy = bool(
+            last_deployed_sha and latest_sha and latest_sha != last_deployed_sha
+        )
+        return {
+            "meta": asdict(meta),
+            "entries": [asdict(e) for e in entries],
+            "files": files,
+            "latest_sha": latest_sha,
+            "last_deployed_sha": last_deployed_sha,
+            "deployed": deployed,
+            "needs_deploy": needs_deploy,
+            "registry_id": f"mod/codex_patch_{slug}.mod",
+        }
+
+    def create_patch(
+        self,
+        name: str,
+        slug: str | None = None,
+        description: str = "",
+        supported_version: str = "",
+        tags: list[str] | None = None,
+    ) -> dict[str, Any]:
+        self._ensure_repo()
+        resolved_slug = validate_slug(slug) if slug is not None else validate_slug(_slugify_name(name))
+        patch_dir = self._patch_dir(resolved_slug)
+        if patch_dir.exists():
+            raise ValueError(f"Patch '{resolved_slug}' already exists.")
+
+        now = _utc_now_iso()
+        meta = PatchMeta(
+            slug=resolved_slug,
+            name=name.strip() or resolved_slug,
+            description=description,
+            supported_version=supported_version,
+            tags=list(tags or []),
+            created_at=now,
+            updated_at=now,
+        )
+        (patch_dir / "entries").mkdir(parents=True, exist_ok=True)
+        (patch_dir / "blobs").mkdir(parents=True, exist_ok=True)
+        materialize_patch_tree(patch_dir, resolved_slug, [])
+        _atomic_write_json(patch_dir / "patch.json", asdict(meta))
+
+        self._run_git(["add", "-A", "--", f"{resolved_slug}/"])
+        self._commit_if_staged(f"patch({resolved_slug}): create patch")
+        return self.get_patch(resolved_slug)
+
+    def update_patch_meta(
+        self,
+        slug: str,
+        name: str | None = None,
+        description: str | None = None,
+        supported_version: str | None = None,
+        tags: list[str] | None = None,
+    ) -> dict[str, Any]:
+        self._ensure_repo()
+        slug = validate_slug(slug)
+        meta = self._load_meta(slug)
+        if name is not None:
+            meta.name = name
+        if description is not None:
+            meta.description = description
+        if supported_version is not None:
+            meta.supported_version = supported_version
+        if tags is not None:
+            meta.tags = list(tags)
+        meta.updated_at = _utc_now_iso()
+
+        patch_dir = self._patch_dir(slug)
+        _atomic_write_json(patch_dir / "patch.json", asdict(meta))
+        self._run_git(["add", "-A", "--", f"{slug}/patch.json"])
+        self._commit_if_staged(f"patch({slug}): update metadata")
+        return self.get_patch(slug)
+
+    def delete_patch(self, slug: str) -> None:
+        self._ensure_repo()
+        slug = validate_slug(slug)
+        patch_dir = self._patch_dir(slug)
+        if not (patch_dir / "patch.json").is_file():
+            raise FileNotFoundError(f"Patch not found: {slug}")
+
+        shutil.rmtree(patch_dir)
+        self._run_git(["add", "-A", "--", f"{slug}/"])
+        self._commit_if_staged(f"patch({slug}): delete patch")
+        self.set_deploy_state(slug, None)
+
+    def upsert_entry(
+        self,
+        slug: str,
+        entry: PatchEntry,
+        blob_bytes: bytes | None = None,
+    ) -> PatchEntry:
+        self._ensure_repo()
+        slug = validate_slug(slug)
+        validate_entry_id(entry.entry_id)
+        patch_dir = self._patch_dir(slug)
+        meta = self._load_meta(slug)
+
+        now = _utc_now_iso()
+        entry.updated_at = now
+
+        blobs_dir = patch_dir / "blobs"
+        blobs_dir.mkdir(parents=True, exist_ok=True)
+        blob_file = blobs_dir / f"{entry.entry_id}.bin"
+
+        if entry.content_kind == "binary":
+            if blob_bytes is not None:
+                blob_file.write_bytes(blob_bytes)
+                entry.blob_path = f"blobs/{entry.entry_id}.bin"
+                entry.content = ""
+            elif entry.blob_path:
+                expected = patch_dir / entry.blob_path
+                if not expected.is_file():
+                    raise FileNotFoundError(f"Missing binary blob: {entry.blob_path}")
+            else:
+                raise ValueError(
+                    f"Binary entry '{entry.entry_id}' requires blob_bytes or an existing blob_path."
+                )
+        else:
+            entry.blob_path = None
+            if blob_file.exists():
+                blob_file.unlink()
+
+        entry_path = patch_dir / "entries" / f"{entry.entry_id}.json"
+        _atomic_write_json(entry_path, asdict(entry))
+
+        meta.updated_at = now
+        _atomic_write_json(patch_dir / "patch.json", asdict(meta))
+
+        entries = self._load_entries(slug)
+        materialize_patch_tree(patch_dir, slug, entries)
+
+        self._run_git(["add", "-A", "--", f"{slug}/"])
+        self._commit_if_staged(f"patch({slug}): upsert entry {entry.entry_id}")
+        return entry
+
+    def delete_entry(self, slug: str, entry_id: str) -> None:
+        self._ensure_repo()
+        slug = validate_slug(slug)
+        validate_entry_id(entry_id)
+        patch_dir = self._patch_dir(slug)
+        meta = self._load_meta(slug)
+
+        entry_path = patch_dir / "entries" / f"{entry_id}.json"
+        if not entry_path.is_file():
+            raise FileNotFoundError(f"Entry '{entry_id}' not found in patch '{slug}'.")
+
+        entry_path.unlink()
+        blob_file = patch_dir / "blobs" / f"{entry_id}.bin"
+        if blob_file.exists():
+            blob_file.unlink()
+
+        meta.updated_at = _utc_now_iso()
+        _atomic_write_json(patch_dir / "patch.json", asdict(meta))
+
+        entries = self._load_entries(slug)
+        materialize_patch_tree(patch_dir, slug, entries)
+
+        self._run_git(["add", "-A", "--", f"{slug}/"])
+        self._commit_if_staged(f"patch({slug}): delete entry {entry_id}")
+
+    def get_history(self, slug: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
+        if slug is not None:
+            slug = validate_slug(slug)
+        if not (self.root / ".git").exists():
+            return []
+        args = [
+            "log",
+            f"-n{max(1, int(limit))}",
+            "--name-only",
+            "--format=%x1e%H%x1f%h%x1f%s%x1f%aI",
+        ]
+        if slug is not None:
+            args.extend(["--", f"{slug}/"])
+        proc = self._run_git(args, check=False)
+        if proc.returncode != 0:
+            return []
+
+        commits: list[dict[str, Any]] = []
+        for chunk in proc.stdout.split("\x1e"):
+            chunk = chunk.strip()
+            if not chunk:
+                continue
+            lines = chunk.splitlines()
+            header_parts = lines[0].split("\x1f")
+            if len(header_parts) < 4:
+                continue
+            sha, short_sha, message, author_date = header_parts[:4]
+            files_changed = [ln.strip() for ln in lines[1:] if ln.strip()]
+            commits.append(
+                {
+                    "sha": sha,
+                    "short_sha": short_sha,
+                    "message": message,
+                    "author_date": author_date,
+                    "files_changed": files_changed,
+                }
+            )
+        return commits
+
+    def get_commit_diff(self, sha: str) -> str:
+        sha = validate_sha(sha)
+        self._require_git()
+        if not (self.root / ".git").exists():
+            raise FileNotFoundError("Git workspace is not initialized.")
+        proc = self._run_git(["show", "--no-color", sha], check=False)
+        if proc.returncode != 0:
+            raise FileNotFoundError(f"Commit not found: {sha}")
+        return proc.stdout
+
+    def revert_or_restore(
+        self,
+        sha: str,
+        mode: Literal["revert", "restore"],
+        slug: str | None = None,
+    ) -> dict[str, Any]:
+        sha = validate_sha(sha)
+        if slug is not None:
+            slug = validate_slug(slug)
+        self._require_git()
+        if not (self.root / ".git").exists():
+            raise FileNotFoundError("Git workspace is not initialized.")
+
+        verify = self._run_git(["rev-parse", "--verify", f"{sha}^{{commit}}"], check=False)
+        if verify.returncode != 0:
+            raise FileNotFoundError(f"Commit not found: {sha}")
+
+        if mode == "revert":
+            proc = self._run_git(["revert", "--no-edit", sha], check=False)
+            if proc.returncode != 0:
+                self._run_git(["revert", "--abort"], check=False)
+                raise GitConflictError(
+                    f"Git revert of {sha} encountered a conflict: {proc.stderr.strip()}"
+                )
+            new_sha = self._run_git(["rev-parse", "HEAD"]).stdout.strip()
+            return {
+                "mode": "revert",
+                "target_sha": sha,
+                "new_sha": new_sha,
+                "slug": slug,
+            }
+
+        if mode == "restore":
+            short_sha = sha[:7]
+            if slug is not None:
+                self._run_git(["rm", "-rf", "--ignore-unmatch", "--", f"{slug}/"])
+                tree_check = self._run_git(
+                    ["ls-tree", "-d", "--name-only", sha, "--", slug],
+                    check=False,
+                )
+                if tree_check.returncode == 0 and tree_check.stdout.strip():
+                    self._run_git(["checkout", sha, "--", f"{slug}/"])
+                new_sha = self._commit_if_staged(f"patch({slug}): restore to {short_sha}")
+            else:
+                self._run_git(["read-tree", "--reset", "-u", sha])
+                new_sha = self._commit_if_staged(f"patch: restore tree to {short_sha}")
+
+            if new_sha is None:
+                new_sha = self._run_git(["rev-parse", "HEAD"]).stdout.strip()
+            self._prune_empty_dirs(self.root / slug if slug is not None else self.root)
+            return {
+                "mode": "restore",
+                "target_sha": sha,
+                "new_sha": new_sha,
+                "slug": slug,
+            }
+
+        raise ValueError(f"Unsupported revert_or_restore mode: {mode!r}")
+
+    def _prune_empty_dirs(self, target: Path) -> None:
+        if not target.is_dir():
+            return
+        for root_str, _dirs, _files in os.walk(target, topdown=False):
+            root_path = Path(root_str)
+            if ".git" in root_path.parts or root_path == self.root:
+                continue
+            try:
+                if not any(root_path.iterdir()):
+                    root_path.rmdir()
+            except OSError:
+                pass
+
+    def resolve_patched_conflicts(self) -> dict[str, list[dict[str, Any]]]:
+        if not self.root.is_dir():
+            return {}
+        deploy_state = self.get_deploy_state()
+        mapping: dict[str, list[dict[str, Any]]] = {}
+        for child in sorted(self.root.iterdir()):
+            if not child.is_dir() or child.name.startswith("."):
+                continue
+            if not (child / "patch.json").is_file():
+                continue
+            try:
+                meta = self._load_meta(child.name)
+                entries = self._load_entries(meta.slug)
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+            deployed = bool(deploy_state.get(meta.slug, {}).get("last_deployed_sha"))
+            for entry in entries:
+                if not entry.conflict_id:
+                    continue
+                mapping.setdefault(entry.conflict_id, []).append(
+                    {
+                        "slug": meta.slug,
+                        "name": meta.name,
+                        "entry_id": entry.entry_id,
+                        "deployed": deployed,
+                    }
+                )
+        return mapping

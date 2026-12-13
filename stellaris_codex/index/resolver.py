@@ -175,13 +175,8 @@ def resolve_world_index(
     )
 
 
-def read_layer_lines(
-    layer: VfsLayerInput,
-    relpath: str,
-    start_line: int | None,
-    end_line: int | None,
-) -> str:
-    """Read raw text (or 1-based inclusive line span) for a file from a loose folder or `.zip` layer."""
+def read_layer_bytes(layer: VfsLayerInput, relpath: str) -> bytes:
+    """Read raw bytes for a file from a loose folder or `.zip` layer."""
     norm = relpath.replace("\\", "/").lstrip("/").lower()
     fe = layer.manifest.files.get(norm)
     target_path = fe.display_path if fe is not None else relpath.replace("\\", "/").lstrip("/")
@@ -189,7 +184,7 @@ def read_layer_lines(
     if layer.archive_path is not None:
         with zipfile.ZipFile(layer.archive_path, "r") as zf:
             try:
-                raw = zf.read(target_path)
+                return zf.read(target_path)
             except KeyError:
                 # Case-insensitive fallback inside zip
                 matched = next(
@@ -198,13 +193,21 @@ def read_layer_lines(
                 )
                 if matched is None:
                     raise FileNotFoundError(f"{relpath} not found in archive {layer.archive_path}")
-                raw = zf.read(matched)
-        text = raw.decode("utf-8-sig", errors="replace")
-    elif layer.root_path is not None:
+                return zf.read(matched)
+    if layer.root_path is not None:
         file_path = layer.root_path / target_path
-        text = file_path.read_bytes().decode("utf-8-sig", errors="replace")
-    else:
-        raise FileNotFoundError(f"Layer {layer.registry_id} has neither root_path nor archive_path")
+        return file_path.read_bytes()
+    raise FileNotFoundError(f"Layer {layer.registry_id} has neither root_path nor archive_path")
+
+
+def read_layer_lines(
+    layer: VfsLayerInput,
+    relpath: str,
+    start_line: int | None,
+    end_line: int | None,
+) -> str:
+    """Read raw text (or 1-based inclusive line span) for a file from a loose folder or `.zip` layer."""
+    text = read_layer_bytes(layer, relpath).decode("utf-8-sig", errors="replace")
 
     if start_line is None and end_line is None:
         return text

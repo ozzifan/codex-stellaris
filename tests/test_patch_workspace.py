@@ -1,0 +1,306 @@
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from stellaris_codex.patch.materializer import PatchEntry
+from stellaris_codex.patch.workspace import (
+    GitConflictError,
+    GitUnavailableError,
+    PatchWorkspace,
+)
+
+
+def _git_status(root: Path) -> str:
+    proc = subprocess.run(
+        ["git", "status", "--porcelain"],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return proc.stdout.strip()
+
+
+def test_workspace_auto_init_crud_and_validation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    ws_root = tmp_path / "codex_patches"
+    ws = PatchWorkspace(ws_root)
+
+    # Empty workspace before first write does not auto-init
+    assert ws.list_patches() == []
+    assert ws.get_history() == []
+    assert not (ws_root / ".git").exists()
+
+    # Validation checks
+    with pytest.raises(ValueError):
+        ws.create_patch("Bad", slug="../escape")
+    with pytest.raises(ValueError):
+        ws.create_patch("Bad", slug="BadSlug")
+    with pytest.raises(ValueError):
+        ws.get_commit_diff("not-a-sha")
+    with pytest.raises(ValueError):
+        ws.get_commit_diff("abc")
+
+    # First write auto-inits git repo with main branch, local user config, and .gitignore
+    created = ws.create_patch(
+        name="Balance Fixes",
+        slug="balance-fixes",
+        description="Initial balance patch",
+        supported_version="v4.5.*",
+        tags=["Fixes", "Balance"],
+    )
+    assert created["meta"]["slug"] == "balance-fixes"
+    assert (ws_root / ".git").is_dir()
+    assert (ws_root / ".gitignore").read_text(encoding="utf-8").strip() == ".deploy_state.json"
+
+    branch = subprocess.run(
+        ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+        cwd=ws_root,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    assert branch == "main"
+
+    user_name = subprocess.run(
+        ["git", "config", "--local", "user.name"],
+        cwd=ws_root,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    assert user_name == "Stellaris Codex"
+
+    # Invalid entry_id rejected
+    with pytest.raises(ValueError):
+        ws.upsert_entry(
+            "balance-fixes",
+            PatchEntry(
+                entry_id="../bad",
+                tier="object",
+                category="common/buildings",
+                key="b1",
+                rule="LIOS",
+                content="b1 = {}",
+            ),
+        )
+
+    # Upsert text entry + binary entry + update meta + resolve_patched_conflicts
+    text_entry = PatchEntry(
+        entry_id="9f8e7d6c5b4a3210",
+        tier="object",
+        category="common/buildings",
+        key="building_lab",
+        rule="LIOS",
+        conflict_id="9f8e7d6c5b4a3210",
+        source_mod="Mod A",
+        source_relpath="common/buildings/00_buildings.txt",
+        target_filename="~zz_codex_balance-fixes.txt",
+        content_kind="text",
+        content="building_lab = {\n\tcost = 100\n}\n",
+    )
+    ws.upsert_entry("balance-fixes", text_entry)
+
+    dds_bytes = b"DDS \x00\x01\xff\xfe"
+    bin_entry = PatchEntry(
+        entry_id="bin_dds_1",
+        tier="file",
+        category="gfx",
+        key="gfx/interface/icon.dds",
+        rule="LOAD_ORDER",
+        conflict_id="c_bin_1",
+        source_mod="Mod B",
+        source_relpath="gfx/interface/icon.dds",
+        target_filename="gfx/interface/icon.dds",
+        content_kind="binary",
+    )
+    ws.upsert_entry("balance-fixes", bin_entry, blob_bytes=dds_bytes)
+
+    ws.update_patch_meta("balance-fixes", description="Updated description")
+    detail = ws.get_patch("balance-fixes")
+    assert detail["meta"]["description"] == "Updated description"
+    assert len(detail["entries"]) == 2
+    assert "common/buildings/~zz_codex_balance-fixes.txt" in detail["files"]
+    assert "gfx/interface/icon.dds" in detail["files"]
+    assert (ws_root / "balance-fixes" / "mod_tree" / "gfx/interface/icon.dds").read_bytes() == dds_bytes
+
+    patched_map = ws.resolve_patched_conflicts()
+    assert patched_map["9f8e7d6c5b4a3210"][0]["slug"] == "balance-fixes"
+    assert patched_map["9f8e7d6c5b4a3210"][0]["deployed"] is False
+
+    # Delete entry and verify materialized file is cleaned up
+    ws.delete_entry("balance-fixes", "bin_dds_1")
+    detail_after = ws.get_patch("balance-fixes")
+    assert "gfx/interface/icon.dds" not in detail_after["files"]
+    assert not (ws_root / "balance-fixes" / "blobs" / "bin_dds_1.bin").exists()
+
+    # History & diff
+    history = ws.get_history(slug="balance-fixes", limit=10)
+    assert len(history) >= 4
+    diff_text = ws.get_commit_diff(history[0]["sha"])
+    assert "bin_dds_1" in diff_text
+
+    # Delete patch
+    ws.delete_patch("balance-fixes")
+    assert ws.list_patches() == []
+    assert _git_status(ws_root) == ""
+
+    # Missing git binary raises GitUnavailableError
+    monkeypatch.setattr(shutil, "which", lambda _cmd: None)
+    with pytest.raises(GitUnavailableError):
+        ws.create_patch("No Git", slug="no-git")
+
+
+def test_deploy_state_isolation_revert_and_scoped_restore(tmp_path: Path) -> None:
+    ws_root = tmp_path / "codex_patches"
+    ws = PatchWorkspace(ws_root)
+
+    ws.create_patch("Patch A", slug="patch-a")
+    ws.upsert_entry(
+        "patch-a",
+        PatchEntry(
+            entry_id="entry_a1",
+            tier="object",
+            category="common/buildings",
+            key="b_a",
+            rule="LIOS",
+            conflict_id="conf_a1",
+            source_relpath="common/buildings/00_a.txt",
+            target_filename="~zz_codex_patch-a.txt",
+            content="b_a = { cost = 1 }\n",
+        ),
+    )
+    sha_a1 = ws.get_patch_latest_sha("patch-a")
+    assert sha_a1 is not None
+
+    ws.create_patch("Patch B", slug="patch-b")
+    ws.upsert_entry(
+        "patch-b",
+        PatchEntry(
+            entry_id="entry_b1",
+            tier="object",
+            category="common/buildings",
+            key="b_b",
+            rule="LIOS",
+            conflict_id="conf_b1",
+            source_relpath="common/buildings/00_b.txt",
+            target_filename="~zz_codex_patch-b.txt",
+            content="b_b = { cost = 2 }\n",
+        ),
+    )
+    sha_b1 = ws.get_patch_latest_sha("patch-b")
+    assert sha_b1 is not None
+
+    # Deploy both, then edit patch-a only -> patch-b stays needs_deploy=False
+    ws.set_deploy_state("patch-a", sha_a1)
+    ws.set_deploy_state("patch-b", sha_b1)
+    assert _git_status(ws_root) == ""
+
+    patches = {p["slug"]: p for p in ws.list_patches()}
+    assert patches["patch-a"]["needs_deploy"] is False
+    assert patches["patch-b"]["needs_deploy"] is False
+
+    # Edit patch-a -> patch-a needs_deploy=True, patch-b remains needs_deploy=False
+    ws.upsert_entry(
+        "patch-a",
+        PatchEntry(
+            entry_id="entry_a1",
+            tier="object",
+            category="common/buildings",
+            key="b_a",
+            rule="LIOS",
+            conflict_id="conf_a1",
+            source_relpath="common/buildings/00_a.txt",
+            target_filename="~zz_codex_patch-a.txt",
+            content="b_a = { cost = 999 }\n",
+        ),
+    )
+    patches = {p["slug"]: p for p in ws.list_patches()}
+    assert patches["patch-a"]["needs_deploy"] is True
+    assert patches["patch-b"]["needs_deploy"] is False
+
+    # Revert the edit commit on patch-a cleanly (deploy_state.json does not dirty git)
+    sha_a2 = ws.get_patch_latest_sha("patch-a")
+    assert sha_a2 is not None and sha_a2 != sha_a1
+    revert_res = ws.revert_or_restore(sha_a2, mode="revert")
+    assert revert_res["mode"] == "revert"
+    assert _git_status(ws_root) == ""
+    assert "cost = 1" in (ws_root / "patch-a" / "mod_tree" / "common/buildings/~zz_codex_patch-a.txt").read_text(
+        encoding="utf-8"
+    )
+
+    # Create patch-c AFTER sha_a1, then do scoped restore of patch-a to sha_a1
+    ws.create_patch("Patch C", slug="patch-c")
+    ws.upsert_entry(
+        "patch-a",
+        PatchEntry(
+            entry_id="entry_a2",
+            tier="object",
+            category="common/buildings",
+            key="b_a2",
+            rule="LIOS",
+            source_relpath="common/buildings/00_a.txt",
+            target_filename="~zz_codex_patch-a.txt",
+            content="b_a2 = { cost = 50 }\n",
+        ),
+    )
+    restore_scoped = ws.revert_or_restore(sha_a1, mode="restore", slug="patch-a")
+    assert restore_scoped["mode"] == "restore"
+    assert restore_scoped["slug"] == "patch-a"
+    assert _git_status(ws_root) == ""
+
+    # patch-b and patch-c created after sha_a1 MUST still exist!
+    slugs_after_scoped = {p["slug"] for p in ws.list_patches()}
+    assert slugs_after_scoped == {"patch-a", "patch-b", "patch-c"}
+    assert "b_a2" not in (ws_root / "patch-a" / "mod_tree" / "common/buildings/~zz_codex_patch-a.txt").read_text(
+        encoding="utf-8"
+    )
+
+    # Revert conflict test: reverting sha_a1 (which created entry_a1) when entry_a1 was modified or
+    # reverting a commit whose lines were overwritten raises GitConflictError and aborts cleanly
+    ws.upsert_entry(
+        "patch-a",
+        PatchEntry(
+            entry_id="entry_a1",
+            tier="object",
+            category="common/buildings",
+            key="b_a",
+            rule="LIOS",
+            source_relpath="common/buildings/00_a.txt",
+            target_filename="~zz_codex_patch-a.txt",
+            content="b_a = { cost = 777 }\n",
+        ),
+    )
+    sha_conflict_base = ws.get_patch_latest_sha("patch-a")
+    assert sha_conflict_base is not None
+    ws.upsert_entry(
+        "patch-a",
+        PatchEntry(
+            entry_id="entry_a1",
+            tier="object",
+            category="common/buildings",
+            key="b_a",
+            rule="LIOS",
+            source_relpath="common/buildings/00_a.txt",
+            target_filename="~zz_codex_patch-a.txt",
+            content="b_a = { cost = 888 }\n",
+        ),
+    )
+    with pytest.raises(GitConflictError):
+        ws.revert_or_restore(sha_conflict_base, mode="revert")
+    assert _git_status(ws_root) == ""
+
+    # Whole-repo restore to sha_a1 removes patch-b and patch-c while preserving .deploy_state.json
+    restore_full = ws.revert_or_restore(sha_a1, mode="restore", slug=None)
+    assert restore_full["mode"] == "restore"
+    assert restore_full["slug"] is None
+    assert {p["slug"] for p in ws.list_patches()} == {"patch-a"}
+    assert not (ws_root / "patch-b").exists()
+    assert not (ws_root / "patch-c").exists()
+    assert (ws_root / ".deploy_state.json").is_file()
+    assert ws.get_deploy_state()["patch-a"]["last_deployed_sha"] == sha_a1
+    assert _git_status(ws_root) == ""

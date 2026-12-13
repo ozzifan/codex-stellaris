@@ -168,3 +168,31 @@ def test_merge_dupl_identical_and_read_layer_lines(tmp_path: Path):
     # Zip archive read_layer_lines
     assert read_layer_lines(mod_zip, "common/buildings/01_zip.txt", 2, 3) == "line2\nline3\n"
     assert read_layer_lines(mod_zip, "common/buildings/01_zip.txt", None, None) == "line1\nline2\nline3\n"
+
+
+def test_wiki_454_rules_alignment():
+    # Newly added Stellaris 4.5.4 common/* folders
+    assert lookup_folder_rule("common/agreement_term_values/00_a.txt", "4.5")[1].rule == "LIOS"
+    assert lookup_folder_rule("common/scripted_actions/00_a.txt", "4.5")[1].rule == "LIOS"
+    assert lookup_folder_rule("common/council_agendas/00_a.txt", "4.5")[1].rule == "LIOS"
+    assert lookup_folder_rule("common/agreement_presets/00_a.txt", "4.5")[1].rule == "LIOS"
+    assert lookup_folder_rule("common/diplomacy_economy/00_a.txt", "4.5")[1].rule == "LIOS"
+    assert lookup_folder_rule("common/portrait_categories/00_a.txt", "4.5")[1].rule == "LIOS"
+    assert lookup_folder_rule("common/portrait_sets/00_a.txt", "4.5")[1].rule == "LIOS"
+    assert lookup_folder_rule("common/frontend_backgrounds/00_a.txt", "4.5")[1].rule == "LIOS"
+    assert lookup_folder_rule("common/missions/00_a.txt", "4.5")[1].rule == "LIOS"
+    assert lookup_folder_rule("common/situation_log/categories/00_a.txt", "4.5")[1].rule == "LIOS"
+    assert lookup_folder_rule("common/specimens/00_a.txt", "4.5")[1].rule == "LIOS"
+
+    # 10 Wiki mismatch fixes
+    assert lookup_folder_rule("common/ambient_objects/00_a.txt", "4.5")[1].rule == "FIOS"
+    assert lookup_folder_rule("common/colors/00_c.txt", "4.5")[1].rule == "FILE_ONLY"
+    assert lookup_folder_rule("common/graphical_culture/00_g.txt", "4.5")[1].rule == "LIOS"
+    assert lookup_folder_rule("common/inline_scripts/00_a.txt", "4.5")[1].rule == "DUPL"
+    assert lookup_folder_rule("common/observation_station_missions/00_o.txt", "4.5")[1].rule == "LIOS"
+    assert lookup_folder_rule("common/opinion_modifiers/00_o.txt", "4.5")[1].rule == "LIOS"
+    assert lookup_folder_rule("common/planet_classes/00_p.txt", "4.5")[1].rule == "LIOS"
+    assert lookup_folder_rule("common/random_names/00_r.txt", "4.5")[1].rule == "FIOS"
+    assert lookup_folder_rule("common/random_names/base/00_r.txt", "4.5")[1].rule == "MERGE"
+    assert lookup_folder_rule("common/section_templates/00_s.txt", "4.5")[1].rule == "FIOS"
+    assert lookup_folder_rule("common/species_names/00_s.txt", "4.5")[1].rule == "DUPL"

@@ -138,6 +138,7 @@ export function ConflictsView({
   const [searchInput, setSearchInput] = useState<string>("");
   const [debouncedSearch, setDebouncedSearch] = useState<string>("");
   const [hideIdentical, setHideIdentical] = useState<boolean>(true);
+  const [hidePatched, setHidePatched] = useState<boolean>(false);
   const [offset, setOffset] = useState<number>(0);
 
   const [items, setItems] = useState<ConflictRecordDto[]>([]);
@@ -181,6 +182,7 @@ export function ConflictsView({
         mod: modFilter || undefined,
         search: debouncedSearch || undefined,
         hide_identical: hideIdentical,
+        hide_patched: hidePatched,
         limit: PAGE_SIZE,
         offset,
       })
@@ -212,6 +214,7 @@ export function ConflictsView({
     modFilter,
     debouncedSearch,
     hideIdentical,
+    hidePatched,
     offset,
     refreshToken,
   ]);
@@ -228,7 +231,8 @@ export function ConflictsView({
     categoryInput !== "" ||
     searchInput !== "" ||
     modFilter !== null ||
-    !hideIdentical;
+    !hideIdentical ||
+    hidePatched;
 
   const handleResetFilters = () => {
     setScope("mod_conflict");
@@ -239,6 +243,7 @@ export function ConflictsView({
     setSearchInput("");
     setDebouncedSearch("");
     setHideIdentical(true);
+    setHidePatched(false);
     setOffset(0);
     onModFilterChange(null);
   };
@@ -283,6 +288,19 @@ export function ConflictsView({
                 className="h-3.5 w-3.5 rounded border-slate-600 bg-slate-950 text-cyan-500 focus:ring-cyan-500"
               />
               Hide Identical
+            </label>
+
+            <label className="flex cursor-pointer items-center gap-2 text-xs text-slate-300 select-none">
+              <input
+                type="checkbox"
+                checked={hidePatched}
+                onChange={(e) => {
+                  setHidePatched(e.target.checked);
+                  setOffset(0);
+                }}
+                className="h-3.5 w-3.5 rounded border-slate-600 bg-slate-950 text-cyan-500 focus:ring-cyan-500"
+              />
+              Hide Patched
             </label>
 
             {hasCustomFilters && (
@@ -488,6 +506,22 @@ export function ConflictsView({
                         <div className="mt-0.5 truncate font-mono text-[11px] text-slate-400">
                           {c.category}
                         </div>
+                        {c.patched_by && c.patched_by.length > 0 && (
+                          <div className="mt-1 flex flex-wrap gap-1">
+                            {c.patched_by.map((p) => (
+                              <span
+                                key={`${p.slug}-${p.entry_id}`}
+                                className={`rounded border px-1.5 py-0.5 text-[10px] font-medium ${
+                                  p.deployed
+                                    ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
+                                    : "border-cyan-500/40 bg-cyan-500/15 text-cyan-300"
+                                }`}
+                              >
+                                Patched ({p.name})
+                              </span>
+                            ))}
+                          </div>
+                        )}
                       </td>
 
                       <td className="whitespace-nowrap px-3 py-2.5 align-top">

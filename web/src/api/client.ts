@@ -2,28 +2,40 @@ import type {
   ApplyPlaysetResponse,
   ConflictDiffResponse,
   ConflictListResponse,
+  CreatePatchEntryRequest,
+  DeployPatchResponse,
   ExportPlaysetResponse,
   ImportCollectionResponse,
   ModDetail,
   ModSummary,
   ParadoxPlaysetsResponse,
   ParadoxStatus,
+  PatchCommitDto,
+  PatchDetail,
+  PatchEntryDto,
+  PatchSummary,
   PlaysetDetail,
   PlaysetItemDto,
   PlaysetListResponse,
+  ResolveConflictRequest,
+  RevertPatchResponse,
   StatusResponse,
   SteamRefreshResponse,
+  UndeployPatchResponse,
+  UpdatePatchEntryRequest,
 } from "./types";
 
 export class ApiError extends Error {
   status: number;
   detail: string;
+  blockingRelpath: string | null;
 
-  constructor(status: number, detail: string) {
+  constructor(status: number, detail: string, blockingRelpath: string | null = null) {
     super(detail);
     this.name = "ApiError";
     this.status = status;
     this.detail = detail;
+    this.blockingRelpath = blockingRelpath;
   }
 }
 
@@ -38,16 +50,26 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
 
   if (!res.ok) {
     let detail = `HTTP ${res.status}`;
+    let blockingRelpath: string | null = null;
     try {
-      const data = (await res.json()) as { detail?: string };
-      if (data?.detail) {
+      const data = (await res.json()) as {
+        detail?: string | { reason?: string; blocking_relpath?: string | null };
+      };
+      if (typeof data?.detail === "string") {
         detail = data.detail;
+      } else if (data?.detail && typeof data.detail === "object") {
+        if (typeof data.detail.reason === "string" && data.detail.reason) {
+          detail = data.detail.reason;
+        }
+        if (typeof data.detail.blocking_relpath === "string") {
+          blockingRelpath = data.detail.blocking_relpath;
+        }
       }
     } catch {
       const text = await res.text().catch(() => "");
       if (text) detail = text;
     }
-    throw new ApiError(res.status, detail);
+    throw new ApiError(res.status, detail, blockingRelpath);
   }
 
   return (await res.json()) as T;
@@ -194,6 +216,7 @@ export const api = {
     mod?: string;
     search?: string;
     hide_identical?: boolean;
+    hide_patched?: boolean;
     limit?: number;
     offset?: number;
   }): Promise<ConflictListResponse> {
@@ -206,6 +229,9 @@ export const api = {
     if (params.search) qs.set("search", params.search);
     if (params.hide_identical !== undefined) {
       qs.set("hide_identical", params.hide_identical ? "true" : "false");
+    }
+    if (params.hide_patched !== undefined) {
+      qs.set("hide_patched", params.hide_patched ? "true" : "false");
     }
     if (params.limit !== undefined) qs.set("limit", String(params.limit));
     if (params.offset !== undefined) qs.set("offset", String(params.offset));
@@ -223,6 +249,156 @@ export const api = {
     });
     return requestJson<ConflictDiffResponse>(
       `/api/conflicts/${encodeURIComponent(conflictId)}/diff?${qs.toString()}`,
+    );
+  },
+
+  listPatches(): Promise<{ patches: PatchSummary[] }> {
+    return requestJson<{ patches: PatchSummary[] }>("/api/patches");
+  },
+
+  createPatch(payload: {
+    name: string;
+    slug?: string;
+    description?: string;
+    supported_version?: string;
+    tags?: string[];
+  }): Promise<PatchDetail> {
+    return requestJson<PatchDetail>("/api/patches", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  getPatchesHistory(params?: {
+    slug?: string;
+    limit?: number;
+  }): Promise<{ commits: PatchCommitDto[] }> {
+    const qs = new URLSearchParams();
+    if (params?.slug) qs.set("slug", params.slug);
+    if (params?.limit !== undefined) qs.set("limit", String(params.limit));
+    const query = qs.toString();
+    return requestJson<{ commits: PatchCommitDto[] }>(
+      `/api/patches/history${query ? `?${query}` : ""}`,
+    );
+  },
+
+  getPatchCommitDiff(sha: string): Promise<{ sha: string; diff: string }> {
+    return requestJson<{ sha: string; diff: string }>(
+      `/api/patches/history/${encodeURIComponent(sha)}/diff`,
+    );
+  },
+
+  revertPatchCommit(
+    sha: string,
+    payload: { mode: "revert" | "restore"; slug?: string | null },
+  ): Promise<RevertPatchResponse> {
+    return requestJson<RevertPatchResponse>(
+      `/api/patches/history/${encodeURIComponent(sha)}/revert`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      },
+    );
+  },
+
+  getPatch(slug: string): Promise<PatchDetail> {
+    return requestJson<PatchDetail>(`/api/patches/${encodeURIComponent(slug)}`);
+  },
+
+  updatePatch(
+    slug: string,
+    payload: {
+      name?: string;
+      description?: string;
+      supported_version?: string;
+      tags?: string[];
+    },
+  ): Promise<PatchDetail> {
+    return requestJson<PatchDetail>(`/api/patches/${encodeURIComponent(slug)}`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  deletePatch(
+    slug: string,
+    undeploy = false,
+  ): Promise<{
+    deleted: string;
+    undeployed?: boolean;
+    other_playsets_referencing?: string[];
+  }> {
+    return requestJson<{
+      deleted: string;
+      undeployed?: boolean;
+      other_playsets_referencing?: string[];
+    }>(
+      `/api/patches/${encodeURIComponent(slug)}?undeploy=${undeploy ? "true" : "false"}`,
+      { method: "DELETE" },
+    );
+  },
+
+  resolveConflictToPatch(
+    slug: string,
+    payload: ResolveConflictRequest,
+  ): Promise<{ entry: PatchEntryDto; patch: PatchDetail }> {
+    return requestJson<{ entry: PatchEntryDto; patch: PatchDetail }>(
+      `/api/patches/${encodeURIComponent(slug)}/resolve-conflict`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      },
+    );
+  },
+
+  createPatchEntry(
+    slug: string,
+    payload: CreatePatchEntryRequest,
+  ): Promise<{ entry: PatchEntryDto; patch: PatchDetail }> {
+    return requestJson<{ entry: PatchEntryDto; patch: PatchDetail }>(
+      `/api/patches/${encodeURIComponent(slug)}/entries`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      },
+    );
+  },
+
+  updatePatchEntry(
+    slug: string,
+    entryId: string,
+    payload: UpdatePatchEntryRequest,
+  ): Promise<{ entry: PatchEntryDto; patch: PatchDetail }> {
+    return requestJson<{ entry: PatchEntryDto; patch: PatchDetail }>(
+      `/api/patches/${encodeURIComponent(slug)}/entries/${encodeURIComponent(entryId)}`,
+      {
+        method: "PUT",
+        body: JSON.stringify(payload),
+      },
+    );
+  },
+
+  deletePatchEntry(
+    slug: string,
+    entryId: string,
+  ): Promise<{ deleted: string; slug: string; patch: PatchDetail }> {
+    return requestJson<{ deleted: string; slug: string; patch: PatchDetail }>(
+      `/api/patches/${encodeURIComponent(slug)}/entries/${encodeURIComponent(entryId)}`,
+      { method: "DELETE" },
+    );
+  },
+
+  deployPatch(slug: string): Promise<DeployPatchResponse> {
+    return requestJson<DeployPatchResponse>(
+      `/api/patches/${encodeURIComponent(slug)}/deploy`,
+      { method: "POST" },
+    );
+  },
+
+  undeployPatch(slug: string): Promise<UndeployPatchResponse> {
+    return requestJson<UndeployPatchResponse>(
+      `/api/patches/${encodeURIComponent(slug)}/undeploy`,
+      { method: "POST" },
     );
   },
 };
