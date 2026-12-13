@@ -2,15 +2,18 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { AlertCircle, CheckCircle2, Layers, Swords, X } from "lucide-react";
 import { api, ApiError } from "./api/client";
 import type {
+  ConflictRecordDto,
   ModSummary,
   PlaysetDetail,
   PlaysetItemDto,
   PlaysetSummary,
   StatusResponse,
 } from "./api/types";
+import { ConflictDiffDrawer } from "./components/ConflictDiffDrawer";
 import { ImportModal, type ImportMode } from "./components/ImportModal";
 import { ModInspectorDrawer } from "./components/ModInspectorDrawer";
 import { TopBar } from "./components/TopBar";
+import { ConflictsView } from "./views/ConflictsView";
 import { LoadOrderView } from "./views/LoadOrderView";
 
 type ActiveTab = "load-order" | "conflicts";
@@ -30,6 +33,8 @@ export default function App() {
   const [importOpen, setImportOpen] = useState(false);
   const [importMode, setImportMode] = useState<ImportMode>("paradox");
   const [inspectedModId, setInspectedModId] = useState<string | null>(null);
+  const [selectedConflict, setSelectedConflict] = useState<ConflictRecordDto | null>(null);
+  const [conflictRefreshToken, setConflictRefreshToken] = useState(0);
 
   const showToast = useCallback((kind: "ok" | "err", text: string) => {
     setToast({ kind, text });
@@ -52,6 +57,7 @@ export default function App() {
       } else {
         setActivePlayset(null);
       }
+      setConflictRefreshToken((n) => n + 1);
     } catch (err) {
       const msg = err instanceof ApiError ? err.detail : "Failed to load Codex state.";
       showToast("err", msg);
@@ -305,26 +311,13 @@ export default function App() {
             onInspectMod={(regId) => setInspectedModId(regId)}
           />
         ) : (
-          <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-8 text-center">
-            <Swords className="mx-auto h-8 w-8 text-cyan-400/70" />
-            <h2 className="mt-3 text-sm font-semibold text-slate-100">
-              Conflicts &amp; Overrides View
-            </h2>
-            <p className="mt-1 text-xs text-slate-400">
-              {conflictModFilter
-                ? `Filtered to mod: ${conflictModFilter}`
-                : "Detailed conflict browser & provenance diff drawer will be mounted here."}
-            </p>
-            {conflictModFilter && (
-              <button
-                type="button"
-                onClick={() => setConflictModFilter(null)}
-                className="mt-3 rounded-md border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs text-slate-200 hover:bg-slate-700"
-              >
-                Clear Mod Filter
-              </button>
-            )}
-          </div>
+          <ConflictsView
+            mods={mods}
+            modFilter={conflictModFilter}
+            onModFilterChange={setConflictModFilter}
+            onSelectConflict={(conflict) => setSelectedConflict(conflict)}
+            refreshToken={conflictRefreshToken}
+          />
         )}
       </main>
 
@@ -347,6 +340,11 @@ export default function App() {
           setConflictModFilter(regId);
           setActiveTab("conflicts");
         }}
+      />
+
+      <ConflictDiffDrawer
+        conflict={selectedConflict}
+        onClose={() => setSelectedConflict(null)}
       />
     </div>
   );
