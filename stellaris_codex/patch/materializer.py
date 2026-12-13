@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ntpath
 import re
 import shutil
 from dataclasses import dataclass, field
@@ -52,6 +53,40 @@ class FilenameSelectionError(Exception):
         self.status_code = status_code
         self.reason = reason
         self.blocking_relpath = blocking_relpath
+
+
+def _validate_safe_relpath(raw: str) -> str:
+    """Validate and normalize a relative path, rejecting traversal and absolute/drive paths."""
+    if "\x00" in raw:
+        raise FilenameSelectionError(
+            status_code=400,
+            reason=f"Invalid relative path {raw!r}: null byte is not allowed.",
+        )
+    norm = raw.strip().replace("\\", "/")
+    if not norm:
+        raise FilenameSelectionError(
+            status_code=400,
+            reason="Relative path must not be empty.",
+        )
+    if norm.startswith("/"):
+        raise FilenameSelectionError(
+            status_code=400,
+            reason=f"Invalid relative path {raw!r}: leading '/' is not allowed.",
+        )
+    drive, _ = ntpath.splitdrive(norm)
+    first_seg = norm.split("/", 1)[0]
+    if drive or ":" in first_seg:
+        raise FilenameSelectionError(
+            status_code=400,
+            reason=f"Invalid relative path {raw!r}: drive prefix is not allowed.",
+        )
+    segments = norm.split("/")
+    if any(seg in ("", ".", "..") for seg in segments):
+        raise FilenameSelectionError(
+            status_code=400,
+            reason=f"Invalid relative path {raw!r}: '.' or '..' or empty segments are not allowed.",
+        )
+    return "/".join(segments)
 
 
 def _select_lios_filename(
@@ -108,13 +143,7 @@ def choose_target_filename(
         )
 
     if rule_upper == "LOAD_ORDER":
-        norm_rel = source_relpath.replace("\\", "/").lstrip("/")
-        if not norm_rel:
-            raise FilenameSelectionError(
-                status_code=400,
-                reason="LOAD_ORDER requires a non-empty source_relpath.",
-            )
-        return norm_rel
+        return _validate_safe_relpath(source_relpath)
 
     ext = Path(source_relpath).suffix or ".txt"
     cleaned_existing = [b for b in existing_basenames if b]
@@ -213,31 +242,32 @@ def extract_referenced_local_vars(file_text: str, block_text: str) -> dict[str, 
     if not top_vars:
         return {}
 
-    resolved: dict[str, str] = {}
+    needed: set[str] = set()
     queue = list(dict.fromkeys(_AT_VAR_RE.findall(block_text)))
     while queue:
         var_name = queue.pop(0)
-        if var_name in resolved or var_name not in top_vars:
+        if var_name in needed or var_name not in top_vars:
             continue
-        var_val = top_vars[var_name]
-        resolved[var_name] = var_val
-        for dep in _AT_VAR_RE.findall(var_val):
-            if dep not in resolved and dep in top_vars:
+        needed.add(var_name)
+        for dep in _AT_VAR_RE.findall(top_vars[var_name]):
+            if dep not in needed and dep in top_vars:
                 queue.append(dep)
 
-    return resolved
+    return {name: val for name, val in top_vars.items() if name in needed}
 
 
 def _resolve_entry_relpath(entry: PatchEntry, slug: str) -> str:
     if entry.tier == "file" or entry.rule.strip().upper() == "LOAD_ORDER":
-        rel = (entry.target_filename or entry.source_relpath).replace("\\", "/").lstrip("/")
-        if not rel:
+        raw_rel = entry.target_filename or entry.source_relpath
+        if not raw_rel or not raw_rel.strip():
             raise ValueError(f"Tier 1 file entry '{entry.entry_id}' has no target_filename or source_relpath")
-        return rel
+        return _validate_safe_relpath(raw_rel)
 
     rule_upper = entry.rule.strip().upper()
-    fname = (entry.target_filename or "").replace("\\", "/").lstrip("/")
-    if not fname:
+    raw_fname = entry.target_filename or ""
+    if raw_fname.strip():
+        fname = _validate_safe_relpath(raw_fname)
+    else:
         fname = choose_target_filename(
             rule=entry.rule,
             category=entry.category,
@@ -248,12 +278,14 @@ def _resolve_entry_relpath(entry: PatchEntry, slug: str) -> str:
 
     if rule_upper in _LOCA_RULES:
         if fname.startswith("localisation/replace/"):
-            return fname
-        return f"localisation/replace/{PurePosixPath(fname).name}"
+            return _validate_safe_relpath(fname)
+        return _validate_safe_relpath(f"localisation/replace/{PurePosixPath(fname).name}")
 
-    cat = entry.category.replace("\\", "/").strip("/")
-    if cat and not fname.startswith(f"{cat}/"):
-        return f"{cat}/{fname}"
+    raw_cat = entry.category or ""
+    if raw_cat.strip():
+        cat = _validate_safe_relpath(raw_cat)
+        if not fname.startswith(f"{cat}/"):
+            return _validate_safe_relpath(f"{cat}/{fname}")
     return fname
 
 
@@ -356,6 +388,9 @@ def materialize_patch_tree(
         shutil.rmtree(mod_tree)
     mod_tree.mkdir(parents=True, exist_ok=True)
 
+    patch_dir_resolved = patch_dir.resolve()
+    mod_tree_resolved = mod_tree.resolve()
+
     generated: set[str] = set()
     text_groups: dict[str, list[PatchEntry]] = {}
 
@@ -364,8 +399,13 @@ def materialize_patch_tree(
         if entry.content_kind == "binary":
             if not entry.blob_path:
                 raise ValueError(f"Binary entry '{entry.entry_id}' is missing blob_path")
-            src_blob = patch_dir / entry.blob_path
+            blob_rel = _validate_safe_relpath(entry.blob_path)
+            src_blob = patch_dir / blob_rel
+            if not src_blob.resolve().is_relative_to(patch_dir_resolved):
+                raise ValueError(f"Blob path escapes patch_dir: {entry.blob_path!r}")
             dst = mod_tree / relpath
+            if not dst.resolve().is_relative_to(mod_tree_resolved):
+                raise ValueError(f"Target path escapes mod_tree: {relpath!r}")
             dst.parent.mkdir(parents=True, exist_ok=True)
             dst.write_bytes(src_blob.read_bytes())
             generated.add(relpath)
@@ -393,7 +433,9 @@ def materialize_patch_tree(
             )
             if has_conflict:
                 p = PurePosixPath(relpath)
-                split_rel = str(p.with_name(f"{p.stem}_{e.entry_id}{p.suffix}"))
+                split_rel = _validate_safe_relpath(
+                    str(p.with_name(f"{p.stem}_{e.entry_id}{p.suffix}"))
+                )
                 final_groups[split_rel] = ([e], dict(e.local_vars))
             else:
                 main_entries.append(e)
@@ -414,6 +456,8 @@ def materialize_patch_tree(
             rendered = _render_generic_text(group_entries, local_vars)
 
         dst = mod_tree / relpath
+        if not dst.resolve().is_relative_to(mod_tree_resolved):
+            raise ValueError(f"Target path escapes mod_tree: {relpath!r}")
         dst.parent.mkdir(parents=True, exist_ok=True)
         dst.write_text(rendered, encoding="utf-8")
         generated.add(relpath)

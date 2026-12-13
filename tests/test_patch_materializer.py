@@ -94,7 +94,8 @@ def test_local_vars_extraction_and_conflicting_var_split(tmp_path: Path) -> None
     )
     block_text = "building_a = {\n    cost = @base\n}"
     extracted = extract_referenced_local_vars(file_text, block_text)
-    assert extracted == {"@base": "@unit", "@unit": "50"}
+    assert extracted == {"@unit": "50", "@base": "@unit"}
+    assert list(extracted.items()) == [("@unit", "50"), ("@base", "@unit")]
 
     # Two entries targeting the same .txt file with conflicting @base values
     entry_1 = PatchEntry(
@@ -255,3 +256,71 @@ def test_binary_entry_verbatim_copy(tmp_path: Path) -> None:
     assert files == ["gfx/interface/icon.dds"]
     out_bytes = (patch_dir / "mod_tree" / "gfx/interface/icon.dds").read_bytes()
     assert out_bytes == raw_dds
+
+
+def test_path_traversal_rejected_in_target_filename_and_blob(tmp_path: Path) -> None:
+    patch_dir = tmp_path / "evil-patch"
+    patch_dir.mkdir()
+    outside_secret = tmp_path / "secret.bin"
+    outside_secret.write_bytes(b"SECRET")
+
+    # LOAD_ORDER target filename traversal in choose_target_filename
+    for bad_rel in ("../outside.txt", "C:/evil.txt", "/abs/path.txt", "a\\..\\b.txt"):
+        with pytest.raises((FilenameSelectionError, ValueError)):
+            choose_target_filename(
+                rule="LOAD_ORDER",
+                category="common/buildings",
+                slug="evil",
+                existing_basenames=[],
+                source_relpath=bad_rel,
+            )
+
+    # Traversal in target_filename for Tier 1, LOCA_REPLACE, and Windows drive prefix
+    bad_entries = [
+        PatchEntry(
+            entry_id="t1",
+            tier="file",
+            category="common/buildings",
+            key="outside",
+            rule="LOAD_ORDER",
+            target_filename="../outside.txt",
+            content="evil = 1",
+        ),
+        PatchEntry(
+            entry_id="t2",
+            tier="object",
+            category="localisation",
+            key="EVIL",
+            rule="LOCA_REPLACE",
+            target_filename="localisation/replace/../../outside.yml",
+            content='EVIL:0 "nope"',
+        ),
+        PatchEntry(
+            entry_id="t3",
+            tier="file",
+            category="common/buildings",
+            key="drive",
+            rule="LOAD_ORDER",
+            target_filename="C:/evil.txt",
+            content="evil = 1",
+        ),
+        PatchEntry(
+            entry_id="t4",
+            tier="file",
+            category="gfx/interface",
+            key="gfx/interface/secret.bin",
+            rule="LOAD_ORDER",
+            target_filename="gfx/interface/secret.bin",
+            content_kind="binary",
+            blob_path="../../secret.bin",
+        ),
+    ]
+
+    for bad_entry in bad_entries:
+        with pytest.raises((FilenameSelectionError, ValueError)):
+            materialize_patch_tree(patch_dir, "evil-patch", [bad_entry])
+
+    assert not (tmp_path / "outside.txt").exists()
+    assert not (patch_dir / "outside.txt").exists()
+    assert not (patch_dir / "outside.yml").exists()
+    assert not (patch_dir / "mod_tree" / "gfx/interface/secret.bin").exists()
