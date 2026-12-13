@@ -1,24 +1,33 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   AlertCircle,
+  Binary,
+  Check,
   Columns2,
   FileCode2,
   GitCompare,
+  GitMerge,
   Layers,
   Loader2,
+  Plus,
   Rows3,
+  ShieldAlert,
   X,
 } from "lucide-react";
 import { api, ApiError } from "../api/client";
 import type {
   ConflictDiffResponse,
   ConflictRecordDto,
+  PatchSummary,
   ProvenanceEntryDto,
 } from "../api/types";
+import { ManualMergeModal } from "./ManualMergeModal";
 
 interface ConflictDiffDrawerProps {
   conflict: ConflictRecordDto | null;
+  patches: PatchSummary[];
   onClose: () => void;
+  onResolved: (message: string) => Promise<void> | void;
 }
 
 type DiffMode = "side-by-side" | "unified";
@@ -202,13 +211,30 @@ function formatLayerLabel(entry: ProvenanceEntryDto): string {
   return `${prefix} — ${entry.mod_name}`;
 }
 
-export function ConflictDiffDrawer({ conflict, onClose }: ConflictDiffDrawerProps) {
+const BINARY_EXT_RE = /\.(dds|wav|ogg|mp3|mesh|anim|png|tga|bmp|font|ttf|otf|bin|cur|ico|bik|webm)$/i;
+const UNSUPPORTED_OBJECT_RULES = new Set(["MERGE", "DUPL", "REPLACE_PATH"]);
+
+export function ConflictDiffDrawer({
+  conflict,
+  patches,
+  onClose,
+  onResolved,
+}: ConflictDiffDrawerProps) {
   const [leftLayer, setLeftLayer] = useState<number>(0);
   const [rightLayer, setRightLayer] = useState<number>(0);
   const [diffMode, setDiffMode] = useState<DiffMode>("side-by-side");
   const [diffData, setDiffData] = useState<ConflictDiffResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // Resolve-to-patch state
+  const [targetPatchSlug, setTargetPatchSlug] = useState<string>("");
+  const [creatingPatch, setCreatingPatch] = useState(false);
+  const [newPatchName, setNewPatchName] = useState("");
+  const [resolvingSide, setResolvingSide] = useState<"left" | "right" | "create" | null>(null);
+  const [resolveError, setResolveError] = useState<string | null>(null);
+  const [resolveBlockingRelpath, setResolveBlockingRelpath] = useState<string | null>(null);
+  const [manualMergeOpen, setManualMergeOpen] = useState(false);
 
   const sortedTimeline = useMemo(() => {
     if (!conflict) return [];
@@ -219,12 +245,31 @@ export function ConflictDiffDrawer({ conflict, onClose }: ConflictDiffDrawerProp
     if (!conflict) {
       setDiffData(null);
       setError(null);
+      setResolveError(null);
+      setResolveBlockingRelpath(null);
+      setManualMergeOpen(false);
       return;
     }
     const defaults = pickDefaultLayers(conflict);
     setLeftLayer(defaults.left);
     setRightLayer(defaults.right);
+    setResolveError(null);
+    setResolveBlockingRelpath(null);
   }, [conflict]);
+
+  useEffect(() => {
+    if (patches.length === 0) {
+      if (!creatingPatch) {
+        setTargetPatchSlug("__new__");
+        setCreatingPatch(true);
+      }
+      return;
+    }
+    if (!targetPatchSlug || (targetPatchSlug !== "__new__" && !patches.some((p) => p.slug === targetPatchSlug))) {
+      setTargetPatchSlug(patches[0].slug);
+      setCreatingPatch(false);
+    }
+  }, [patches, targetPatchSlug, creatingPatch]);
 
   useEffect(() => {
     if (!conflict) return;
@@ -270,6 +315,69 @@ export function ConflictDiffDrawer({ conflict, onClose }: ConflictDiffDrawerProp
   const leftEntry = sortedTimeline.find((e) => e.layer_index === leftLayer) ?? null;
   const rightEntry = sortedTimeline.find((e) => e.layer_index === rightLayer) ?? null;
 
+  const isUnsupportedObjectRule =
+    conflict.tier === "object" && UNSUPPORTED_OBJECT_RULES.has(conflict.rule.toUpperCase());
+
+  const isBinaryTier1 =
+    conflict.tier === "file" &&
+    (conflict.timeline.some((e) => BINARY_EXT_RE.test(e.relpath)) ||
+      (diffData !== null &&
+        (diffData.left_text.includes("\u0000") ||
+          diffData.right_text.includes("\u0000") ||
+          diffData.left_text.includes("\ufffd") ||
+          diffData.right_text.includes("\ufffd"))));
+
+  const selectedPatch = patches.find((p) => p.slug === targetPatchSlug) ?? null;
+  const canResolveToSelectedPatch = Boolean(selectedPatch) && !creatingPatch;
+
+  const handleCreateInlinePatch = async () => {
+    if (!newPatchName.trim()) return;
+    setResolvingSide("create");
+    setResolveError(null);
+    setResolveBlockingRelpath(null);
+    try {
+      const created = await api.createPatch({ name: newPatchName.trim() });
+      setNewPatchName("");
+      setCreatingPatch(false);
+      setTargetPatchSlug(created.meta.slug);
+      await onResolved(`Created patch "${created.meta.name}".`);
+    } catch (err) {
+      setResolveError(err instanceof ApiError ? err.detail : "Failed to create patch.");
+    } finally {
+      setResolvingSide(null);
+    }
+  };
+
+  const handleQuickResolve = async (side: "left" | "right") => {
+    if (!selectedPatch) return;
+    const sourceLayer = side === "left" ? leftLayer : rightLayer;
+    const sourceMod =
+      side === "left"
+        ? (leftEntry?.mod_name ?? `L${leftLayer}`)
+        : (rightEntry?.mod_name ?? `L${rightLayer}`);
+    setResolvingSide(side);
+    setResolveError(null);
+    setResolveBlockingRelpath(null);
+    try {
+      await api.resolveConflictToPatch(selectedPatch.slug, {
+        conflict_id: conflict.conflict_id,
+        source_layer: sourceLayer,
+      });
+      await onResolved(
+        `Resolved "${conflict.key}" from ${sourceMod} into patch "${selectedPatch.name}".`,
+      );
+    } catch (err) {
+      if (err instanceof ApiError) {
+        setResolveError(err.detail);
+        setResolveBlockingRelpath(err.blockingRelpath);
+      } else {
+        setResolveError("Failed to resolve conflict to patch.");
+      }
+    } finally {
+      setResolvingSide(null);
+    }
+  };
+
   return (
     <div className="fixed inset-0 z-40 flex justify-end bg-slate-950/70 backdrop-blur-[1px]">
       <div className="flex h-full w-full max-w-6xl flex-col border-l border-slate-800 bg-slate-900 shadow-2xl">
@@ -305,6 +413,158 @@ export function ConflictDiffDrawer({ conflict, onClose }: ConflictDiffDrawerProp
           >
             <X className="h-4 w-4" />
           </button>
+        </div>
+
+        {/* Resolve to Patch Bar */}
+        <div className="space-y-2 border-b border-slate-800 bg-slate-950/75 px-5 py-3 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-semibold text-slate-300">Target Patch:</span>
+              <select
+                aria-label="Target Patch"
+                value={creatingPatch ? "__new__" : targetPatchSlug}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (val === "__new__") {
+                    setCreatingPatch(true);
+                    setTargetPatchSlug("__new__");
+                  } else {
+                    setCreatingPatch(false);
+                    setTargetPatchSlug(val);
+                  }
+                }}
+                className="max-w-[230px] rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs text-slate-100 focus:border-cyan-500 focus:outline-none"
+              >
+                {patches.map((p) => (
+                  <option key={p.slug} value={p.slug}>
+                    {p.name}
+                  </option>
+                ))}
+                <option value="__new__">+ New Patch…</option>
+              </select>
+
+              {creatingPatch && (
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    value={newPatchName}
+                    onChange={(e) => setNewPatchName(e.target.value)}
+                    placeholder="New patch name..."
+                    className="w-44 rounded-md border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-slate-100 placeholder-slate-500 focus:border-cyan-500 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    disabled={!newPatchName.trim() || resolvingSide !== null}
+                    onClick={() => void handleCreateInlinePatch()}
+                    className="inline-flex items-center gap-1 rounded-md bg-cyan-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-cyan-500 disabled:opacity-40"
+                  >
+                    {resolvingSide === "create" ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <Plus className="h-3 w-3" />
+                    )}
+                    Create
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={!canResolveToSelectedPatch || isUnsupportedObjectRule || resolvingSide !== null}
+                onClick={() => void handleQuickResolve("left")}
+                title={
+                  isUnsupportedObjectRule
+                    ? `Object-level new-file patching is not supported for ${conflict.rule}; use a Tier 1 full-file override instead.`
+                    : `Copy ${leftEntry?.mod_name ?? "Left"} into selected patch`
+                }
+                className="inline-flex items-center gap-1.5 rounded-md border border-amber-500/40 bg-amber-500/15 px-2.5 py-1 text-[11px] font-semibold text-amber-200 hover:bg-amber-500/25 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                {resolvingSide === "left" ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <Check className="h-3 w-3" />
+                )}
+                Take Left ({leftEntry?.mod_name ?? `L${leftLayer}`})
+              </button>
+
+              <button
+                type="button"
+                disabled={!canResolveToSelectedPatch || isUnsupportedObjectRule || resolvingSide !== null}
+                onClick={() => void handleQuickResolve("right")}
+                title={
+                  isUnsupportedObjectRule
+                    ? `Object-level new-file patching is not supported for ${conflict.rule}; use a Tier 1 full-file override instead.`
+                    : `Copy ${rightEntry?.mod_name ?? "Right"} into selected patch`
+                }
+                className="inline-flex items-center gap-1.5 rounded-md border border-cyan-500/40 bg-cyan-500/15 px-2.5 py-1 text-[11px] font-semibold text-cyan-200 hover:bg-cyan-500/25 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                {resolvingSide === "right" ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <Check className="h-3 w-3" />
+                )}
+                Take Right ({rightEntry?.mod_name ?? `L${rightLayer}`})
+              </button>
+
+              <button
+                type="button"
+                disabled={
+                  !canResolveToSelectedPatch ||
+                  isUnsupportedObjectRule ||
+                  isBinaryTier1 ||
+                  !diffData ||
+                  resolvingSide !== null
+                }
+                onClick={() => setManualMergeOpen(true)}
+                title={
+                  isUnsupportedObjectRule
+                    ? `Object-level new-file patching is not supported for ${conflict.rule}.`
+                    : isBinaryTier1
+                      ? "Text merge is disabled for binary assets."
+                      : "Open side-by-side manual merge editor"
+                }
+                className="inline-flex items-center gap-1.5 rounded-md border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-semibold text-emerald-200 hover:bg-emerald-500/25 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                <GitMerge className="h-3 w-3" />
+                Manual Merge / Edit
+              </button>
+            </div>
+          </div>
+
+          {isUnsupportedObjectRule && (
+            <div className="flex items-center gap-2 rounded-md border border-amber-500/30 bg-amber-950/30 px-3 py-1.5 text-[11px] text-amber-200">
+              <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+              <span>
+                Object-level new-file patching is disabled for <span className="font-mono font-semibold">{conflict.rule}</span>{" "}
+                folders (creating a new file causes duplicate execution). Resolve via a Tier 1 full-file override instead.
+              </span>
+            </div>
+          )}
+
+          {isBinaryTier1 && (
+            <div className="flex items-center gap-2 rounded-md border border-violet-500/35 bg-violet-950/30 px-3 py-1.5 text-[11px] text-violet-200">
+              <Binary className="h-3.5 w-3.5 shrink-0 text-violet-400" />
+              <span>
+                Binary Tier-1 asset detected — <strong>Take Left / Take Right</strong> copies raw bytes verbatim; text merge is disabled.
+              </span>
+            </div>
+          )}
+
+          {resolveError && (
+            <div className="flex items-start gap-2 rounded-md border border-rose-500/40 bg-rose-950/40 px-3 py-1.5 text-[11px] text-rose-200">
+              <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-400" />
+              <div className="space-y-0.5">
+                <p>{resolveError}</p>
+                {resolveBlockingRelpath && (
+                  <p className="font-mono text-[10px] text-rose-300">
+                    Blocking file: {resolveBlockingRelpath}
+                  </p>
+                )}
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Body */}
@@ -590,6 +850,26 @@ export function ConflictDiffDrawer({ conflict, onClose }: ConflictDiffDrawerProp
           </section>
         </div>
       </div>
+
+      {selectedPatch && diffData && (
+        <ManualMergeModal
+          open={manualMergeOpen}
+          conflict={conflict}
+          patchSlug={selectedPatch.slug}
+          patchName={selectedPatch.name}
+          leftLabel={leftEntry ? formatLayerLabel(leftEntry) : `L${leftLayer}`}
+          rightLabel={rightEntry ? formatLayerLabel(rightEntry) : `L${rightLayer}`}
+          leftLayer={leftLayer}
+          rightLayer={rightLayer}
+          leftText={diffData.left_text}
+          rightText={diffData.right_text}
+          initialSeedSide="right"
+          onClose={() => setManualMergeOpen(false)}
+          onSaved={async () => {
+            await onResolved(`Saved manual merge for "${conflict.key}" into "${selectedPatch.name}".`);
+          }}
+        />
+      )}
     </div>
   );
 }

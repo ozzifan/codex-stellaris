@@ -102,6 +102,7 @@ export interface ApplyPlaysetResponse {
   backups?: string[];
   sqlite_updated?: boolean;
   playset_id?: string | null;
+  skipped_unregistered_mods?: string[];
   [key: string]: unknown;
 }
 
@@ -163,6 +164,13 @@ export type ConflictScope =
   | "additive_merge"
   | "duplicate_ok";
 
+export interface PatchedByBadge {
+  slug: string;
+  name: string;
+  entry_id: string;
+  deployed: boolean;
+}
+
 export interface ConflictRecordDto {
   conflict_id: string;
   tier: "file" | "object";
@@ -175,6 +183,7 @@ export interface ConflictRecordDto {
   winner_layer: number;
   losing_layers: number[];
   timeline: ProvenanceEntryDto[];
+  patched_by?: PatchedByBadge[];
 }
 
 export interface ConflictListResponse {
@@ -191,4 +200,115 @@ export interface ConflictDiffResponse {
   left_text: string;
   right_text: string;
   timeline: ProvenanceEntryDto[];
+}
+
+export interface PatchSummary {
+  slug: string;
+  name: string;
+  description: string;
+  supported_version: string;
+  tags: string[];
+  entry_count: number;
+  latest_sha: string | null;
+  last_deployed_sha: string | null;
+  deployed: boolean;
+  needs_deploy: boolean;
+  registry_id: string;
+}
+
+export interface PatchMetaDto {
+  slug: string;
+  name: string;
+  description: string;
+  supported_version: string;
+  tags: string[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PatchEntryDto {
+  entry_id: string;
+  tier: "file" | "object";
+  category: string;
+  key: string;
+  rule: string;
+  conflict_id: string | null;
+  source_mod: string;
+  source_relpath: string;
+  target_filename: string;
+  content_kind: "text" | "binary";
+  local_vars: Record<string, string>;
+  content: string;
+  blob_path: string | null;
+  updated_at: string;
+}
+
+export interface PatchDetail {
+  meta: PatchMetaDto;
+  entries: PatchEntryDto[];
+  files: string[];
+  latest_sha: string | null;
+  last_deployed_sha: string | null;
+  deployed: boolean;
+  needs_deploy: boolean;
+  registry_id: string;
+}
+
+export interface PatchCommitDto {
+  sha: string;
+  short_sha: string;
+  message: string;
+  author_date: string;
+  files_changed: string[];
+}
+
+export interface ResolveConflictRequest {
+  conflict_id: string;
+  source_layer: number;
+  custom_content?: string | null;
+  target_filename?: string | null;
+  tier_override?: "file" | null;
+}
+
+export interface CreatePatchEntryRequest {
+  tier: "file" | "object";
+  category: string;
+  key: string;
+  rule?: string;
+  content?: string;
+  target_filename?: string | null;
+  source_mod?: string;
+  source_relpath?: string;
+  local_vars?: Record<string, string>;
+}
+
+export interface UpdatePatchEntryRequest {
+  content?: string;
+  target_filename?: string;
+  local_vars?: Record<string, string>;
+}
+
+export interface DeployPatchResponse {
+  deployed: boolean;
+  slug: string;
+  registry_id: string;
+  target_dir: string;
+  mod_file: string;
+  last_deployed_sha: string | null;
+  last_deployed_at: string;
+}
+
+export interface UndeployPatchResponse {
+  undeployed: boolean;
+  slug?: string;
+  registry_id?: string;
+  other_playsets_referencing?: string[];
+  [key: string]: unknown;
+}
+
+export interface RevertPatchResponse {
+  mode: "revert" | "restore";
+  target_sha: string;
+  new_sha: string;
+  slug: string | null;
 }

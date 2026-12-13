@@ -13,8 +13,25 @@
   - A `PRAGMA table_info` **schema guard** that verifies expected `launcher-v2.sqlite` tables and columns before touching the database.
 - **Steam Workshop Metadata & Collection Import:** Cached Steam Workshop HTTP metadata lookup, Steam Workshop collection import by URL or ID, and `appworkshop_281990.acf` staleness detection (`Stale Download` badges).
 - **Paradox & Irony JSON Import/Export:** Import existing Paradox Launcher playsets or Irony Mod Manager JSON exports, and export playsets for sharing.
-- **Two-Tier Conflict Inspector:** Models both Tier 1 file-path overrides and Tier 2 Clausewitz object-level overrides (`FIOS`, `LIOS`, `MERGE`, `DUPL`, `LOCA_REPLACE`, `LOCA_ORDINARY`, `REPLACE_PATH`, `LOAD_ORDER`) with ordered provenance timelines and on-demand unified/side-by-side diffs.
+- **Two-Tier Conflict Inspector:** Models both Tier 1 file-path overrides and Tier 2 Clausewitz object-level overrides (`FIOS`, `LIOS`, `MERGE`, `DUPL`, `LOCA_REPLACE`, `LOCA_ORDINARY`, `REPLACE_PATH`, `LOAD_ORDER`) with ordered provenance timelines, on-demand unified/side-by-side diffs, **Hide Patched** filtering, and `Patched` status badges.
+- **Multi-Patch Mod Builder & Deployer:** Create multiple independent local patch mods (`codex_patches/`) backed by a local Git repository, resolve conflicts in 1 click or via side-by-side manual merge, and deploy safely into your Stellaris `mod/` directory.
 - **Zero-Node End-User Runtime:** Ships with a pre-built production web UI in `stellaris_codex/static/` so Python-only users can run the app without Node.js.
+
+---
+
+## Multi-Patch Mod Builder & Deployer
+
+Stellaris Codex lets you resolve Tier 1 and Tier 2 conflicts into one or more local patch mods without ever modifying third-party Workshop mods:
+
+- **1-Click & Side-by-Side Manual Merge:** From any conflict's diff drawer, pick a target patch (or create one inline) and click **Take Left** / **Take Right** to copy the winning layer, or open **Manual Merge / Edit** to combine both layers side-by-side with an optional `target_filename` override. (Object-level new-file patching is guarded on `MERGE`/`DUPL`/`REPLACE_PATH` folders where creating a new file would cause duplicate execution.)
+- **Deterministic Stellaris Materialization:**
+  - **`LIOS` / `FIOS` Filename Ordering:** Automatically generates ASCII-winning filenames (`~zz_codex_<slug><ext>` for `LIOS`, `!00_codex_<slug><ext>` for `FIOS`), escalating `~` or `!` prefixes against competing mods. If a `LIOS` conflict involves a non-ASCII leading filename, Codex surfaces the blocking relative path (`HTTP 409`) so you can resolve via a Tier 1 full-file override.
+  - **Syntax Wrappers:** Groups `common/defines/` keys into `NGroup = { ... }`, emits per-namespace `namespace = <ns>` headers in `events/`, and writes UTF-8 BOM + `l_english:` files under `localisation/replace/`.
+  - **`@var` & Binary Asset Preservation:** Transitively extracts file-scoped `@var` definitions referenced by copied Clausewitz blocks (splitting conflicting `@var` values into separate files), and copies binary Tier 1 assets (`.dds`, `.wav`, `.mesh`, etc.) byte-for-byte via `blobs/<entry_id>.bin`.
+- **Git History, Revert & Restore:** Every patch creation, edit, and conflict resolution is committed to `<data_root>/codex_patches/` (with `.deploy_state.json` gitignored so the tree stays clean). Inspect commit diffs, revert individual commits, or restore a single patch or the entire workspace tree from the **Git History** sub-tab.
+- **Safe `.codex_managed` Deployment & Paradox Launcher Registration:**
+  - Deploying writes `user_dir/mod/codex_patch_<slug>/` (marked with `.codex_managed`) and `codex_patch_<slug>.mod` using a Windows-safe 3-step swap, refuses to touch unmanaged mod folders, and blocks deploy/undeploy (`HTTP 409`) while Stellaris or Paradox Launcher is running.
+  - **Two-Step Paradox Launcher Local-Mod Registration:** `Apply to Paradox` immediately writes `mod/codex_patch_<slug>.mod` into `dlc_load.json` (ready for direct launch), while `launcher-v2.sqlite` only registers a local `.mod` after Paradox Launcher scans `mod/`. If `Apply to Paradox` reports unregistered local patches (`skipped_unregistered_mods`), open Paradox Launcher once so it registers the new local mod, close it, and click **Apply to Paradox** once more.
 
 ---
 
@@ -131,6 +148,7 @@ run.py / stellaris_codex/__main__.py
   ├── formats/               # Parsers: descriptor.py, clausewitz.py, localisation.py, vdf.py
   ├── playsets/              # store.py, paradox_sync.py, steam_api.py
   ├── index/                 # rules.py, vfs.py, cache.py, resolver.py (Tier 1 & Tier 2 engine)
+  ├── patch/                 # materializer.py, workspace.py, deploy.py (Git-backed Patch Builder)
   ├── api/app.py             # FastAPI REST endpoints & SPA static serving
   └── static/                # Pre-built Vite/React/Tailwind production bundle
 web/                         # React + TypeScript + Tailwind frontend source

@@ -1,0 +1,1058 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  AlertTriangle,
+  Binary,
+  Check,
+  Code2,
+  FilePlus2,
+  GitBranch,
+  GitCommitHorizontal,
+  History,
+  Loader2,
+  Package,
+  Plus,
+  Rocket,
+  RotateCcw,
+  Save,
+  Search,
+  Trash2,
+  UploadCloud,
+  X,
+} from "lucide-react";
+import { api, ApiError } from "../api/client";
+import type {
+  ParadoxStatus,
+  PatchCommitDto,
+  PatchDetail,
+  PatchEntryDto,
+  PatchSummary,
+} from "../api/types";
+
+interface PatchBuilderViewProps {
+  patches: PatchSummary[];
+  paradoxStatus: ParadoxStatus | null;
+  onRefresh: () => Promise<void>;
+  onToast: (kind: "ok" | "err", text: string) => void;
+}
+
+type MainSubTab = "entries" | "history";
+
+function renderUnifiedDiffLines(diffText: string) {
+  const lines = diffText.split("\n");
+  return lines.map((line, idx) => {
+    let cls = "text-slate-300";
+    if (line.startsWith("+") && !line.startsWith("+++")) {
+      cls = "bg-emerald-950/45 text-emerald-200";
+    } else if (line.startsWith("-") && !line.startsWith("---")) {
+      cls = "bg-rose-950/45 text-rose-200";
+    } else if (line.startsWith("@@")) {
+      cls = "bg-cyan-950/35 text-cyan-300";
+    } else if (
+      line.startsWith("diff --git") ||
+      line.startsWith("index ") ||
+      line.startsWith("---") ||
+      line.startsWith("+++") ||
+      line.startsWith("commit ") ||
+      line.startsWith("Author:") ||
+      line.startsWith("Date:")
+    ) {
+      cls = "text-amber-300/90 font-semibold";
+    }
+    return (
+      <div key={idx} className={`px-3 py-0.5 font-mono text-[11px] leading-5 whitespace-pre-wrap break-all ${cls}`}>
+        {line || " "}
+      </div>
+    );
+  });
+}
+
+export function PatchBuilderView({
+  patches,
+  paradoxStatus,
+  onRefresh,
+  onToast,
+}: PatchBuilderViewProps) {
+  const [selectedSlug, setSelectedSlug] = useState<string | null>(null);
+  const [patchDetail, setPatchDetail] = useState<PatchDetail | null>(null);
+  const [loadingDetail, setLoadingDetail] = useState(false);
+  const [busyAction, setBusyAction] = useState<string | null>(null);
+
+  // New Patch inline form
+  const [showNewPatchForm, setShowNewPatchForm] = useState(false);
+  const [newPatchName, setNewPatchName] = useState("");
+  const [newPatchSlug, setNewPatchSlug] = useState("");
+  const [newPatchDesc, setNewPatchDesc] = useState("");
+
+  // Sub-tabs
+  const [subTab, setSubTab] = useState<MainSubTab>("entries");
+
+  // Entries & Editor state
+  const [entrySearch, setEntrySearch] = useState("");
+  const [selectedEntryId, setSelectedEntryId] = useState<string | null>(null);
+  const [editorContent, setEditorContent] = useState("");
+  const [editorTargetFilename, setEditorTargetFilename] = useState("");
+  const [showAddEntryForm, setShowAddEntryForm] = useState(false);
+  const [customTier, setCustomTier] = useState<"object" | "file">("object");
+  const [customCategory, setCustomCategory] = useState("common/buildings");
+  const [customKey, setCustomKey] = useState("");
+  const [customRule, setCustomRule] = useState("LIOS");
+  const [customTargetFilename, setCustomTargetFilename] = useState("");
+  const [customContent, setCustomContent] = useState("");
+
+  // Git History state
+  const [historyScope, setHistoryScope] = useState<"selected" | "all">("selected");
+  const [commits, setCommits] = useState<PatchCommitDto[]>([]);
+  const [loadingHistory, setLoadingHistory] = useState(false);
+  const [selectedSha, setSelectedSha] = useState<string | null>(null);
+  const [commitDiff, setCommitDiff] = useState<string>("");
+  const [loadingDiff, setLoadingDiff] = useState(false);
+
+  const blockedApply = paradoxStatus?.blocked_apply ?? false;
+
+  // Auto-select first patch when patches load
+  useEffect(() => {
+    if (patches.length === 0) {
+      setSelectedSlug(null);
+      setPatchDetail(null);
+      return;
+    }
+    if (!selectedSlug || !patches.some((p) => p.slug === selectedSlug)) {
+      setSelectedSlug(patches[0].slug);
+    }
+  }, [patches, selectedSlug]);
+
+  const loadPatchDetail = useCallback(
+    async (slug: string) => {
+      setLoadingDetail(true);
+      try {
+        const detail = await api.getPatch(slug);
+        setPatchDetail(detail);
+        if (detail.entries.length === 0) {
+          setSelectedEntryId(null);
+        } else if (!selectedEntryId || !detail.entries.some((e) => e.entry_id === selectedEntryId)) {
+          setSelectedEntryId(detail.entries[0].entry_id);
+        }
+      } catch (err) {
+        onToast("err", err instanceof ApiError ? err.detail : "Failed to load patch details.");
+        setPatchDetail(null);
+      } finally {
+        setLoadingDetail(false);
+      }
+    },
+    [onToast, selectedEntryId],
+  );
+
+  useEffect(() => {
+    if (selectedSlug) {
+      void loadPatchDetail(selectedSlug);
+    }
+  }, [selectedSlug, patches, loadPatchDetail]);
+
+  const selectedEntry: PatchEntryDto | null = useMemo(() => {
+    if (!patchDetail || !selectedEntryId) return null;
+    return patchDetail.entries.find((e) => e.entry_id === selectedEntryId) ?? null;
+  }, [patchDetail, selectedEntryId]);
+
+  useEffect(() => {
+    if (!selectedEntry) {
+      setEditorContent("");
+      setEditorTargetFilename("");
+      return;
+    }
+    setEditorContent(selectedEntry.content);
+    setEditorTargetFilename(selectedEntry.target_filename);
+  }, [selectedEntry]);
+
+  const loadHistory = useCallback(async () => {
+    setLoadingHistory(true);
+    try {
+      const slugFilter = historyScope === "selected" && selectedSlug ? selectedSlug : undefined;
+      const res = await api.getPatchesHistory({ slug: slugFilter, limit: 100 });
+      setCommits(res.commits);
+      if (res.commits.length === 0) {
+        setSelectedSha(null);
+        setCommitDiff("");
+      } else if (!selectedSha || !res.commits.some((c) => c.sha === selectedSha)) {
+        setSelectedSha(res.commits[0].sha);
+      }
+    } catch (err) {
+      onToast("err", err instanceof ApiError ? err.detail : "Failed to load Git history.");
+      setCommits([]);
+    } finally {
+      setLoadingHistory(false);
+    }
+  }, [historyScope, selectedSlug, selectedSha, onToast]);
+
+  useEffect(() => {
+    if (subTab === "history") {
+      void loadHistory();
+    }
+  }, [subTab, loadHistory]);
+
+  useEffect(() => {
+    if (subTab !== "history" || !selectedSha) {
+      setCommitDiff("");
+      return;
+    }
+    let cancelled = false;
+    setLoadingDiff(true);
+    api
+      .getPatchCommitDiff(selectedSha)
+      .then((res) => {
+        if (!cancelled) setCommitDiff(res.diff);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setCommitDiff("");
+          onToast("err", err instanceof ApiError ? err.detail : "Failed to load commit diff.");
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingDiff(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [subTab, selectedSha, onToast]);
+
+  const filteredEntries = useMemo(() => {
+    if (!patchDetail) return [];
+    const q = entrySearch.trim().toLowerCase();
+    if (!q) return patchDetail.entries;
+    return patchDetail.entries.filter(
+      (e) =>
+        e.key.toLowerCase().includes(q) ||
+        e.category.toLowerCase().includes(q) ||
+        e.source_mod.toLowerCase().includes(q) ||
+        e.target_filename.toLowerCase().includes(q) ||
+        e.rule.toLowerCase().includes(q),
+    );
+  }, [patchDetail, entrySearch]);
+
+  const handleCreatePatch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newPatchName.trim()) return;
+    setBusyAction("create-patch");
+    try {
+      const created = await api.createPatch({
+        name: newPatchName.trim(),
+        slug: newPatchSlug.trim() || undefined,
+        description: newPatchDesc.trim(),
+      });
+      setNewPatchName("");
+      setNewPatchSlug("");
+      setNewPatchDesc("");
+      setShowNewPatchForm(false);
+      await onRefresh();
+      setSelectedSlug(created.meta.slug);
+      onToast("ok", `Created patch "${created.meta.name}".`);
+    } catch (err) {
+      onToast("err", err instanceof ApiError ? err.detail : "Failed to create patch.");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleDeploy = async (slug: string) => {
+    setBusyAction(`deploy:${slug}`);
+    try {
+      const res = await api.deployPatch(slug);
+      await onRefresh();
+      await loadPatchDetail(slug);
+      onToast("ok", `Deployed "${slug}" (${res.registry_id}). Remember to Apply to Paradox.`);
+    } catch (err) {
+      onToast("err", err instanceof ApiError ? err.detail : "Failed to deploy patch.");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleUndeploy = async (slug: string) => {
+    setBusyAction(`undeploy:${slug}`);
+    try {
+      const res = await api.undeployPatch(slug);
+      await onRefresh();
+      await loadPatchDetail(slug);
+      const extra =
+        res.other_playsets_referencing && res.other_playsets_referencing.length > 0
+          ? ` Still referenced in playsets: ${res.other_playsets_referencing.join(", ")}.`
+          : "";
+      onToast("ok", `Undeployed "${slug}".${extra}`);
+    } catch (err) {
+      onToast("err", err instanceof ApiError ? err.detail : "Failed to undeploy patch.");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleDeletePatch = async (patch: PatchSummary) => {
+    const msg = patch.deployed
+      ? `Delete patch "${patch.name}" and undeploy it from Paradox mod folder?`
+      : `Delete patch "${patch.name}" from codex_patches/?`;
+    if (!window.confirm(msg)) return;
+    setBusyAction(`delete:${patch.slug}`);
+    try {
+      await api.deletePatch(patch.slug, patch.deployed);
+      await onRefresh();
+      onToast("ok", `Deleted patch "${patch.name}".`);
+    } catch (err) {
+      onToast("err", err instanceof ApiError ? err.detail : "Failed to delete patch.");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleSaveEntry = async () => {
+    if (!selectedSlug || !selectedEntry) return;
+    setBusyAction("save-entry");
+    try {
+      await api.updatePatchEntry(selectedSlug, selectedEntry.entry_id, {
+        content: selectedEntry.content_kind === "binary" ? undefined : editorContent,
+        target_filename: editorTargetFilename.trim() || undefined,
+      });
+      await onRefresh();
+      await loadPatchDetail(selectedSlug);
+      onToast("ok", `Saved & committed "${selectedEntry.key}".`);
+    } catch (err) {
+      onToast("err", err instanceof ApiError ? err.detail : "Failed to save entry.");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleDeleteEntry = async () => {
+    if (!selectedSlug || !selectedEntry) return;
+    if (!window.confirm(`Delete entry "${selectedEntry.key}" from "${selectedSlug}"?`)) return;
+    setBusyAction("delete-entry");
+    try {
+      await api.deletePatchEntry(selectedSlug, selectedEntry.entry_id);
+      await onRefresh();
+      await loadPatchDetail(selectedSlug);
+      onToast("ok", `Deleted entry "${selectedEntry.key}".`);
+    } catch (err) {
+      onToast("err", err instanceof ApiError ? err.detail : "Failed to delete entry.");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleAddCustomEntry = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedSlug || !customCategory.trim() || !customKey.trim()) return;
+    setBusyAction("add-entry");
+    try {
+      const res = await api.createPatchEntry(selectedSlug, {
+        tier: customTier,
+        category: customCategory.trim(),
+        key: customKey.trim(),
+        rule: customTier === "file" ? "LOAD_ORDER" : customRule,
+        target_filename: customTargetFilename.trim() || null,
+        content: customContent,
+      });
+      setCustomKey("");
+      setCustomTargetFilename("");
+      setCustomContent("");
+      setShowAddEntryForm(false);
+      await onRefresh();
+      await loadPatchDetail(selectedSlug);
+      setSelectedEntryId(res.entry.entry_id);
+      onToast("ok", `Added custom entry "${res.entry.key}".`);
+    } catch (err) {
+      onToast("err", err instanceof ApiError ? err.detail : "Failed to add custom entry.");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleRevertOrRestore = async (sha: string, mode: "revert" | "restore") => {
+    const scopeSlug = mode === "restore" && historyScope === "selected" ? selectedSlug : null;
+    if (mode === "restore" && !scopeSlug) {
+      const confirmed = window.confirm(
+        `Restore ENTIRE codex_patches/ tree to commit ${sha.slice(0, 7)}?\n\nThis will revert all patches in the workspace to their state at that commit (creating a new restore commit).`,
+      );
+      if (!confirmed) return;
+    } else if (mode === "restore" && scopeSlug) {
+      const confirmed = window.confirm(
+        `Restore patch "${scopeSlug}" to commit ${sha.slice(0, 7)}?`,
+      );
+      if (!confirmed) return;
+    }
+
+    setBusyAction(`${mode}:${sha}`);
+    try {
+      await api.revertPatchCommit(sha, { mode, slug: scopeSlug });
+      await onRefresh();
+      if (selectedSlug) {
+        await loadPatchDetail(selectedSlug);
+      }
+      await loadHistory();
+      onToast(
+        "ok",
+        mode === "revert"
+          ? `Reverted commit ${sha.slice(0, 7)}.`
+          : scopeSlug
+            ? `Restored "${scopeSlug}" to ${sha.slice(0, 7)}.`
+            : `Restored workspace tree to ${sha.slice(0, 7)}.`,
+      );
+    } catch (err) {
+      onToast("err", err instanceof ApiError ? err.detail : `Git ${mode} failed.`);
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  return (
+    <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+      {/* Left Sidebar: Patch Mods */}
+      <aside className="space-y-3 lg:col-span-4 xl:col-span-3">
+        <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-4">
+          <div className="mb-3 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Package className="h-4 w-4 text-cyan-400" />
+              <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-200">
+                Patch Mods ({patches.length})
+              </h2>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowNewPatchForm((v) => !v)}
+              className="inline-flex items-center gap-1 rounded-md border border-cyan-500/40 bg-cyan-500/15 px-2 py-1 text-[11px] font-medium text-cyan-200 hover:bg-cyan-500/25"
+            >
+              <Plus className="h-3 w-3" />
+              New Patch
+            </button>
+          </div>
+
+          {blockedApply && (
+            <div className="mb-3 flex items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-950/30 p-2.5 text-[11px] text-amber-200">
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
+              <span>
+                Stellaris or Paradox Launcher is running. Deploy &amp; Undeploy are disabled until closed.
+              </span>
+            </div>
+          )}
+
+          {showNewPatchForm && (
+            <form
+              onSubmit={(e) => void handleCreatePatch(e)}
+              className="mb-3 space-y-2 rounded-lg border border-slate-700 bg-slate-950/80 p-3 text-xs"
+            >
+              <input
+                type="text"
+                required
+                value={newPatchName}
+                onChange={(e) => setNewPatchName(e.target.value)}
+                placeholder="Patch Name (e.g. Balance Fixes)"
+                className="w-full rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-100 placeholder-slate-500 focus:border-cyan-500 focus:outline-none"
+              />
+              <input
+                type="text"
+                value={newPatchSlug}
+                onChange={(e) => setNewPatchSlug(e.target.value)}
+                placeholder="Slug (optional, e.g. balance-fixes)"
+                className="w-full rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 font-mono text-xs text-slate-100 placeholder-slate-500 focus:border-cyan-500 focus:outline-none"
+              />
+              <input
+                type="text"
+                value={newPatchDesc}
+                onChange={(e) => setNewPatchDesc(e.target.value)}
+                placeholder="Description (optional)"
+                className="w-full rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-100 placeholder-slate-500 focus:border-cyan-500 focus:outline-none"
+              />
+              <div className="flex justify-end gap-1.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setShowNewPatchForm(false)}
+                  className="rounded border border-slate-700 bg-slate-800 px-2.5 py-1 text-[11px] text-slate-300 hover:bg-slate-700"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={busyAction === "create-patch"}
+                  className="inline-flex items-center gap-1 rounded bg-cyan-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-cyan-500 disabled:opacity-50"
+                >
+                  {busyAction === "create-patch" ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <Check className="h-3 w-3" />
+                  )}
+                  Create
+                </button>
+              </div>
+            </form>
+          )}
+
+          {patches.length === 0 ? (
+            <div className="rounded-lg border border-dashed border-slate-800 py-8 text-center text-xs text-slate-500">
+              No patch mods yet. Click <strong>+ New Patch</strong> or resolve a conflict from{" "}
+              <strong>Conflicts &amp; Overrides</strong>.
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {patches.map((p) => {
+                const isSelected = p.slug === selectedSlug;
+                return (
+                  <div
+                    key={p.slug}
+                    onClick={() => setSelectedSlug(p.slug)}
+                    className={`cursor-pointer rounded-lg border p-3 transition ${
+                      isSelected
+                        ? "border-cyan-500/60 bg-cyan-950/20"
+                        : "border-slate-800 bg-slate-950/60 hover:border-slate-700"
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="truncate text-xs font-semibold text-slate-100">
+                          {p.name}
+                        </div>
+                        <div className="mt-0.5 truncate font-mono text-[10px] text-slate-400">
+                          {p.slug} • {p.entry_count} entr{p.entry_count === 1 ? "y" : "ies"}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                      {p.deployed ? (
+                        <span className="rounded border border-emerald-500/40 bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300">
+                          Deployed
+                        </span>
+                      ) : (
+                        <span className="rounded border border-slate-700 bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-400">
+                          Not Deployed
+                        </span>
+                      )}
+                      {p.needs_deploy && (
+                        <span className="rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
+                          Unpublished Changes
+                        </span>
+                      )}
+                    </div>
+
+                    <div
+                      className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-slate-800/80 pt-2"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <button
+                        type="button"
+                        disabled={blockedApply || busyAction !== null}
+                        onClick={() => void handleDeploy(p.slug)}
+                        title={
+                          blockedApply
+                            ? "Close Stellaris and Paradox Launcher before deploying"
+                            : "Deploy to user_dir/mod/ and add to active playset"
+                        }
+                        className="inline-flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-500/15 px-2 py-1 text-[10px] font-medium text-emerald-200 hover:bg-emerald-500/25 disabled:cursor-not-allowed disabled:opacity-40"
+                      >
+                        {busyAction === `deploy:${p.slug}` ? (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        ) : (
+                          <Rocket className="h-3 w-3" />
+                        )}
+                        {p.deployed ? "Redeploy" : "Deploy"}
+                      </button>
+
+                      {p.deployed && (
+                        <button
+                          type="button"
+                          disabled={blockedApply || busyAction !== null}
+                          onClick={() => void handleUndeploy(p.slug)}
+                          title={
+                            blockedApply
+                              ? "Close Stellaris and Paradox Launcher before undeploying"
+                              : "Remove Codex-managed mod from user_dir/mod/"
+                          }
+                          className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-800 px-2 py-1 text-[10px] font-medium text-slate-200 hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-40"
+                        >
+                          {busyAction === `undeploy:${p.slug}` ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : (
+                            <UploadCloud className="h-3 w-3 rotate-180" />
+                          )}
+                          Undeploy
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        disabled={(p.deployed && blockedApply) || busyAction !== null}
+                        onClick={() => void handleDeletePatch(p)}
+                        title="Delete patch from workspace"
+                        className="ml-auto inline-flex items-center gap-1 rounded border border-rose-500/30 bg-rose-500/10 px-2 py-1 text-[10px] font-medium text-rose-300 hover:bg-rose-500/20 disabled:cursor-not-allowed disabled:opacity-40"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                        Delete
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </aside>
+
+      {/* Main Pane */}
+      <section className="space-y-4 lg:col-span-8 xl:col-span-9">
+        <div className="rounded-xl border border-slate-800 bg-slate-900/70">
+          {/* Sub-tab header */}
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 px-4 py-2.5">
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => setSubTab("entries")}
+                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition ${
+                  subTab === "entries"
+                    ? "bg-cyan-500/20 text-cyan-300"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                <Code2 className="h-3.5 w-3.5" />
+                Entries &amp; Editor
+              </button>
+              <button
+                type="button"
+                onClick={() => setSubTab("history")}
+                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition ${
+                  subTab === "history"
+                    ? "bg-cyan-500/20 text-cyan-300"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                <History className="h-3.5 w-3.5" />
+                Git History
+              </button>
+            </div>
+
+            {patchDetail && (
+              <div className="flex items-center gap-2 font-mono text-[11px] text-slate-400">
+                <span>{patchDetail.registry_id}</span>
+                {patchDetail.latest_sha && (
+                  <span className="rounded bg-slate-800 px-1.5 py-0.5 text-slate-300">
+                    {patchDetail.latest_sha.slice(0, 7)}
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+
+          {subTab === "entries" ? (
+            !selectedSlug ? (
+              <div className="py-16 text-center text-xs text-slate-500">
+                Select or create a patch mod on the left to inspect and edit its entries.
+              </div>
+            ) : loadingDetail && !patchDetail ? (
+              <div className="flex items-center justify-center gap-2 py-16 text-xs text-slate-400">
+                <Loader2 className="h-4 w-4 animate-spin text-cyan-400" />
+                Loading patch entries...
+              </div>
+            ) : patchDetail ? (
+              <div className="space-y-4 p-4">
+                {/* Toolbar */}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="relative w-full sm:w-80">
+                    <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
+                    <input
+                      type="text"
+                      value={entrySearch}
+                      onChange={(e) => setEntrySearch(e.target.value)}
+                      placeholder="Search entries by key, category, mod, or file..."
+                      className="w-full rounded-md border border-slate-700 bg-slate-950 py-1.5 pr-7 pl-8 text-xs text-slate-100 placeholder-slate-500 focus:border-cyan-500 focus:outline-none"
+                    />
+                    {entrySearch && (
+                      <button
+                        type="button"
+                        onClick={() => setEntrySearch("")}
+                        className="absolute top-1/2 right-2 -translate-y-1/2 text-slate-500 hover:text-slate-300"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setShowAddEntryForm((v) => !v)}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-cyan-500/40 bg-cyan-500/15 px-3 py-1.5 text-xs font-medium text-cyan-200 hover:bg-cyan-500/25"
+                  >
+                    <FilePlus2 className="h-3.5 w-3.5" />
+                    Add Custom Entry
+                  </button>
+                </div>
+
+                {/* Add Custom Entry Form */}
+                {showAddEntryForm && (
+                  <form
+                    onSubmit={(e) => void handleAddCustomEntry(e)}
+                    className="space-y-3 rounded-lg border border-slate-700 bg-slate-950/80 p-4 text-xs"
+                  >
+                    <div className="flex items-center justify-between">
+                      <h3 className="font-semibold text-slate-200">New Custom Patch Entry</h3>
+                      <button
+                        type="button"
+                        onClick={() => setShowAddEntryForm(false)}
+                        className="text-slate-400 hover:text-slate-200"
+                      >
+                        <X className="h-4 w-4" />
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+                      <select
+                        value={customTier}
+                        onChange={(e) => setCustomTier(e.target.value as "object" | "file")}
+                        className="rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-100"
+                      >
+                        <option value="object">Object (Tier 2)</option>
+                        <option value="file">File (Tier 1)</option>
+                      </select>
+                      <input
+                        type="text"
+                        required
+                        value={customCategory}
+                        onChange={(e) => setCustomCategory(e.target.value)}
+                        placeholder="Category (e.g. common/buildings)"
+                        className="rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 font-mono text-xs text-slate-100"
+                      />
+                      <input
+                        type="text"
+                        required
+                        value={customKey}
+                        onChange={(e) => setCustomKey(e.target.value)}
+                        placeholder="Object key or relpath"
+                        className="rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 font-mono text-xs text-slate-100"
+                      />
+                      {customTier === "object" ? (
+                        <select
+                          value={customRule}
+                          onChange={(e) => setCustomRule(e.target.value)}
+                          className="rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 font-mono text-xs text-slate-100"
+                        >
+                          <option value="LIOS">LIOS</option>
+                          <option value="FIOS">FIOS</option>
+                          <option value="LOCA_REPLACE">LOCA_REPLACE</option>
+                          <option value="UNKNOWN_DEFAULT">UNKNOWN_DEFAULT</option>
+                        </select>
+                      ) : (
+                        <input
+                          type="text"
+                          value={customTargetFilename}
+                          onChange={(e) => setCustomTargetFilename(e.target.value)}
+                          placeholder="Target relpath (optional)"
+                          className="rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 font-mono text-xs text-slate-100"
+                        />
+                      )}
+                    </div>
+                    {customTier === "object" && (
+                      <input
+                        type="text"
+                        value={customTargetFilename}
+                        onChange={(e) => setCustomTargetFilename(e.target.value)}
+                        placeholder="Target filename override (optional, e.g. ~zz_codex_custom.txt)"
+                        className="w-full rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 font-mono text-xs text-slate-100"
+                      />
+                    )}
+                    <textarea
+                      rows={6}
+                      value={customContent}
+                      onChange={(e) => setCustomContent(e.target.value)}
+                      placeholder="Clausewitz script or file content..."
+                      spellCheck={false}
+                      className="w-full rounded border border-slate-700 bg-slate-900 p-2.5 font-mono text-xs text-slate-100 focus:border-cyan-500 focus:outline-none"
+                    />
+                    <div className="flex justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setShowAddEntryForm(false)}
+                        className="rounded border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs text-slate-300 hover:bg-slate-700"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={busyAction === "add-entry"}
+                        className="inline-flex items-center gap-1.5 rounded bg-cyan-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-cyan-500 disabled:opacity-50"
+                      >
+                        {busyAction === "add-entry" ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Plus className="h-3.5 w-3.5" />
+                        )}
+                        Add &amp; Commit
+                      </button>
+                    </div>
+                  </form>
+                )}
+
+                {/* Entry List + Editor Split */}
+                <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
+                  {/* Entries List */}
+                  <div className="max-h-[58vh] space-y-1.5 overflow-y-auto rounded-lg border border-slate-800 bg-slate-950/60 p-2 xl:col-span-5">
+                    {filteredEntries.length === 0 ? (
+                      <div className="py-10 text-center text-xs text-slate-500">
+                        {patchDetail.entries.length === 0
+                          ? "No entries in this patch yet."
+                          : "No entries match your search."}
+                      </div>
+                    ) : (
+                      filteredEntries.map((entry) => {
+                        const active = entry.entry_id === selectedEntryId;
+                        return (
+                          <button
+                            key={entry.entry_id}
+                            type="button"
+                            onClick={() => setSelectedEntryId(entry.entry_id)}
+                            className={`w-full rounded-md border p-2.5 text-left transition ${
+                              active
+                                ? "border-cyan-500/60 bg-cyan-950/25"
+                                : "border-slate-800/80 bg-slate-900/60 hover:border-slate-700"
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="truncate font-mono text-xs font-semibold text-slate-100">
+                                {entry.key}
+                              </span>
+                              <div className="flex shrink-0 items-center gap-1">
+                                {entry.content_kind === "binary" && (
+                                  <span className="rounded border border-violet-500/40 bg-violet-500/15 px-1.5 py-0.5 font-mono text-[10px] text-violet-300">
+                                    binary
+                                  </span>
+                                )}
+                                <span className="rounded border border-slate-700 bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
+                                  {entry.rule}
+                                </span>
+                              </div>
+                            </div>
+                            <div className="mt-1 flex flex-wrap items-center gap-1.5 font-mono text-[10px] text-slate-400">
+                              <span>{entry.tier}</span>
+                              <span>•</span>
+                              <span className="truncate">{entry.category}</span>
+                            </div>
+                            <div className="mt-1 truncate text-[10px] text-slate-500">
+                              From: <span className="text-slate-300">{entry.source_mod}</span> →{" "}
+                              <span className="font-mono text-cyan-300/90">
+                                {entry.target_filename}
+                              </span>
+                            </div>
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+
+                  {/* Entry Editor */}
+                  <div className="flex flex-col rounded-lg border border-slate-800 bg-slate-950/60 xl:col-span-7">
+                    {!selectedEntry ? (
+                      <div className="flex flex-1 items-center justify-center py-16 text-xs text-slate-500">
+                        Select an entry to inspect or edit.
+                      </div>
+                    ) : (
+                      <div className="flex h-full flex-col">
+                        <div className="space-y-2 border-b border-slate-800 p-3 text-xs">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="font-mono font-semibold text-slate-100">
+                              {selectedEntry.key}
+                            </span>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                disabled={busyAction !== null}
+                                onClick={() => void handleSaveEntry()}
+                                className="inline-flex items-center gap-1 rounded bg-cyan-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-cyan-500 disabled:opacity-50"
+                              >
+                                {busyAction === "save-entry" ? (
+                                  <Loader2 className="h-3 w-3 animate-spin" />
+                                ) : (
+                                  <Save className="h-3 w-3" />
+                                )}
+                                Save &amp; Commit
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busyAction !== null}
+                                onClick={() => void handleDeleteEntry()}
+                                className="inline-flex items-center gap-1 rounded border border-rose-500/40 bg-rose-500/15 px-2.5 py-1 text-[11px] font-medium text-rose-200 hover:bg-rose-500/25 disabled:opacity-50"
+                              >
+                                <Trash2 className="h-3 w-3" />
+                                Delete Entry
+                              </button>
+                            </div>
+                          </div>
+
+                          <label className="flex items-center gap-2">
+                            <span className="shrink-0 text-slate-400">Target filename:</span>
+                            <input
+                              type="text"
+                              value={editorTargetFilename}
+                              onChange={(e) => setEditorTargetFilename(e.target.value)}
+                              className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 font-mono text-xs text-slate-100 focus:border-cyan-500 focus:outline-none"
+                            />
+                          </label>
+
+                          {Object.keys(selectedEntry.local_vars).length > 0 && (
+                            <div className="rounded border border-slate-800 bg-slate-900/70 px-2.5 py-1.5 font-mono text-[10px] text-slate-300">
+                              <span className="text-slate-400">Preserved @vars: </span>
+                              {Object.entries(selectedEntry.local_vars)
+                                .map(([k, v]) => `${k} = ${v}`)
+                                .join(" • ")}
+                            </div>
+                          )}
+                        </div>
+
+                        {selectedEntry.content_kind === "binary" ? (
+                          <div className="flex flex-1 flex-col items-center justify-center gap-2 p-8 text-center">
+                            <Binary className="h-8 w-8 text-violet-400" />
+                            <p className="text-xs font-semibold text-slate-200">
+                              Binary Asset Override (Text Editing Disabled)
+                            </p>
+                            <p className="max-w-md text-[11px] text-slate-400">
+                              Raw bytes from <span className="text-slate-200">{selectedEntry.source_mod}</span>{" "}
+                              (<span className="font-mono">{selectedEntry.source_relpath}</span>) are stored verbatim in{" "}
+                              <span className="font-mono text-violet-300">
+                                {selectedEntry.blob_path ?? `blobs/${selectedEntry.entry_id}.bin`}
+                              </span>{" "}
+                              and copied byte-for-byte into <span className="font-mono">mod_tree/</span>.
+                            </p>
+                          </div>
+                        ) : (
+                          <textarea
+                            value={editorContent}
+                            onChange={(e) => setEditorContent(e.target.value)}
+                            spellCheck={false}
+                            rows={16}
+                            className="min-h-[360px] flex-1 resize-y bg-slate-950 p-3 font-mono text-xs leading-5 text-slate-100 focus:outline-none"
+                          />
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            ) : null
+          ) : (
+            /* Git History Sub-tab */
+            <div className="space-y-4 p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs">
+                  <GitBranch className="h-4 w-4 text-cyan-400" />
+                  <span className="font-semibold text-slate-200">Workspace Git History</span>
+                </div>
+
+                <div className="inline-flex rounded-md border border-slate-700 bg-slate-950 p-0.5 text-xs">
+                  <button
+                    type="button"
+                    disabled={!selectedSlug}
+                    onClick={() => setHistoryScope("selected")}
+                    className={`rounded px-2.5 py-1 font-medium transition disabled:opacity-40 ${
+                      historyScope === "selected"
+                        ? "bg-cyan-500/20 text-cyan-300"
+                        : "text-slate-400 hover:text-slate-200"
+                    }`}
+                  >
+                    {selectedSlug ? `Patch: ${selectedSlug}` : "Selected Patch"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setHistoryScope("all")}
+                    className={`rounded px-2.5 py-1 font-medium transition ${
+                      historyScope === "all"
+                        ? "bg-cyan-500/20 text-cyan-300"
+                        : "text-slate-400 hover:text-slate-200"
+                    }`}
+                  >
+                    All Patches
+                  </button>
+                </div>
+              </div>
+
+              {loadingHistory ? (
+                <div className="flex items-center justify-center gap-2 py-12 text-xs text-slate-400">
+                  <Loader2 className="h-4 w-4 animate-spin text-cyan-400" />
+                  Loading Git commits...
+                </div>
+              ) : commits.length === 0 ? (
+                <div className="py-12 text-center text-xs text-slate-500">
+                  No commits recorded yet.
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
+                  {/* Commit Timeline */}
+                  <div className="max-h-[58vh] space-y-2 overflow-y-auto rounded-lg border border-slate-800 bg-slate-950/60 p-2 xl:col-span-5">
+                    {commits.map((c) => {
+                      const active = c.sha === selectedSha;
+                      return (
+                        <div
+                          key={c.sha}
+                          onClick={() => setSelectedSha(c.sha)}
+                          className={`cursor-pointer rounded-md border p-2.5 transition ${
+                            active
+                              ? "border-cyan-500/60 bg-cyan-950/25"
+                              : "border-slate-800 bg-slate-900/60 hover:border-slate-700"
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="inline-flex items-center gap-1 font-mono text-[11px] font-semibold text-cyan-300">
+                              <GitCommitHorizontal className="h-3.5 w-3.5" />
+                              {c.short_sha}
+                            </span>
+                            <span className="text-[10px] text-slate-500">
+                              {new Date(c.author_date).toLocaleString()}
+                            </span>
+                          </div>
+                          <p className="mt-1 text-xs text-slate-100">{c.message}</p>
+                          <div
+                            className="mt-2 flex flex-wrap items-center gap-1.5"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <button
+                              type="button"
+                              disabled={busyAction !== null}
+                              onClick={() => void handleRevertOrRestore(c.sha, "revert")}
+                              className="inline-flex items-center gap-1 rounded border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-medium text-amber-200 hover:bg-amber-500/25 disabled:opacity-40"
+                            >
+                              <RotateCcw className="h-2.5 w-2.5" />
+                              Revert Commit
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busyAction !== null}
+                              onClick={() => void handleRevertOrRestore(c.sha, "restore")}
+                              className="inline-flex items-center gap-1 rounded border border-rose-500/40 bg-rose-500/15 px-2 py-0.5 text-[10px] font-medium text-rose-200 hover:bg-rose-500/25 disabled:opacity-40"
+                            >
+                              Restore Tree Here
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {/* Unified Diff Viewer */}
+                  <div className="flex max-h-[58vh] flex-col overflow-hidden rounded-lg border border-slate-800 bg-slate-950 xl:col-span-7">
+                    <div className="border-b border-slate-800 bg-slate-900/90 px-3 py-2 font-mono text-[11px] text-slate-300">
+                      {selectedSha ? `Commit Diff: ${selectedSha}` : "Select a commit"}
+                    </div>
+                    {loadingDiff ? (
+                      <div className="flex items-center justify-center gap-2 py-12 text-xs text-slate-400">
+                        <Loader2 className="h-4 w-4 animate-spin text-cyan-400" />
+                        Loading commit diff...
+                      </div>
+                    ) : (
+                      <div className="flex-1 overflow-auto py-2">
+                        {commitDiff ? renderUnifiedDiffLines(commitDiff) : (
+                          <div className="px-4 py-8 text-center text-xs text-slate-500">
+                            No diff output.
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </section>
+    </div>
+  );
+}
