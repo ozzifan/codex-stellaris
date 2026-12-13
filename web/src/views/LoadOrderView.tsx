@@ -14,6 +14,7 @@ import {
   FolderInput,
   Globe,
   GripVertical,
+  Hash,
   Layers,
   Pencil,
   Plus,
@@ -151,6 +152,9 @@ export function LoadOrderView({
   const [editingSepIndex, setEditingSepIndex] = useState<number | null>(null);
   const [editingSepTitle, setEditingSepTitle] = useState("");
 
+  const [movingPosIndex, setMovingPosIndex] = useState<number | null>(null);
+  const [movingPosValue, setMovingPosValue] = useState("");
+
   const modsById = useMemo(() => {
     const map = new Map<string, ModSummary>();
     for (const m of mods) {
@@ -236,6 +240,27 @@ export function LoadOrderView({
     const [moved] = next.splice(fromIdx, 1);
     next.splice(toIdx, 0, moved);
     void onUpdateItems(next);
+  };
+
+  const moveToTargetPosition = (fromIdx: number, rawPos: string) => {
+    const targetPos = Number.parseInt(rawPos.trim(), 10);
+    setMovingPosIndex(null);
+    if (Number.isNaN(targetPos) || targetPos < 1 || items.length === 0) {
+      return;
+    }
+
+    let targetIdx: number | null = null;
+    for (const [idx, rank] of priorityByIndex.entries()) {
+      if (rank === targetPos) {
+        targetIdx = idx;
+        break;
+      }
+    }
+    if (targetIdx === null) {
+      targetIdx = Math.min(targetPos - 1, items.length - 1);
+    }
+
+    moveItem(fromIdx, targetIdx);
   };
 
   const toggleModEnabled = (idx: number) => {
@@ -794,6 +819,59 @@ export function LoadOrderView({
                       >
                         <ArrowDownToLine className="h-3.5 w-3.5" />
                       </button>
+
+                      {movingPosIndex === index ? (
+                        <form
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            moveToTargetPosition(index, movingPosValue);
+                          }}
+                          className="ml-1 flex items-center gap-1"
+                        >
+                          <input
+                            type="number"
+                            min={1}
+                            max={items.length}
+                            value={movingPosValue}
+                            autoFocus
+                            onChange={(e) => setMovingPosValue(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === "Escape") {
+                                setMovingPosIndex(null);
+                              }
+                            }}
+                            aria-label="Target priority position"
+                            className="h-6 w-14 rounded border border-cyan-500/60 bg-slate-950 px-1.5 text-center font-mono text-[11px] text-slate-100 focus:outline-none"
+                          />
+                          <button
+                            type="submit"
+                            title="Confirm Move"
+                            className="rounded p-1 text-emerald-400 hover:bg-slate-800"
+                          >
+                            <Check className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            title="Cancel Move"
+                            onClick={() => setMovingPosIndex(null)}
+                            className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-200"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        </form>
+                      ) : (
+                        <button
+                          type="button"
+                          title="Move to Position"
+                          onClick={() => {
+                            setMovingPosIndex(index);
+                            setMovingPosValue(String(priority ?? index + 1));
+                          }}
+                          className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-cyan-300"
+                        >
+                          <Hash className="h-3.5 w-3.5" />
+                        </button>
+                      )}
                     </div>
                   </div>
                 </div>
