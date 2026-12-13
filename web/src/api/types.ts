@@ -1,0 +1,194 @@
+export interface PathsInfo {
+  game_dir: string | null;
+  user_dir: string | null;
+  workshop_dir: string | null;
+  appworkshop_acf: string | null;
+  errors: string[];
+}
+
+export interface GameVersionInfo {
+  version: string;
+  raw_version: string;
+  mods_compatibility_version: string;
+}
+
+export interface StatusResponse {
+  paths: PathsInfo;
+  game_version: GameVersionInfo | null;
+  active_playset_slug: string | null;
+  active_playset_name: string | null;
+  has_unapplied_changes: boolean;
+  active_mods: number;
+  total_mods: number;
+  layer_count: number;
+  file_count: number;
+  object_count: number;
+  mod_conflicts: number;
+  vanilla_overrides: number;
+  vanilla_wins: number;
+  additive_merges: number;
+  duplicate_ok: number;
+  parse_warnings: string[];
+}
+
+export interface ParadoxStatus {
+  stellaris_running: boolean;
+  launcher_running: boolean;
+  blocked_apply: boolean;
+}
+
+export interface PlaysetSummary {
+  slug: string;
+  name: string;
+  source: string;
+  updated_at: string;
+  mod_count: number;
+  enabled_count: number;
+}
+
+export interface PlaysetListResponse {
+  active_slug: string | null;
+  playsets: PlaysetSummary[];
+}
+
+export interface PlaysetItemDto {
+  type: "mod" | "separator";
+  registry_id: string | null;
+  enabled: boolean;
+  note: string;
+  id: string | null;
+  title: string | null;
+  collapsed: boolean;
+  color: string | null;
+}
+
+export interface PlaysetDetail {
+  slug: string;
+  name: string;
+  source: string;
+  updated_at: string;
+  items: PlaysetItemDto[];
+}
+
+export interface SqlitePlaysetSummary {
+  id: string;
+  name: string;
+  is_active: boolean;
+  load_order: string | null;
+  created_on: number | null;
+  mod_count: number;
+}
+
+export interface ParadoxPlaysetsResponse {
+  sqlite_playsets: SqlitePlaysetSummary[];
+  dlc_load_available: boolean;
+}
+
+export interface ImportCollectionResponse {
+  playset: PlaysetDetail;
+  missing_ids: string[];
+  warnings: string[];
+}
+
+export interface ExportPlaysetResponse {
+  export: Record<string, unknown>;
+  warnings: string[];
+}
+
+export interface ApplyPlaysetResponse {
+  enabled_count?: number;
+  applied_mods?: number;
+  disabled_mods?: number;
+  backups?: string[];
+  sqlite_updated?: boolean;
+  playset_id?: string | null;
+  [key: string]: unknown;
+}
+
+export interface SteamMetaDto {
+  publishedfileid?: string;
+  title: string;
+  time_updated?: number | string | null;
+  file_size?: number | string | null;
+  preview_url: string;
+  tags: unknown[];
+  description?: string;
+}
+
+export type VersionStatus = "compatible" | "older" | "newer" | "invalid" | "unknown";
+
+export interface ModSummary {
+  registry_id: string;
+  name: string;
+  supported_version: string;
+  version_status: VersionStatus;
+  remote_file_id: string | null;
+  tags: string[];
+  picture: string | null;
+  version: string | null;
+  path: string | null;
+  archive: string | null;
+  is_archive: boolean;
+  replace_path: string[];
+  dependencies: string[];
+  parse_warnings: string[];
+  steam: SteamMetaDto | null;
+  is_outdated: boolean;
+  win_count: number;
+  loss_count: number;
+}
+
+export type ModDetail = ModSummary;
+
+export interface SteamRefreshResponse {
+  refreshed_count: number;
+  warnings: string[];
+}
+
+export interface ProvenanceEntryDto {
+  layer_index: number;
+  mod_name: string;
+  registry_id: string;
+  relpath: string;
+  start_line: number | null;
+  end_line: number | null;
+  status: "winner" | "overridden" | "shadowed_by_file" | "suppressed_by_replace_path";
+  normalized_hash: string | null;
+}
+
+export type ConflictScope =
+  | "mod_conflict"
+  | "vanilla_override"
+  | "vanilla_wins"
+  | "additive_merge"
+  | "duplicate_ok";
+
+export interface ConflictRecordDto {
+  conflict_id: string;
+  tier: "file" | "object";
+  scope: ConflictScope;
+  rule: string;
+  category: string;
+  key: string;
+  resolution_reason: string;
+  identical: boolean;
+  winner_layer: number;
+  losing_layers: number[];
+  timeline: ProvenanceEntryDto[];
+}
+
+export interface ConflictListResponse {
+  total: number;
+  limit: number;
+  offset: number;
+  items: ConflictRecordDto[];
+}
+
+export interface ConflictDiffResponse {
+  conflict_id: string;
+  left_layer: number;
+  right_layer: number;
+  left_text: string;
+  right_text: string;
+  timeline: ProvenanceEntryDto[];
+}

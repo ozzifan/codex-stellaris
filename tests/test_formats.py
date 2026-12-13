@@ -1,0 +1,122 @@
+from pathlib import Path
+
+from stellaris_codex.formats.clausewitz import extract_clausewitz_objects
+from stellaris_codex.formats.descriptor import discover_descriptors, parse_descriptor_file
+from stellaris_codex.formats.localisation import parse_localisation_yml
+
+
+def test_parse_descriptor_fields_and_replace_path(tmp_path: Path):
+    mod_dir = tmp_path / "mod"
+    mod_dir.mkdir()
+    desc = mod_dir / "ugc_123.mod"
+    desc.write_text(
+        'name="Test Mod"\n'
+        'path="C:/mods/test_mod"\n'
+        'remote_file_id="123"\n'
+        'picture="thumb.png"\n'
+        'supported_version="v4.5.*"\n'
+        'replace_path="common/buildings"\n'
+        'dependencies={ "UI Overhaul" }\n'
+        'tags={ "Balance" "Gameplay" }\n',
+        encoding="utf-8",
+    )
+    parsed = parse_descriptor_file(desc, user_dir=tmp_path, compat_version="4.5")
+    assert parsed.registry_id == "mod/ugc_123.mod"
+    assert parsed.name == "Test Mod"
+    assert parsed.remote_file_id == "123"
+    assert parsed.picture == "thumb.png"
+    assert parsed.replace_path == ["common/buildings"]
+    assert parsed.dependencies == ["UI Overhaul"]
+    assert parsed.tags == ["Balance", "Gameplay"]
+    assert parsed.version_status == "compatible"
+
+
+def test_discover_descriptors_and_relative_archive_warnings(tmp_path: Path):
+    mod_dir = tmp_path / "mod"
+    mod_dir.mkdir()
+    (mod_dir / "a_missing.mod").write_text(
+        'name="Missing Archive"\n'
+        'archive="mod/missing.zip"\n'
+        'supported_version="v4.*"\n',
+        encoding="utf-8",
+    )
+    existing_zip = mod_dir / "present.zip"
+    existing_zip.write_bytes(b"PK\x05\x06" + b"\x00" * 18)
+    (mod_dir / "b_present.mod").write_text(
+        'name="Present Archive"\n'
+        'archive="mod/present.zip"\n'
+        'replace_path="common/buildings/"\n'
+        'replace_path="common/districts"\n',
+        encoding="utf-8",
+    )
+
+    found = discover_descriptors(tmp_path, compat_version="4.5")
+    assert [m.registry_id for m in found] == ["mod/a_missing.mod", "mod/b_present.mod"]
+    assert found[0].version_status == "invalid"
+    assert any("missing" in w.lower() for w in found[0].parse_warnings)
+    assert found[1].archive == existing_zip
+    assert found[1].replace_path == ["common/buildings", "common/districts"]
+    assert found[1].parse_warnings == []
+
+
+def test_clausewitz_events_defines_and_identical_hash():
+    ev_text = '''namespace = mymod
+# comment ignored in hash
+country_event = {
+    id = mymod.1
+    title = "mymod.1.name"
+}
+inline_script = { script = something }
+carrier_event = {
+    id = mymod.2
+}
+'''
+    objs, warns = extract_clausewitz_objects(ev_text, "events/mymod_events.txt")
+    assert warns == []
+    assert [o.object_id for o in objs] == ["mymod.1", "mymod.2"]
+    assert objs[0].kind == "country_event"
+    assert objs[1].kind == "carrier_event"
+
+    a_objs, _ = extract_clausewitz_objects(
+        "NGameplay = {\n  # c1\n  MAX_TRAITS = 5\n}\n",
+        "common/defines/00_defines.txt",
+    )
+    b_objs, _ = extract_clausewitz_objects(
+        "NGameplay = {\n\tMAX_TRAITS = 5 # c2\n}\n",
+        "common/defines/00_defines.txt",
+    )
+    assert a_objs[0].object_id == "NGameplay.MAX_TRAITS"
+    assert a_objs[0].kind == "NGameplay"
+    assert a_objs[0].normalized_hash == b_objs[0].normalized_hash
+
+
+def test_clausewitz_missing_event_id_emits_warning():
+    ev_text = """country_event = {
+    title = "no_id.name"
+}
+planet_event = {
+    id = ok.1
+}
+"""
+    objs, warns = extract_clausewitz_objects(ev_text, "events/broken.txt")
+    assert [o.object_id for o in objs] == ["ok.1"]
+    assert len(warns) == 1
+    assert "id" in warns[0].lower()
+
+
+def test_clausewitz_scripted_variables_scoping():
+    text = "@cost = 100\nbuilding_lab = { cost = @cost }\n"
+    b_objs, _ = extract_clausewitz_objects(text, "common/buildings/00_labs.txt")
+    assert [o.object_id for o in b_objs] == ["building_lab"]
+
+    sv_objs, _ = extract_clausewitz_objects(text, "common/scripted_variables/00_vars.txt")
+    assert [o.object_id for o in sv_objs] == ["@cost", "building_lab"]
+    assert sv_objs[0].kind == "scripted_variable"
+
+
+def test_parse_localisation_yml_bom_and_version_tag():
+    yml = '\ufeffl_english:\n tech_lasers:0 "Red Lasers"\n tech_shields "Shields" # trailing\n'
+    objs, warns = parse_localisation_yml(yml, "localisation/english/name_lists/test_l_english.yml")
+    assert warns == []
+    assert [o.object_id for o in objs] == ["tech_lasers", "tech_shields"]
+    assert all(o.kind == "loca" for o in objs)

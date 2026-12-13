@@ -1,0 +1,304 @@
+"""Pure-Python Clausewitz `.txt` tokenizer and top-level block extractor."""
+
+from __future__ import annotations
+
+import hashlib
+from dataclasses import dataclass
+
+from stellaris_codex.model.types import ObjectDef
+
+
+@dataclass(frozen=True)
+class _Token:
+    kind: str  # "ATOM", "QSTR", "OP", "LBRACE", "RBRACE"
+    value: str
+    line: int
+
+
+_TWO_CHAR_OPS = (">=", "<=", "!=", "?=")
+_ONE_CHAR_OPS = ("=", "<", ">")
+
+
+def _tokenize_clausewitz(text: str) -> tuple[list[_Token], list[str]]:
+    tokens: list[_Token] = []
+    warnings: list[str] = []
+    i = 0
+    n = len(text)
+    line = 1
+
+    while i < n:
+        ch = text[i]
+
+        if ch == "\n":
+            line += 1
+            i += 1
+            continue
+
+        if ch.isspace():
+            i += 1
+            continue
+
+        if ch == "#":
+            while i < n and text[i] != "\n":
+                i += 1
+            continue
+
+        if ch == "{":
+            tokens.append(_Token("LBRACE", "{", line))
+            i += 1
+            continue
+
+        if ch == "}":
+            tokens.append(_Token("RBRACE", "}", line))
+            i += 1
+            continue
+
+        if i + 1 < n and text[i : i + 2] in _TWO_CHAR_OPS:
+            tokens.append(_Token("OP", text[i : i + 2], line))
+            i += 2
+            continue
+
+        if ch in _ONE_CHAR_OPS:
+            tokens.append(_Token("OP", ch, line))
+            i += 1
+            continue
+
+        if ch == '"':
+            start_line = line
+            i += 1
+            buf: list[str] = []
+            closed = False
+            while i < n:
+                c = text[i]
+                if c == "\n":
+                    line += 1
+                    buf.append(c)
+                    i += 1
+                elif c == "\\" and i + 1 < n:
+                    nxt = text[i + 1]
+                    if nxt == "n":
+                        buf.append("\n")
+                    elif nxt == "t":
+                        buf.append("\t")
+                    elif nxt == "r":
+                        buf.append("\r")
+                    else:
+                        buf.append(nxt)
+                    i += 2
+                elif c == '"':
+                    closed = True
+                    i += 1
+                    break
+                else:
+                    buf.append(c)
+                    i += 1
+            if not closed:
+                warnings.append(f"Line {start_line}: Unterminated quoted string")
+            tokens.append(_Token("QSTR", "".join(buf), start_line))
+            continue
+
+        start = i
+        while (
+            i < n
+            and not text[i].isspace()
+            and text[i] not in ("{", "}", "#", '"', "=", "<", ">")
+            and not (i + 1 < n and text[i : i + 2] in _TWO_CHAR_OPS)
+        ):
+            i += 1
+        tokens.append(_Token("ATOM", text[start:i], line))
+
+    return tokens, warnings
+
+
+def _hash_tokens(tokens: list[_Token], start: int, end: int) -> str:
+    h = hashlib.sha256()
+    for tok in tokens[start:end]:
+        h.update(tok.kind.encode("ascii"))
+        h.update(b":")
+        h.update(tok.value.encode("utf-8"))
+        h.update(b"\0")
+    return h.hexdigest()
+
+
+def _find_matching_rbrace(tokens: list[_Token], lbrace_idx: int) -> tuple[int, bool]:
+    """Return (rbrace_idx_inclusive_or_eof, was_closed)."""
+    depth = 1
+    i = lbrace_idx + 1
+    n = len(tokens)
+    while i < n:
+        if tokens[i].kind == "LBRACE":
+            depth += 1
+        elif tokens[i].kind == "RBRACE":
+            depth -= 1
+            if depth == 0:
+                return i, True
+        i += 1
+    return n - 1, False
+
+
+def _extract_event_id(tokens: list[_Token], lbrace_idx: int, rbrace_idx: int) -> str | None:
+    """Scan direct children of an event `{ ... }` block for `id = <value>`."""
+    depth = 0
+    i = lbrace_idx + 1
+    while i < rbrace_idx:
+        tok = tokens[i]
+        if tok.kind == "LBRACE":
+            depth += 1
+            i += 1
+            continue
+        if tok.kind == "RBRACE":
+            depth -= 1
+            i += 1
+            continue
+        if (
+            depth == 0
+            and tok.kind in ("ATOM", "QSTR")
+            and tok.value == "id"
+            and i + 2 < rbrace_idx
+            and tokens[i + 1].kind == "OP"
+            and tokens[i + 2].kind in ("ATOM", "QSTR")
+        ):
+            return tokens[i + 2].value
+        i += 1
+    return None
+
+
+def _extract_defines(
+    tokens: list[_Token],
+    relpath: str,
+    warnings: list[str],
+) -> list[ObjectDef]:
+    objects: list[ObjectDef] = []
+    i = 0
+    n = len(tokens)
+
+    while i < n:
+        tok = tokens[i]
+        if tok.kind in ("ATOM", "QSTR") and i + 2 < n and tokens[i + 1].kind == "OP":
+            group_name = tok.value
+            if tokens[i + 2].kind == "LBRACE":
+                rbrace_idx, closed = _find_matching_rbrace(tokens, i + 2)
+                if not closed:
+                    warnings.append(f"{relpath}:{tok.line}: Unclosed block '{group_name}'")
+                j = i + 3
+                limit = rbrace_idx if closed else rbrace_idx + 1
+                while j < limit:
+                    inner = tokens[j]
+                    if inner.kind in ("ATOM", "QSTR") and j + 2 < limit and tokens[j + 1].kind == "OP":
+                        key_name = inner.value
+                        if tokens[j + 2].kind == "LBRACE":
+                            inner_end, inner_closed = _find_matching_rbrace(tokens, j + 2)
+                            end_idx = min(inner_end, limit - 1) if not inner_closed else inner_end
+                            objects.append(
+                                ObjectDef(
+                                    object_id=f"{group_name}.{key_name}",
+                                    kind=group_name,
+                                    start_line=inner.line,
+                                    end_line=tokens[end_idx].line,
+                                    normalized_hash=_hash_tokens(tokens, j, end_idx + 1),
+                                )
+                            )
+                            j = end_idx + 1
+                            continue
+                        val_tok = tokens[j + 2]
+                        objects.append(
+                            ObjectDef(
+                                object_id=f"{group_name}.{key_name}",
+                                kind=group_name,
+                                start_line=inner.line,
+                                end_line=val_tok.line,
+                                normalized_hash=_hash_tokens(tokens, j, j + 3),
+                            )
+                        )
+                        j += 3
+                        continue
+                    j += 1
+                i = rbrace_idx + 1
+                continue
+        i += 1
+
+    return objects
+
+
+def extract_clausewitz_objects(text: str, relpath: str) -> tuple[list[ObjectDef], list[str]]:
+    """Extract top-level Clausewitz objects from `text` according to `relpath` rules."""
+    norm_rel = relpath.replace("\\", "/").lstrip("/").lower()
+    tokens, warnings = _tokenize_clausewitz(text)
+
+    if norm_rel.startswith("common/defines/"):
+        return _extract_defines(tokens, relpath, warnings), warnings
+
+    is_events = norm_rel.startswith("events/")
+    is_scripted_vars = norm_rel.startswith("common/scripted_variables/")
+
+    objects: list[ObjectDef] = []
+    i = 0
+    n = len(tokens)
+
+    while i < n:
+        tok = tokens[i]
+        if tok.kind == "RBRACE":
+            warnings.append(f"{relpath}:{tok.line}: Unexpected '}}' at top level")
+            i += 1
+            continue
+
+        if tok.kind in ("ATOM", "QSTR") and i + 2 < n and tokens[i + 1].kind == "OP":
+            key = tok.value
+            val_tok = tokens[i + 2]
+
+            if val_tok.kind == "LBRACE":
+                rbrace_idx, closed = _find_matching_rbrace(tokens, i + 2)
+                if not closed:
+                    warnings.append(f"{relpath}:{tok.line}: Unclosed block '{key}'")
+                end_line = tokens[rbrace_idx].line
+                stmt_end = rbrace_idx + 1
+
+                if is_events:
+                    if key in ("namespace", "inline_script"):
+                        i = stmt_end
+                        continue
+                    if key == "event" or key.endswith("_event"):
+                        event_id = _extract_event_id(tokens, i + 2, rbrace_idx if closed else n)
+                        if event_id is None:
+                            warnings.append(f"{relpath}:{tok.line}: {key} block missing 'id' field")
+                        else:
+                            objects.append(
+                                ObjectDef(
+                                    object_id=event_id,
+                                    kind=key,
+                                    start_line=tok.line,
+                                    end_line=end_line,
+                                    normalized_hash=_hash_tokens(tokens, i, stmt_end),
+                                )
+                            )
+                else:
+                    if not key.startswith("@"):
+                        objects.append(
+                            ObjectDef(
+                                object_id=key,
+                                kind="entry",
+                                start_line=tok.line,
+                                end_line=end_line,
+                                normalized_hash=_hash_tokens(tokens, i, stmt_end),
+                            )
+                        )
+                i = stmt_end
+                continue
+
+            # Scalar top-level assignment `key = value`
+            if is_scripted_vars and key.startswith("@"):
+                objects.append(
+                    ObjectDef(
+                        object_id=key,
+                        kind="scripted_variable",
+                        start_line=tok.line,
+                        end_line=val_tok.line,
+                        normalized_hash=_hash_tokens(tokens, i, i + 3),
+                    )
+                )
+            i += 3
+            continue
+
+        i += 1
+
+    return objects, warnings

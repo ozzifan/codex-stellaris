@@ -1,0 +1,214 @@
+"""Parser for Paradox `.mod` and `descriptor.mod` files."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from stellaris_codex.env import classify_supported_version
+from stellaris_codex.model.types import ModDescriptor
+
+
+def _tokenize_descriptor(text: str) -> tuple[list[tuple[str, str]], list[str]]:
+    tokens: list[tuple[str, str]] = []
+    warnings: list[str] = []
+    i = 0
+    n = len(text)
+
+    while i < n:
+        ch = text[i]
+        if ch.isspace():
+            i += 1
+            continue
+        if ch == "#":
+            while i < n and text[i] != "\n":
+                i += 1
+            continue
+        if ch in ("{", "}", "="):
+            tokens.append((ch, ch))
+            i += 1
+            continue
+        if ch == '"':
+            i += 1
+            buf: list[str] = []
+            closed = False
+            while i < n:
+                c = text[i]
+                if c == "\\" and i + 1 < n:
+                    nxt = text[i + 1]
+                    if nxt == "n":
+                        buf.append("\n")
+                    elif nxt == "t":
+                        buf.append("\t")
+                    else:
+                        buf.append(nxt)
+                    i += 2
+                elif c == '"':
+                    closed = True
+                    i += 1
+                    break
+                else:
+                    buf.append(c)
+                    i += 1
+            if not closed:
+                warnings.append("Unterminated quoted string in .mod descriptor")
+            tokens.append(("STR", "".join(buf)))
+            continue
+
+        start = i
+        while i < n and not text[i].isspace() and text[i] not in ("{", "}", "=", "#", '"'):
+            i += 1
+        tokens.append(("ATOM", text[start:i]))
+
+    return tokens, warnings
+
+
+def _normalize_replace_path(raw: str) -> str:
+    return raw.replace("\\", "/").strip().strip("/").lower()
+
+
+def _resolve_mod_target(raw: str, user_dir: Path | None) -> Path:
+    p = Path(raw)
+    if not p.is_absolute() and user_dir is not None:
+        return user_dir / p
+    return p
+
+
+def parse_descriptor_file(
+    mod_file: Path,
+    user_dir: Path | None = None,
+    compat_version: str | None = None,
+) -> ModDescriptor:
+    """Parse a `.mod` descriptor file into a `ModDescriptor`."""
+    warnings: list[str] = []
+    try:
+        text = mod_file.read_text(encoding="utf-8-sig")
+    except UnicodeDecodeError:
+        text = mod_file.read_text(encoding="utf-8", errors="replace")
+        warnings.append(f"Invalid UTF-8 bytes replaced while reading {mod_file.name}")
+    except OSError as exc:
+        warnings.append(f"Failed to read descriptor {mod_file}: {exc}")
+        text = ""
+
+    tokens, tok_warnings = _tokenize_descriptor(text)
+    warnings.extend(tok_warnings)
+
+    if user_dir is not None:
+        try:
+            registry_id = mod_file.relative_to(user_dir).as_posix()
+        except ValueError:
+            registry_id = f"mod/{mod_file.name}"
+    else:
+        registry_id = f"mod/{mod_file.name}"
+
+    name: str | None = None
+    supported_version = ""
+    remote_file_id: str | None = None
+    picture: str | None = None
+    version: str | None = None
+    mod_path: Path | None = None
+    archive_path: Path | None = None
+    replace_paths: list[str] = []
+    dependencies: list[str] = []
+    tags: list[str] = []
+
+    idx = 0
+    total = len(tokens)
+    while idx < total:
+        tok_kind, tok_val = tokens[idx]
+        if tok_kind not in ("ATOM", "STR"):
+            idx += 1
+            continue
+
+        key = tok_val.lower()
+        if idx + 1 >= total or tokens[idx + 1][0] != "=":
+            idx += 1
+            continue
+
+        idx += 2
+        if idx >= total:
+            warnings.append(f"Missing value for key '{key}' in {mod_file.name}")
+            break
+
+        val_kind, val_str = tokens[idx]
+        if val_kind == "{":
+            items: list[str] = []
+            idx += 1
+            depth = 1
+            while idx < total and depth > 0:
+                k, v = tokens[idx]
+                if k == "{":
+                    depth += 1
+                elif k == "}":
+                    depth -= 1
+                elif depth == 1 and k in ("STR", "ATOM"):
+                    items.append(v)
+                idx += 1
+            if depth > 0:
+                warnings.append(f"Unclosed block for '{key}' in {mod_file.name}")
+
+            if key == "tags":
+                tags.extend(items)
+            elif key == "dependencies":
+                dependencies.extend(items)
+            continue
+
+        idx += 1
+        if key == "name":
+            name = val_str
+        elif key == "supported_version":
+            supported_version = val_str
+        elif key == "remote_file_id":
+            remote_file_id = val_str
+        elif key == "picture":
+            picture = val_str
+        elif key == "version":
+            version = val_str
+        elif key == "path":
+            mod_path = _resolve_mod_target(val_str, user_dir)
+        elif key == "archive":
+            archive_path = _resolve_mod_target(val_str, user_dir)
+        elif key == "replace_path":
+            norm = _normalize_replace_path(val_str)
+            if norm:
+                replace_paths.append(norm)
+
+    if not name:
+        name = mod_file.stem
+        warnings.append(f"Missing 'name' field in {mod_file.name}")
+
+    if archive_path is not None and not archive_path.is_file():
+        warnings.append(f"Mod archive is missing on disk: {archive_path}")
+    elif mod_path is not None and not mod_path.is_dir():
+        warnings.append(f"Mod directory is missing on disk: {mod_path}")
+
+    version_status = classify_supported_version(supported_version, compat_version)
+
+    return ModDescriptor(
+        registry_id=registry_id,
+        name=name,
+        supported_version=supported_version,
+        remote_file_id=remote_file_id,
+        tags=tags,
+        picture=picture,
+        version=version,
+        path=mod_path,
+        archive=archive_path,
+        replace_path=replace_paths,
+        dependencies=dependencies,
+        parse_warnings=warnings,
+        version_status=version_status,
+    )
+
+
+def discover_descriptors(
+    user_dir: Path,
+    compat_version: str | None = None,
+) -> list[ModDescriptor]:
+    """Discover and parse all `<user_dir>/mod/*.mod` descriptors."""
+    mod_dir = user_dir / "mod"
+    if not mod_dir.is_dir():
+        return []
+    return [
+        parse_descriptor_file(mod_file, user_dir=user_dir, compat_version=compat_version)
+        for mod_file in sorted(mod_dir.glob("*.mod"))
+    ]
