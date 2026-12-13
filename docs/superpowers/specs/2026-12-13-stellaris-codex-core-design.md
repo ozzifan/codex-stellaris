@@ -41,7 +41,7 @@ Stellaris Codex is structured from day one for clean MIT open-source release:
   - **How Stellaris Overrides Work:** Plain-English explanation of load order (file-path overwrites + `replace_path`) vs. per-folder ASCII filename sorting (**FIOS** vs. **LIOS** vs. **Additive Merge**), and when reordering fixes a conflict vs. when a patch mod is needed.
   - Playsets, MO2-style collapsible separators, Paradox Launcher sync (`.codex.bak` backups + running-process safety guard), and Steam Workshop collection import.
   - Development, `pytest`, TypeScript type-checking, Vite build commands, and authorship/review acknowledgements (Gemini as author, external review by GLM).
-- **Repository Hygiene:** `.stellariscodex_cache/`, `playsets/`, and `config.json` are excluded via `.gitignore` so personal paths, game assets, and user playsets are never committed. Zero personal or machine-specific paths appear in source code or tests.
+- **Repository Hygiene:** Runtime data directories (`playsets/`, `.stellariscodex_cache/`, `config.json`) live at the repository/working root and are anchored with leading `/` in `.gitignore` (`/.stellariscodex_cache/`, `/playsets/`, `/config.json`) so personal paths, game assets, and user playsets are never committed while the `stellaris_codex/playsets/` source package remains tracked. Zero personal or machine-specific paths appear in source code or tests. The compiled `stellaris_codex/static/` bundle is tracked in git so Python-only end users can run the app without Node.js.
 
 ---
 
@@ -63,7 +63,7 @@ stellaris_codex/
   env.py                     # Cross-platform Stellaris / User / Workshop discovery
   model/
     __init__.py
-    types.py                 # Dataclasses: ModDescriptor, Playset, FileEntry, ObjectDef, Conflict, Provenance
+    types.py                 # Dataclasses: ModDescriptor, Playset, FileEntry, ObjectDef, ConflictRecord, ProvenanceEntry
   formats/
     __init__.py
     descriptor.py            # .mod & descriptor.mod parser (path, archive, replace_path, deps, tags)
@@ -84,7 +84,7 @@ stellaris_codex/
   api/
     __init__.py
     app.py                   # FastAPI REST API + SPA static serving
-  static/                    # Compiled Vite/React bundle (from `npm run build` in web/)
+  static/                    # Compiled Vite/React bundle (from `npm run build` in web/, tracked for zero-Node installs)
 web/                         # Vite + React + TypeScript + Tailwind CSS frontend
 tests/                       # pytest unit, integration, and FastAPI TestClient suite
 ```
@@ -98,7 +98,7 @@ tests/                       # pytest unit, integration, and FastAPI TestClient 
 ## 4. Cross-Platform Path Discovery (`env.py`)
 
 `discover_paths()` resolves three roots:
-1. `game_dir`: Stellaris installation root (containing `common/`, `events/`, `localisation/`, `stellaris.exe` or `stellaris`).
+1. `game_dir`: Stellaris installation root (containing `common/`, `events/`, `localisation/`, `launcher-settings.json`, `stellaris.exe` or `stellaris`). Also reads `<game_dir>/launcher-settings.json` (`version`, `rawVersion`, `modsCompatibilityVersion`) to detect the installed Stellaris version for mod compatibility badges and version-aware folder rules.
 2. `user_dir`: Paradox user data directory (containing `mod/`, `dlc_load.json`, `launcher-v2.sqlite`).
 3. `workshop_dir`: Steam Workshop content folder for AppID `281990` (`steamapps/workshop/content/281990`) and `appworkshop_281990.acf` when present.
 
@@ -106,11 +106,11 @@ tests/                       # pytest unit, integration, and FastAPI TestClient 
 1. **CLI flags / environment variables:** `--game-dir` / `STELLARIS_GAME`, `--user-dir` / `STELLARIS_USER`, `--workshop-dir` / `STELLARIS_WORKSHOP`.
 2. **`config.json`:** Checked in the current working directory, then repository root (`game_dir`, `user_dir`, `workshop_dir`).
 3. **Platform auto-discovery:**
-   - **Windows:** Steam install path via Windows registry (`HKCU\Software\Valve\Steam`, `HKLM\SOFTWARE\WOW6432Node\Valve\Steam`), parsed through `steamapps/libraryfolders.vdf` to locate AppID `281990` (`Stellaris` + `workshop/content/281990`), plus GOG/Microsoft Store fallback locations; user dir at `%USERPROFILE%\Documents\Paradox Interactive\Stellaris`.
+   - **Windows:** Steam install path via Windows registry (`HKCU\Software\Valve\Steam`, `HKLM\SOFTWARE\WOW6432Node\Valve\Steam`), parsed through `steamapps/libraryfolders.vdf` to locate AppID `281990` (`Stellaris` + `workshop/content/281990`), plus standard GOG (`C:\GOG Games\Stellaris`) / Xbox-MS Store fallback checks or explicit `config.json`; user dir resolved via Windows Known Folder (`SHGetFolderPathW` / `CSIDL_PERSONAL` for `Documents\Paradox Interactive\Stellaris`, handling OneDrive redirection) with `%USERPROFILE%\Documents\Paradox Interactive\Stellaris` fallback.
    - **Linux:** Native Steam (`~/.local/share/Steam`, `~/.steam/steam`, Flatpak `~/.var/app/com.valvesoftware.Steam/.local/share/Steam`) via `libraryfolders.vdf`; user dir at `~/.local/share/Paradox Interactive/Stellaris` (and Proton `compatdata/281990` fallback).
    - **macOS:** Steam (`~/Library/Application Support/Steam`) via `libraryfolders.vdf`; user dir at `~/Documents/Paradox Interactive/Stellaris`.
 
-If `game_dir` or `user_dir` cannot be located or fails validation, `--check` reports clear diagnostics and API startup enters an unconfigured error state rather than crashing silently.
+If `game_dir` or `user_dir` cannot be located or fails validation, `--check` reports clear diagnostics and API startup enters an unconfigured error state rather than crashing silently. Note: Stellaris `dlc/*.zip` archives contain only audio/music assets while DLC gameplay scripts live in the loose vanilla tree, so DLC `.zip` layering is out of scope for Sub-project 1.
 
 ---
 
@@ -119,7 +119,7 @@ If `game_dir` or `user_dir` cannot be located or fails validation, `--check` rep
 ### 5.1 `.mod` & `descriptor.mod` (`formats/descriptor.py`)
 Parses Paradox descriptor syntax into `ModDescriptor`:
 - `registry_id`: Relative descriptor key used by `dlc_load.json` and `launcher-v2.sqlite` (e.g., `mod/ugc_683230077.mod`).
-- `name`, `supported_version`, `version`, `remote_file_id` (Steam Workshop ID), `tags`.
+- `name`, `supported_version`, `remote_file_id` (Steam Workshop ID), `tags`, `picture`, and optional `version`.
 - `path` (loose folder root) and `archive` (`.zip` archive path, resolved relative to `user_dir` when relative).
 - `replace_path`: List of normalized relative directories (e.g., `common/solar_system_initializers`).
 - `dependencies`: Mod names listed in `dependencies={ ... }`.
@@ -128,23 +128,23 @@ Parses Paradox descriptor syntax into `ModDescriptor`:
 ### 5.2 Valve VDF (`formats/vdf.py`)
 Minimal recursive-descent Valve KeyValues (VDF) text parser supporting quoted keys/values, nested `{ ... }` blocks, and `//` comments. Used for:
 - `libraryfolders.vdf`: Discovering Steam library roots and installed AppID `281990`.
-- `appworkshop_281990.acf`: Reading `WorkshopItemsInstalled` (`size`, `timeupdated`) to detect stale local Workshop downloads compared to Steam API `time_updated`.
+- `appworkshop_281990.acf`: Reading `WorkshopItemsInstalled` (`size`, `timeupdated`, `manifest`) and `WorkshopItemDetails` (`latest_timeupdated`, `latest_manifest` when present as an offline staleness signal) to detect stale local Workshop downloads compared to Steam API `time_updated`.
 
 ### 5.3 Clausewitz `.txt` Tokenizer & Block Extractor (`formats/clausewitz.py`)
 Pure-Python tokenizer and top-level extractor designed for speed and fidelity on Stellaris scripts:
 - **Tokenizer:** Handles `#` line comments, `"..."` quoted strings with escapes, `{` / `}` brace nesting, `=`, `>=`, `<=`, `!=`, `<`, `>`, and `@scripted_variable` declarations/references.
 - **Top-level extraction:** Yields `ObjectDef` records for each top-level statement/block, capturing:
   - `object_id`: Key identifier (see folder-specific rules below).
-  - `kind`: Block keyword or category (e.g., `building`, `technology`, `country_event`, `define`, `scripted_variable`).
+  - `kind`: Actual Clausewitz top-level keyword (e.g., `country_event`, `NGameplay`, `scripted_variable`) or folder-derived `entry` for standard `key = { ... }` blocks.
   - `start_line`, `end_line`: 1-based inclusive line span in the source file for on-demand diff extraction.
   - `normalized_hash`: SHA-256 of the token stream **excluding comments and insignificant whitespace**, so two layers that only differ in comments or indentation are recognized as `identical_override`.
 - **Stellaris-specific extractors:**
-  - **Standard `common/*` files:** Top-level `key = { ... }` uses `key` as `object_id`. Top-level `@var = value` scripts are tracked as `@var` (`scripted_variable`).
-  - **`events/*.txt`:** Top-level blocks are event type keywords (`country_event`, `planet_event`, `fleet_event`, `ship_event`, `pop_event`, `observer_event`, `system_event`, `starbase_event`, `espionage_operation_event`, `first_contact_event`, `situation_event`, `astral_rift_event`). The extractor inspects the inner `id = <namespace>.<number>` field and uses that event ID as `object_id` (falling back to line-indexed warning if `id` is missing).
+  - **Standard `common/*` files:** Top-level `key = { ... }` uses `key` as `object_id`. Top-level `@var = value` statements are tracked as global `scripted_variable` objects **only** inside `common/scripted_variables/`; in all other `common/*.txt` files, `@var` definitions are file-scoped by the Clausewitz engine and are excluded from cross-file Tier 2 conflict resolution.
+  - **`events/*.txt`:** Matches any top-level block whose keyword is `event` or ends with `_event` (skipping `namespace` and `inline_script` statements). The extractor inspects the inner `id = <namespace>.<number>` field and uses that event ID as `object_id` (emitting a non-fatal parse warning if `id` is missing).
   - **`common/defines/*.txt`:** Stellaris defines override per-key inside top-level `NGroup = { KEY = val }` blocks. The extractor emits `NGroup.KEY` as `object_id` with each key's line span and normalized hash.
 
 ### 5.4 Paradox Localisation `.yml` (`formats/localisation.py`)
-Parses `localisation/english/*.yml` and `localisation/replace/**/*.yml` (handling UTF-8 BOM, `l_english:` header, `#` comments, and `key:0 "text"` / `key "text"` entries):
+Recursively scans `localisation/english/**/*.yml` (capturing `name_lists/` and `random_names/` subdirectories) and `localisation/replace/**/*.yml` (handling UTF-8 BOM, `l_english:` header, `#` comments, and `key:0 "text"` / `key "text"` entries; English-only in Sub-project 1):
 - Extracts `object_id` (the localisation key), `version_tag`, `start_line..end_line`, and `normalized_hash` (normalized value string).
 - Tracks whether the file sits under `localisation/replace/` so the Tier 2 resolver models Paradox's replace-folder override priority accurately.
 
@@ -169,12 +169,13 @@ Schema:
 }
 ```
 - **Operations:** Create, clone, rename, delete playset; toggle mod `enabled`; drag-reorder items; add/rename/collapse/color/delete `separator` items; move mods into or across sections.
-- Any mutation updates the active playset in memory and re-runs the Tier 1 + Tier 2 resolver immediately without touching Paradox files on disk.
+- **Paradox / Irony JSON Import & Export:** Supports the community JSON playset format (`{ "game": "stellaris", "mods": [{ "displayName", "enabled", "position", "steamId" }] }`) for importing existing Irony/Paradox collections and exporting Codex playsets (stripping separators).
+- **In-memory Re-resolution & Unapplied State:** Any mutation updates the active playset in memory and re-runs the Tier 1 + Tier 2 resolver immediately (target `< 1s` for ~100–150 active mods using cached manifests) without touching Paradox files on disk. Codex compares the active playset's ordered enabled mods against `dlc_load.json` to expose `has_unapplied_changes`.
 
 ### 6.2 Paradox Sync & Running-Process Guard (`playsets/paradox_sync.py`)
 - **Import:**
-  - From `launcher-v2.sqlite`: reads `playsets` and `playsets_mods` (`ORDER BY position ASC`, joining `mods.gameRegistryId`) to populate a new Codex playset with exact load order and enabled flags.
-  - From `dlc_load.json`: imports `enabled_mods` in listed order when `launcher-v2.sqlite` is absent or selected explicitly.
+  - `GET /api/playsets/paradox` lists available playsets from `launcher-v2.sqlite` (id, name, `isActive`, mod count) and reports `dlc_load.json` availability.
+  - `POST /api/playsets/import/paradox` accepts `{ "source": "sqlite" | "dlc_load", "playset_id"?: string, "name"?: string }`. From `launcher-v2.sqlite`, it reads `playsets_mods` (`ORDER BY position ASC`, joining `mods.gameRegistryId`) for the chosen `playset_id` (defaulting to `isActive = 1`); from `dlc_load.json`, it imports `enabled_mods` in listed order.
 - **Process Guard:**
   - Polled by `GET /api/system/paradox-status` and enforced server-side (`HTTP 409 Conflict`) on `POST /api/playsets/{slug}/apply`.
   - Cross-platform process detection (`tasklist` / `ps` or `pgrep`):
@@ -182,10 +183,11 @@ Schema:
     - Linux / macOS: `stellaris`, `dowser`, `Paradox Launcher`.
 - **Apply to Paradox (`POST /api/playsets/{slug}/apply`):**
   1. Verify neither Stellaris nor Paradox Launcher is running (`409` if running).
-  2. Create timestamped or `.codex.bak` backups of `dlc_load.json` and `launcher-v2.sqlite` before modifying either.
-  3. Extract ordered `enabled_mods` (stripping `separator` entries and disabled mods).
-  4. Write `dlc_load.json` atomically (`tmp` file + `os.replace`), preserving `disabled_dlcs`.
-  5. Update `launcher-v2.sqlite` inside a single `BEGIN ... COMMIT` transaction (with automatic `ROLLBACK` on error): find or create a playset row matching the Codex playset name, set `isActive = 1` (and `0` on other playsets), replace its `playsets_mods` rows with matching `modId`s from `mods` using sequential integer `position` values (`0, 1, 2, ...`, matching Paradox Launcher's `INTEGER` ordering column), and preserve any installed mods as `enabled = 0` if desired or ordered after enabled mods.
+  2. Run a `PRAGMA table_info` schema guard on `launcher-v2.sqlite` (`playsets`: `id, name, isActive, loadOrder, createdOn`; `playsets_mods`: `playsetId, modId, enabled, position`; `mods`: `id, gameRegistryId`); abort cleanly with an explanatory error if a future launcher migration altered required columns.
+  3. Create `.codex.bak` backups (`dlc_load.json.codex.bak`, `launcher-v2.sqlite.codex.bak`) before modifying either file.
+  4. Extract ordered `enabled_mods` (stripping `separator` entries and disabled mods).
+  5. Write `dlc_load.json` atomically (`tmp` file + `os.replace`), preserving `disabled_dlcs`.
+  6. Update `launcher-v2.sqlite` inside a single `BEGIN ... COMMIT` transaction (with automatic `ROLLBACK` on error): find an existing playset row matching the Codex playset name or insert a new one (`id = uuid4()` `char(36)`, `createdOn = UTC ISO timestamp`, `loadOrder = 'custom'`), set `isActive = 1` (and `0` on other playsets), delete existing `playsets_mods` rows for that `playsetId` (since `playsets_mods` has no primary key), and insert enabled mods (`enabled = 1`, `position = 0..k-1`) followed by disabled installed mods (`enabled = 0`, `position = k..m-1`) matching `mods.gameRegistryId`.
 - **Launch (`POST /api/launch`):**
   - Supports `"steam"` (`steam://rungameid/281990`) or `"direct"` (launching `stellaris.exe` / `stellaris` directly).
 
@@ -195,35 +197,37 @@ Schema:
 
 ### 7.1 Tier 1 — File-Level VFS (`index/vfs.py`)
 - Layer `0` is `Vanilla` (`game_dir`); layers `1..N` are enabled mods in exact playset order.
+- Relative paths are normalized with POSIX `/` separators and lowercased for lookup/comparison while preserving original casing for display.
 - Reads files from loose directories or `.zip` archives (`archive` field in `.mod`).
-- **Non-recursive `replace_path`:** When mod layer `k` declares `replace_path = "common/buildings"`, all files directly inside `common/buildings/` (not subdirectories, matching Clausewitz behavior) from `Vanilla` and layers `< k` are marked `suppressed_by_replace_path` with provenance pointing to layer `k`, and excluded from active Tier 1 winners and Tier 2 parsing.
+- **Non-recursive `replace_path`:** When mod layer `k` declares `replace_path = "common/buildings"`, all files directly inside `common/buildings/` (not subdirectories — matching documented CK2/HOI4 Paradox behavior, verified via unit tests in `test_resolver.py`) from `Vanilla` and layers `< k` are marked `suppressed_by_replace_path` with provenance pointing to layer `k`, and excluded from active Tier 1 winners and Tier 2 parsing.
 - **File collisions:** When multiple active layers provide the exact same normalized relative path (e.g. `common/buildings/00_capital_buildings.txt`), the **highest-index (last) mod in load order** wins the file. Earlier layers for that exact path are marked `shadowed_by_file` and **excluded from Tier 2**, preventing phantom object conflicts from files Stellaris will never load.
 
 ### 7.2 Tier 2 — Folder Rules & Object Resolver (`index/rules.py`, `index/resolver.py`)
-`rules.py` defines a clear, extensible data-driven table mapping Stellaris relative folder prefixes to override semantics:
+`rules.py` defines an extensible, **longest-prefix-matched** data-driven table mapping Stellaris relative folder prefixes (and optional game version from `launcher-settings.json`) to override semantics aligned with the Stellaris Wiki Modding reference:
 
-| Rule | Engine Behavior | Example Stellaris Folders |
+| Rule | Engine Behavior | Stellaris Folders |
 | :--- | :--- | :--- |
-| **`FIOS`** | *First In, Only Served.* Across all active non-shadowed files in the folder, the **ASCII-earliest filename** (`00_a.txt` < `zz_b.txt`) wins the object ID. On identical filename tie, Tier 1 load order already selected one file. | `common/buildings`, `common/technologies`, `common/traits`, `common/districts`, `common/governments/civics`, `common/traditions`, `common/edicts`, `common/decisions`, `common/component_templates`, `common/pop_jobs`, `common/scripted_triggers`, `common/scripted_effects`, `common/script_values`, `common/species_rights`, `common/policies`, `common/static_modifiers`, `events` |
-| **`LIOS`** | *Last In, Only Served.* Across all active non-shadowed files in the folder, the **ASCII-latest filename** (`zz_b.txt` > `00_a.txt`) wins the object ID. | `common/defines`, `common/scripted_variables`, `common/game_rules`, `localisation/english` |
-| **`MERGE`** | *Additive Merge.* Blocks with the same ID combine additively rather than overwriting. Surfaced as `additive_merge` rather than a destructive conflict. | `common/on_actions` |
-| **`FILE_ONLY`** | No object-level splitting; only Tier 1 file-path collisions apply. | `gfx`, `interface`, `sound`, `music`, `map`, `fonts` |
-
-For `localisation/english`, files under `localisation/replace/` take precedence over standard `localisation/english/` files before LIOS filename comparison (`resolution_reason = "loca_replace"`).
+| **`LIOS`** | *Last In, Only Served.* Across all active non-shadowed files in the folder, the **ASCII-latest filename** (`zz_b.txt` > `00_a.txt`, ASCII uppercase before lowercase) wins the object ID. On identical filename tie, Tier 1 load order already selected one file. | `common/buildings`, `common/districts`, `common/pop_jobs`, `common/decisions`, `common/edicts`, `common/governments/civics`, `common/policies`, `common/scripted_effects`, `common/scripted_triggers`, `common/script_values`, `common/species_rights`, `common/static_modifiers`, `common/traditions`, `common/defines`, `common/game_rules`, `common/country_limits/ship_of_size_limits`, `common/technology` (`LIOS*` partial field merge), `common/traits` (`LIOS` in 4.6+; `DUPL/FIOS` pre-4.6 via `modsCompatibilityVersion`), `interface`, `fonts` |
+| **`FIOS`** | *First In, Only Served.* Across all active non-shadowed files in the folder, the **ASCII-earliest filename** (`00_a.txt` < `zz_b.txt`) wins the object ID. | `events`, `common/component_templates`, `common/governments/authorities`, `common/scripted_variables` |
+| **`MERGE`** | *Additive Merge.* Blocks with the same ID combine additively rather than overwriting. Surfaced as `additive_merge` rather than a destructive conflict. | `common/on_actions`, `common/country_limits/ownership_limits`, `common/random_names/base` |
+| **`DUPL`** | *Duplicates Kept.* Multiple definitions coexist without overwriting; surfaced as informational `duplicate_ok`. | `common/name_lists`, `common/diplo_phrases`, `common/strategic_resources`, `common/terraform` |
+| **`LOCA_REPLACE` / `LOCA_ORDINARY`** | `localisation/replace/**/*.yml` loads after ordinary localisation using `LIOS`. Ordinary `localisation/english/**/*.yml` collisions do not follow reliable filename LIOS (smallest UTF-8 byte sequence wins) and are surfaced as `LOCA_ORDINARY` warnings. | `localisation/replace`, `localisation/english` |
+| **`FILE_ONLY`** | No object-level splitting; only Tier 1 file-path collisions apply in Sub-project 1. | `gfx`, `map`, `music`, `sound` |
+| **`UNKNOWN_DEFAULT`** | Fallback for unlisted `common/*` subfolders: reports Tier 2 object collisions with rule `UNKNOWN_DEFAULT` and warns that engine precedence is unverified for that folder rather than guessing FIOS/LIOS. | Any unlisted `common/*` folder |
 
 **Conflict Output Model (`model/types.py`):**
 Every collision (Tier 1 or Tier 2) produces a `ConflictRecord` with:
-- `conflict_id`: Stable hash of `(tier, category, key)`.
+- `conflict_id`: `sha256(f"{tier}:{category}:{key}")[:16]`, where `category` is the normalized relative folder path (e.g., `common/buildings`).
 - `tier`: `"file"` or `"object"`.
-- `scope`: `"mod_conflict"` (2+ mods collide, with or without Vanilla), `"vanilla_override"` (1 mod overrides Vanilla), or `"additive_merge"`.
-- `rule`: `"FIOS"`, `"LIOS"`, `"LOAD_ORDER"`, `"REPLACE_PATH"`, `"MERGE"`, `"LOCA_REPLACE"`.
-- `resolution_reason`: Machine + human-readable explanation (e.g., `"FIOS: '00_buildings.txt' (Mod A) sorts before 'zz_buildings.txt' (Mod B)"` or `"Load Order: #42 (Mod B) overrides #18 (Mod A) on same path"`).
+- `scope`: `"mod_conflict"` (2+ mods collide, with or without Vanilla), `"vanilla_override"` (1 mod overrides Vanilla), `"vanilla_wins"` (Vanilla beats a mod, e.g. under FIOS filename sorting), `"additive_merge"`, or `"duplicate_ok"`.
+- `rule`: `"LIOS"`, `"FIOS"`, `"LOAD_ORDER"`, `"REPLACE_PATH"`, `"MERGE"`, `"DUPL"`, `"LOCA_REPLACE"`, `"LOCA_ORDINARY"`, or `"UNKNOWN_DEFAULT"`.
+- `resolution_reason`: Machine + human-readable explanation (e.g., `"LIOS: 'zz_buildings.txt' (Mod B) sorts after '00_buildings.txt' (Mod A)"` or `"Load Order: #42 (Mod B) overrides #18 (Mod A) on same path"`).
 - `identical`: `True` if all participating layers have matching `normalized_hash` (e.g. a mod copied a vanilla file verbatim).
-- `winner_layer`, `losing_layers`, and full ordered `timeline` of `ProvenanceEntry` items (`layer_index`, `mod_name`, `relpath`, `start_line`, `end_line`, `status`: `winner | overridden | shadowed | suppressed_replace_path`).
+- `winner_layer`, `losing_layers`, and full ordered `timeline` of `ProvenanceEntry` items (`layer_index`, `mod_name`, `relpath`, `start_line`, `end_line`, `status`: `winner | overridden | shadowed_by_file | suppressed_by_replace_path`).
 
 ### 7.3 Incremental Disk Cache (`index/cache.py`)
-- Stores per-layer manifests under `.stellariscodex_cache/<layer_hash>.json` keyed by each file's `(relpath, size, mtime_ns)` (or archive `(size, mtime_ns)` for `.zip` mods).
-- On startup or `--reindex`, only new or modified files/mods are re-tokenized.
+- Stores per-layer manifests under `.stellariscodex_cache/<layer_hash>.json` (with `CACHE_VERSION = 1` schema versioning; incompatible versions auto-rebuild) keyed by each file's `(relpath, size, mtime_ns)` (or archive `(size, mtime_ns)` for `.zip` mods).
+- On startup or `--rebuild`, only new or modified files/mods are re-tokenized.
 - Toggling mods or changing playset order reuses cached manifests and re-runs Tier 1 + Tier 2 resolution in memory.
 
 ---
@@ -231,10 +235,10 @@ Every collision (Tier 1 or Tier 2) produces a `ConflictRecord` with:
 ## 8. Steam Workshop Client (`playsets/steam_api.py`)
 
 Uses `httpx` against Steam's public keyless `ISteamRemoteStorage` endpoints:
-- **`fetch_published_file_details(workshop_ids)`:** Posts form-encoded `itemcount` + `publishedfileids[i]` in batches of up to 100 IDs to `https://api.steampowered.com/ISteamRemoteStorage/GetPublishedFileDetails/v1/`. Extracts `title`, `time_updated`, `file_size`, `preview_url`, `tags`, and short description.
-- **`fetch_collection_details(collection_id)`:** Posts to `https://api.steampowered.com/ISteamRemoteStorage/GetCollectionDetails/v1/` to retrieve ordered child Workshop IDs for a collection URL or ID, cross-referencing installed `ugc_*.mod` descriptors to mark which mods are already installed vs. missing.
+- **`fetch_published_file_details(workshop_ids)`:** Posts form-encoded `itemcount` + `publishedfileids[i]` (chunked politely in batches of 100 IDs) to `https://api.steampowered.com/ISteamRemoteStorage/GetPublishedFileDetails/v1/`. Extracts `title`, `time_updated`, `file_size`, `preview_url`, `tags`, and `description` (truncated in UI summaries).
+- **`fetch_collection_details(collection_id)`:** Posts form-encoded `collectioncount=1` + `publishedfileids[0]=<id>` to `https://api.steampowered.com/ISteamRemoteStorage/GetCollectionDetails/v1/` to retrieve ordered child Workshop IDs for a collection URL or ID, cross-referencing installed `ugc_*.mod` descriptors to mark which mods are already installed vs. missing.
 - **Caching & Offline Resilience:** Responses persist in `.stellariscodex_cache/steam_meta.json`. Steam requests run on explicit user action (**Refresh Steam** or **Import Collection**), never blocking startup. Network timeouts or HTTP errors return cached data with a non-fatal warning.
-- **Stale Download Detection:** Compares Steam's `time_updated` against local `appworkshop_281990.acf` `timeupdated` (or local `.mod` mtime fallback) to surface an `Outdated on Disk` badge.
+- **Stale Download Detection:** Compares Steam's `time_updated` (or offline `WorkshopItemDetails.latest_timeupdated` from `appworkshop_281990.acf`) against local `WorkshopItemsInstalled.timeupdated` (or local `.mod` mtime fallback) to surface an `Outdated` badge.
 
 ---
 
@@ -244,21 +248,24 @@ Binds to `127.0.0.1` by default (configurable via `--host` / `--port`, auto-pick
 
 | Method & Path | Purpose |
 | :--- | :--- |
-| `GET /api/status` | Discovered paths, active playset slug/name, layer/file/object/conflict counts, parse warnings |
+| `GET /api/status` | Discovered paths, game version, active playset slug/name, `has_unapplied_changes`, layer/file/object/conflict counts, parse warnings |
 | `GET /api/system/paradox-status` | `{ stellaris_running, launcher_running, blocked_apply }` |
 | `POST /api/reindex` | Incremental re-scan (`?full=true` for full cache rebuild) |
 | `POST /api/launch` | Launch Stellaris (`mode: "steam" | "direct"`) |
 | `GET /api/playsets` | List all Codex playsets + active slug |
 | `POST /api/playsets` | Create or clone a playset |
+| `GET /api/playsets/paradox` | List available `launcher-v2.sqlite` playsets and `dlc_load.json` status |
 | `GET /api/playsets/{slug}` | Full playset items (mods + separators) |
 | `PUT /api/playsets/{slug}` | Save updated items (reorder, toggle, separators) and re-resolve conflicts |
 | `DELETE /api/playsets/{slug}` | Delete a playset |
 | `POST /api/playsets/{slug}/activate` | Switch active playset and re-resolve conflicts |
-| `POST /api/playsets/import/paradox` | Import from `launcher-v2.sqlite` playset or `dlc_load.json` |
+| `POST /api/playsets/import/paradox` | Import from `launcher-v2.sqlite` playset (`playset_id`) or `dlc_load.json` |
 | `POST /api/playsets/import/collection` | Import from Steam Workshop Collection ID/URL |
-| `POST /api/playsets/{slug}/apply` | Backup + write `dlc_load.json` & `launcher-v2.sqlite` (`409` if game/launcher running) |
+| `POST /api/playsets/import/json` | Import Paradox/Irony JSON playset (`{ game, mods }`) |
+| `GET /api/playsets/{slug}/export/json` | Export playset in Paradox/Irony JSON format |
+| `POST /api/playsets/{slug}/apply` | Backup (`.codex.bak`) + write `dlc_load.json` & `launcher-v2.sqlite` (`409` if game/launcher running) |
 | `GET /api/mods` | Installed mods with descriptor metadata, Steam cache info, and win/loss conflict counts |
-| `GET /api/mods/{registry_id}` | Detailed mod info, `replace_path` list, parse warnings, and conflict summary |
+| `GET /api/mods/detail?registry_id=...` | Detailed mod info, `replace_path` list, parse warnings, and conflict summary (query param avoids `/` issues in `mod/ugc_*.mod`) |
 | `POST /api/steam/refresh` | Batch-refresh Steam Workshop metadata for installed Workshop mods |
 | `GET /api/conflicts` | Paginated conflicts filtered by `scope`, `tier`, `rule`, `category`, `mod`, `search`, `hide_identical` |
 | `GET /api/conflicts/{conflict_id}/diff` | Provenance timeline + on-demand raw text slices (`start_line..end_line`) for diffing any two layers |
@@ -270,30 +277,31 @@ Binds to `127.0.0.1` by default (configurable via `--host` / `--port`, auto-pick
 Built with Vite + React + TypeScript + Tailwind CSS and served statically from `stellaris_codex/static/`:
 
 - **Persistent Top Bar:**
-  - Active playset selector + **New / Import** menu.
+  - Active playset selector + **New / Import / Export JSON** menu.
   - Summary pills: `Active Mods`, `Mod Conflicts`, `Vanilla Overrides`.
   - Live safety banner (polled every 3s while tab is visible) whenever `stellaris.exe` or `Paradox Launcher.exe` / `dowser` is running, disabling **Apply to Paradox** with a clear explanation.
+  - Unapplied-changes indicator badge on **Apply to Paradox** whenever `has_unapplied_changes` is true.
   - Action buttons: **Re-index**, **Apply to Paradox**, **Launch Stellaris**.
 - **Load Order View (`LoadOrderView.tsx`):**
   - MO2-style ordered list supporting drag-and-drop reordering, move up/down/top/bottom controls, enable/disable checkboxes, and collapsible **Section Separators** (create, rename, color tag, collapse/expand, delete).
-  - Row badges: priority index, mod name, `supported_version`, winning/losing conflict counts, `replace_path` indicator, Steam Workshop link (`steam://url/CommunityFilePage/<id>`), and `Outdated` / `Warning` pills.
-  - Toolbar: instant search, quick filters (`All`, `Enabled`, `Disabled`, `Has Conflicts`, `Outdated`), **Add Separator**, **Import from Paradox**, **Import Steam Collection**, **Refresh Steam**.
+  - Row badges: priority index, mod name, `supported_version`, winning/losing conflict counts, `replace_path` indicator, Steam Workshop link (`steam://url/CommunityFilePage/<id>`), `Outdated` (stale Workshop download vs. `appworkshop_281990.acf` or `supported_version` mismatch vs. `launcher-settings.json`), and `Warning` (`parse_warnings` present).
+  - Toolbar: instant search, quick filters (`All`, `Enabled`, `Disabled`, `Has Conflicts`, `Outdated`), **Add Separator**, **Import from Paradox**, **Import Steam Collection**, **Import JSON**, **Refresh Steam**.
   - **Mod Inspector Drawer:** Opens on row click to show descriptor fields, `replace_path` entries, parse warnings, Steam description/update times, and a button to filter `ConflictsView` to that mod.
 - **Conflicts & Overrides View (`ConflictsView.tsx`):**
   - Paginated table/list defaulting to `Mod-on-Mod Conflicts` with `Hide Identical` enabled.
-  - Filters: **Scope** (`Mod Conflicts`, `Vanilla Overrides`, `Additive Merges`, `All`), **Tier** (`All`, `File`, `Object`), **Rule** (`Load Order`, `FIOS`, `LIOS`, `replace_path`, `loca_replace`, `MERGE`), **Folder/Category**, **Mod**, and **Search** (object ID or file path).
-  - Each row displays the colliding key/path, winning mod, overridden mods, and a **"Why This Won"** pill distinguishing load-order wins from FIOS/LIOS filename wins.
-  - **Conflict Diff Drawer:** Shows the ordered layer provenance timeline (Vanilla -> all touching mods, highlighting winner, overridden, shadowed, and `replace_path`-suppressed layers) plus an on-demand side-by-side or unified text diff between any two selected layers.
+  - Filters: **Scope** (`Mod Conflicts`, `Vanilla Overrides`, `Vanilla Wins`, `Additive Merges`, `Duplicate OK`, `All`), **Tier** (`All`, `File`, `Object`), **Rule** (`Load Order`, `LIOS`, `FIOS`, `replace_path`, `loca_replace`, `loca_ordinary`, `MERGE`, `DUPL`, `UNKNOWN_DEFAULT`), **Folder/Category**, **Mod**, and **Search** (object ID or file path).
+  - Each row displays the colliding key/path, winning mod, overridden mods, and a **"Why This Won"** pill distinguishing load-order wins from LIOS/FIOS filename wins.
+  - **Conflict Diff Drawer:** Shows the ordered layer provenance timeline (Vanilla -> all touching mods, highlighting winner, overridden, `shadowed_by_file`, and `suppressed_by_replace_path` layers) plus an on-demand side-by-side or unified text diff between any two selected layers.
 
 ---
 
 ## 11. Testing & Verification Strategy
 
 - **Unit & Integration Tests (`pytest`):**
-  - `test_formats.py`: `.mod` descriptors (`replace_path`, `archive`, `dependencies`), VDF (`libraryfolders.vdf`, `appworkshop_281990.acf`), Clausewitz tokenizer/extractor (nested braces, `#` comments, `@variables`, `events/` IDs, `common/defines/` `NGroup.KEY`, comment-only identical hash), and `.yml` localisation + `replace/`.
-  - `test_resolver.py`: Tier 1 (`load_order`, non-recursive `replace_path`, `.zip` archive reading, shadowed-file exclusion) and Tier 2 (`FIOS`, `LIOS`, `MERGE`, `loca_replace`, `identical_override`).
-  - `test_playsets_sync.py`: Playset CRUD + separator persistence, import from fixture `launcher-v2.sqlite` & `dlc_load.json`, atomic apply + `.codex.bak` backup creation + SQLite transaction rollback, and `HTTP 409` running-process guard.
-  - `test_steam_api.py`: Mocked `httpx` responses for 100-ID batching, collection import with installed vs. missing mods, and offline cache fallback.
-  - `test_api.py`: FastAPI `TestClient` coverage for all endpoints, pagination/filtering, path-traversal rejection, and on-demand diff slicing.
+  - `test_formats.py`: `.mod` descriptors (`replace_path`, `archive`, `dependencies`, `picture`), VDF (`libraryfolders.vdf`, `appworkshop_281990.acf`), Clausewitz tokenizer/extractor (nested braces, `#` comments, file-scoped `@variables` vs. `common/scripted_variables/`, `*_event` IDs, `common/defines/` `NGroup.KEY`, comment-only identical hash), and recursive `.yml` localisation + `replace/`.
+  - `test_resolver.py`: Tier 1 (`load_order`, synthetic non-recursive `replace_path`, `.zip` archive reading, shadowed-file exclusion) and Tier 2 (`LIOS`, `FIOS`, `MERGE`, `DUPL`, `LOCA_REPLACE`, `LOCA_ORDINARY`, `UNKNOWN_DEFAULT`, `vanilla_wins`, `identical_override`).
+  - `test_playsets_sync.py`: Playset CRUD + separator persistence, Paradox/Irony JSON import/export, import from fixture `launcher-v2.sqlite` & `dlc_load.json`, `PRAGMA table_info` schema guard, atomic apply + `.codex.bak` backup creation + SQLite transaction rollback, and `HTTP 409` running-process guard.
+  - `test_steam_api.py`: Mocked `httpx` responses for 100-ID batching, collection import (`collectioncount=1`) with installed vs. missing mods, and offline cache fallback.
+  - `test_api.py`: FastAPI `TestClient` coverage for all endpoints (including `/api/mods/detail?registry_id=...`), pagination/filtering, path-traversal rejection, and on-demand diff slicing.
 - **Frontend Verification:** `npx tsc --noEmit` and `npm run build` producing `stellaris_codex/static/`.
-- **Real-World Read-Only Smoke Test:** `python run.py --check` against the local Stellaris installation (268 descriptors / 114 enabled mods) to verify path discovery, cache build speed, and clean non-fatal handling of real Workshop mods without modifying any Paradox files.
+- **Real-World Read-Only Smoke Test:** `python run.py --check` against a local Stellaris installation + active Workshop mods to verify path discovery, cache build speed, and clean non-fatal handling of real Workshop mods without modifying any Paradox files.

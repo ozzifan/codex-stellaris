@@ -1,6 +1,6 @@
-.stellariscodex_cache/
-playsets/
-config.json
+/.stellariscodex_cache/
+/playsets/
+/config.json
 
 __pycache__/
 *.py[cod]
