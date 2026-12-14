@@ -394,3 +394,202 @@ tr_discovery_to_boldly_go = {
     assert trad_stats["prerequisites"] == ["tr_discovery_adopt"]
     assert len(trad_stats["modifiers"]) == 1
 
+
+def test_tech_graph_var_tiers_and_complex_prerequisites(tmp_path: Path):
+    from stellaris_codex.catalog.loca import build_loca_store
+    from stellaris_codex.catalog.tech_tree import build_tech_graph, get_tech_subgraph
+
+    vanilla = _make_layer(
+        tmp_path,
+        "Vanilla",
+        0,
+        {
+            "common/scripted_variables/00_tech_vars.txt": (
+                "@tier1cost1 = 2000\n"
+                "@fallentechtier = 6\n"
+                "@fallentechcost = 50000\n"
+            ),
+            "common/technology/00_tech.txt": (
+                "@local_tier = 7\n"
+                "@local_cost = @fallentechcost\n\n"
+                "tech_lasers_1 = {\n"
+                "\tarea = physics\n"
+                "\ttier = 0\n"
+                "\tcost = 0\n"
+                "\tcategory = { particles }\n"
+                "}\n\n"
+                "tech_lasers_2 = {\n"
+                "\tarea = physics\n"
+                "\ttier = 1\n"
+                "\tcost = @tier1cost1\n"
+                "\tcategory = { particles }\n"
+                "\tprerequisites = { \"tech_lasers_1\" }\n"
+                "}\n\n"
+                "tech_fallen_core = {\n"
+                "\tarea = physics\n"
+                "\ttier = @fallentechtier\n"
+                "\tcost = @local_cost\n"
+                "\tis_rare = yes\n"
+                "\tis_dangerous = yes\n"
+                "\tlevels = 1\n"
+                "\tprerequisites = { \"tech_lasers_2\" }\n"
+                "}\n\n"
+                "tech_titans = {\n"
+                "\tarea = engineering\n"
+                "\ttier = @local_tier\n"
+                "\tcost = 40000\n"
+                "\tprerequisites = {\n"
+                "\t\t\"tech_lasers_2\"\n"
+                "\t\tOR = {\n"
+                "\t\t\t\"tech_starbase_5\"\n"
+                "\t\t\t\"tech_citadel\"\n"
+                "\t\t}\n"
+                "\t\tNOR = { \"tech_missing_blocker\" }\n"
+                "\t}\n"
+                "}\n\n"
+                "tech_starbase_5 = {\n"
+                "\tarea = engineering\n"
+                "\ttier = 4\n"
+                "\tcost = 12000\n"
+                "}\n\n"
+                "tech_untiered_start = {\n"
+                "\tarea = society\n"
+                "\tcost = 0\n"
+                "}\n"
+            ),
+            "localisation/english/00_tech_l_english.yml": (
+                "l_english:\n"
+                ' tech_lasers_1:0 "Red Lasers"\n'
+                ' tech_lasers_1_desc:0 "Basic laser weaponry."\n'
+                ' tech_titans:0 "Titans"\n'
+            ),
+        },
+    )
+
+    world_index = resolve_world_index([vanilla], compat_version="4.5")
+    loca = build_loca_store(world_index)
+    graph = build_tech_graph(world_index, loca)
+
+    assert graph.nodes["tech_lasers_1"].name == "Red Lasers"
+    assert graph.nodes["tech_lasers_1"].tier == 0
+    assert graph.nodes["tech_lasers_2"].tier == 1
+    assert graph.nodes["tech_lasers_2"].cost == 2000
+    assert graph.nodes["tech_fallen_core"].tier == 6
+    assert graph.nodes["tech_fallen_core"].raw_tier == "@fallentechtier"
+    assert graph.nodes["tech_fallen_core"].cost == 50000
+    assert graph.nodes["tech_fallen_core"].is_rare is True
+    assert graph.nodes["tech_fallen_core"].is_dangerous is True
+    assert graph.nodes["tech_untiered_start"].tier is None
+    assert graph.max_tier == 7
+
+    # Reverse unlocks
+    assert "tech_lasers_2" in graph.nodes["tech_lasers_1"].unlocks
+    assert "tech_fallen_core" in graph.nodes["tech_lasers_2"].unlocks
+    assert "tech_titans" in graph.nodes["tech_lasers_2"].unlocks
+
+    # Complex prerequisites: OR/NOR detected, inner IDs extracted, keywords skipped
+    titans = graph.nodes["tech_titans"]
+    assert titans.has_complex_prerequisites is True
+    assert titans.tier == 7
+    assert titans.prerequisites == [
+        "tech_lasers_2",
+        "tech_starbase_5",
+        "tech_citadel",
+        "tech_missing_blocker",
+    ]
+    assert "OR" not in titans.prerequisites
+    assert "NOR" not in titans.prerequisites
+    assert graph.nodes["tech_lasers_2"].has_complex_prerequisites is False
+
+    # Subgraph traversal + missing_prerequisites (without OR/NOR)
+    sub = get_tech_subgraph(graph, "tech_titans", max_depth=2)
+    assert sub["root"] == "tech_titans"
+    node_ids = {n["tech_id"] for n in sub["nodes"]}
+    assert {"tech_titans", "tech_lasers_2", "tech_lasers_1", "tech_starbase_5"} <= node_ids
+    assert set(sub["missing_prerequisites"]) == {"tech_citadel", "tech_missing_blocker"}
+    assert "OR" not in sub["missing_prerequisites"]
+    assert "NOR" not in sub["missing_prerequisites"]
+    edge_pairs = {(e["source"], e["target"]) for e in sub["edges"]}
+    assert ("tech_lasers_2", "tech_titans") in edge_pairs
+    assert ("tech_lasers_1", "tech_lasers_2") in edge_pairs
+
+    # Cycle guard in get_tech_subgraph
+    graph.nodes["tech_lasers_1"].prerequisites.append("tech_fallen_core")
+    graph.nodes["tech_fallen_core"].unlocks.append("tech_lasers_1")
+    cyc_sub = get_tech_subgraph(graph, "tech_lasers_2", max_depth=4)
+    assert any(n["tech_id"] == "tech_lasers_1" for n in cyc_sub["nodes"])
+
+
+def test_rewrite_tech_block_surgical_and_cycle_detection():
+    from stellaris_codex.catalog.parser import parse_clausewitz_block
+    from stellaris_codex.catalog.tech_tree import detect_cycle_from_nodes, rewrite_tech_block
+
+    block = (
+        "tech_quantum_lasers = {\n"
+        "\tarea = physics # keep comment\n"
+        "\ttier = @tier2\n"
+        "\tcost = @tier2cost1\n"
+        "\tprerequisites = { \"tech_lasers_1\" }\n"
+        "\tweight_modifier = {\n"
+        "\t\tfactor = 1.5\n"
+        "\t\tmodifier = {\n"
+        "\t\t\ttier = 99 # nested must not be touched\n"
+        "\t\t}\n"
+        "\t}\n"
+        "}"
+    )
+
+    # 1. Update existing tier and prerequisites, preserving @vars, comments, nested blocks
+    updated = rewrite_tech_block(
+        block,
+        new_tier=3,
+        new_prerequisites=["tech_lasers_1", "tech_lasers_2"],
+    )
+    assert "tier = 3" in updated
+    assert "tier = @tier2" not in updated
+    assert 'prerequisites = { "tech_lasers_1" "tech_lasers_2" }' in updated
+    assert "cost = @tier2cost1" in updated
+    assert "# keep comment" in updated
+    assert "tier = 99 # nested must not be touched" in updated
+
+    # 2. Remove prerequisites when []
+    cleared = rewrite_tech_block(updated, new_prerequisites=[])
+    assert "prerequisites" not in cleared
+    assert "tier = 3" in cleared
+    assert "cost = @tier2cost1" in cleared
+
+    # 3. Insert missing tier and prerequisites when absent
+    minimal = (
+        "tech_start = {\n"
+        "\tarea = society\n"
+        "\tcost = 500\n"
+        "}"
+    )
+    inserted = rewrite_tech_block(minimal, new_tier=1, new_prerequisites=["tech_root"])
+    parsed = parse_clausewitz_block(inserted)["tech_start"]
+    assert parsed["tier"] == "1"
+    assert parsed["prerequisites"] == ["tech_root"]
+    assert parsed["area"] == "society"
+    assert parsed["cost"] == "500"
+
+    # 4. Cycle detection: ignore unrelated cycles, catch reachable cycles
+    adj = {
+        "tech_a": ["tech_b"],
+        "tech_b": ["tech_c"],
+        "tech_c": [],
+        # Unrelated pre-existing cycle
+        "mod_x": ["mod_y"],
+        "mod_y": ["mod_x"],
+    }
+    assert detect_cycle_from_nodes(adj, {"tech_a", "tech_b"}) is None
+
+    adj_with_cycle = {
+        **adj,
+        "tech_c": ["tech_a"],
+    }
+    cyc = detect_cycle_from_nodes(adj_with_cycle, {"tech_a"})
+    assert cyc is not None
+    assert cyc[0] == cyc[-1]
+    assert set(cyc) == {"tech_a", "tech_b", "tech_c"}
+
+
