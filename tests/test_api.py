@@ -5,6 +5,7 @@ import sqlite3
 from pathlib import Path
 
 import pytest
+from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
 from stellaris_codex.api.app import create_app
@@ -956,6 +957,381 @@ def test_csrf_guard_rejects_cross_site_and_missing_header(tmp_path: Path, monkey
         headers={"X-Codex-Request": "1", "Origin": "http://testserver"},
     )
     assert r_ok.status_code == 200
+
+
+def test_api_route_table_order_and_operation_ids(tmp_path: Path):
+    game, user, data = _setup_fixture_env(tmp_path)
+    app = create_app(paths=discover_paths(game_dir=game, user_dir=user), data_root=data)
+
+    all_routes: list[tuple[str, str]] = []
+    api_routes: list[tuple[str, str]] = []
+    for route in app.routes:
+        if not isinstance(route, APIRoute):
+            continue
+        methods = sorted(m for m in route.methods if m not in ("HEAD", "OPTIONS"))
+        for method in methods:
+            pair = (method, route.path)
+            all_routes.append(pair)
+            if route.path.startswith("/api/"):
+                api_routes.append(pair)
+
+    expected_api_routes = [
+        ("GET", "/api/status"),
+        ("GET", "/api/system/paradox-status"),
+        ("POST", "/api/reindex"),
+        ("POST", "/api/launch"),
+        ("GET", "/api/playsets"),
+        ("POST", "/api/playsets"),
+        ("GET", "/api/playsets/paradox"),
+        ("POST", "/api/playsets/import/paradox"),
+        ("POST", "/api/playsets/import/collection"),
+        ("POST", "/api/playsets/import/json"),
+        ("GET", "/api/playsets/{slug}"),
+        ("PUT", "/api/playsets/{slug}"),
+        ("DELETE", "/api/playsets/{slug}"),
+        ("POST", "/api/playsets/{slug}/activate"),
+        ("GET", "/api/playsets/{slug}/export/json"),
+        ("POST", "/api/playsets/{slug}/apply"),
+        ("GET", "/api/mods"),
+        ("GET", "/api/mods/detail"),
+        ("POST", "/api/steam/refresh"),
+        ("GET", "/api/conflicts"),
+        ("GET", "/api/conflicts/{conflict_id}/diff"),
+        ("GET", "/api/patches"),
+        ("POST", "/api/patches"),
+        ("GET", "/api/patches/history"),
+        ("GET", "/api/patches/history/{sha}/diff"),
+        ("POST", "/api/patches/history/{sha}/revert"),
+        ("GET", "/api/patches/{slug}"),
+        ("PUT", "/api/patches/{slug}"),
+        ("DELETE", "/api/patches/{slug}"),
+        ("POST", "/api/patches/{slug}/resolve-conflict"),
+        ("POST", "/api/patches/{slug}/entries"),
+        ("PUT", "/api/patches/{slug}/entries/{entry_id}"),
+        ("DELETE", "/api/patches/{slug}/entries/{entry_id}"),
+        ("POST", "/api/patches/{slug}/deploy"),
+        ("POST", "/api/patches/{slug}/undeploy"),
+        ("GET", "/api/catalog/categories"),
+        ("GET", "/api/catalog/entries"),
+        ("GET", "/api/catalog/entity"),
+        ("POST", "/api/catalog/send-to-patch"),
+        ("GET", "/api/catalog/tech-tree"),
+        ("GET", "/api/catalog/tech-tree/{tech_id}"),
+        ("POST", "/api/patches/{slug}/tech-layout"),
+        ("GET", "/api/validate/baseline"),
+        ("GET", "/api/validate/candidates"),
+        ("POST", "/api/validate/candidates/scan"),
+        ("POST", "/api/validate/whatif"),
+    ]
+
+    assert len(api_routes) == 46
+    assert api_routes == expected_api_routes
+
+    # Route-order invariants
+    assert api_routes.index(("GET", "/api/playsets/paradox")) < api_routes.index(("GET", "/api/playsets/{slug}"))
+    assert api_routes.index(("GET", "/api/patches/history")) < api_routes.index(("GET", "/api/patches/{slug}"))
+    assert all_routes[-1] == ("GET", "/{full_path:path}")
+
+    # OpenAPI operationIds present and unique for all 46 /api/* operations
+    schema = app.openapi()
+    operation_ids: list[str] = []
+    for method, path in expected_api_routes:
+        op = schema["paths"][path][method.lower()]
+        op_id = op.get("operationId")
+        assert isinstance(op_id, str) and op_id
+        operation_ids.append(op_id)
+    assert len(set(operation_ids)) == 46
+
+
+def test_patch_entry_crud_and_sync_reindex(tmp_path: Path):
+    game, user, data = _setup_fixture_env(tmp_path)
+    app = create_app(paths=discover_paths(game_dir=game, user_dir=user), data_root=data)
+    client = TestClient(app, headers={"X-Codex-Request": "1"})
+
+    # Create patch
+    created = client.post("/api/patches", json={"name": "Safety Net Patch", "slug": "safety-net"})
+    assert created.status_code == 200
+
+    # 1. get_patch
+    got = client.get("/api/patches/safety-net")
+    assert got.status_code == 200
+    assert got.json()["meta"]["name"] == "Safety Net Patch"
+    assert got.json()["entries"] == []
+    assert client.get("/api/patches/nonexistent").status_code == 404
+
+    # 2. update_patch
+    updated = client.put(
+        "/api/patches/safety-net",
+        json={
+            "name": "Updated Safety Patch",
+            "description": "Updated description",
+            "supported_version": "v4.5.*",
+            "tags": ["Fixes"],
+        },
+    )
+    assert updated.status_code == 200
+    got_after = client.get("/api/patches/safety-net").json()
+    assert got_after["meta"]["name"] == "Updated Safety Patch"
+    assert got_after["meta"]["description"] == "Updated description"
+    assert got_after["meta"]["tags"] == ["Fixes"]
+
+    # 3. create_patch_entry
+    entry_res = client.post(
+        "/api/patches/safety-net/entries",
+        json={
+            "tier": "object",
+            "category": "common/buildings",
+            "key": "b_custom",
+            "rule": "LIOS",
+            "content": "b_custom = { cost = 50 }\n",
+            "local_vars": {"@c": "50"},
+        },
+    )
+    assert entry_res.status_code == 200
+    entry_data = entry_res.json()
+    entry_id = entry_data["entry"]["entry_id"]
+    assert entry_data["entry"]["key"] == "b_custom"
+    assert len(entry_data["patch"]["entries"]) == 1
+
+    # 4. update_patch_entry
+    upd_entry = client.put(
+        f"/api/patches/safety-net/entries/{entry_id}",
+        json={"content": "b_custom = { cost = 75 }\n", "local_vars": {"@c": "75"}},
+    )
+    assert upd_entry.status_code == 200
+    assert upd_entry.json()["entry"]["content"] == "b_custom = { cost = 75 }\n"
+    assert upd_entry.json()["entry"]["local_vars"] == {"@c": "75"}
+    assert (
+        client.put(
+            "/api/patches/safety-net/entries/deadbeefdeadbeef",
+            json={"content": "x = 1\n"},
+        ).status_code
+        == 404
+    )
+
+    # 5. delete_patch_entry
+    del_entry = client.delete(f"/api/patches/safety-net/entries/{entry_id}")
+    assert del_entry.status_code == 200
+    assert del_entry.json()["deleted"] == entry_id
+    assert del_entry.json()["patch"]["entries"] == []
+
+    # 6. Synchronous POST /api/reindex
+    reindex_res = client.post("/api/reindex")
+    assert reindex_res.status_code == 200
+    payload = reindex_res.json()
+    assert payload["active_mods"] == 1
+    assert "active_playset_slug" in payload
+    assert "vanilla_overrides" in payload
+    assert "mod_conflicts" in payload
+
+    reindex_full_res = client.post("/api/reindex", params={"full": True})
+    assert reindex_full_res.status_code == 200
+    assert reindex_full_res.json()["active_mods"] == 1
+
+
+def test_codex_state_stale_tmp_cleanup_and_progress_transitions(tmp_path: Path, monkeypatch):
+    import threading
+    import time
+
+    from stellaris_codex.api import state as state_mod
+    from stellaris_codex.api.state import CodexState, IndexingProgress
+
+    game, user, data = _setup_fixture_env(tmp_path)
+    cache_dir = data / ".stellariscodex_cache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    stale_a = cache_dir / "vanilla.manifest.json.tmp"
+    stale_b = cache_dir / "abandoned.tmp"
+    keep_file = cache_dir / "keep.json"
+    stale_a.write_text("partial", encoding="utf-8")
+    stale_b.write_text("partial", encoding="utf-8")
+    keep_file.write_text("{}", encoding="utf-8")
+
+    observed: list[dict[str, object]] = []
+    real_build = state_mod.build_or_load_layer_manifest
+    real_resolve = state_mod.resolve_world_index
+
+    def spy_build(cdir, layer_key, root_path, archive_path, force_rebuild=False):
+        observed.append({"hook": f"build:{layer_key}", **active_state.indexing_payload()})
+        return real_build(cdir, layer_key, root_path, archive_path, force_rebuild=force_rebuild)
+
+    def spy_resolve(layers, compat_version=None):
+        observed.append({"hook": "resolve", **active_state.indexing_payload()})
+        return real_resolve(layers, compat_version=compat_version)
+
+    pause_event = threading.Event()
+    monkeypatch.setattr(state_mod, "build_or_load_layer_manifest", spy_build)
+    monkeypatch.setattr(state_mod, "resolve_world_index", spy_resolve)
+
+    active_state = CodexState(
+        paths=discover_paths(game_dir=game, user_dir=user),
+        data_root=data,
+        defer_index=True,
+        index_pause_event=pause_event,
+    )
+
+    # Stale *.tmp files swept on init; non-tmp files preserved
+    assert not stale_a.exists()
+    assert not stale_b.exists()
+    assert keep_file.is_file()
+
+    # Deterministic pause holds indexing in "indexing"
+    assert active_state.is_indexing() is True
+    assert active_state.has_ready_index() is False
+    paused_payload = active_state.indexing_payload()
+    assert paused_payload["state"] == "indexing"
+    assert isinstance(IndexingProgress(), IndexingProgress)
+    # Concurrent background reindex is rejected while indexing
+    assert active_state.start_background_reindex() is False
+
+    pause_event.set()
+    deadline = time.monotonic() + 5.0
+    while active_state.is_indexing() and time.monotonic() < deadline:
+        time.sleep(0.01)
+
+    assert active_state.is_indexing() is False
+    assert active_state.has_ready_index() is True
+    ready_payload = active_state.indexing_payload()
+    assert ready_payload["state"] == "ready"
+    assert ready_payload["phase"] == "ready"
+
+    by_hook = {item["hook"]: item for item in observed}
+    assert by_hook["build:vanilla"]["state"] == "indexing"
+    assert by_hook["build:vanilla"]["phase"] == "vanilla"
+    assert by_hook["build:vanilla"]["current_layer_name"] == "Stellaris (Vanilla)"
+
+    assert by_hook["build:mod/ugc_683230077.mod"]["state"] == "indexing"
+    assert by_hook["build:mod/ugc_683230077.mod"]["phase"] == "mods"
+    assert by_hook["build:mod/ugc_683230077.mod"]["total_layers"] == 1
+    assert by_hook["build:mod/ugc_683230077.mod"]["completed_layers"] == 0
+    assert by_hook["build:mod/ugc_683230077.mod"]["current_layer_name"] == "NSC3"
+
+    assert by_hook["resolve"]["state"] == "indexing"
+    assert by_hook["resolve"]["phase"] == "resolving"
+    assert by_hook["resolve"]["completed_layers"] == 1
+    assert by_hook["resolve"]["total_layers"] == 1
+
+    # resolve_active(report_progress=False) leaves IndexingProgress unchanged
+    observed.clear()
+    before_resolve = active_state.indexing_payload()
+    active_state.resolve_active(report_progress=False)
+    after_resolve = active_state.indexing_payload()
+    assert after_resolve == before_resolve
+    assert observed[-1]["hook"] == "resolve"
+    assert observed[-1]["state"] == "ready"
+    assert observed[-1]["phase"] == "ready"
+
+
+def test_readiness_gate_while_indexing_and_recovery(tmp_path: Path):
+    import threading
+    import time
+
+    game, user, data = _setup_fixture_env(tmp_path)
+    pause_event = threading.Event()
+    app = create_app(
+        paths=discover_paths(game_dir=game, user_dir=user),
+        data_root=data,
+        defer_index=True,
+        index_pause_event=pause_event,
+    )
+    client = TestClient(app, headers={"X-Codex-Request": "1"})
+
+    try:
+        # Exempt routes return 200 while indexing
+        status_res = client.get("/api/status")
+        assert status_res.status_code == 200
+        status_body = status_res.json()
+        assert status_body["indexing"]["state"] == "indexing"
+        active_slug = status_body["active_playset_slug"]
+
+        paradox_res = client.get("/api/system/paradox-status")
+        assert paradox_res.status_code == 200
+
+        # Data routes return 503 Service Unavailable while indexing
+        mods_res = client.get("/api/mods")
+        assert mods_res.status_code == 503
+        assert mods_res.json()["indexing"]["state"] == "indexing"
+
+        cats_res = client.get("/api/catalog/categories")
+        assert cats_res.status_code == 503
+
+        apply_res = client.post(f"/api/playsets/{active_slug}/apply")
+        assert apply_res.status_code == 503
+
+        # Concurrent reindex returns 409 Conflict
+        assert client.post("/api/reindex").status_code == 409
+        assert client.post("/api/reindex", params={"background": True}).status_code == 409
+    finally:
+        pause_event.set()
+
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline:
+        st = client.get("/api/status").json()
+        if st["indexing"]["state"] == "ready":
+            break
+        time.sleep(0.01)
+
+    assert client.get("/api/status").json()["indexing"]["state"] == "ready"
+    assert client.get("/api/mods").status_code == 200
+    assert client.get("/api/catalog/categories").status_code == 200
+
+
+def test_readiness_gate_failed_initial_index_and_background_recovery(tmp_path: Path, monkeypatch):
+    import time
+
+    from stellaris_codex.api import state as state_mod
+
+    game, user, data = _setup_fixture_env(tmp_path)
+    real_build = state_mod.build_or_load_layer_manifest
+    calls = {"count": 0}
+
+    def flaky_build(cdir, layer_key, root_path, archive_path, force_rebuild=False):
+        calls["count"] += 1
+        if calls["count"] == 1:
+            raise RuntimeError("Simulated disk failure")
+        return real_build(cdir, layer_key, root_path, archive_path, force_rebuild=force_rebuild)
+
+    monkeypatch.setattr(state_mod, "build_or_load_layer_manifest", flaky_build)
+
+    app = create_app(
+        paths=discover_paths(game_dir=game, user_dir=user),
+        data_root=data,
+        defer_index=True,
+    )
+    client = TestClient(app, headers={"X-Codex-Request": "1"})
+
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline:
+        st = client.get("/api/status").json()
+        if st["indexing"]["state"] != "indexing":
+            break
+        time.sleep(0.01)
+
+    err_status = client.get("/api/status")
+    assert err_status.status_code == 200
+    assert err_status.json()["indexing"]["state"] == "error"
+    assert "Simulated disk failure" in (err_status.json()["indexing"]["error"] or "")
+    assert app.state.codex.has_ready_index() is False
+
+    # Data routes return 503 (not 200 with empty WorldIndex)
+    assert client.get("/api/mods").status_code == 503
+    assert client.get("/api/catalog/categories").status_code == 503
+
+    # Background reindex returns 202 Accepted and recovers
+    bg_res = client.post("/api/reindex", params={"background": True})
+    assert bg_res.status_code == 202
+    assert bg_res.json()["indexing"]["state"] in ("indexing", "ready")
+
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline:
+        st = client.get("/api/status").json()
+        if st["indexing"]["state"] == "ready":
+            break
+        time.sleep(0.01)
+
+    assert client.get("/api/status").json()["indexing"]["state"] == "ready"
+    assert client.get("/api/mods").status_code == 200
+    assert client.get("/api/catalog/categories").status_code == 200
+
 
 
 

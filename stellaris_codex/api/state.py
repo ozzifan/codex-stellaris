@@ -1,0 +1,635 @@
+"""Application state, indexing progress tracking, and catalog caches for Stellaris Codex."""
+
+from __future__ import annotations
+
+import json
+import sys
+import threading
+import time
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any, Literal
+
+from stellaris_codex.api.deps import _validate_slug_or_400
+from stellaris_codex.catalog import LocaStore, TechGraph, build_loca_store, build_tech_graph
+from stellaris_codex.env import discover_paths
+from stellaris_codex.formats.descriptor import discover_descriptors
+from stellaris_codex.formats.vdf import parse_vdf
+from stellaris_codex.index.cache import LayerManifest, build_or_load_layer_manifest
+from stellaris_codex.index.resolver import VfsLayerInput, WorldIndex, resolve_world_index
+from stellaris_codex.model.types import ModDescriptor, Playset, StellarisPaths
+from stellaris_codex.patch.workspace import PatchWorkspace
+from stellaris_codex.playsets.paradox_sync import (
+    SchemaMismatchError,
+    has_unapplied_changes,
+    import_from_dlc_load,
+    import_from_sqlite,
+)
+from stellaris_codex.playsets.steam_api import SteamWorkshopClient
+from stellaris_codex.playsets.store import PlaysetStore, _atomic_write_json, _slugify_name
+from stellaris_codex.validate.baseline import ErrorLogCache
+from stellaris_codex.validate.candidates import CandidatesReport
+
+
+@dataclass
+class IndexingProgress:
+    state: Literal["idle", "indexing", "ready", "error"] = "idle"
+    phase: Literal["idle", "descriptors", "vanilla", "mods", "resolving", "ready", "error"] = "idle"
+    completed_layers: int = 0
+    total_layers: int = 0
+    current_layer_name: str = ""
+    started_at: float | None = None
+    elapsed_ms: int = 0
+    error: str | None = None
+
+
+class CodexState:
+    """In-memory application state coordinating descriptors, playsets, caches, and WorldIndex."""
+
+    def __init__(
+        self,
+        paths: StellarisPaths | None = None,
+        data_root: Path | None = None,
+        force_rebuild: bool = False,
+        defer_index: bool = False,
+        index_pause_event: threading.Event | None = None,
+    ) -> None:
+        self.paths: StellarisPaths = paths if paths is not None else discover_paths()
+        self.data_root: Path = Path(data_root) if data_root is not None else Path.cwd()
+        self.playsets_dir: Path = self.data_root / "playsets"
+        self.cache_dir: Path = self.data_root / ".stellariscodex_cache"
+        self.state_file: Path = self.cache_dir / "active_playset.json"
+
+        self._sweep_stale_tmp_files()
+
+        self.store = PlaysetStore(self.playsets_dir)
+        self.workspace = PatchWorkspace(self.data_root / "codex_patches")
+        self.steam_client = SteamWorkshopClient(self.cache_dir / "steam_meta.json")
+        self._lock = threading.Lock()
+        self._progress_lock = threading.Lock()
+
+        self.progress = IndexingProgress()
+        self._has_ready_index: bool = False
+        self._index_pause_event: threading.Event | None = index_pause_event
+
+        self.descriptors: list[ModDescriptor] = []
+        self.descriptor_map: dict[str, ModDescriptor] = {}
+        self.vanilla_manifest: LayerManifest | None = None
+        self.mod_manifests: dict[str, LayerManifest] = {}
+        self.manifest_warnings: list[str] = []
+        self.acf_installed_times: dict[str, int] = {}
+        self.acf_latest_times: dict[str, int] = {}
+
+        self.active_slug: str | None = None
+        self.world_index: WorldIndex = WorldIndex(layers=[], active_files={}, conflicts=[])
+        self.candidates_report: CandidatesReport | None = None
+        self._candidates_epoch: int = 0
+        self.loca_store: LocaStore | None = None
+        self.tech_graph: TechGraph | None = None
+        self._catalog_epoch: int = 0
+        self.error_log_cache: ErrorLogCache | None = None
+
+        self._refresh_descriptors()
+        self._load_acf_times()
+        self._init_active_playset()
+        if defer_index:
+            self.start_background_reindex(full=force_rebuild)
+        else:
+            self.reindex(full=force_rebuild)
+
+    def _sweep_stale_tmp_files(self) -> None:
+        if not self.cache_dir.is_dir():
+            return
+        for tmp_file in self.cache_dir.glob("*.tmp"):
+            try:
+                tmp_file.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    def is_indexing(self) -> bool:
+        with self._progress_lock:
+            return self.progress.state == "indexing"
+
+    def has_ready_index(self) -> bool:
+        with self._progress_lock:
+            return self._has_ready_index
+
+    def indexing_payload(self) -> dict[str, Any]:
+        with self._progress_lock:
+            elapsed = self.progress.elapsed_ms
+            if self.progress.state == "indexing" and self.progress.started_at is not None:
+                elapsed = max(0, int((time.monotonic() - self.progress.started_at) * 1000))
+            return {
+                "state": self.progress.state,
+                "phase": self.progress.phase,
+                "completed_layers": self.progress.completed_layers,
+                "total_layers": self.progress.total_layers,
+                "current_layer_name": self.progress.current_layer_name,
+                "elapsed_ms": elapsed,
+                "error": self.progress.error,
+            }
+
+    def start_background_reindex(self, full: bool = False) -> bool:
+        with self._progress_lock:
+            if self.progress.state == "indexing":
+                return False
+            self.progress = IndexingProgress(
+                state="indexing",
+                phase="descriptors",
+                completed_layers=0,
+                total_layers=0,
+                current_layer_name="Discovering mods",
+                started_at=time.monotonic(),
+                elapsed_ms=0,
+                error=None,
+            )
+        worker = threading.Thread(
+            target=self._background_reindex_worker,
+            args=(full,),
+            daemon=True,
+            name="codex-reindex",
+        )
+        worker.start()
+        return True
+
+    def _background_reindex_worker(self, full: bool) -> None:
+        try:
+            self.reindex(full=full, log_stderr=False)
+        except Exception:
+            # Error state and message are already recorded in self.progress by reindex().
+            pass
+
+    def _compat_version(self) -> str | None:
+        if self.paths.game_version is not None:
+            return self.paths.game_version.mods_compatibility_version or None
+        return None
+
+    def _refresh_descriptors(self) -> None:
+        if self.paths.user_dir is not None and self.paths.user_dir.is_dir():
+            self.descriptors = discover_descriptors(
+                self.paths.user_dir,
+                compat_version=self._compat_version(),
+            )
+        else:
+            self.descriptors = []
+        self.descriptor_map = {d.registry_id: d for d in self.descriptors}
+
+    def _load_acf_times(self) -> None:
+        self.acf_installed_times = {}
+        self.acf_latest_times = {}
+        acf_path = self.paths.appworkshop_acf
+        if acf_path is None or not acf_path.is_file():
+            return
+        try:
+            parsed = parse_vdf(acf_path.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            return
+        root = parsed.get("AppWorkshop") or {}
+        if not isinstance(root, dict):
+            return
+        installed = root.get("WorkshopItemsInstalled") or {}
+        if isinstance(installed, dict):
+            for wid, info in installed.items():
+                if isinstance(info, dict) and info.get("timeupdated") is not None:
+                    try:
+                        self.acf_installed_times[str(wid)] = int(info["timeupdated"])
+                    except (TypeError, ValueError):
+                        pass
+        details = root.get("WorkshopItemDetails") or {}
+        if isinstance(details, dict):
+            for wid, info in details.items():
+                if isinstance(info, dict):
+                    raw_ts = info.get("latest_timeupdated") or info.get("timeupdated")
+                    if raw_ts is not None:
+                        try:
+                            self.acf_latest_times[str(wid)] = int(raw_ts)
+                        except (TypeError, ValueError):
+                            pass
+
+    def _save_active_slug(self, slug: str | None) -> None:
+        self.active_slug = slug
+        if slug is not None:
+            _atomic_write_json(self.state_file, {"active_slug": slug})
+
+    def _load_saved_active_slug(self) -> str | None:
+        if not self.state_file.is_file():
+            return None
+        try:
+            data = json.loads(self.state_file.read_text(encoding="utf-8"))
+            slug = data.get("active_slug")
+            return str(slug) if slug else None
+        except (OSError, ValueError, TypeError):
+            return None
+
+    def _init_active_playset(self) -> None:
+        existing = self.store.list_playsets()
+        if not existing and self.paths.user_dir is not None and self.paths.user_dir.is_dir():
+            imported: Playset | None = None
+            try:
+                imported = import_from_sqlite(self.paths.user_dir)
+            except (FileNotFoundError, ValueError, SchemaMismatchError, OSError):
+                imported = None
+
+            if imported is None:
+                try:
+                    imported = import_from_dlc_load(self.paths.user_dir, name="Active Paradox Load Order", slug="default")
+                except (FileNotFoundError, ValueError, OSError, json.JSONDecodeError):
+                    imported = None
+
+            if imported is not None:
+                self.store.save_playset(imported)
+                self._save_active_slug(imported.slug)
+                return
+
+        saved_slug = self._load_saved_active_slug()
+        slugs = {ps.slug for ps in existing}
+        if saved_slug and saved_slug in slugs:
+            self.active_slug = saved_slug
+        elif existing:
+            self._save_active_slug(existing[0].slug)
+        else:
+            self.active_slug = None
+
+    def get_active_playset(self) -> Playset | None:
+        if self.active_slug is None:
+            return None
+        try:
+            return self.store.get_playset(self.active_slug)
+        except (FileNotFoundError, ValueError):
+            return None
+
+    def _unique_slug(self, base_name: str, requested_slug: str | None = None) -> str:
+        if requested_slug is not None:
+            return _validate_slug_or_400(requested_slug)
+        base = _slugify_name(base_name)
+        existing = {ps.slug for ps in self.store.list_playsets()}
+        if base not in existing:
+            return base
+        idx = 2
+        while f"{base}-{idx}" in existing:
+            idx += 1
+        return f"{base}-{idx}"
+
+    def invalidate_candidates(self) -> None:
+        self.candidates_report = None
+        self._candidates_epoch += 1
+
+    def invalidate_catalog(self) -> None:
+        self.loca_store = None
+        self.tech_graph = None
+        self._catalog_epoch += 1
+
+    def get_loca_store(self) -> LocaStore:
+        with self._lock:
+            if self.loca_store is not None:
+                return self.loca_store
+            epoch = self._catalog_epoch
+            world_index = self.world_index
+        built = build_loca_store(world_index)
+        with self._lock:
+            if self._catalog_epoch == epoch:
+                if self.loca_store is None:
+                    self.loca_store = built
+                return self.loca_store
+        return built
+
+    def get_tech_graph(self) -> TechGraph:
+        loca = self.get_loca_store()
+        with self._lock:
+            if self.tech_graph is not None:
+                return self.tech_graph
+            epoch = self._catalog_epoch
+            world_index = self.world_index
+        built = build_tech_graph(world_index, loca)
+        with self._lock:
+            if self._catalog_epoch == epoch:
+                if self.tech_graph is None:
+                    self.tech_graph = built
+                return self.tech_graph
+        return built
+
+    def _reindex_unlocked(
+        self,
+        full: bool = False,
+        *,
+        report_progress: bool = True,
+        log_stderr: bool = True,
+    ) -> None:
+        if report_progress:
+            with self._progress_lock:
+                if self.progress.state != "indexing" or self.progress.started_at is None:
+                    self.progress = IndexingProgress(
+                        state="indexing",
+                        phase="descriptors",
+                        completed_layers=0,
+                        total_layers=0,
+                        current_layer_name="Discovering mods",
+                        started_at=time.monotonic(),
+                        elapsed_ms=0,
+                        error=None,
+                    )
+                else:
+                    self.progress.phase = "descriptors"
+                    self.progress.current_layer_name = "Discovering mods"
+
+        if self._index_pause_event is not None:
+            self._index_pause_event.wait(timeout=10.0)
+
+        try:
+            self._refresh_descriptors()
+            self._load_acf_times()
+            self.manifest_warnings = []
+            if full:
+                self.vanilla_manifest = None
+                self.mod_manifests.clear()
+
+            if report_progress:
+                with self._progress_lock:
+                    self.progress.phase = "vanilla"
+                    self.progress.current_layer_name = "Stellaris (Vanilla)"
+                if log_stderr:
+                    print("[codex] Indexing vanilla...", file=sys.stderr)
+
+            if self.paths.game_dir is not None and self.paths.game_dir.is_dir():
+                manifest, warns = build_or_load_layer_manifest(
+                    self.cache_dir,
+                    layer_key="vanilla",
+                    root_path=self.paths.game_dir,
+                    archive_path=None,
+                    force_rebuild=full,
+                )
+                self.vanilla_manifest = manifest
+                self.manifest_warnings.extend(warns)
+            else:
+                self.vanilla_manifest = LayerManifest(layer_key="vanilla", source_kind="dir")
+
+            self.resolve_active(
+                force_rebuild=full,
+                report_progress=report_progress,
+                log_stderr=log_stderr,
+            )
+        except Exception as exc:
+            if report_progress:
+                with self._progress_lock:
+                    started = self.progress.started_at
+                    elapsed = max(0, int((time.monotonic() - started) * 1000)) if started is not None else 0
+                    self.progress.state = "error"
+                    self.progress.phase = "error"
+                    self.progress.elapsed_ms = elapsed
+                    self.progress.error = str(exc)
+            raise
+
+        if report_progress:
+            with self._progress_lock:
+                started = self.progress.started_at
+                elapsed = max(0, int((time.monotonic() - started) * 1000)) if started is not None else 0
+                self.progress.state = "ready"
+                self.progress.phase = "ready"
+                self.progress.elapsed_ms = elapsed
+                self.progress.error = None
+                self._has_ready_index = True
+            if log_stderr:
+                print(f"[codex] Index ready ({elapsed} ms)", file=sys.stderr)
+
+    def reindex(self, full: bool = False, *, log_stderr: bool = True) -> None:
+        with self._lock:
+            self._reindex_unlocked(full=full, report_progress=True, log_stderr=log_stderr)
+
+    def resolve_active(
+        self,
+        force_rebuild: bool = False,
+        *,
+        report_progress: bool = False,
+        log_stderr: bool = False,
+    ) -> WorldIndex:
+        self.invalidate_candidates()
+        self.invalidate_catalog()
+        if self.vanilla_manifest is None:
+            if self.paths.game_dir is not None and self.paths.game_dir.is_dir():
+                manifest, warns = build_or_load_layer_manifest(
+                    self.cache_dir,
+                    layer_key="vanilla",
+                    root_path=self.paths.game_dir,
+                    archive_path=None,
+                    force_rebuild=force_rebuild,
+                )
+                self.vanilla_manifest = manifest
+                self.manifest_warnings.extend(warns)
+            else:
+                self.vanilla_manifest = LayerManifest(layer_key="vanilla", source_kind="dir")
+
+        layers: list[VfsLayerInput] = [
+            VfsLayerInput(
+                layer_index=0,
+                registry_id="vanilla",
+                mod_name="Vanilla",
+                root_path=self.paths.game_dir,
+                archive_path=None,
+                replace_paths=(),
+                manifest=self.vanilla_manifest,
+            )
+        ]
+
+        active_ps = self.get_active_playset()
+        resolve_warnings: list[str] = []
+        enabled_descs: list[ModDescriptor] = []
+        if active_ps is not None:
+            for item in active_ps.items:
+                if item.type != "mod" or not item.enabled or not item.registry_id:
+                    continue
+                desc = self.descriptor_map.get(item.registry_id)
+                if desc is None:
+                    resolve_warnings.append(f"Missing descriptor for enabled mod: {item.registry_id}")
+                    continue
+                enabled_descs.append(desc)
+
+        needed_mods = [
+            desc
+            for desc in enabled_descs
+            if force_rebuild or desc.registry_id not in self.mod_manifests
+        ]
+        if report_progress:
+            with self._progress_lock:
+                self.progress.phase = "mods"
+                self.progress.completed_layers = 0
+                self.progress.total_layers = len(needed_mods)
+                self.progress.current_layer_name = needed_mods[0].name if needed_mods else ""
+            if log_stderr and needed_mods:
+                print(f"[codex] Indexing {len(needed_mods)} mod(s)...", file=sys.stderr)
+
+        for layer_idx, desc in enumerate(enabled_descs, start=1):
+            if force_rebuild or desc.registry_id not in self.mod_manifests:
+                if report_progress:
+                    with self._progress_lock:
+                        self.progress.current_layer_name = desc.name
+                manifest, warns = build_or_load_layer_manifest(
+                    self.cache_dir,
+                    layer_key=desc.registry_id,
+                    root_path=desc.path,
+                    archive_path=desc.archive,
+                    force_rebuild=force_rebuild,
+                )
+                self.mod_manifests[desc.registry_id] = manifest
+                resolve_warnings.extend(warns)
+                if report_progress:
+                    with self._progress_lock:
+                        self.progress.completed_layers += 1
+            else:
+                manifest = self.mod_manifests[desc.registry_id]
+
+            layers.append(
+                VfsLayerInput(
+                    layer_index=layer_idx,
+                    registry_id=desc.registry_id,
+                    mod_name=desc.name,
+                    root_path=desc.path,
+                    archive_path=desc.archive,
+                    replace_paths=tuple(desc.replace_path),
+                    manifest=manifest,
+                )
+            )
+
+        if report_progress:
+            with self._progress_lock:
+                self.progress.phase = "resolving"
+                self.progress.current_layer_name = "Resolving VFS & object conflicts"
+            if log_stderr:
+                print("[codex] Resolving VFS & object conflicts...", file=sys.stderr)
+
+        self.world_index = resolve_world_index(layers, compat_version=self._compat_version())
+        self.world_index.parse_warnings.extend(resolve_warnings)
+        return self.world_index
+
+    def status_payload(self) -> dict[str, Any]:
+        active_ps = self.get_active_playset()
+        unapplied = False
+        if active_ps is not None and self.paths.user_dir is not None:
+            unapplied = has_unapplied_changes(active_ps, self.paths.user_dir)
+
+        scope_counts = {
+            "mod_conflict": 0,
+            "vanilla_override": 0,
+            "vanilla_wins": 0,
+            "additive_merge": 0,
+            "duplicate_ok": 0,
+        }
+        for c in self.world_index.conflicts:
+            if c.scope in scope_counts:
+                scope_counts[c.scope] += 1
+
+        warnings: list[str] = []
+        seen_w: set[str] = set()
+        for w in [
+            *(w for d in self.descriptors for w in d.parse_warnings),
+            *self.manifest_warnings,
+            *self.world_index.parse_warnings,
+        ]:
+            if w not in seen_w:
+                seen_w.add(w)
+                warnings.append(w)
+
+        return {
+            "paths": {
+                "game_dir": str(self.paths.game_dir) if self.paths.game_dir else None,
+                "user_dir": str(self.paths.user_dir) if self.paths.user_dir else None,
+                "workshop_dir": str(self.paths.workshop_dir) if self.paths.workshop_dir else None,
+                "appworkshop_acf": str(self.paths.appworkshop_acf) if self.paths.appworkshop_acf else None,
+                "errors": list(self.paths.errors),
+            },
+            "game_version": asdict(self.paths.game_version) if self.paths.game_version else None,
+            "active_playset_slug": active_ps.slug if active_ps else None,
+            "active_playset_name": active_ps.name if active_ps else None,
+            "has_unapplied_changes": unapplied,
+            "active_mods": max(0, len(self.world_index.layers) - 1),
+            "total_mods": len(self.descriptors),
+            "layer_count": len(self.world_index.layers),
+            "file_count": len(self.world_index.active_files),
+            "object_count": self.world_index.object_count,
+            "mod_conflicts": scope_counts["mod_conflict"],
+            "vanilla_overrides": scope_counts["vanilla_override"],
+            "vanilla_wins": scope_counts["vanilla_wins"],
+            "additive_merges": scope_counts["additive_merge"],
+            "duplicate_ok": scope_counts["duplicate_ok"],
+            "parse_warnings": warnings,
+            "indexing": self.indexing_payload(),
+        }
+
+    def _mod_win_loss_counts(self) -> tuple[dict[str, int], dict[str, int]]:
+        wins: dict[str, int] = {}
+        losses: dict[str, int] = {}
+        layer_reg = {l.layer_index: l.registry_id for l in self.world_index.layers}
+        for c in self.world_index.conflicts:
+            if c.scope in ("additive_merge", "duplicate_ok"):
+                continue
+            win_reg = layer_reg.get(c.winner_layer)
+            if win_reg and win_reg != "vanilla":
+                wins[win_reg] = wins.get(win_reg, 0) + 1
+            for l_idx in c.losing_layers:
+                lose_reg = layer_reg.get(l_idx)
+                if lose_reg and lose_reg != "vanilla":
+                    losses[lose_reg] = losses.get(lose_reg, 0) + 1
+        return wins, losses
+
+    def _serialize_mod(
+        self,
+        desc: ModDescriptor,
+        steam_items: dict[str, dict[str, Any]],
+        win_count: int,
+        loss_count: int,
+        include_description: bool = False,
+    ) -> dict[str, Any]:
+        wid = desc.remote_file_id
+        steam_entry = steam_items.get(wid) if wid else None
+        local_ts = self.acf_installed_times.get(wid) if wid else None
+        if local_ts is None and self.paths.user_dir is not None:
+            mod_file = self.paths.user_dir / desc.registry_id
+            if mod_file.is_file():
+                try:
+                    local_ts = int(mod_file.stat().st_mtime)
+                except OSError:
+                    local_ts = None
+
+        steam_ts = None
+        if steam_entry and steam_entry.get("time_updated") is not None:
+            try:
+                steam_ts = int(steam_entry["time_updated"])
+            except (TypeError, ValueError):
+                steam_ts = None
+        elif wid and wid in self.acf_latest_times:
+            steam_ts = self.acf_latest_times[wid]
+
+        is_outdated = bool(steam_ts is not None and local_ts is not None and steam_ts > local_ts)
+
+        steam_payload: dict[str, Any] | None = None
+        if steam_entry is not None:
+            steam_payload = {
+                "publishedfileid": steam_entry.get("publishedfileid"),
+                "title": steam_entry.get("title", ""),
+                "time_updated": steam_entry.get("time_updated"),
+                "file_size": steam_entry.get("file_size"),
+                "preview_url": steam_entry.get("preview_url", ""),
+                "tags": steam_entry.get("tags", []),
+            }
+            if include_description:
+                steam_payload["description"] = steam_entry.get("description", "")
+
+        return {
+            "registry_id": desc.registry_id,
+            "name": desc.name,
+            "supported_version": desc.supported_version,
+            "version_status": desc.version_status,
+            "remote_file_id": desc.remote_file_id,
+            "tags": desc.tags,
+            "picture": desc.picture,
+            "version": desc.version,
+            "path": str(desc.path) if desc.path else None,
+            "archive": str(desc.archive) if desc.archive else None,
+            "is_archive": desc.archive is not None,
+            "replace_path": desc.replace_path,
+            "dependencies": desc.dependencies,
+            "parse_warnings": desc.parse_warnings,
+            "steam": steam_payload,
+            "is_outdated": is_outdated,
+            "win_count": win_count,
+            "loss_count": loss_count,
+        }

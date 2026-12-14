@@ -31,9 +31,10 @@ jobs:
           node-version: "22"
           cache: "npm"
           cache-dependency-path: web/package-lock.json
-      - name: Type-check and build frontend
+      - name: Test, type-check, and build frontend
         working-directory: web
         run: |
           npm ci
+          npm test
           npx tsc --noEmit
           npm run build

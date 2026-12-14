@@ -1,0 +1,88 @@
+"""Shared FastAPI dependencies, error mappers, and serializers."""
+
+from __future__ import annotations
+
+import sys
+from contextlib import contextmanager
+from dataclasses import asdict
+from datetime import datetime, timezone
+from typing import TYPE_CHECKING, Any, Callable, Iterator
+
+from fastapi import HTTPException, Request
+
+if TYPE_CHECKING:
+    from stellaris_codex.api.state import CodexState
+
+from stellaris_codex.model.types import ConflictRecord
+from stellaris_codex.patch.deploy import UnmanagedModError
+from stellaris_codex.patch.materializer import FilenameSelectionError
+from stellaris_codex.patch.workspace import GitConflictError, GitUnavailableError
+from stellaris_codex.playsets.paradox_sync import ParadoxRunningError, get_paradox_process_status
+from stellaris_codex.playsets.store import validate_slug
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _validate_slug_or_400(slug: str) -> str:
+    try:
+        return validate_slug(slug)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@contextmanager
+def _patch_http_errors() -> Iterator[None]:
+    try:
+        yield
+    except HTTPException:
+        raise
+    except FilenameSelectionError as exc:
+        raise HTTPException(
+            status_code=exc.status_code,
+            detail={"reason": exc.reason, "blocking_relpath": exc.blocking_relpath},
+        ) from exc
+    except GitUnavailableError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except (GitConflictError, ParadoxRunningError, UnmanagedModError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except (FileNotFoundError, KeyError) as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+def _serialize_conflict(
+    c: ConflictRecord,
+    patched_by: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    return {
+        "conflict_id": c.conflict_id,
+        "tier": c.tier,
+        "scope": c.scope,
+        "rule": c.rule,
+        "category": c.category,
+        "key": c.key,
+        "resolution_reason": c.resolution_reason,
+        "identical": c.identical,
+        "winner_layer": c.winner_layer,
+        "losing_layers": list(c.losing_layers),
+        "timeline": [asdict(entry) for entry in c.timeline],
+        "patched_by": list(patched_by or []),
+    }
+
+
+def resolve_paradox_status_fn() -> Callable[[], dict[str, bool]]:
+    """Resolve get_paradox_process_status dynamically so monkeypatching api.app works without circular imports."""
+    app_mod = sys.modules.get("stellaris_codex.api.app")
+    if app_mod is not None:
+        fn = getattr(app_mod, "get_paradox_process_status", None)
+        if callable(fn):
+            return fn
+    return get_paradox_process_status
+
+
+def get_codex_state(request: Request) -> CodexState:
+    """FastAPI dependency returning the active CodexState from app.state."""
+    return request.app.state.codex

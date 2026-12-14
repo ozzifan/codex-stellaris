@@ -25,7 +25,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO))
 sys.dont_write_bytecode = True
 
-import stellaris_codex.api.app as app_mod  # noqa: E402
+import stellaris_codex.api.state as state_mod  # noqa: E402
 from stellaris_codex.env import discover_paths  # noqa: E402
 
 
@@ -60,8 +60,8 @@ def _memory_mb() -> tuple[float, float]:
 
 
 def _timed(label: str, paths, data_root: Path) -> None:
-    real_build = app_mod.build_or_load_layer_manifest
-    real_resolve = app_mod.resolve_world_index
+    real_build = state_mod.build_or_load_layer_manifest
+    real_resolve = state_mod.resolve_world_index
     calls: list[tuple[str, float, int, str]] = []
 
     def build(cache_dir, layer_key, root_path, archive_path, force_rebuild=False):
@@ -76,15 +76,15 @@ def _timed(label: str, paths, data_root: Path) -> None:
         calls.append(("__resolve__", time.perf_counter() - started, len(world_index.conflicts), ""))
         return world_index
 
-    app_mod.build_or_load_layer_manifest = build
-    app_mod.resolve_world_index = resolve
+    state_mod.build_or_load_layer_manifest = build
+    state_mod.resolve_world_index = resolve
     try:
         started = time.perf_counter()
-        state = app_mod.CodexState(paths=paths, data_root=data_root, force_rebuild=False)
+        state = state_mod.CodexState(paths=paths, data_root=data_root, force_rebuild=False)
         total = time.perf_counter() - started
     finally:
-        app_mod.build_or_load_layer_manifest = real_build
-        app_mod.resolve_world_index = real_resolve
+        state_mod.build_or_load_layer_manifest = real_build
+        state_mod.resolve_world_index = real_resolve
 
     builds = [c for c in calls if c[0] != "__resolve__"]
     resolve_secs = sum(c[1] for c in calls if c[0] == "__resolve__")
