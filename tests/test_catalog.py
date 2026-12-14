@@ -163,3 +163,234 @@ def test_curated_categories_ship_sizes_and_generic(tmp_path: Path):
     assert by_id["common/deposits"]["count"] == 1
     assert by_id["events"]["curated"] is False
     assert by_id["events"]["count"] == 1
+
+
+def test_parse_clausewitz_block_constructs():
+    from stellaris_codex.catalog.parser import parse_clausewitz_block
+
+    raw = """
+    # Leading comment
+    name = "Red \\"Laser\\" Mk1" # inline comment
+    tier = 2
+    num_pops > 10
+    minerals <= 500
+    is_active != no
+    compat ?= yes
+    nested = {
+        a = 1
+        b = { c = "inner" }
+    }
+    bare_list = { "item_a" item_b item_c }
+    empty_block = {}
+    modifier = { ship_hull_mult = 0.1 }
+    modifier = { ship_speed_mult = 0.25 }
+    """
+    parsed = parse_clausewitz_block(raw)
+    assert parsed["name"] == 'Red "Laser" Mk1'
+    assert parsed["tier"] == "2"
+    assert parsed["num_pops"] == "> 10"
+    assert parsed["minerals"] == "<= 500"
+    assert parsed["is_active"] == "!= no"
+    assert parsed["compat"] == "?= yes"
+    assert parsed["nested"] == {"a": "1", "b": {"c": "inner"}}
+    assert parsed["bare_list"] == ["item_a", "item_b", "item_c"]
+    assert parsed["empty_block"] == {}
+    assert parsed["modifier"] == [
+        {"ship_hull_mult": "0.1"},
+        {"ship_speed_mult": "0.25"},
+    ]
+
+
+def test_format_modifier_percentage_integer_and_fallback():
+    from stellaris_codex.catalog.loca import LocaStore
+    from stellaris_codex.catalog.parser import format_modifier
+
+    loca = LocaStore(
+        raw_map={
+            "mod_ship_hull_mult": "Hull Points",
+            "mod_country_alloys_produces_add": "Monthly Alloys",
+        }
+    )
+
+    m_mult = format_modifier("SHIP_HULL_MULT", 0.15, loca)
+    assert m_mult["label"] == "Hull Points"
+    assert m_mult["value"] == "+15%"
+
+    m_neg_mult = format_modifier("ship_hull_mult", "-0.1", loca)
+    assert m_neg_mult["value"] == "-10%"
+
+    m_add = format_modifier("country_alloys_produces_add", 4, loca)
+    assert m_add["label"] == "Monthly Alloys"
+    assert m_add["value"] == "+4"
+
+    m_fallback = format_modifier("planet_jobs_unity_produces_mult", 0.05, loca)
+    assert m_fallback["label"] == "Planet Jobs Unity Produces Mult"
+    assert m_fallback["value"] == "+5%"
+
+
+def test_parser_ship_sizes_tech_and_depth1_modifiers():
+    from stellaris_codex.catalog.loca import LocaStore
+    from stellaris_codex.catalog.parser import extract_entity_stats
+
+    loca = LocaStore(
+        raw_map={
+            "mod_ship_hull_mult": "Hull Points",
+            "mod_ship_evasion_add": "Evasion",
+            "mod_ship_fire_rate_mult": "Ship Fire Rate",
+            "mod_planet_jobs_physics_research_produces_mult": "Physics Research from Jobs",
+            "mod_pop_happiness": "Happiness",
+        }
+    )
+
+    # 1. Technology with local + global @var resolution
+    tech_file = """
+@local_tier = 3
+@local_cost = @global_base_cost
+
+tech_quantum_lasers = {
+    area = physics
+    tier = @local_tier
+    cost = @local_cost
+    category = { particles }
+    is_rare = yes
+    is_dangerous = no
+    levels = 1
+    prerequisites = { "tech_lasers_2" }
+    modifier = {
+        ship_fire_rate_mult = 0.10
+    }
+}
+"""
+    tech_block = tech_file[tech_file.index("tech_quantum_lasers") :]
+    tech_stats = extract_entity_stats(
+        "common/technology",
+        tech_block,
+        tech_file,
+        {"@global_base_cost": "8000"},
+        loca,
+    )
+    assert tech_stats["area"] == "physics"
+    assert tech_stats["tier"] == 3
+    assert tech_stats["cost"] == 8000
+    assert tech_stats["category"] == ["particles"]
+    assert tech_stats["is_rare"] is True
+    assert tech_stats["is_dangerous"] is False
+    assert tech_stats["levels"] == 1
+    assert tech_stats["prerequisites"] == ["tech_lasers_2"]
+    assert len(tech_stats["modifiers"]) == 1
+    assert tech_stats["modifiers"][0]["label"] == "Ship Fire Rate"
+    assert tech_stats["modifiers"][0]["value"] == "+10%"
+
+    # 2. Ship Sizes: real fields + depth-1 modifier/ship_modifier only (ignore weight_modifier.modifier)
+    ship_block = """
+corvette = {
+    max_hitpoints = 300
+    class = shipclass_military
+    fleet_slot_size = 1
+    max_speed = 160
+    size_multiplier = 1
+    base_buildtime = 60
+    resources = {
+        category = ships
+        cost = { alloys = 100 }
+        upkeep = { energy = 0.5 alloys = 0.2 }
+    }
+    modifier = {
+        ship_evasion_add = 60
+    }
+    ship_modifier = {
+        ship_hull_mult = 0.15
+    }
+    weight_modifier = {
+        modifier = {
+            ship_fire_rate_mult = 9.99
+        }
+    }
+}
+"""
+    ship_stats = extract_entity_stats("common/ship_sizes", ship_block, ship_block, {}, loca)
+    assert ship_stats["max_hitpoints"] == 300
+    assert ship_stats["class"] == "shipclass_military"
+    assert ship_stats["fleet_slot_size"] == 1
+    assert ship_stats["max_speed"] == 160
+    assert ship_stats["size_multiplier"] == 1
+    assert ship_stats["base_buildtime"] == 60
+    assert ship_stats["resources"]["cost"] == {"alloys": 100}
+    assert ship_stats["resources"]["upkeep"] == {"energy": 0.5, "alloys": 0.2}
+    mod_keys = {m["key"] for m in ship_stats["modifiers"]}
+    assert mod_keys == {"ship_evasion_add", "ship_hull_mult"}
+    assert "ship_fire_rate_mult" not in mod_keys
+
+    # 3. Buildings: ignore nested triggered_planet_modifier.modifier
+    building_block = """
+building_research_lab_1 = {
+    base_buildtime = 360
+    category = research
+    resources = {
+        category = planet_buildings
+        cost = { minerals = 400 }
+        upkeep = { energy = 4 }
+    }
+    planet_modifier = {
+        planet_jobs_physics_research_produces_mult = 0.1
+    }
+    triggered_planet_modifier = {
+        potential = { always = yes }
+        modifier = {
+            job_researcher_add = 2
+        }
+    }
+}
+"""
+    bldg_stats = extract_entity_stats("buildings", building_block, building_block, {}, loca)
+    assert bldg_stats["base_buildtime"] == 360
+    assert bldg_stats["category"] == "research"
+    assert bldg_stats["resources"]["cost"] == {"minerals": 400}
+    assert bldg_stats["resources"]["upkeep"] == {"energy": 4}
+    assert [m["key"] for m in bldg_stats["modifiers"]] == [
+        "planet_jobs_physics_research_produces_mult"
+    ]
+
+    # 4. Traits, Civics, Traditions
+    trait_block = """
+trait_intelligent = {
+    cost = 2
+    allowed_archetypes = { BIOLOGICAL LITHOID }
+    opposites = { "trait_nerve_stapled" }
+    modifier = {
+        planet_jobs_physics_research_produces_mult = 0.1
+    }
+}
+"""
+    trait_stats = extract_entity_stats("traits", trait_block, trait_block, {}, loca)
+    assert trait_stats["cost"] == 2
+    assert trait_stats["allowed_archetypes"] == ["BIOLOGICAL", "LITHOID"]
+    assert trait_stats["opposites"] == ["trait_nerve_stapled"]
+    assert len(trait_stats["modifiers"]) == 1
+
+    civic_block = """
+origin_prosperous_unification = {
+    is_origin = yes
+    description = "origin_prosperous_unification_effects"
+    modifier = {
+        pop_happiness = 0.05
+    }
+}
+"""
+    civic_stats = extract_entity_stats("civics", civic_block, civic_block, {}, loca)
+    assert civic_stats["is_origin"] is True
+    assert civic_stats["description"] == "origin_prosperous_unification_effects"
+    assert len(civic_stats["modifiers"]) == 1
+
+    trad_block = """
+tr_discovery_to_boldly_go = {
+    prerequisites = { "tr_discovery_adopt" }
+    modifier = {
+        ship_hull_mult = 0.05
+    }
+}
+"""
+    trad_stats = extract_entity_stats("traditions", trad_block, trad_block, {}, loca)
+    assert trad_stats["prerequisites"] == ["tr_discovery_adopt"]
+    assert len(trad_stats["modifiers"]) == 1
+
