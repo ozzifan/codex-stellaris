@@ -862,6 +862,75 @@ def test_candidate_metadata_separation_and_risk_tiers(tmp_path: Path):
     assert tiers_in_order == ["Blocked", "Blocked", "Conflict", "Caution", "Clean"]
 
 
+def test_candidate_cross_folder_localisation_collision(tmp_path: Path):
+    from stellaris_codex.index.cache import build_or_load_layer_manifest
+    from stellaris_codex.index.resolver import resolve_world_index
+    from stellaris_codex.index.vfs import VfsLayerInput
+    from stellaris_codex.model.types import Playset, PlaysetItem
+    from stellaris_codex.validate.candidates import scan_candidates
+
+    cache_dir = tmp_path / "cache"
+    vanilla_dir = tmp_path / "vanilla"
+    (vanilla_dir / "localisation" / "english").mkdir(parents=True)
+    (vanilla_dir / "localisation" / "english" / "vanilla_l_english.yml").write_text(
+        'l_english:\n VANILLA_KEY:0 "Vanilla"\n', encoding="utf-8-sig"
+    )
+
+    active_dir = tmp_path / "mod_active"
+    (active_dir / "localisation" / "english").mkdir(parents=True)
+    (active_dir / "localisation" / "english" / "mod_l_english.yml").write_text(
+        'l_english:\n SHARED_KEY:0 "Active"\n', encoding="utf-8-sig"
+    )
+
+    cand_dir = tmp_path / "mod_cand"
+    (cand_dir / "localisation" / "replace").mkdir(parents=True)
+    (cand_dir / "localisation" / "replace" / "test_l_english.yml").write_text(
+        'l_english:\n SHARED_KEY:0 "Candidate Replace"\n', encoding="utf-8-sig"
+    )
+
+    vanilla_manifest, _ = build_or_load_layer_manifest(cache_dir, "vanilla", vanilla_dir, None)
+    active_manifest, _ = build_or_load_layer_manifest(cache_dir, "mod/active.mod", active_dir, None)
+
+    wi = resolve_world_index(
+        [
+            VfsLayerInput(0, "vanilla", "Vanilla", vanilla_dir, None, (), vanilla_manifest),
+            VfsLayerInput(1, "mod/active.mod", "Active Mod", active_dir, None, (), active_manifest),
+        ],
+        compat_version="4.5",
+    )
+
+    playset = Playset(
+        slug="test",
+        name="Test",
+        source="manual",
+        updated_at="",
+        items=[PlaysetItem(type="mod", registry_id="mod/active.mod", enabled=True)],
+    )
+
+    descriptors = {
+        "mod/active.mod": ModDescriptor(
+            registry_id="mod/active.mod", name="Active Mod", supported_version="v4.5.*", path=active_dir
+        ),
+        "mod/cand.mod": ModDescriptor(
+            registry_id="mod/cand.mod", name="Candidate Replace Mod", supported_version="v4.5.*", path=cand_dir
+        ),
+    }
+
+    report = scan_candidates(
+        playset=playset,
+        world_index=wi,
+        descriptors=descriptors,
+        cache_dir=cache_dir,
+        game_version=GameVersionInfo(version="Cygnus v4.5.4", raw_version="4.5.4", mods_compatibility_version="4.5"),
+    )
+
+    assert len(report.items) == 1
+    cand = report.items[0]
+    assert cand.registry_id == "mod/cand.mod"
+    assert cand.mod_object_conflicts >= 1
+    assert cand.risk_tier == "Conflict"
+
+
 def test_whatif_read_only_deltas_and_error_log_isolation(tmp_path: Path):
     from stellaris_codex.index.cache import build_or_load_layer_manifest
     from stellaris_codex.index.resolver import resolve_world_index

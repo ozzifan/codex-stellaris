@@ -229,12 +229,13 @@ def score_candidates_from_manifests(
                     else category
                 )
                 is_gp = is_gameplay_path(relpath)
-                active_objs = (
-                    lookup_maps.active_gameplay_objects if is_gp else lookup_maps.active_asset_objects
-                )
                 for obj in fe.objects:
-                    if (group_cat, obj.object_id) in active_objs:
-                        if is_gp:
+                    obj_key = (group_cat, obj.object_id)
+                    if (
+                        obj_key in lookup_maps.active_gameplay_objects
+                        or obj_key in lookup_maps.active_asset_objects
+                    ):
+                        if is_gp or obj_key in lookup_maps.active_gameplay_objects:
                             mod_object_conflicts += 1
                         else:
                             asset_conflicts += 1
