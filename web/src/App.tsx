@@ -124,6 +124,12 @@ function MainApp() {
   }, [refreshAll]);
 
   useEffect(() => {
+    setSelectedConflict(null);
+    setInspectedEntity(null);
+    setInspectedModId(null);
+  }, [activeTab]);
+
+  useEffect(() => {
     let cancelled = false;
     const poll = async () => {
       if (document.visibilityState !== "visible") return;

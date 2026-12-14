@@ -73,8 +73,8 @@ Understanding *why* a mod wins in Stellaris determines whether you can fix a con
 
 When two mods use **different filenames** inside the same folder (for example, `common/buildings/mod_a.txt` and `common/buildings/mod_b.txt`) and define the same top-level object ID (such as `building_research_lab_1`), **load order does not decide the winner**. Instead, Stellaris sorts filenames in **ASCII order** (`0-9`, `A-Z`, `_`, `a-z`) and applies the folder's rule:
 
-- **`LIOS` (Last In, Only Served):** Most `common/` folders (buildings, technologies, civics, traits, districts, edicts, defines, etc.). The **last** filename in ASCII order (`z_` beats `a_`) wins for that object ID.
-- **`FIOS` (First In, Only Served):** Folders such as `events/`, `common/component_templates/`, `common/scripted_variables/`, and `common/solar_system_initializers/`. The **first** filename in ASCII order (`00_` beats `zz_`) wins for that object ID.
+- **`LIOS` (Last In, Only Served):** Most `common/` folders (buildings, technologies, civics, districts, edicts, defines, etc., plus `common/traits` on Stellaris 4.6+). The **last** filename in ASCII order (`z_` beats `a_`) wins for that object ID.
+- **`FIOS` (First In, Only Served):** Folders such as `events/`, `common/component_templates/`, `common/scripted_variables/`, `common/solar_system_initializers/`, and `common/traits/` (before Stellaris 4.6). The **first** filename in ASCII order (`00_` beats `zz_`) wins for that object ID.
 - **`MERGE` (Additive Merge):** Folders where blocks with the same key are merged additively across files rather than one overwriting the other (`common/on_actions`, `common/country_limits/ownership_limits`, and `common/random_names/base`).
 - **`DUPL` (Duplicate Allowed):** Folders where duplicate definitions are permitted or handled independently by the engine (`common/name_lists`, `common/diplo_phrases`, `common/strategic_resources`, `common/terraform`).
 - **Localisation (`LOCA_ORDINARY` vs. `LOCA_REPLACE`):** Ordinary `localisation/english/` keys do not follow reliable filename `LIOS` (smallest UTF-8 byte sequence wins), whereas files under `localisation/replace/` load afterward using `LIOS` and reliably override standard keys.
@@ -119,6 +119,8 @@ npm run build
 Start Stellaris Codex and open the web UI in your default browser:
 
 ```bash
+stellaris-codex
+# or directly from the repo root:
 python run.py
 ```
 
@@ -183,6 +185,14 @@ run.py / stellaris_codex/__main__.py
 web/                         # React + TypeScript + Tailwind frontend source
 tests/                       # Pytest unit and FastAPI integration suite
 ```
+
+---
+
+## First-Run Performance, Limitations & Tested Platforms
+
+- **Cold vs. Warm Startup:** The first run builds per-layer JSON manifests in `.stellariscodex_cache/` under `--data-root` (parsing `.txt` definitions and English `.yml` localisation while lazily deferring SHA-256 hashing of binary `.dds`/`.wav` assets until an actual file-level collision occurs). Subsequent startups reuse the cached manifests and finish in seconds.
+- **Localisation Scope:** The Catalog and Entity Inspector index English localisation (`localisation/english/` and English `localisation/replace/`). Non-English localisation files are not parsed.
+- **Tested Platforms:** Primarily developed and verified on Windows 11 with Python 3.13 (CI tests Python 3.11 and 3.13) and Node.js 20+.
 
 ---
 

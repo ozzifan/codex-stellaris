@@ -87,7 +87,7 @@ def test_mod_detail_query_param_with_slash_and_slug_traversal_rejected(tmp_path:
     game, user, data = _setup_fixture_env(tmp_path)
 
     app = create_app(paths=discover_paths(game_dir=game, user_dir=user), data_root=data)
-    client = TestClient(app)
+    client = TestClient(app, headers={"X-Codex-Request": "1"})
 
     status = client.get("/api/status").json()
     assert status["active_mods"] == 1
@@ -125,7 +125,7 @@ def test_playsets_crud_paradox_route_order_and_apply_guards(tmp_path: Path, monk
     )
 
     app = create_app(paths=discover_paths(game_dir=game, user_dir=user), data_root=data)
-    client = TestClient(app)
+    client = TestClient(app, headers={"X-Codex-Request": "1"})
 
     # /api/playsets/paradox must match before /api/playsets/{slug}
     px = client.get("/api/playsets/paradox")
@@ -210,7 +210,7 @@ def test_cli_check_smoke(tmp_path: Path, capsys):
 def test_remaining_endpoints_filters_imports_and_schema_guard(tmp_path: Path, monkeypatch):
     game, user, data = _setup_fixture_env(tmp_path, with_sqlite=True)
     app = create_app(paths=discover_paths(game_dir=game, user_dir=user), data_root=data)
-    client = TestClient(app)
+    client = TestClient(app, headers={"X-Codex-Request": "1"})
 
     # System status & reindex
     sys_st = client.get("/api/system/paradox-status")
@@ -294,7 +294,7 @@ def test_history_route_not_shadowed_by_slug(tmp_path: Path, monkeypatch):
     game, user, data = _setup_fixture_env(tmp_path)
     _mock_paradox_idle(monkeypatch)
     app = create_app(paths=discover_paths(game_dir=game, user_dir=user), data_root=data)
-    client = TestClient(app)
+    client = TestClient(app, headers={"X-Codex-Request": "1"})
 
     created = client.post("/api/patches", json={"name": "History Check", "slug": "history-check"})
     assert created.status_code == 200
@@ -317,7 +317,7 @@ def test_patch_lifecycle_resolve_deploy_and_winning_layer(tmp_path: Path, monkey
     mod2_b.write_text("@base_cost = 150\nb_1 = { cost = @base_cost }\n", encoding="utf-8")
 
     app = create_app(paths=discover_paths(game_dir=game, user_dir=user), data_root=data)
-    client = TestClient(app)
+    client = TestClient(app, headers={"X-Codex-Request": "1"})
 
     # Activate a playset with both mods so b_1 is a mod_conflict
     client.post("/api/playsets", json={"name": "Two Mods", "slug": "two-mods"})
@@ -413,7 +413,7 @@ def test_binary_tier1_resolve_and_deploy(tmp_path: Path, monkeypatch):
     (tmp_path / "ws" / "683230077" / "gfx" / "interface" / "icon.dds").write_bytes(dds_b)
 
     app = create_app(paths=discover_paths(game_dir=game, user_dir=user), data_root=data)
-    client = TestClient(app)
+    client = TestClient(app, headers={"X-Codex-Request": "1"})
 
     client.post("/api/playsets", json={"name": "Two Mods", "slug": "two-mods"})
     client.put(
@@ -467,7 +467,7 @@ def test_merge_400_and_non_ascii_lios_409(tmp_path: Path, monkeypatch):
     (b2 / "伞ow.txt").write_text("b_non_ascii_test = { cost = 2 }\n", encoding="utf-8")
 
     app = create_app(paths=discover_paths(game_dir=game, user_dir=user), data_root=data)
-    client = TestClient(app)
+    client = TestClient(app, headers={"X-Codex-Request": "1"})
 
     client.post("/api/playsets", json={"name": "Two Mods", "slug": "two-mods"})
     client.put(
@@ -519,7 +519,7 @@ def test_merge_400_and_non_ascii_lios_409(tmp_path: Path, monkeypatch):
 def test_validate_endpoints_and_steam_refresh_invalidation(tmp_path: Path, monkeypatch):
     game, user, data = _setup_fixture_env(tmp_path)
     app = create_app(paths=discover_paths(game_dir=game, user_dir=user), data_root=data)
-    client = TestClient(app)
+    client = TestClient(app, headers={"X-Codex-Request": "1"})
 
     baseline = client.get("/api/validate/baseline")
     assert baseline.status_code == 200
@@ -777,7 +777,7 @@ tech_titans_complex = {
 def test_catalog_endpoints_and_send_to_patch(tmp_path: Path):
     game, user, data = _setup_catalog_fixture(tmp_path)
     app = create_app(paths=discover_paths(game_dir=game, user_dir=user), data_root=data)
-    client = TestClient(app)
+    client = TestClient(app, headers={"X-Codex-Request": "1"})
 
     # 1. Categories
     cats_res = client.get("/api/catalog/categories")
@@ -844,7 +844,7 @@ def test_catalog_endpoints_and_send_to_patch(tmp_path: Path):
 def test_tech_layout_reedit_no_tilde_escalation_and_cycle_guard(tmp_path: Path):
     game, user, data = _setup_catalog_fixture(tmp_path)
     app = create_app(paths=discover_paths(game_dir=game, user_dir=user), data_root=data)
-    client = TestClient(app)
+    client = TestClient(app, headers={"X-Codex-Request": "1"})
 
     # 1. Tech tree & subgraph
     tree_res = client.get("/api/catalog/tech-tree", params={"area": "physics"})
@@ -913,6 +913,49 @@ def test_tech_layout_reedit_no_tilde_escalation_and_cycle_guard(tmp_path: Path):
     assert re_entry["target_filename"] == "~zz_codex_tech-layout.txt"
     assert "tier = 3" in re_entry["content"]
     assert "prerequisites" not in re_entry["content"]
+
+
+def test_csrf_guard_rejects_cross_site_and_missing_header(tmp_path: Path, monkeypatch):
+    game, user, data = _setup_fixture_env(tmp_path)
+    monkeypatch.setattr(
+        "stellaris_codex.api.app.get_paradox_process_status",
+        lambda: {"stellaris_running": False, "launcher_running": False, "blocked_apply": False},
+    )
+    monkeypatch.setattr(
+        "stellaris_codex.playsets.paradox_sync.get_paradox_process_status",
+        lambda: {"stellaris_running": False, "launcher_running": False, "blocked_apply": False},
+    )
+
+    app = create_app(paths=discover_paths(game_dir=game, user_dir=user), data_root=data)
+    raw_client = TestClient(app)
+
+    active = raw_client.get("/api/playsets").json()["active_slug"]
+    assert active
+
+    # Missing X-Codex-Request header on bodyless POST -> 403
+    r_missing = raw_client.post(f"/api/playsets/{active}/apply")
+    assert r_missing.status_code == 403
+
+    # Cross-site Sec-Fetch-Site even with custom header -> 403
+    r_cross_site = raw_client.post(
+        f"/api/playsets/{active}/apply",
+        headers={"X-Codex-Request": "1", "Sec-Fetch-Site": "cross-site"},
+    )
+    assert r_cross_site.status_code == 403
+
+    # Mismatched Origin -> 403
+    r_bad_origin = raw_client.post(
+        f"/api/playsets/{active}/apply",
+        headers={"X-Codex-Request": "1", "Origin": "https://evil.example"},
+    )
+    assert r_bad_origin.status_code == 403
+
+    # Valid same-origin request with X-Codex-Request: 1 -> 200
+    r_ok = raw_client.post(
+        f"/api/playsets/{active}/apply",
+        headers={"X-Codex-Request": "1", "Origin": "http://testserver"},
+    )
+    assert r_ok.status_code == 200
 
 
 

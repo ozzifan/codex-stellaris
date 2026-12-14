@@ -20,6 +20,9 @@ dev = [
     "pytest>=8.0",
 ]
 
+[project.scripts]
+stellaris-codex = "stellaris_codex.cli:main"
+
 [tool.setuptools.packages.find]
 include = ["stellaris_codex*"]
 

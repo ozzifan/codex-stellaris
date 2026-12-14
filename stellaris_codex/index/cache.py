@@ -166,6 +166,12 @@ def _is_english_localisation(relpath: str) -> bool:
     return False
 
 
+def _needs_parse(relpath: str) -> bool:
+    return (relpath.endswith(".txt") and relpath.startswith(_CLAUSEWITZ_ROOTS)) or _is_english_localisation(
+        relpath
+    )
+
+
 def _parse_file_objects(raw: bytes, relpath: str) -> tuple[tuple[ObjectDef, ...], list[str]]:
     if relpath.endswith(".txt") and relpath.startswith(_CLAUSEWITZ_ROOTS):
         text = raw.decode("utf-8-sig", errors="replace")
@@ -214,10 +220,14 @@ def build_or_load_layer_manifest(
                     relpath = display_path.lower()
                     if _should_skip_relpath(relpath):
                         continue
-                    raw = zf.read(info.filename)
-                    sha256 = hashlib.sha256(raw).hexdigest()
-                    objs, file_warns = _parse_file_objects(raw, relpath)
-                    warnings.extend(file_warns)
+                    if _needs_parse(relpath):
+                        raw = zf.read(info.filename)
+                        sha256 = hashlib.sha256(raw).hexdigest()
+                        objs, file_warns = _parse_file_objects(raw, relpath)
+                        warnings.extend(file_warns)
+                    else:
+                        sha256 = ""
+                        objs = ()
                     files[relpath] = FileEntry(
                         relpath=relpath,
                         display_path=display_path,
@@ -246,6 +256,7 @@ def build_or_load_layer_manifest(
         return LayerManifest(layer_key=layer_key, source_kind="dir"), warnings
 
     cached_files = cached.files if (cached is not None and cached.source_kind == "dir") else {}
+    dirty = cached is None or cached.source_kind != "dir"
     files = {}
 
     for path in sorted(root_path.rglob("*")):
@@ -267,15 +278,20 @@ def build_or_load_layer_manifest(
             files[relpath] = prev
             continue
 
-        try:
-            raw = path.read_bytes()
-        except OSError as exc:
-            warnings.append(f"Failed to read {path}: {exc}")
-            continue
+        dirty = True
+        if _needs_parse(relpath):
+            try:
+                raw = path.read_bytes()
+            except OSError as exc:
+                warnings.append(f"Failed to read {path}: {exc}")
+                continue
+            sha256 = hashlib.sha256(raw).hexdigest()
+            objs, file_warns = _parse_file_objects(raw, relpath)
+            warnings.extend(file_warns)
+        else:
+            sha256 = ""
+            objs = ()
 
-        sha256 = hashlib.sha256(raw).hexdigest()
-        objs, file_warns = _parse_file_objects(raw, relpath)
-        warnings.extend(file_warns)
         files[relpath] = FileEntry(
             relpath=relpath,
             display_path=display_path,
@@ -291,5 +307,6 @@ def build_or_load_layer_manifest(
         cache_version=CACHE_VERSION,
         files=files,
     )
-    _save_manifest(cache_file, manifest)
+    if dirty or len(files) != len(cached_files):
+        _save_manifest(cache_file, manifest)
     return manifest, warnings

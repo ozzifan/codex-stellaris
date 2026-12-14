@@ -214,12 +214,12 @@ def simulate_whatif(
     base_destructive = {
         c.conflict_id: c
         for c in baseline_world_index.conflicts
-        if c.scope not in _NON_DESTRUCTIVE_SCOPES
+        if c.scope not in _NON_DESTRUCTIVE_SCOPES and not c.identical
     }
     sim_destructive = {
         c.conflict_id: c
         for c in sim_world_index.conflicts
-        if c.scope not in _NON_DESTRUCTIVE_SCOPES
+        if c.scope not in _NON_DESTRUCTIVE_SCOPES and not c.identical
     }
 
     new_conflict_records = [

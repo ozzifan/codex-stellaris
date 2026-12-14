@@ -52,12 +52,14 @@ export class ApiError extends Error {
 }
 
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const { headers: initHeaders, ...restInit } = init ?? {};
   const res = await fetch(url, {
+    ...restInit,
     headers: {
       "Content-Type": "application/json",
-      ...(init?.headers ?? {}),
+      "X-Codex-Request": "1",
+      ...(initHeaders ?? {}),
     },
-    ...init,
   });
 
   if (!res.ok) {
