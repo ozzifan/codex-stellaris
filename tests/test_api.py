@@ -516,3 +516,158 @@ def test_merge_400_and_non_ascii_lios_409(tmp_path: Path, monkeypatch):
     assert r_tier1.json()["entry"]["target_filename"] == "common/buildings/伞ow.txt"
 
 
+def test_validate_endpoints_and_steam_refresh_invalidation(tmp_path: Path, monkeypatch):
+    game, user, data = _setup_fixture_env(tmp_path)
+    app = create_app(paths=discover_paths(game_dir=game, user_dir=user), data_root=data)
+    client = TestClient(app)
+
+    baseline = client.get("/api/validate/baseline")
+    assert baseline.status_code == 200
+    b_data = baseline.json()
+    assert "summary" in b_data
+    assert "counts_by_code" in b_data
+    assert "findings" in b_data
+    assert "error_log_mtime" in b_data
+    assert b_data["summary"]["errors"] == 0
+
+    cand_before = client.get("/api/validate/candidates")
+    assert cand_before.status_code == 200
+    assert cand_before.json()["scanned"] is False
+    assert cand_before.json()["total_candidates"] == 1
+    assert cand_before.json()["scanned_count"] == 0
+
+    scan = client.post("/api/validate/candidates/scan")
+    assert scan.status_code == 200
+    scan_data = scan.json()
+    assert scan_data["scanned"] is True
+    assert scan_data["scanned_count"] == 1
+    assert scan_data["tier_counts"]["Conflict"] == 1
+    assert scan_data["items"][0]["registry_id"] == "mod/ugc_999999999.mod"
+    assert scan_data["items"][0]["risk_tier"] == "Conflict"
+
+    cand_cached = client.get("/api/validate/candidates")
+    assert cand_cached.status_code == 200
+    assert cand_cached.json()["scanned"] is True
+
+    monkeypatch.setattr(
+        "stellaris_codex.playsets.steam_api.SteamWorkshopClient.fetch_published_file_details",
+        lambda self, wids: {},
+    )
+    refresh = client.post("/api/steam/refresh")
+    assert refresh.status_code == 200
+
+    cand_after_refresh = client.get("/api/validate/candidates")
+    assert cand_after_refresh.status_code == 200
+    assert cand_after_refresh.json()["scanned"] is False
+
+    # Re-scan and test What-If read-only simulation
+    assert client.post("/api/validate/candidates/scan").status_code == 200
+    whatif = client.post(
+        "/api/validate/whatif",
+        json={
+            "add_mods": [{"registry_id": "mod/ugc_999999999.mod", "placement": "bottom"}],
+            "disable_mods": [],
+            "reorder_moves": [],
+        },
+    )
+    assert whatif.status_code == 200
+    w_data = whatif.json()
+    assert w_data["summary"]["baseline_mod_conflicts"] == 0
+    assert w_data["summary"]["simulated_mod_conflicts"] == 1
+    assert w_data["summary"]["delta_mod_conflicts"] == 1
+    assert w_data["simulated_enabled_order"] == [
+        "mod/ugc_683230077.mod",
+        "mod/ugc_999999999.mod",
+    ]
+
+    # Active playset must remain untouched
+    ps = client.get("/api/playsets/default").json()
+    enabled = [it["registry_id"] for it in ps["items"] if it["enabled"]]
+    assert enabled == ["mod/ugc_683230077.mod"]
+
+    # Playset save also invalidates candidate cache
+    put_res = client.put("/api/playsets/default", json={"name": "Renamed Default"})
+    assert put_res.status_code == 200
+    assert client.get("/api/validate/candidates").json()["scanned"] is False
+
+
+def test_cli_validate_and_strict_exit_codes(tmp_path: Path, capsys):
+    game, user, data = _setup_fixture_env(tmp_path)
+
+    rc_clean = cli_main(
+        [
+            "--validate",
+            "--game-dir",
+            str(game),
+            "--user-dir",
+            str(user),
+            "--data-root",
+            str(data),
+        ]
+    )
+    assert rc_clean == 0
+    out = capsys.readouterr().out
+    assert "Health" in out or "health" in out
+
+    rc_clean_strict = cli_main(
+        [
+            "--validate",
+            "--strict",
+            "--game-dir",
+            str(game),
+            "--user-dir",
+            str(user),
+            "--data-root",
+            str(data),
+        ]
+    )
+    assert rc_clean_strict == 0
+
+    # Introduce an error finding (missing_mod_files) by pointing enabled mod to non-existent dir
+    (user / "mod" / "ugc_683230077.mod").write_text(
+        'name="NSC3"\npath="Z:/does_not_exist_999"\nremote_file_id="683230077"\nsupported_version="v4.5.*"\n',
+        encoding="utf-8",
+    )
+
+    rc_non_strict = cli_main(
+        [
+            "--validate",
+            "--game-dir",
+            str(game),
+            "--user-dir",
+            str(user),
+            "--data-root",
+            str(data),
+        ]
+    )
+    assert rc_non_strict == 0
+
+    rc_strict_err = cli_main(
+        [
+            "--validate",
+            "--strict",
+            "--game-dir",
+            str(game),
+            "--user-dir",
+            str(user),
+            "--data-root",
+            str(data),
+        ]
+    )
+    assert rc_strict_err == 2
+
+    rc_missing_paths = cli_main(
+        [
+            "--validate",
+            "--game-dir",
+            str(tmp_path / "missing_game"),
+            "--user-dir",
+            str(user),
+            "--data-root",
+            str(data),
+        ]
+    )
+    assert rc_missing_paths == 1
+
+
+

@@ -56,6 +56,19 @@ from stellaris_codex.playsets.paradox_sync import (
     list_sqlite_playsets,
 )
 from stellaris_codex.playsets.steam_api import SteamWorkshopClient, extract_collection_id
+from stellaris_codex.validate.baseline import ErrorLogCache, audit_baseline
+from stellaris_codex.validate.candidates import (
+    CandidatesReport,
+    _get_candidate_descriptors,
+    build_active_lookup_maps,
+    score_candidates_from_manifests,
+)
+from stellaris_codex.validate.whatif import (
+    WhatIfAddMod,
+    WhatIfReorder,
+    WhatIfRequest,
+    simulate_whatif,
+)
 from stellaris_codex.playsets.store import (
     PlaysetStore,
     _atomic_write_json,
@@ -152,6 +165,23 @@ class UpdatePatchEntryRequest(BaseModel):
     local_vars: dict[str, str] | None = None
 
 
+class WhatIfAddModPayload(BaseModel):
+    registry_id: str
+    placement: Literal["bottom", "top", "index"] = "bottom"
+    target_index: int | None = None
+
+
+class WhatIfReorderPayload(BaseModel):
+    registry_id: str
+    target_index: int
+
+
+class WhatIfRequestPayload(BaseModel):
+    add_mods: list[WhatIfAddModPayload] = Field(default_factory=list)
+    disable_mods: list[str] = Field(default_factory=list)
+    reorder_moves: list[WhatIfReorderPayload] = Field(default_factory=list)
+
+
 @contextmanager
 def _patch_http_errors() -> Iterator[None]:
     try:
@@ -203,6 +233,8 @@ class CodexState:
 
         self.active_slug: str | None = None
         self.world_index: WorldIndex = WorldIndex(layers=[], active_files={}, conflicts=[])
+        self.candidates_report: CandidatesReport | None = None
+        self.error_log_cache: ErrorLogCache | None = None
 
         self._refresh_descriptors()
         self._load_acf_times()
@@ -321,6 +353,7 @@ class CodexState:
         return f"{base}-{idx}"
 
     def _reindex_unlocked(self, full: bool = False) -> None:
+        self.candidates_report = None
         self._refresh_descriptors()
         self._load_acf_times()
         self.manifest_warnings = []
@@ -780,6 +813,8 @@ def create_app(
             ps.items = [_item_from_dict(item) for item in req.items]
         ps.updated_at = _utc_now_iso()
         state.store.save_playset(ps)
+        with state._lock:
+            state.candidates_report = None
 
         if valid == state.active_slug:
             state.resolve_active()
@@ -805,6 +840,8 @@ def create_app(
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         state._save_active_slug(valid)
+        with state._lock:
+            state.candidates_report = None
         state.resolve_active()
         return {"active_slug": valid, "name": ps.name}
 
@@ -872,6 +909,8 @@ def create_app(
     def refresh_steam_metadata() -> dict[str, Any]:
         workshop_ids = [d.remote_file_id for d in state.descriptors if d.remote_file_id]
         refreshed = state.steam_client.fetch_published_file_details(workshop_ids)
+        with state._lock:
+            state.candidates_report = None
         return {
             "refreshed_count": len(refreshed),
             "warnings": list(state.steam_client.last_warnings),
@@ -1265,6 +1304,156 @@ def create_app(
             )
             state._reindex_unlocked(full=False)
             return result
+
+    @app.get("/api/validate/baseline")
+    def validate_baseline() -> dict[str, Any]:
+        with state._lock:
+            ps = state.get_active_playset()
+            steam_items = state.steam_client._load_cache().get("items", {})
+            report, updated_cache = audit_baseline(
+                playset=ps,
+                world_index=state.world_index,
+                descriptors=state.descriptor_map,
+                steam_items=steam_items,
+                game_version=state.paths.game_version,
+                user_dir=state.paths.user_dir,
+                patch_workspace=state.workspace,
+                include_error_log=True,
+                error_log_cache=state.error_log_cache,
+            )
+            state.error_log_cache = updated_cache
+            return asdict(report)
+
+    @app.get("/api/validate/candidates")
+    def validate_candidates_cached() -> dict[str, Any]:
+        with state._lock:
+            if state.candidates_report is not None:
+                return asdict(state.candidates_report)
+            ps = state.get_active_playset()
+            candidates, _, _ = _get_candidate_descriptors(ps, state.descriptor_map)
+            return {
+                "scanned": False,
+                "total_candidates": len(candidates),
+                "scanned_count": 0,
+                "tier_counts": {"Blocked": 0, "Conflict": 0, "Caution": 0, "Clean": 0},
+                "items": [],
+            }
+
+    @app.post("/api/validate/candidates/scan")
+    def validate_candidates_scan() -> dict[str, Any]:
+        with state._lock:
+            active_ps = state.get_active_playset()
+            descriptors = dict(state.descriptor_map)
+            steam_items = state.steam_client._load_cache().get("items", {})
+            game_version = state.paths.game_version
+            compat_version = state._compat_version()
+            acf_installed_times = dict(state.acf_installed_times)
+            acf_latest_times = dict(state.acf_latest_times)
+            cache_dir = state.cache_dir
+            user_dir = state.paths.user_dir
+            lookup_maps = build_active_lookup_maps(state.world_index, compat_version=compat_version)
+            candidates, _, _ = _get_candidate_descriptors(active_ps, descriptors)
+
+        # Build/load disabled mod manifests outside state._lock so other routes never block.
+        candidate_manifests: dict[str, LayerManifest] = {}
+        for desc in candidates:
+            if desc.archive is not None:
+                if not desc.archive.is_file():
+                    continue
+            elif desc.path is not None:
+                if not desc.path.is_dir():
+                    continue
+            else:
+                continue
+            manifest, _ = build_or_load_layer_manifest(
+                cache_dir,
+                layer_key=desc.registry_id,
+                root_path=desc.path,
+                archive_path=desc.archive,
+            )
+            candidate_manifests[desc.registry_id] = manifest
+
+        with state._lock:
+            report = score_candidates_from_manifests(
+                playset=active_ps,
+                lookup_maps=lookup_maps,
+                descriptors=descriptors,
+                manifests=candidate_manifests,
+                steam_items=steam_items,
+                game_version=game_version,
+                user_dir=user_dir,
+                acf_installed_times=acf_installed_times,
+                acf_latest_times=acf_latest_times,
+            )
+            state.candidates_report = report
+            return asdict(report)
+
+    @app.post("/api/validate/whatif")
+    def validate_whatif(req: WhatIfRequestPayload) -> dict[str, Any]:
+        with state._lock:
+            active_ps = state.get_active_playset()
+            world_index = state.world_index
+            descriptors = dict(state.descriptor_map)
+            cache_dir = state.cache_dir
+            steam_items = state.steam_client._load_cache().get("items", {})
+            game_version = state.paths.game_version
+            user_dir = state.paths.user_dir
+            workspace = state.workspace
+
+        whatif_req = WhatIfRequest(
+            add_mods=[
+                WhatIfAddMod(
+                    registry_id=item.registry_id,
+                    placement=item.placement,
+                    target_index=item.target_index,
+                )
+                for item in req.add_mods
+            ],
+            disable_mods=list(req.disable_mods),
+            reorder_moves=[
+                WhatIfReorder(registry_id=item.registry_id, target_index=item.target_index)
+                for item in req.reorder_moves
+            ],
+        )
+
+        extra_manifests: dict[str, LayerManifest] = {}
+        for add in whatif_req.add_mods:
+            desc = descriptors.get(add.registry_id)
+            if desc is None:
+                raise HTTPException(status_code=400, detail=f"Unknown mod descriptor: {add.registry_id}")
+            if desc.archive is not None and desc.archive.is_file():
+                manifest, _ = build_or_load_layer_manifest(
+                    cache_dir,
+                    layer_key=desc.registry_id,
+                    root_path=desc.path,
+                    archive_path=desc.archive,
+                )
+                extra_manifests[desc.registry_id] = manifest
+            elif desc.path is not None and desc.path.is_dir():
+                manifest, _ = build_or_load_layer_manifest(
+                    cache_dir,
+                    layer_key=desc.registry_id,
+                    root_path=desc.path,
+                    archive_path=None,
+                )
+                extra_manifests[desc.registry_id] = manifest
+
+        try:
+            report = simulate_whatif(
+                playset=active_ps,
+                baseline_world_index=world_index,
+                descriptors=descriptors,
+                request=whatif_req,
+                cache_dir=cache_dir,
+                steam_items=steam_items,
+                game_version=game_version,
+                user_dir=user_dir,
+                patch_workspace=workspace,
+                manifests=extra_manifests,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return asdict(report)
 
     static_dir = Path(__file__).resolve().parent.parent / "static"
     index_html = static_dir / "index.html"
