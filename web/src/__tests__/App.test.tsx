@@ -1,0 +1,272 @@
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import App from "../App";
+import { api } from "../api/client";
+import type {
+  BaselineReport,
+  ModSummary,
+  PlaysetDetail,
+  StatusResponse,
+  TechTreeResponse,
+} from "../api/types";
+
+vi.mock("../api/client", () => {
+  class MockApiError extends Error {
+    status: number;
+    detail: string;
+    blockingRelpath: string | null;
+
+    constructor(status: number, detail: string, blockingRelpath: string | null = null) {
+      super(detail);
+      this.name = "ApiError";
+      this.status = status;
+      this.detail = detail;
+      this.blockingRelpath = blockingRelpath;
+    }
+  }
+
+  return {
+    ApiError: MockApiError,
+    api: {
+      getStatus: vi.fn(),
+      getParadoxStatus: vi.fn(),
+      reindex: vi.fn(),
+      listPlaysets: vi.fn(),
+      getPlayset: vi.fn(),
+      listMods: vi.fn(),
+      getModDetail: vi.fn(),
+      listPatches: vi.fn(),
+      fetchValidateBaseline: vi.fn(),
+      listConflicts: vi.fn(),
+      getTechTree: vi.fn(),
+      getTechSubgraph: vi.fn(),
+    },
+  };
+});
+
+function makeStatus(overrides: Partial<StatusResponse> = {}): StatusResponse {
+  return {
+    paths: {
+      game_dir: "/game",
+      user_dir: "/user",
+      workshop_dir: "/workshop",
+      appworkshop_acf: null,
+      errors: [],
+    },
+    game_version: {
+      version: "3.14.1",
+      raw_version: "3.14.1",
+      mods_compatibility_version: "3.14.*",
+    },
+    active_playset_slug: "default",
+    active_playset_name: "Default Playset",
+    has_unapplied_changes: false,
+    active_mods: 1,
+    total_mods: 1,
+    layer_count: 2,
+    file_count: 10,
+    object_count: 25,
+    mod_conflicts: 1,
+    vanilla_overrides: 0,
+    vanilla_wins: 0,
+    additive_merges: 0,
+    duplicate_ok: 0,
+    parse_warnings: [],
+    indexing: {
+      state: "ready",
+      phase: "ready",
+      completed_layers: 1,
+      total_layers: 1,
+      current_layer_name: "",
+      elapsed_ms: 500,
+      error: null,
+    },
+    ...overrides,
+  };
+}
+
+const SAMPLE_MOD: ModSummary = {
+  registry_id: "mod_1",
+  name: "Alpha Mod",
+  supported_version: "3.14.*",
+  version_status: "compatible",
+  remote_file_id: "12345",
+  tags: ["Gameplay"],
+  picture: null,
+  version: "1.0.0",
+  path: "/mods/alpha",
+  archive: null,
+  is_archive: false,
+  replace_path: [],
+  dependencies: [],
+  parse_warnings: [],
+  steam: null,
+  is_outdated: false,
+  win_count: 2,
+  loss_count: 0,
+};
+
+const SAMPLE_PLAYSET: PlaysetDetail = {
+  slug: "default",
+  name: "Default Playset",
+  source: "manual",
+  updated_at: "2026-12-15T00:00:00Z",
+  items: [
+    {
+      type: "mod",
+      registry_id: "mod_1",
+      enabled: true,
+      note: "",
+      id: null,
+      title: null,
+      collapsed: false,
+      color: null,
+    },
+  ],
+};
+
+const SAMPLE_BASELINE: BaselineReport = {
+  summary: {
+    errors: 0,
+    warnings: 0,
+    infos: 0,
+    total_findings: 0,
+    health_score: 100,
+  },
+  counts_by_code: {},
+  findings: [],
+  error_log_mtime: null,
+};
+
+const SAMPLE_TECH_TREE: TechTreeResponse = {
+  areas: ["physics"],
+  max_tier: 3,
+  total: 1,
+  nodes: [
+    {
+      tech_id: "tech_alpha",
+      name: "Alpha Tech",
+      description: "Test tech",
+      area: "physics",
+      tier: 1,
+      raw_tier: "1",
+      cost: 1000,
+      raw_cost: "1000",
+      category: ["field_manipulation"],
+      is_rare: false,
+      is_dangerous: false,
+      levels: null,
+      winner_layer: 0,
+      winner_mod: "Vanilla",
+      relpath: "common/technology/00_phys_tech.txt",
+      prerequisites: [],
+      has_complex_prerequisites: false,
+      unlocks: [],
+    },
+  ],
+};
+
+describe("App smoke tests", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    window.history.replaceState({}, "", "/");
+
+    vi.mocked(api.getParadoxStatus).mockResolvedValue({
+      stellaris_running: false,
+      launcher_running: false,
+      blocked_apply: false,
+    });
+    vi.mocked(api.listPlaysets).mockResolvedValue({
+      active_slug: "default",
+      playsets: [
+        {
+          slug: "default",
+          name: "Default Playset",
+          source: "manual",
+          updated_at: "2026-12-15T00:00:00Z",
+          mod_count: 1,
+          enabled_count: 1,
+        },
+      ],
+    });
+    vi.mocked(api.getPlayset).mockResolvedValue(SAMPLE_PLAYSET);
+    vi.mocked(api.listMods).mockResolvedValue({ mods: [SAMPLE_MOD] });
+    vi.mocked(api.getModDetail).mockResolvedValue(SAMPLE_MOD);
+    vi.mocked(api.listPatches).mockResolvedValue({ patches: [] });
+    vi.mocked(api.fetchValidateBaseline).mockResolvedValue(SAMPLE_BASELINE);
+    vi.mocked(api.listConflicts).mockResolvedValue({
+      total: 0,
+      limit: 50,
+      offset: 0,
+      items: [],
+    });
+    vi.mocked(api.getTechTree).mockResolvedValue(SAMPLE_TECH_TREE);
+  });
+
+  afterEach(() => {
+    window.history.replaceState({}, "", "/");
+  });
+
+  it("renders indexing progress screen while indexing, then transitions to Load Order workspace once ready", async () => {
+    vi.mocked(api.getStatus)
+      .mockResolvedValueOnce(
+        makeStatus({
+          indexing: {
+            state: "indexing",
+            phase: "mods",
+            completed_layers: 2,
+            total_layers: 5,
+            current_layer_name: "Alpha Mod",
+            elapsed_ms: 1200,
+            error: null,
+          },
+        }),
+      )
+      .mockResolvedValue(makeStatus());
+
+    render(<App />);
+
+    expect(
+      await screen.findByText("Indexing active mod layers..."),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Alpha Mod")).toBeInTheDocument();
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: /Load Order/i })).toBeInTheDocument();
+    });
+    expect(await screen.findByText("Alpha Mod")).toBeInTheDocument();
+  });
+
+  it("renders TechWhiteboardView for ?view=tech-whiteboard once ready without calling getParadoxStatus", async () => {
+    window.history.replaceState({}, "", "/?view=tech-whiteboard");
+    vi.mocked(api.getStatus).mockResolvedValue(makeStatus());
+
+    render(<App />);
+
+    expect(await screen.findByText("Tech Whiteboard")).toBeInTheDocument();
+    expect(await screen.findByText("Alpha Tech")).toBeInTheDocument();
+    expect(api.getParadoxStatus).not.toHaveBeenCalled();
+  });
+
+  it("clears open drawers when switching tabs", async () => {
+    vi.mocked(api.getStatus).mockResolvedValue(makeStatus());
+
+    render(<App />);
+
+    const modButton = await screen.findByText("Alpha Mod");
+    fireEvent.click(modButton);
+
+    expect(
+      await screen.findByRole("heading", { name: "Alpha Mod" }),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Conflicts & Overrides/i }));
+
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("heading", { name: "Alpha Mod" }),
+      ).not.toBeInTheDocument();
+    });
+    expect(await screen.findByText("Conflict Filters")).toBeInTheDocument();
+  });
+});
