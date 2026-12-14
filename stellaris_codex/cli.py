@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import socket
 import threading
+import time
 import webbrowser
 from pathlib import Path
 
@@ -25,6 +26,20 @@ def _find_available_port(host: str, start_port: int, max_attempts: int = 50) -> 
             except OSError:
                 continue
     raise RuntimeError(f"No available port found in range {start_port}..{start_port + max_attempts - 1}")
+
+
+def _open_browser_when_ready(host: str, port: int, url: str, timeout: float = 5.0) -> bool:
+    """Wait until the server port accepts TCP connections, then open the browser."""
+    connect_host = "127.0.0.1" if host == "0.0.0.0" else ("::1" if host == "::" else host)
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            with socket.create_connection((connect_host, port), timeout=0.25):
+                webbrowser.open(url)
+                return True
+        except OSError:
+            time.sleep(0.05)
+    return False
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -139,12 +154,21 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         return 0
 
-    app = create_app(paths=paths, data_root=args.data_root, force_rebuild=args.rebuild)
+    app = create_app(
+        paths=paths,
+        data_root=args.data_root,
+        force_rebuild=args.rebuild,
+        defer_index=True,
+    )
     port = _find_available_port(args.host, args.port)
     url = f"http://{args.host}:{port}"
 
     if not args.no_open:
-        threading.Timer(0.6, webbrowser.open, args=[url]).start()
+        threading.Thread(
+            target=_open_browser_when_ready,
+            args=(args.host, port, url),
+            daemon=True,
+        ).start()
 
     uvicorn.run(app, host=args.host, port=port, log_level="info")
     return 0

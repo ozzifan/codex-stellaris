@@ -1,0 +1,199 @@
+from __future__ import annotations
+
+from pathlib import Path
+from types import SimpleNamespace
+
+from stellaris_codex import cli
+from stellaris_codex.cli import main as cli_main
+from stellaris_codex.model.types import StellarisPaths
+
+
+def _dummy_paths(tmp_path: Path) -> StellarisPaths:
+    game = tmp_path / "game"
+    user = tmp_path / "user"
+    ws = tmp_path / "ws"
+    game.mkdir(parents=True, exist_ok=True)
+    user.mkdir(parents=True, exist_ok=True)
+    ws.mkdir(parents=True, exist_ok=True)
+    return StellarisPaths(game_dir=game, user_dir=user, workshop_dir=ws)
+
+
+def test_cli_server_mode_defers_index_and_spawns_browser_thread(tmp_path: Path, monkeypatch):
+    paths = _dummy_paths(tmp_path)
+    monkeypatch.setattr(cli, "discover_paths", lambda **kwargs: paths)
+
+    create_calls: list[dict] = []
+    dummy_app = object()
+
+    def fake_create_app(**kwargs):
+        create_calls.append(kwargs)
+        return dummy_app
+
+    monkeypatch.setattr(cli, "create_app", fake_create_app)
+    monkeypatch.setattr(cli, "_find_available_port", lambda host, port: 8765)
+
+    uvicorn_calls: list[tuple] = []
+    monkeypatch.setattr(cli.uvicorn, "run", lambda *args, **kwargs: uvicorn_calls.append((args, kwargs)))
+
+    thread_calls: list[dict] = []
+
+    class FakeThread:
+        def __init__(self, target=None, args=(), daemon=None, **kwargs):
+            self.started = False
+            thread_calls.append(
+                {
+                    "target": target,
+                    "args": args,
+                    "daemon": daemon,
+                    "thread": self,
+                }
+            )
+
+        def start(self):
+            self.started = True
+
+    monkeypatch.setattr(cli.threading, "Thread", FakeThread)
+
+    rc = cli_main(["--host", "127.0.0.1", "--port", "8765"])
+    assert rc == 0
+    assert len(create_calls) == 1
+    assert create_calls[0]["defer_index"] is True
+    assert len(thread_calls) == 1
+    assert thread_calls[0]["target"] is cli._open_browser_when_ready
+    assert thread_calls[0]["args"] == ("127.0.0.1", 8765, "http://127.0.0.1:8765")
+    assert thread_calls[0]["daemon"] is True
+    assert thread_calls[0]["thread"].started is True
+    assert uvicorn_calls == [((dummy_app,), {"host": "127.0.0.1", "port": 8765, "log_level": "info"})]
+
+
+def test_cli_server_mode_no_open_skips_browser_thread(tmp_path: Path, monkeypatch):
+    paths = _dummy_paths(tmp_path)
+    monkeypatch.setattr(cli, "discover_paths", lambda **kwargs: paths)
+    monkeypatch.setattr(cli, "create_app", lambda **kwargs: object())
+    monkeypatch.setattr(cli, "_find_available_port", lambda host, port: 8765)
+    monkeypatch.setattr(cli.uvicorn, "run", lambda *args, **kwargs: None)
+
+    thread_calls: list[dict] = []
+    monkeypatch.setattr(cli.threading, "Thread", lambda **kwargs: thread_calls.append(kwargs))
+
+    rc = cli_main(["--no-open"])
+    assert rc == 0
+    assert thread_calls == []
+
+
+def test_open_browser_when_ready_waits_for_port_and_opens(monkeypatch):
+    attempts: list[tuple[str, int]] = []
+
+    class DummySocket:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+    def fake_create_connection(addr, timeout=None):
+        attempts.append(addr)
+        if len(attempts) < 3:
+            raise OSError("connection refused")
+        return DummySocket()
+
+    opened: list[str] = []
+    monkeypatch.setattr(cli.socket, "create_connection", fake_create_connection)
+    monkeypatch.setattr(cli.webbrowser, "open", lambda url: opened.append(url) or True)
+    monkeypatch.setattr(cli.time, "sleep", lambda _: None)
+
+    result = cli._open_browser_when_ready("127.0.0.1", 8765, "http://127.0.0.1:8765", timeout=2.0)
+    assert result is True
+    assert attempts == [("127.0.0.1", 8765)] * 3
+    assert opened == ["http://127.0.0.1:8765"]
+
+
+def test_open_browser_when_ready_maps_wildcard_hosts(monkeypatch):
+    attempts: list[tuple[str, int]] = []
+
+    class DummySocket:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+    def fake_create_connection(addr, timeout=None):
+        attempts.append(addr)
+        return DummySocket()
+
+    opened: list[str] = []
+    monkeypatch.setattr(cli.socket, "create_connection", fake_create_connection)
+    monkeypatch.setattr(cli.webbrowser, "open", lambda url: opened.append(url) or True)
+
+    assert cli._open_browser_when_ready("0.0.0.0", 8765, "http://0.0.0.0:8765", timeout=1.0) is True
+    assert cli._open_browser_when_ready("::", 8765, "http://[::]:8765", timeout=1.0) is True
+    assert attempts == [("127.0.0.1", 8765), ("::1", 8765)]
+    assert opened == ["http://0.0.0.0:8765", "http://[::]:8765"]
+
+
+def test_open_browser_when_ready_times_out_cleanly(monkeypatch):
+    def always_refuse(addr, timeout=None):
+        raise OSError("connection refused")
+
+    opened: list[str] = []
+    monkeypatch.setattr(cli.socket, "create_connection", always_refuse)
+    monkeypatch.setattr(cli.webbrowser, "open", lambda url: opened.append(url) or True)
+
+    result = cli._open_browser_when_ready("127.0.0.1", 8765, "http://127.0.0.1:8765", timeout=0.05)
+    assert result is False
+    assert opened == []
+
+
+def test_cli_check_and_validate_stay_synchronous(tmp_path: Path, monkeypatch):
+    paths = _dummy_paths(tmp_path)
+    monkeypatch.setattr(cli, "discover_paths", lambda **kwargs: paths)
+
+    state_calls: list[dict] = []
+
+    class FakeState:
+        def __init__(self, **kwargs):
+            state_calls.append(kwargs)
+            self.world_index = object()
+            self.descriptor_map = {}
+            self.paths = paths
+            self.workspace = object()
+            self.cache_dir = tmp_path / "cache"
+            self.acf_installed_times = {}
+            self.acf_latest_times = {}
+            self.steam_client = SimpleNamespace(_load_cache=lambda: {"items": {}})
+
+        def status_payload(self):
+            return {
+                "game_version": None,
+                "paths": {"game_dir": str(paths.game_dir), "user_dir": str(paths.user_dir), "workshop_dir": str(paths.workshop_dir), "errors": []},
+                "total_mods": 0,
+                "active_playset_name": "Test",
+                "active_playset_slug": "test",
+                "mod_conflicts": 0,
+                "vanilla_overrides": 0,
+                "vanilla_wins": 0,
+                "additive_merges": 0,
+                "duplicate_ok": 0,
+            }
+
+        def get_active_playset(self):
+            return SimpleNamespace(name="Test", slug="test")
+
+    monkeypatch.setattr(cli, "CodexState", FakeState)
+    monkeypatch.setattr(
+        cli,
+        "audit_baseline",
+        lambda **kwargs: (SimpleNamespace(summary={"health_score": 100, "errors": 0, "warnings": 0, "infos": 0}, findings=[]), None),
+    )
+    monkeypatch.setattr(
+        cli,
+        "scan_candidates",
+        lambda **kwargs: SimpleNamespace(total_candidates=0, tier_counts={"Blocked": 0, "Conflict": 0, "Caution": 0, "Clean": 0}),
+    )
+
+    assert cli_main(["--check"]) == 0
+    assert cli_main(["--validate"]) == 0
+    assert len(state_calls) == 2
+    for call in state_calls:
+        assert call.get("defer_index", False) is False
