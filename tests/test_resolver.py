@@ -196,3 +196,50 @@ def test_wiki_454_rules_alignment():
     assert lookup_folder_rule("common/random_names/base/00_r.txt", "4.5")[1].rule == "MERGE"
     assert lookup_folder_rule("common/section_templates/00_s.txt", "4.5")[1].rule == "FIOS"
     assert lookup_folder_rule("common/species_names/00_s.txt", "4.5")[1].rule == "DUPL"
+
+
+def test_winning_objects_exclusions_and_tech_subfolders(tmp_path: Path):
+    cat_tier, spec_tier = lookup_folder_rule("common/technology/tier/00_tiers.txt", "4.5")
+    cat_cat, spec_cat = lookup_folder_rule("common/technology/category/00_cats.txt", "4.5")
+    assert cat_tier == "common/technology/tier"
+    assert spec_tier.rule == "LIOS"
+    assert cat_cat == "common/technology/category"
+    assert spec_cat.rule == "LIOS"
+
+    vanilla = _make_layer(tmp_path, "Vanilla", 0, {
+        "localisation/english/00_loc_l_english.yml": "l_english:\n tech_lasers:0 \"Lasers\"\n",
+        "common/buildings/00_b.txt": "inline_script = { script = building_base }\nb_test = { cost = 100 }\n",
+        "common/technology/00_tech.txt": "tech_lasers = { tier = 1 }\n",
+        "common/technology/tier/00_tiers.txt": "tier_1 = { }\n",
+        "common/technology/category/00_cats.txt": "materials = { }\n",
+    })
+    mod_a = _make_layer(tmp_path, "ModA", 1, {
+        "common/buildings/zz_b.txt": "b_test = { cost = 250 }\n",
+    })
+
+    idx = resolve_world_index([vanilla, mod_a], compat_version="4.5")
+
+    assert not any(cat.startswith("localisation") for cat, _ in idx.winning_objects)
+    assert not any(obj_id == "inline_script" for _, obj_id in idx.winning_objects)
+
+    tech = idx.winning_objects[("common/technology", "tech_lasers")]
+    assert tech.winner_layer == 0
+    assert tech.winner_mod == "Vanilla"
+    assert tech.conflict_id is None
+    assert tech.layer_count == 1
+    assert tech.relpath == "common/technology/00_tech.txt"
+
+    bldg = idx.winning_objects[("common/buildings", "b_test")]
+    assert bldg.winner_layer == 1
+    assert bldg.winner_mod == "ModA"
+    assert bldg.conflict_id is not None
+    assert bldg.layer_count == 2
+
+    assert ("common/technology/tier", "tier_1") in idx.winning_objects
+    assert ("common/technology/category", "materials") in idx.winning_objects
+    assert ("common/technology", "tier_1") not in idx.winning_objects
+    assert ("common/technology", "materials") not in idx.winning_objects
+
+    idx_no_collect = resolve_world_index([vanilla, mod_a], compat_version="4.5", collect_winning_objects=False)
+    assert idx_no_collect.winning_objects == {}
+

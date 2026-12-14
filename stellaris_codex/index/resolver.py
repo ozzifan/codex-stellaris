@@ -13,6 +13,21 @@ from stellaris_codex.index.vfs import VfsLayerInput, build_vfs_plan
 from stellaris_codex.model.types import ConflictRecord, FileEntry, ObjectDef, ProvenanceEntry
 
 
+@dataclass(frozen=True)
+class WinningObject:
+    category: str
+    object_id: str
+    kind: str
+    winner_layer: int
+    winner_mod: str
+    winner_registry_id: str
+    relpath: str
+    start_line: int
+    end_line: int
+    conflict_id: str | None
+    layer_count: int
+
+
 @dataclass
 class WorldIndex:
     layers: list[VfsLayerInput]
@@ -20,6 +35,7 @@ class WorldIndex:
     conflicts: list[ConflictRecord]
     object_count: int = 0
     parse_warnings: list[str] = field(default_factory=list)
+    winning_objects: dict[tuple[str, str], WinningObject] = field(default_factory=dict)
 
 
 def _conflict_id(tier: str, category: str, key: str) -> str:
@@ -33,6 +49,7 @@ def _basename_bytes(fe: FileEntry) -> bytes:
 def resolve_world_index(
     layers: list[VfsLayerInput],
     compat_version: str | None = None,
+    collect_winning_objects: bool = True,
 ) -> WorldIndex:
     """Run Tier 1 VFS and Tier 2 object-level resolution across ordered layers."""
     ordered_layers = sorted(layers, key=lambda l: l.layer_index)
@@ -41,6 +58,7 @@ def resolve_world_index(
     vfs_plan = build_vfs_plan(ordered_layers)
     conflicts: list[ConflictRecord] = list(vfs_plan.file_conflicts)
     parse_warnings: list[str] = []
+    winning_objects: dict[tuple[str, str], WinningObject] = {}
 
     # Group active objects by (group_category, object_id)
     # Each entry: (layer_index, FileEntry, ObjectDef, RuleSpec)
@@ -59,7 +77,28 @@ def resolve_world_index(
             grouped[(group_cat, obj.object_id)].append((layer_idx, fe, obj, rule_spec))
 
     for (category, obj_id), entries in grouped.items():
+        should_collect = (
+            collect_winning_objects
+            and not category.startswith("localisation")
+            and obj_id != "inline_script"
+        )
         if len(entries) < 2:
+            if should_collect:
+                winner = entries[0]
+                winner_layer_info = layer_by_idx[winner[0]]
+                winning_objects[(category, obj_id)] = WinningObject(
+                    category=category,
+                    object_id=obj_id,
+                    kind=winner[2].kind,
+                    winner_layer=winner[0],
+                    winner_mod=winner_layer_info.mod_name,
+                    winner_registry_id=winner_layer_info.registry_id,
+                    relpath=winner[1].display_path,
+                    start_line=winner[2].start_line,
+                    end_line=winner[2].end_line,
+                    conflict_id=None,
+                    layer_count=1,
+                )
             continue
 
         # Determine effective rule for the group
@@ -149,9 +188,10 @@ def resolve_world_index(
             for idx, fe, obj, _ in (entry,)
         )
 
+        cid = _conflict_id("object", category, obj_id)
         conflicts.append(
             ConflictRecord(
-                conflict_id=_conflict_id("object", category, obj_id),
+                conflict_id=cid,
                 tier="object",
                 scope=scope,  # type: ignore[arg-type]
                 rule=effective_rule,
@@ -164,6 +204,21 @@ def resolve_world_index(
                 timeline=timeline,
             )
         )
+        if should_collect:
+            winner_layer_info = layer_by_idx[winner_idx]
+            winning_objects[(category, obj_id)] = WinningObject(
+                category=category,
+                object_id=obj_id,
+                kind=winner[2].kind,
+                winner_layer=winner_idx,
+                winner_mod=winner_layer_info.mod_name,
+                winner_registry_id=winner_layer_info.registry_id,
+                relpath=winner[1].display_path,
+                start_line=winner[2].start_line,
+                end_line=winner[2].end_line,
+                conflict_id=cid,
+                layer_count=len(entries),
+            )
 
     conflicts.sort(key=lambda c: (c.tier, c.category, c.key, c.conflict_id))
     return WorldIndex(
@@ -172,6 +227,7 @@ def resolve_world_index(
         conflicts=conflicts,
         object_count=object_count,
         parse_warnings=parse_warnings,
+        winning_objects=winning_objects,
     )
 
 

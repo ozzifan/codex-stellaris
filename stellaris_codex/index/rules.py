@@ -178,6 +178,8 @@ _LIOS_COMMON_FOLDERS: tuple[str, ...] = (
     "common/system_tooltips",
     "common/system_types",
     "common/target_types",
+    "common/technology/category",
+    "common/technology/tier",
     "common/technology_ages",
     "common/technology_categories",
     "common/technology_tiers",
