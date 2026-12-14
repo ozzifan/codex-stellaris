@@ -176,7 +176,11 @@ def simulate_whatif(
             )
         )
 
-    sim_world_index = resolve_world_index(sim_layers, compat_version=compat_version)
+    sim_world_index = resolve_world_index(
+        sim_layers,
+        compat_version=compat_version,
+        collect_winning_objects=False,
+    )
 
     sim_playset = Playset(
         slug=playset.slug if playset else "whatif",

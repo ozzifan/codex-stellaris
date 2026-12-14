@@ -680,4 +680,240 @@ def test_cli_validate_and_strict_exit_codes(tmp_path: Path, capsys):
     assert rc_missing_paths == 1
 
 
+def _setup_catalog_fixture(tmp_path: Path) -> tuple[Path, Path, Path]:
+    game = tmp_path / "game"
+    user = tmp_path / "user"
+    data = tmp_path / "data"
+
+    (game / "common" / "scripted_variables").mkdir(parents=True)
+    (game / "common" / "technology").mkdir(parents=True)
+    (game / "common" / "buildings").mkdir(parents=True)
+    (game / "common" / "on_actions").mkdir(parents=True)
+    (game / "localisation" / "english").mkdir(parents=True)
+
+    (game / "launcher-settings.json").write_text(
+        json.dumps({"version": "4.5.4", "rawVersion": "v4.5.4", "modsCompatibilityVersion": "4.5"}),
+        encoding="utf-8",
+    )
+    (game / "common" / "scripted_variables" / "00_vars.txt").write_text(
+        "@base_cost = 1000\n",
+        encoding="utf-8",
+    )
+    (game / "common" / "technology" / "00_phys.txt").write_text(
+        """@local_tier = 1
+tech_lasers_1 = {
+\tarea = physics
+\ttier = @local_tier
+\tcost = @base_cost
+\tcategory = { particles }
+\tprerequisites = {}
+\tmodifier = {
+\t\tweapon_type_energy_weapon_damage_mult = 0.05
+\t}
+}
+
+tech_lasers_2 = {
+\tarea = physics
+\ttier = 2
+\tcost = 2000
+\tprerequisites = { "tech_lasers_1" }
+}
+
+tech_titans_complex = {
+\tarea = engineering
+\ttier = 5
+\tcost = 10000
+\tprerequisites = {
+\t\tOR = {
+\t\t\t"tech_lasers_1"
+\t\t\t"tech_lasers_2"
+\t\t}
+\t}
+}
+""",
+        encoding="utf-8",
+    )
+    (game / "common" / "buildings" / "00_b.txt").write_text(
+        "building_lab = {\n\tbase_buildtime = 360\n\tcost = { minerals = 400 }\n}\n",
+        encoding="utf-8",
+    )
+    (game / "common" / "on_actions" / "00_oa.txt").write_text(
+        "on_game_start = {\n\tevents = { game_start.1 }\n}\n",
+        encoding="utf-8",
+    )
+    (game / "localisation" / "english" / "tech_l_english.yml").write_text(
+        """l_english:
+ tech_lasers_1:0 "§GRed Lasers§!"
+ tech_lasers_1_desc:0 "Basic laser weaponry."
+ tech_lasers_2:0 "Blue Lasers"
+ tech_lasers_2_desc:0 "Improved laser weaponry."
+ tech_titans_complex:0 "Titan Hulls"
+ mod_weapon_type_energy_weapon_damage_mult:0 "Energy Weapon Damage"
+ building_lab:0 "Research Lab"
+ building_lab_desc:0 "Generates research."
+""",
+        encoding="utf-8",
+    )
+
+    mod1_root = tmp_path / "ws" / "111111"
+    (mod1_root / "common" / "buildings").mkdir(parents=True)
+    (mod1_root / "common" / "buildings" / "zz_b.txt").write_text(
+        "building_lab = {\n\tbase_buildtime = 240\n\tcost = { minerals = 300 }\n}\n",
+        encoding="utf-8",
+    )
+
+    (user / "mod").mkdir(parents=True)
+    (user / "mod" / "ugc_111111.mod").write_text(
+        f'name="FastBuildings"\npath="{mod1_root.as_posix()}"\nremote_file_id="111111"\nsupported_version="v4.5.*"\n',
+        encoding="utf-8",
+    )
+    (user / "dlc_load.json").write_text(
+        json.dumps({"disabled_dlcs": [], "enabled_mods": ["mod/ugc_111111.mod"]}),
+        encoding="utf-8",
+    )
+    return game, user, data
+
+
+def test_catalog_endpoints_and_send_to_patch(tmp_path: Path):
+    game, user, data = _setup_catalog_fixture(tmp_path)
+    app = create_app(paths=discover_paths(game_dir=game, user_dir=user), data_root=data)
+    client = TestClient(app)
+
+    # 1. Categories
+    cats_res = client.get("/api/catalog/categories")
+    assert cats_res.status_code == 200
+    cats = cats_res.json()["categories"]
+    by_id = {c["id"]: c for c in cats}
+    assert by_id["technology"]["count"] == 3
+    assert by_id["buildings"]["count"] == 1
+    assert by_id["common/on_actions"]["count"] == 1
+
+    # 2. Entries filtering & search
+    tech_entries = client.get("/api/catalog/entries", params={"category": "technology", "limit": 2, "offset": 0})
+    assert tech_entries.status_code == 200
+    assert tech_entries.json()["total"] == 3
+    assert len(tech_entries.json()["items"]) == 2
+
+    search_res = client.get("/api/catalog/entries", params={"search": "Red Lasers"})
+    assert search_res.status_code == 200
+    assert search_res.json()["total"] == 1
+    assert search_res.json()["items"][0]["object_id"] == "tech_lasers_1"
+    assert search_res.json()["items"][0]["name"] == "Red Lasers"
+
+    overridden_res = client.get("/api/catalog/entries", params={"overridden_only": True})
+    assert overridden_res.status_code == 200
+    assert overridden_res.json()["total"] == 1
+    assert overridden_res.json()["items"][0]["object_id"] == "building_lab"
+    assert overridden_res.json()["items"][0]["winner_mod"] == "FastBuildings"
+
+    # 3. Entity inspector
+    ent_res = client.get(
+        "/api/catalog/entity",
+        params={"category": "common/technology", "object_id": "tech_lasers_1"},
+    )
+    assert ent_res.status_code == 200
+    ent = ent_res.json()
+    assert ent["name"] == "Red Lasers"
+    assert ent["stats"]["tier"] == 1
+    assert ent["stats"]["cost"] == 1000
+    assert len(ent["modifiers"]) == 1
+    assert "Energy Weapon Damage" in ent["modifiers"][0]["label"]
+    assert len(ent["timeline"]) == 1
+
+    # 4. Send to patch + MERGE/DUPL 400 guard
+    patch_res = client.post("/api/patches", json={"name": "Catalog Patch", "slug": "catalog-patch"})
+    assert patch_res.status_code == 200
+
+    send_res = client.post(
+        "/api/catalog/send-to-patch",
+        json={"slug": "catalog-patch", "category": "common/technology", "object_id": "tech_lasers_1"},
+    )
+    assert send_res.status_code == 200
+    entry = send_res.json()["entry"]
+    assert entry["key"] == "tech_lasers_1"
+    assert entry["local_vars"]["@local_tier"] == "1"
+    assert entry["target_filename"] == "~zz_codex_catalog-patch.txt"
+
+    merge_res = client.post(
+        "/api/catalog/send-to-patch",
+        json={"slug": "catalog-patch", "category": "common/on_actions", "object_id": "on_game_start"},
+    )
+    assert merge_res.status_code == 400
+
+
+def test_tech_layout_reedit_no_tilde_escalation_and_cycle_guard(tmp_path: Path):
+    game, user, data = _setup_catalog_fixture(tmp_path)
+    app = create_app(paths=discover_paths(game_dir=game, user_dir=user), data_root=data)
+    client = TestClient(app)
+
+    # 1. Tech tree & subgraph
+    tree_res = client.get("/api/catalog/tech-tree", params={"area": "physics"})
+    assert tree_res.status_code == 200
+    assert tree_res.json()["total"] == 2
+
+    sub_res = client.get("/api/catalog/tech-tree/tech_lasers_1")
+    assert sub_res.status_code == 200
+    sub = sub_res.json()
+    assert sub["root"] == "tech_lasers_1"
+    assert {n["tech_id"] for n in sub["nodes"]} == {"tech_lasers_1", "tech_lasers_2", "tech_titans_complex"}
+
+    # Create patch
+    assert client.post("/api/patches", json={"name": "Tech Layout", "slug": "tech-layout"}).status_code == 200
+
+    # 2. Complex prerequisites guard: prereq edit -> 400, tier edit -> 200
+    complex_err = client.post(
+        "/api/patches/tech-layout/tech-layout",
+        json={"edits": [{"tech_id": "tech_titans_complex", "prerequisites": ["tech_lasers_1"]}]},
+    )
+    assert complex_err.status_code == 400
+
+    # 3. Cycle guard -> 400
+    cycle_err = client.post(
+        "/api/patches/tech-layout/tech-layout",
+        json={"edits": [{"tech_id": "tech_lasers_1", "prerequisites": ["tech_lasers_2"]}]},
+    )
+    assert cycle_err.status_code == 400
+
+    # 4. Valid batch edit (tier + prereq + complex tech tier-only)
+    ok_res = client.post(
+        "/api/patches/tech-layout/tech-layout",
+        json={
+            "edits": [
+                {"tech_id": "tech_lasers_2", "tier": 4, "prerequisites": []},
+                {"tech_id": "tech_titans_complex", "tier": 6},
+            ]
+        },
+    )
+    assert ok_res.status_code == 200
+    assert ok_res.json()["updated_count"] == 2
+    entries_by_key = {e["key"]: e for e in ok_res.json()["entries"]}
+    assert entries_by_key["tech_lasers_2"]["target_filename"] == "~zz_codex_tech-layout.txt"
+    assert "tier = 4" in entries_by_key["tech_lasers_2"]["content"]
+    assert "prerequisites" not in entries_by_key["tech_lasers_2"]["content"]
+    assert "tier = 6" in entries_by_key["tech_titans_complex"]["content"]
+
+    # 5. Deploy patch, reindex, and re-edit WITHOUT tilde escalation
+    assert client.post("/api/patches/tech-layout/deploy").status_code == 200
+    assert client.post("/api/reindex").status_code == 200
+
+    # Verify deployed tech tree reflects tier=4 & tier=6
+    tree_after = client.get("/api/catalog/tech-tree").json()
+    nodes_after = {n["tech_id"]: n for n in tree_after["nodes"]}
+    assert nodes_after["tech_lasers_2"]["tier"] == 4
+    assert nodes_after["tech_lasers_2"]["prerequisites"] == []
+    assert nodes_after["tech_titans_complex"]["tier"] == 6
+
+    # Re-edit tech_lasers_2: should seed from existing patch entry and keep ~zz_codex_tech-layout.txt (no ~~)
+    reedit_res = client.post(
+        "/api/patches/tech-layout/tech-layout",
+        json={"edits": [{"tech_id": "tech_lasers_2", "tier": 3}]},
+    )
+    assert reedit_res.status_code == 200
+    re_entry = reedit_res.json()["entries"][0]
+    assert re_entry["target_filename"] == "~zz_codex_tech-layout.txt"
+    assert "tier = 3" in re_entry["content"]
+    assert "prerequisites" not in re_entry["content"]
+
+
+
 

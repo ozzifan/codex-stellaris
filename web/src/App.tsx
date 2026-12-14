@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertCircle,
+  BookOpen,
   CheckCircle2,
   Layers,
   ShieldCheck,
@@ -21,17 +22,35 @@ import type {
   StatusResponse,
 } from "./api/types";
 import { ConflictDiffDrawer } from "./components/ConflictDiffDrawer";
+import {
+  EntityInspectorDrawer,
+  type InspectedCatalogTarget,
+} from "./components/EntityInspectorDrawer";
 import { ImportModal, type ImportMode } from "./components/ImportModal";
 import { ModInspectorDrawer } from "./components/ModInspectorDrawer";
 import { TopBar } from "./components/TopBar";
+import { CatalogView } from "./views/CatalogView";
 import { ConflictsView } from "./views/ConflictsView";
 import { LoadOrderView } from "./views/LoadOrderView";
 import { PatchBuilderView } from "./views/PatchBuilderView";
+import { TechWhiteboardView } from "./views/TechWhiteboardView";
 import { ValidateView } from "./views/ValidateView";
 
-type ActiveTab = "load-order" | "conflicts" | "patches" | "validate";
+type ActiveTab = "load-order" | "conflicts" | "patches" | "validate" | "catalog";
 
 export default function App() {
+  const isTechWhiteboard =
+    typeof window !== "undefined" &&
+    new URLSearchParams(window.location.search).get("view") === "tech-whiteboard";
+
+  if (isTechWhiteboard) {
+    return <TechWhiteboardView />;
+  }
+
+  return <MainApp />;
+}
+
+function MainApp() {
   const [activeTab, setActiveTab] = useState<ActiveTab>("load-order");
   const [conflictModFilter, setConflictModFilter] = useState<string | null>(null);
 
@@ -50,6 +69,7 @@ export default function App() {
   const [importOpen, setImportOpen] = useState(false);
   const [importMode, setImportMode] = useState<ImportMode>("paradox");
   const [inspectedModId, setInspectedModId] = useState<string | null>(null);
+  const [inspectedEntity, setInspectedEntity] = useState<InspectedCatalogTarget | null>(null);
   const [selectedConflict, setSelectedConflict] = useState<ConflictRecordDto | null>(null);
   const [conflictRefreshToken, setConflictRefreshToken] = useState(0);
 
@@ -459,6 +479,19 @@ export default function App() {
                 </span>
               )}
             </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab("catalog")}
+              className={`inline-flex items-center gap-2 border-b-2 px-4 py-2.5 text-xs font-semibold transition ${
+                activeTab === "catalog"
+                  ? "border-cyan-400 text-cyan-300"
+                  : "border-transparent text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              <BookOpen className="h-3.5 w-3.5" />
+              Catalog
+            </button>
           </nav>
 
           {status && (
@@ -498,6 +531,12 @@ export default function App() {
             paradoxStatus={paradoxStatus}
             onRefresh={refreshAll}
             onToast={showToast}
+          />
+        ) : activeTab === "catalog" ? (
+          <CatalogView
+            mods={mods}
+            onInspectEntity={(target) => setInspectedEntity(target)}
+            refreshToken={conflictRefreshToken}
           />
         ) : (
           <ValidateView
@@ -548,6 +587,17 @@ export default function App() {
           await refreshAll();
           showToast("ok", msg);
         }}
+      />
+
+      <EntityInspectorDrawer
+        target={inspectedEntity}
+        patches={patches}
+        onClose={() => setInspectedEntity(null)}
+        onSentToPatch={async (msg) => {
+          await refreshAll();
+          showToast("ok", msg);
+        }}
+        onOpenPatchBuilder={() => setActiveTab("patches")}
       />
     </div>
   );

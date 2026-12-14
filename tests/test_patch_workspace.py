@@ -304,3 +304,58 @@ def test_deploy_state_isolation_revert_and_scoped_restore(tmp_path: Path) -> Non
     assert (ws_root / ".deploy_state.json").is_file()
     assert ws.get_deploy_state()["patch-a"]["last_deployed_sha"] == sha_a1
     assert _git_status(ws_root) == ""
+
+
+def test_upsert_entries_batch_single_commit(tmp_path: Path) -> None:
+    ws_root = tmp_path / "codex_patches"
+    ws = PatchWorkspace(ws_root)
+    ws.create_patch(name="Batch Patch", slug="batch-patch")
+    history_before = ws.get_history("batch-patch")
+
+    e1 = PatchEntry(
+        entry_id="1111111111111111",
+        tier="object",
+        category="common/technology",
+        key="tech_alpha",
+        rule="LIOS",
+        source_relpath="common/technology/00_phys.txt",
+        target_filename="~zz_codex_batch-patch.txt",
+        content="tech_alpha = { tier = 2 }\n",
+    )
+    e2 = PatchEntry(
+        entry_id="2222222222222222",
+        tier="object",
+        category="common/technology",
+        key="tech_beta",
+        rule="LIOS",
+        source_relpath="common/technology/00_phys.txt",
+        target_filename="~zz_codex_batch-patch.txt",
+        content="tech_beta = { tier = 3 }\n",
+    )
+
+    saved = ws.upsert_entries_batch(
+        "batch-patch",
+        [e1, e2],
+        commit_message="patch(batch-patch): apply tech whiteboard layout (2 techs)",
+    )
+    assert len(saved) == 2
+    assert [s.entry_id for s in saved] == ["1111111111111111", "2222222222222222"]
+    assert _git_status(ws_root) == ""
+
+    history_after = ws.get_history("batch-patch")
+    assert len(history_after) == len(history_before) + 1
+    assert history_after[0]["message"] == "patch(batch-patch): apply tech whiteboard layout (2 techs)"
+
+    loaded = ws.get_patch("batch-patch")["entries"]
+    assert {e["entry_id"] for e in loaded} == {"1111111111111111", "2222222222222222"}
+    mat_text = (ws_root / "batch-patch" / "mod_tree" / "common/technology/~zz_codex_batch-patch.txt").read_text(
+        encoding="utf-8"
+    )
+    assert "tech_alpha = { tier = 2 }" in mat_text
+    assert "tech_beta = { tier = 3 }" in mat_text
+
+    # Empty batch is a safe no-op with no extra commit
+    empty_res = ws.upsert_entries_batch("batch-patch", [])
+    assert empty_res == []
+    assert len(ws.get_history("batch-patch")) == len(history_after)
+

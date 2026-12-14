@@ -407,21 +407,14 @@ class PatchWorkspace:
         self._commit_if_staged(f"patch({slug}): delete patch")
         self.set_deploy_state(slug, None)
 
-    def upsert_entry(
+    def _write_entry_to_disk(
         self,
-        slug: str,
+        patch_dir: Path,
         entry: PatchEntry,
+        now: str,
         blob_bytes: bytes | None = None,
-    ) -> PatchEntry:
-        self._ensure_repo()
-        slug = validate_slug(slug)
-        validate_entry_id(entry.entry_id)
-        patch_dir = self._patch_dir(slug)
-        meta = self._load_meta(slug)
-
-        now = _utc_now_iso()
+    ) -> None:
         entry.updated_at = now
-
         blobs_dir = patch_dir / "blobs"
         blobs_dir.mkdir(parents=True, exist_ok=True)
         blob_file = blobs_dir / f"{entry.entry_id}.bin"
@@ -447,6 +440,21 @@ class PatchWorkspace:
         entry_path = patch_dir / "entries" / f"{entry.entry_id}.json"
         _atomic_write_json(entry_path, asdict(entry))
 
+    def upsert_entry(
+        self,
+        slug: str,
+        entry: PatchEntry,
+        blob_bytes: bytes | None = None,
+    ) -> PatchEntry:
+        self._ensure_repo()
+        slug = validate_slug(slug)
+        validate_entry_id(entry.entry_id)
+        patch_dir = self._patch_dir(slug)
+        meta = self._load_meta(slug)
+
+        now = _utc_now_iso()
+        self._write_entry_to_disk(patch_dir, entry, now, blob_bytes=blob_bytes)
+
         meta.updated_at = now
         _atomic_write_json(patch_dir / "patch.json", asdict(meta))
 
@@ -456,6 +464,36 @@ class PatchWorkspace:
         self._run_git(["add", "-A", "--", f"{slug}/"])
         self._commit_if_staged(f"patch({slug}): upsert entry {entry.entry_id}")
         return entry
+
+    def upsert_entries_batch(
+        self,
+        slug: str,
+        entries: list[PatchEntry],
+        commit_message: str | None = None,
+    ) -> list[PatchEntry]:
+        slug = validate_slug(slug)
+        if not entries:
+            return []
+        for entry in entries:
+            validate_entry_id(entry.entry_id)
+
+        self._ensure_repo()
+        patch_dir = self._patch_dir(slug)
+        meta = self._load_meta(slug)
+
+        now = _utc_now_iso()
+        for entry in entries:
+            self._write_entry_to_disk(patch_dir, entry, now)
+
+        meta.updated_at = now
+        _atomic_write_json(patch_dir / "patch.json", asdict(meta))
+
+        all_entries = self._load_entries(slug)
+        materialize_patch_tree(patch_dir, slug, all_entries)
+
+        self._run_git(["add", "-A", "--", f"{slug}/"])
+        self._commit_if_staged(commit_message or f"patch({slug}): upsert {len(entries)} entries")
+        return entries
 
     def delete_entry(self, slug: str, entry_id: str) -> None:
         self._ensure_repo()
