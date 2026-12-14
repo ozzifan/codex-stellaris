@@ -5,6 +5,7 @@ import sqlite3
 from pathlib import Path
 
 import pytest
+from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
 from stellaris_codex.api.app import create_app
@@ -956,6 +957,176 @@ def test_csrf_guard_rejects_cross_site_and_missing_header(tmp_path: Path, monkey
         headers={"X-Codex-Request": "1", "Origin": "http://testserver"},
     )
     assert r_ok.status_code == 200
+
+
+def test_api_route_table_order_and_operation_ids(tmp_path: Path):
+    game, user, data = _setup_fixture_env(tmp_path)
+    app = create_app(paths=discover_paths(game_dir=game, user_dir=user), data_root=data)
+
+    all_routes: list[tuple[str, str]] = []
+    api_routes: list[tuple[str, str]] = []
+    for route in app.routes:
+        if not isinstance(route, APIRoute):
+            continue
+        methods = sorted(m for m in route.methods if m not in ("HEAD", "OPTIONS"))
+        for method in methods:
+            pair = (method, route.path)
+            all_routes.append(pair)
+            if route.path.startswith("/api/"):
+                api_routes.append(pair)
+
+    expected_api_routes = [
+        ("GET", "/api/status"),
+        ("GET", "/api/system/paradox-status"),
+        ("POST", "/api/reindex"),
+        ("POST", "/api/launch"),
+        ("GET", "/api/playsets"),
+        ("POST", "/api/playsets"),
+        ("GET", "/api/playsets/paradox"),
+        ("POST", "/api/playsets/import/paradox"),
+        ("POST", "/api/playsets/import/collection"),
+        ("POST", "/api/playsets/import/json"),
+        ("GET", "/api/playsets/{slug}"),
+        ("PUT", "/api/playsets/{slug}"),
+        ("DELETE", "/api/playsets/{slug}"),
+        ("POST", "/api/playsets/{slug}/activate"),
+        ("GET", "/api/playsets/{slug}/export/json"),
+        ("POST", "/api/playsets/{slug}/apply"),
+        ("GET", "/api/mods"),
+        ("GET", "/api/mods/detail"),
+        ("POST", "/api/steam/refresh"),
+        ("GET", "/api/conflicts"),
+        ("GET", "/api/conflicts/{conflict_id}/diff"),
+        ("GET", "/api/patches"),
+        ("POST", "/api/patches"),
+        ("GET", "/api/patches/history"),
+        ("GET", "/api/patches/history/{sha}/diff"),
+        ("POST", "/api/patches/history/{sha}/revert"),
+        ("GET", "/api/patches/{slug}"),
+        ("PUT", "/api/patches/{slug}"),
+        ("DELETE", "/api/patches/{slug}"),
+        ("POST", "/api/patches/{slug}/resolve-conflict"),
+        ("POST", "/api/patches/{slug}/entries"),
+        ("PUT", "/api/patches/{slug}/entries/{entry_id}"),
+        ("DELETE", "/api/patches/{slug}/entries/{entry_id}"),
+        ("POST", "/api/patches/{slug}/deploy"),
+        ("POST", "/api/patches/{slug}/undeploy"),
+        ("GET", "/api/catalog/categories"),
+        ("GET", "/api/catalog/entries"),
+        ("GET", "/api/catalog/entity"),
+        ("POST", "/api/catalog/send-to-patch"),
+        ("GET", "/api/catalog/tech-tree"),
+        ("GET", "/api/catalog/tech-tree/{tech_id}"),
+        ("POST", "/api/patches/{slug}/tech-layout"),
+        ("GET", "/api/validate/baseline"),
+        ("GET", "/api/validate/candidates"),
+        ("POST", "/api/validate/candidates/scan"),
+        ("POST", "/api/validate/whatif"),
+    ]
+
+    assert len(api_routes) == 46
+    assert api_routes == expected_api_routes
+
+    # Route-order invariants
+    assert api_routes.index(("GET", "/api/playsets/paradox")) < api_routes.index(("GET", "/api/playsets/{slug}"))
+    assert api_routes.index(("GET", "/api/patches/history")) < api_routes.index(("GET", "/api/patches/{slug}"))
+    assert all_routes[-1] == ("GET", "/{full_path:path}")
+
+    # OpenAPI operationIds present and unique for all 46 /api/* operations
+    schema = app.openapi()
+    operation_ids: list[str] = []
+    for method, path in expected_api_routes:
+        op = schema["paths"][path][method.lower()]
+        op_id = op.get("operationId")
+        assert isinstance(op_id, str) and op_id
+        operation_ids.append(op_id)
+    assert len(set(operation_ids)) == 46
+
+
+def test_patch_entry_crud_and_sync_reindex(tmp_path: Path):
+    game, user, data = _setup_fixture_env(tmp_path)
+    app = create_app(paths=discover_paths(game_dir=game, user_dir=user), data_root=data)
+    client = TestClient(app, headers={"X-Codex-Request": "1"})
+
+    # Create patch
+    created = client.post("/api/patches", json={"name": "Safety Net Patch", "slug": "safety-net"})
+    assert created.status_code == 200
+
+    # 1. get_patch
+    got = client.get("/api/patches/safety-net")
+    assert got.status_code == 200
+    assert got.json()["meta"]["name"] == "Safety Net Patch"
+    assert got.json()["entries"] == []
+    assert client.get("/api/patches/nonexistent").status_code == 404
+
+    # 2. update_patch
+    updated = client.put(
+        "/api/patches/safety-net",
+        json={
+            "name": "Updated Safety Patch",
+            "description": "Updated description",
+            "supported_version": "v4.5.*",
+            "tags": ["Fixes"],
+        },
+    )
+    assert updated.status_code == 200
+    got_after = client.get("/api/patches/safety-net").json()
+    assert got_after["meta"]["name"] == "Updated Safety Patch"
+    assert got_after["meta"]["description"] == "Updated description"
+    assert got_after["meta"]["tags"] == ["Fixes"]
+
+    # 3. create_patch_entry
+    entry_res = client.post(
+        "/api/patches/safety-net/entries",
+        json={
+            "tier": "object",
+            "category": "common/buildings",
+            "key": "b_custom",
+            "rule": "LIOS",
+            "content": "b_custom = { cost = 50 }\n",
+            "local_vars": {"@c": "50"},
+        },
+    )
+    assert entry_res.status_code == 200
+    entry_data = entry_res.json()
+    entry_id = entry_data["entry"]["entry_id"]
+    assert entry_data["entry"]["key"] == "b_custom"
+    assert len(entry_data["patch"]["entries"]) == 1
+
+    # 4. update_patch_entry
+    upd_entry = client.put(
+        f"/api/patches/safety-net/entries/{entry_id}",
+        json={"content": "b_custom = { cost = 75 }\n", "local_vars": {"@c": "75"}},
+    )
+    assert upd_entry.status_code == 200
+    assert upd_entry.json()["entry"]["content"] == "b_custom = { cost = 75 }\n"
+    assert upd_entry.json()["entry"]["local_vars"] == {"@c": "75"}
+    assert (
+        client.put(
+            "/api/patches/safety-net/entries/deadbeefdeadbeef",
+            json={"content": "x = 1\n"},
+        ).status_code
+        == 404
+    )
+
+    # 5. delete_patch_entry
+    del_entry = client.delete(f"/api/patches/safety-net/entries/{entry_id}")
+    assert del_entry.status_code == 200
+    assert del_entry.json()["deleted"] == entry_id
+    assert del_entry.json()["patch"]["entries"] == []
+
+    # 6. Synchronous POST /api/reindex
+    reindex_res = client.post("/api/reindex")
+    assert reindex_res.status_code == 200
+    payload = reindex_res.json()
+    assert payload["active_mods"] == 1
+    assert "active_playset_slug" in payload
+    assert "vanilla_overrides" in payload
+    assert "mod_conflicts" in payload
+
+    reindex_full_res = client.post("/api/reindex", params={"full": True})
+    assert reindex_full_res.status_code == 200
+    assert reindex_full_res.json()["active_mods"] == 1
 
 
 
