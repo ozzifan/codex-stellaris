@@ -1,7 +1,14 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "../api/client";
-import type { ConflictRecordDto, ModSummary, PlaysetDetail, TechNodeDto } from "../api/types";
+import type {
+  ConflictRecordDto,
+  ModSummary,
+  PlaysetDetail,
+  ScriptImpactReportDto,
+  TechNodeDto,
+} from "../api/types";
+import { ScriptImpactPanel } from "../components/ScriptImpactPanel";
 import { CatalogView } from "../views/CatalogView";
 import { ConflictsView } from "../views/ConflictsView";
 import { LoadOrderView } from "../views/LoadOrderView";
@@ -31,6 +38,8 @@ vi.mock("../api/client", () => {
       getTechSubgraph: vi.fn(),
       listPatches: vi.fn(),
       listConflicts: vi.fn(),
+      fetchScriptImpact: vi.fn(),
+      scanScriptImpact: vi.fn(),
     },
   };
 });
@@ -265,5 +274,178 @@ describe("Views smoke tests", () => {
     expect(screen.getByText("Conflict Filters")).toBeInTheDocument();
     expect(await screen.findByText("tech_lasers_1")).toBeInTheDocument();
     expect(screen.getAllByText("Alpha Mod").length).toBeGreaterThan(0);
+  });
+
+  it("ScriptImpactPanel renders un-scanned prompt and triggers scanScriptImpact on click", async () => {
+    const unscanned: ScriptImpactReportDto = {
+      scanned: false,
+      playset_slug: "default",
+      generated_at: "",
+      elapsed_ms: 0,
+      affected_mod_count: 0,
+      scanned_file_count: 0,
+      truncated: false,
+      total_findings: 0,
+      summary: {},
+      override_groups: [],
+      findings: [],
+    };
+    const scanned: ScriptImpactReportDto = {
+      ...unscanned,
+      scanned: true,
+      generated_at: "2026-12-15T00:00:00Z",
+      elapsed_ms: 12,
+      scanned_file_count: 5,
+    };
+
+    vi.mocked(api.fetchScriptImpact).mockResolvedValue(unscanned);
+    vi.mocked(api.scanScriptImpact).mockResolvedValue(scanned);
+
+    render(
+      <ScriptImpactPanel
+        activePlaysetSlug="default"
+        onInspectMod={vi.fn()}
+        onJumpToConflicts={vi.fn()}
+      />,
+    );
+
+    expect(await screen.findByText("Script Impact has not been scanned yet")).toBeInTheDocument();
+
+    const scanButtons = screen.getAllByRole("button", { name: /Scan Script Impact/i });
+    fireEvent.click(scanButtons[0]);
+
+    expect(api.scanScriptImpact).toHaveBeenCalledTimes(1);
+    expect(await screen.findByRole("button", { name: /Re-scan Script Impact/i })).toBeInTheDocument();
+    expect(screen.getByText("No script impact issues detected in active mods.")).toBeInTheDocument();
+  });
+
+  it("ScriptImpactPanel renders override groups, filters by severity, expands call sites, and fires callbacks", async () => {
+    const report: ScriptImpactReportDto = {
+      scanned: true,
+      playset_slug: "default",
+      generated_at: "2026-12-15T00:00:00Z",
+      elapsed_ms: 42,
+      affected_mod_count: 1,
+      scanned_file_count: 18,
+      truncated: false,
+      total_findings: 2,
+      summary: {
+        missing_reference: 1,
+        broken_reference: 0,
+        dropped_producer: 1,
+        overridden_dependency: 0,
+      },
+      override_groups: [
+        {
+          affected_registry_id: "mod_a",
+          affected_mod: "Mod A",
+          winning_registry_id: "mod_b",
+          winning_mod: "Mod B",
+          finding_count: 2,
+          symbols: ["my_flag", "tech_missing"],
+        },
+      ],
+      findings: [
+        {
+          finding_id: "f_err",
+          kind: "missing_reference",
+          severity: "error",
+          tier: "script",
+          rule: "REF",
+          affected_layer: 1,
+          affected_mod: "Mod A",
+          affected_registry_id: "mod_a",
+          winning_layer: 2,
+          winning_mod: "Mod B",
+          winning_registry_id: "mod_b",
+          category: "common/technology",
+          symbol: "tech_missing",
+          conflict_id: null,
+          source_relpath: "common/technology/01_mod_a.txt",
+          title: "Missing technology reference tech_missing",
+          detail: "Technology tech_missing is referenced in prerequisites but not defined.",
+          call_site_count: 1,
+          sample_call_sites: [
+            {
+              relpath: "common/technology/01_mod_a.txt",
+              line: 24,
+              context: "prerequisites = { tech_missing }",
+            },
+          ],
+        },
+        {
+          finding_id: "f_warn",
+          kind: "dropped_producer",
+          severity: "warning",
+          tier: "object",
+          rule: "LIOS",
+          affected_layer: 1,
+          affected_mod: "Mod A",
+          affected_registry_id: "mod_a",
+          winning_layer: 2,
+          winning_mod: "Mod B",
+          winning_registry_id: "mod_b",
+          category: "common/buildings",
+          symbol: "my_flag",
+          conflict_id: "c_1",
+          source_relpath: "common/buildings/01_mod_a.txt",
+          title: "Dropped flag my_flag in winning override",
+          detail: "Winning block omits set_country_flag = my_flag.",
+          call_site_count: 1,
+          sample_call_sites: [
+            {
+              relpath: "events/mod_a_events.txt",
+              line: 88,
+              context: "has_country_flag = my_flag",
+            },
+          ],
+        },
+      ],
+    };
+
+    vi.mocked(api.fetchScriptImpact).mockResolvedValue(report);
+
+    const onInspectMod = vi.fn();
+    const onJumpToConflicts = vi.fn();
+
+    render(
+      <ScriptImpactPanel
+        activePlaysetSlug="default"
+        onInspectMod={onInspectMod}
+        onJumpToConflicts={onJumpToConflicts}
+      />,
+    );
+
+    expect(await screen.findByText("Override Impact Summary")).toBeInTheDocument();
+    expect(screen.getByText("1 pairs")).toBeInTheDocument();
+
+    // Collapse and re-expand Override Impact Summary
+    const overrideToggle = screen.getByRole("button", { name: /Override Impact Summary/i });
+    fireEvent.click(overrideToggle);
+    expect(screen.queryByText("tech_missing", { selector: "span" })).not.toBeInTheDocument();
+    fireEvent.click(overrideToggle);
+    expect(screen.getByText("tech_missing", { selector: "span" })).toBeInTheDocument();
+
+    // Both findings visible initially
+    expect(screen.getByText("Missing technology reference tech_missing")).toBeInTheDocument();
+    expect(screen.getByText("Dropped flag my_flag in winning override")).toBeInTheDocument();
+
+    // Filter to Warnings only
+    fireEvent.click(screen.getByRole("button", { name: "Warnings" }));
+    expect(screen.queryByText("Missing technology reference tech_missing")).not.toBeInTheDocument();
+    expect(screen.getByText("Dropped flag my_flag in winning override")).toBeInTheDocument();
+
+    // Expand the warning finding row to view call sites
+    const expandBtn = screen.getByRole("button", { expanded: false });
+    fireEvent.click(expandBtn);
+    expect(screen.getByText("events/mod_a_events.txt:88")).toBeInTheDocument();
+    expect(screen.getByText("has_country_flag = my_flag")).toBeInTheDocument();
+
+    // Invoke Inspect Mod & View Conflicts callbacks
+    fireEvent.click(screen.getAllByRole("button", { name: /Inspect Mod/i })[0]);
+    expect(onInspectMod).toHaveBeenCalledWith("mod_a");
+
+    fireEvent.click(screen.getAllByRole("button", { name: /View Conflicts/i })[0]);
+    expect(onJumpToConflicts).toHaveBeenCalledWith("mod_a");
   });
 });
