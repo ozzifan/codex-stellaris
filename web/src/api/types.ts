@@ -12,6 +12,16 @@ export interface GameVersionInfo {
   mods_compatibility_version: string;
 }
 
+export interface IndexingProgressDto {
+  state: "idle" | "indexing" | "ready" | "error";
+  phase: "idle" | "descriptors" | "vanilla" | "mods" | "resolving" | "ready" | "error";
+  completed_layers: number;
+  total_layers: number;
+  current_layer_name: string;
+  elapsed_ms: number;
+  error: string | null;
+}
+
 export interface StatusResponse {
   paths: PathsInfo;
   game_version: GameVersionInfo | null;
@@ -29,6 +39,7 @@ export interface StatusResponse {
   additive_merges: number;
   duplicate_ok: number;
   parse_warnings: string[];
+  indexing?: IndexingProgressDto;
 }
 
 export interface ParadoxStatus {

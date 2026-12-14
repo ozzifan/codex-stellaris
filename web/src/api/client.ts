@@ -98,10 +98,13 @@ export const api = {
     return requestJson<ParadoxStatus>("/api/system/paradox-status");
   },
 
-  reindex(full = false): Promise<StatusResponse> {
-    return requestJson<StatusResponse>(`/api/reindex?full=${full ? "true" : "false"}`, {
-      method: "POST",
-    });
+  reindex(full = false, background = false): Promise<StatusResponse> {
+    return requestJson<StatusResponse>(
+      `/api/reindex?full=${full ? "true" : "false"}&background=${background ? "true" : "false"}`,
+      {
+        method: "POST",
+      },
+    );
   },
 
   launchStellaris(mode: "steam" | "direct"): Promise<{ status: string; mode: string }> {

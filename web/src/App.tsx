@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   AlertCircle,
   BookOpen,
@@ -27,6 +27,7 @@ import {
   type InspectedCatalogTarget,
 } from "./components/EntityInspectorDrawer";
 import { ImportModal, type ImportMode } from "./components/ImportModal";
+import { IndexingProgressCard } from "./components/IndexingProgressCard";
 import { ModInspectorDrawer } from "./components/ModInspectorDrawer";
 import { TopBar } from "./components/TopBar";
 import { CatalogView } from "./views/CatalogView";
@@ -43,14 +44,133 @@ export default function App() {
     typeof window !== "undefined" &&
     new URLSearchParams(window.location.search).get("view") === "tech-whiteboard";
 
-  if (isTechWhiteboard) {
-    return <TechWhiteboardView />;
-  }
-
-  return <MainApp />;
+  return (
+    <ReadinessGate>
+      {(onTriggerReindex) =>
+        isTechWhiteboard ? (
+          <TechWhiteboardView />
+        ) : (
+          <MainApp onTriggerReindex={onTriggerReindex} />
+        )
+      }
+    </ReadinessGate>
+  );
 }
 
-function MainApp() {
+interface ReadinessGateProps {
+  children: (onTriggerReindex: (full: boolean) => Promise<StatusResponse | null>) => ReactNode;
+}
+
+function ReadinessGate({ children }: ReadinessGateProps) {
+  const [status, setStatus] = useState<StatusResponse | null>(null);
+  const [fetchError, setFetchError] = useState<string | null>(null);
+  const [retrying, setRetrying] = useState(false);
+  const [reindexing, setReindexing] = useState(false);
+
+  const indexingState = status?.indexing?.state;
+  const shouldPoll =
+    !fetchError &&
+    (status === null || reindexing || indexingState === "indexing");
+
+  useEffect(() => {
+    if (!shouldPoll) return;
+    let cancelled = false;
+
+    const poll = async () => {
+      try {
+        const res = await api.getStatus();
+        if (cancelled) return;
+        setStatus(res);
+        setFetchError(null);
+        if (res.indexing?.state !== "indexing") {
+          setReindexing(false);
+        }
+      } catch (err) {
+        if (cancelled) return;
+        setFetchError(
+          err instanceof ApiError ? err.detail : "Failed to connect to Stellaris Codex.",
+        );
+        setReindexing(false);
+      }
+    };
+
+    void poll();
+    const timer = window.setInterval(() => {
+      void poll();
+    }, 400);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [shouldPoll]);
+
+  const handleRetry = useCallback(async () => {
+    setRetrying(true);
+    setFetchError(null);
+    try {
+      const res = await api.reindex(false, true);
+      setStatus(res);
+      if (res.indexing?.state === "indexing") {
+        setReindexing(true);
+      }
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        setReindexing(true);
+      } else {
+        setFetchError(
+          err instanceof ApiError ? err.detail : "Failed to restart indexing.",
+        );
+      }
+    } finally {
+      setRetrying(false);
+    }
+  }, []);
+
+  const handleTriggerReindex = useCallback(async (full: boolean) => {
+    try {
+      const res = await api.reindex(full, true);
+      setStatus(res);
+      setFetchError(null);
+      if (res.indexing?.state === "indexing") {
+        setReindexing(true);
+      }
+      return res;
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        setReindexing(true);
+        return null;
+      }
+      throw err;
+    }
+  }, []);
+
+  const isReady =
+    status !== null &&
+    !reindexing &&
+    !fetchError &&
+    indexingState !== "indexing" &&
+    indexingState !== "error";
+
+  if (!isReady) {
+    return (
+      <IndexingProgressCard
+        progress={status?.indexing ?? null}
+        errorMessage={fetchError}
+        retrying={retrying}
+        onRetry={() => void handleRetry()}
+      />
+    );
+  }
+
+  return <>{children(handleTriggerReindex)}</>;
+}
+
+interface MainAppProps {
+  onTriggerReindex: (full: boolean) => Promise<StatusResponse | null>;
+}
+
+function MainApp({ onTriggerReindex }: MainAppProps) {
   const [activeTab, setActiveTab] = useState<ActiveTab>("load-order");
   const [conflictModFilter, setConflictModFilter] = useState<string | null>(null);
 
@@ -221,9 +341,11 @@ function MainApp() {
   const handleReindex = async (full: boolean) => {
     setBusyAction("reindex");
     try {
-      await api.reindex(full);
-      await refreshAll();
-      showToast("ok", "WorldIndex refreshed.");
+      const res = await onTriggerReindex(full);
+      if (res && res.indexing?.state !== "indexing") {
+        await refreshAll();
+        showToast("ok", "WorldIndex refreshed.");
+      }
     } catch (err) {
       showToast("err", err instanceof ApiError ? err.detail : "Re-index failed.");
     } finally {
