@@ -1,0 +1,572 @@
+"""Field-level 3-way and 2-way Clausewitz smart merger."""
+
+from __future__ import annotations
+
+from collections import Counter
+from dataclasses import dataclass, field
+from typing import Literal
+
+from stellaris_codex.formats.clausewitz import (
+    _find_matching_rbrace,
+    _hash_tokens,
+    _tokenize_clausewitz,
+    extract_clausewitz_objects,
+)
+from stellaris_codex.patch.materializer import extract_referenced_local_vars
+
+MergeFieldStatus = Literal[
+    "agreed",
+    "auto_left",
+    "auto_right",
+    "auto_both",
+    "only_left",
+    "only_right",
+    "removed_left",
+    "removed_right",
+    "conflict",
+]
+MergeChoice = Literal["left", "right", "both", "base", "omit"]
+
+_BLOCKED_RULES = {"MERGE", "DUPL", "REPLACE_PATH"}
+_BOTH_WARNING = "Both sides modified or replaced this block; choosing Both may stack modifiers."
+
+
+@dataclass(frozen=True)
+class MergeField:
+    key: str
+    repeatable: bool
+    required: bool = False
+    status: MergeFieldStatus = "agreed"
+    default_choice: MergeChoice = "left"
+    base_raw: str | None = None
+    left_raw: str | None = None
+    right_raw: str | None = None
+    both_raw: str | None = None
+    both_warning: str | None = None
+
+
+@dataclass(frozen=True)
+class MergePreview:
+    conflict_id: str
+    supported: bool
+    reason: str | None = None
+    mode: Literal["3way", "2way"] = "2way"
+    base_layer: int | None = None
+    left_layer: int = 0
+    right_layer: int = 0
+    header: str = ""
+    footer: str = ""
+    fields: list[MergeField] = field(default_factory=list)
+    summary: dict[str, int] = field(default_factory=dict)
+    default_merged_text: str = ""
+    var_warnings: list[str] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class _Statement:
+    key: str
+    raw: str
+    norm_hash: str
+    is_block: bool
+
+
+def _slice_normalized(text: str, start: int, end: int) -> str:
+    raw = text[start:end]
+    if "\n" not in raw:
+        return raw
+    line_start = text.rfind("\n", 0, start) + 1
+    prefix = text[line_start:start]
+    base_indent = prefix if prefix and prefix.strip() == "" else ""
+    if not base_indent:
+        return raw
+    lines = raw.splitlines()
+    out = [lines[0]]
+    for line in lines[1:]:
+        if line.startswith(base_indent):
+            out.append(line[len(base_indent) :])
+        else:
+            out.append(line)
+    return "\n".join(out)
+
+
+def _extract_block_statements(text: str) -> tuple[str, str, str, list[_Statement]]:
+    """Parse a single outer `{ ... }` Clausewitz block into header, footer, and depth-1 statements."""
+    tokens, warnings = _tokenize_clausewitz(text)
+    if not tokens:
+        raise ValueError("Empty Clausewitz block.")
+
+    if tokens[0].kind == "RBRACE":
+        raise ValueError("Unbalanced braces in Clausewitz block.")
+
+    if (
+        len(tokens) < 4
+        or tokens[0].kind not in ("ATOM", "QSTR")
+        or tokens[1].kind != "OP"
+        or tokens[2].kind != "LBRACE"
+    ):
+        raise ValueError("Block does not start with a braced Clausewitz object.")
+
+    outer_rbrace_idx, closed = _find_matching_rbrace(tokens, 2)
+    if not closed:
+        raise ValueError("Unbalanced braces in Clausewitz block.")
+
+    if outer_rbrace_idx + 1 < len(tokens) and tokens[outer_rbrace_idx + 1].kind == "RBRACE":
+        raise ValueError("Unbalanced braces in Clausewitz block.")
+
+    outer_end_line = tokens[outer_rbrace_idx].line
+    for w in warnings:
+        if w.startswith("Line "):
+            line_part = w.split(":", 1)[0].removeprefix("Line ").strip()
+            if line_part.isdigit() and int(line_part) <= outer_end_line:
+                raise ValueError(f"Malformed Clausewitz syntax: {w}")
+
+    header_key = tokens[0].value
+    header = text[tokens[0].start : tokens[2].end]
+    footer = "}"
+
+    statements: list[_Statement] = []
+    i = 3
+    while i < outer_rbrace_idx:
+        tok = tokens[i]
+        if tok.kind in ("ATOM", "QSTR") and i + 1 < outer_rbrace_idx and tokens[i + 1].kind == "OP":
+            key = tok.value
+            if i + 2 >= outer_rbrace_idx:
+                raise ValueError("Malformed statement in Clausewitz block.")
+            val_tok = tokens[i + 2]
+            if val_tok.kind == "LBRACE":
+                rbrace_idx, stmt_closed = _find_matching_rbrace(tokens, i + 2)
+                if not stmt_closed or rbrace_idx >= outer_rbrace_idx:
+                    raise ValueError("Unbalanced braces in Clausewitz block.")
+                raw = _slice_normalized(text, tok.start, tokens[rbrace_idx].end)
+                norm_hash = _hash_tokens(tokens, i, rbrace_idx + 1)
+                statements.append(_Statement(key=key, raw=raw, norm_hash=norm_hash, is_block=True))
+                i = rbrace_idx + 1
+                continue
+            if val_tok.kind in ("ATOM", "QSTR"):
+                raw = _slice_normalized(text, tok.start, val_tok.end)
+                norm_hash = _hash_tokens(tokens, i, i + 3)
+                statements.append(_Statement(key=key, raw=raw, norm_hash=norm_hash, is_block=False))
+                i += 3
+                continue
+            raise ValueError("Malformed statement in Clausewitz block.")
+
+        if tok.kind in ("ATOM", "QSTR"):
+            raw = _slice_normalized(text, tok.start, tok.end)
+            norm_hash = _hash_tokens(tokens, i, i + 1)
+            statements.append(_Statement(key=tok.value, raw=raw, norm_hash=norm_hash, is_block=False))
+            i += 1
+            continue
+
+        if tok.kind == "LBRACE":
+            rbrace_idx, stmt_closed = _find_matching_rbrace(tokens, i)
+            if not stmt_closed or rbrace_idx >= outer_rbrace_idx:
+                raise ValueError("Unbalanced braces in Clausewitz block.")
+            raw = _slice_normalized(text, tok.start, tokens[rbrace_idx].end)
+            norm_hash = _hash_tokens(tokens, i, rbrace_idx + 1)
+            statements.append(_Statement(key=raw, raw=raw, norm_hash=norm_hash, is_block=True))
+            i = rbrace_idx + 1
+            continue
+
+        raise ValueError("Unexpected token in Clausewitz block.")
+
+    return header_key, header, footer, statements
+
+
+def _group_by_key(statements: list[_Statement]) -> dict[str, list[_Statement]]:
+    grouped: dict[str, list[_Statement]] = {}
+    for stmt in statements:
+        grouped.setdefault(stmt.key, []).append(stmt)
+    return grouped
+
+
+def _join_occurrences(occs: list[_Statement]) -> str | None:
+    if not occs:
+        return None
+    return "\n".join(o.raw for o in occs)
+
+
+def _hashes(occs: list[_Statement]) -> tuple[str, ...] | None:
+    if not occs:
+        return None
+    return tuple(o.norm_hash for o in occs)
+
+
+def _subtract_base_occurrences(
+    base_occs: list[_Statement],
+    side_occs: list[_Statement],
+) -> list[_Statement]:
+    """Return `side_occs` with one matching occurrence removed per `base_occs` item."""
+    remaining_base = Counter(o.norm_hash for o in base_occs)
+    added: list[_Statement] = []
+    for occ in side_occs:
+        if remaining_base[occ.norm_hash] > 0:
+            remaining_base[occ.norm_hash] -= 1
+        else:
+            added.append(occ)
+    return added
+
+
+def _build_union_both_raw(
+    base_occs: list[_Statement],
+    left_occs: list[_Statement],
+    right_occs: list[_Statement],
+) -> str:
+    right_added = _subtract_base_occurrences(base_occs, right_occs)
+    left_added = _subtract_base_occurrences(base_occs, left_occs)
+    seen_hashes = {o.norm_hash for o in base_occs} | {o.norm_hash for o in right_added}
+
+    combined: list[_Statement] = [*base_occs, *right_added]
+    for occ in left_added:
+        if occ.norm_hash not in seen_hashes:
+            combined.append(occ)
+            seen_hashes.add(occ.norm_hash)
+    return "\n".join(o.raw for o in combined)
+
+
+def _build_conflict_both_raw(
+    left_occs: list[_Statement],
+    right_occs: list[_Statement],
+) -> str:
+    seen_hashes = {o.norm_hash for o in right_occs}
+    combined: list[_Statement] = [*right_occs]
+    for occ in left_occs:
+        if occ.norm_hash not in seen_hashes:
+            combined.append(occ)
+            seen_hashes.add(occ.norm_hash)
+    return "\n".join(o.raw for o in combined)
+
+
+def _check_eligibility(tier: str, rule: str, category: str) -> str | None:
+    if tier != "object":
+        return "Smart Field Merge is only supported for object-level conflicts."
+    norm_rule = rule.strip().upper()
+    if norm_rule in _BLOCKED_RULES:
+        return f"Rule '{norm_rule}' is not eligible for Smart Field Merge."
+    norm_cat = category.replace("\\", "/").strip("/").lower()
+    if norm_cat == "localisation" or norm_cat.startswith("localisation/"):
+        return "Localisation files are not supported by Smart Field Merge."
+    if norm_cat == "common/defines" or norm_cat.startswith("common/defines/"):
+        return "Defines files are not supported by Smart Field Merge."
+    if norm_cat == "common/scripted_variables" or norm_cat.startswith("common/scripted_variables/"):
+        return "Scripted variables files are not supported by Smart Field Merge."
+    return None
+
+
+def detect_var_collisions(
+    left_file_text: str | None,
+    left_block_text: str,
+    right_file_text: str | None,
+    right_block_text: str,
+) -> list[str]:
+    """Compare `@var` definitions referenced by Left and Right blocks; warn on differing values."""
+    if not left_file_text or not right_file_text:
+        return []
+    left_vars = extract_referenced_local_vars(left_file_text, left_block_text)
+    right_vars = extract_referenced_local_vars(right_file_text, right_block_text)
+    warnings: list[str] = []
+    for var_name in sorted(set(left_vars) & set(right_vars)):
+        if left_vars[var_name] != right_vars[var_name]:
+            warnings.append(
+                f"{var_name}: Left defines {left_vars[var_name]!r}, Right defines {right_vars[var_name]!r}"
+            )
+    return warnings
+
+
+def assemble_merged_block(
+    preview: MergePreview,
+    choices: dict[str, MergeChoice] | None = None,
+    *,
+    category: str = "",
+    object_id: str = "",
+) -> str:
+    """Assemble a Clausewitz block from `preview` and per-key `choices`, validating re-parse."""
+    body_lines: list[str] = []
+    for f in preview.fields:
+        choice: MergeChoice = choices.get(f.key, f.default_choice) if choices else f.default_choice
+        if choice == "omit":
+            if f.required:
+                raise ValueError(f"Field '{f.key}' is required and cannot be omitted.")
+            continue
+
+        selected_raw: str | None
+        if choice == "left":
+            selected_raw = f.left_raw
+        elif choice == "right":
+            selected_raw = f.right_raw
+        elif choice == "base":
+            selected_raw = f.base_raw
+        elif choice == "both":
+            selected_raw = f.both_raw
+        else:
+            raise ValueError(f"Unknown merge choice '{choice}' for field '{f.key}'.")
+
+        if not selected_raw:
+            continue
+
+        for line in selected_raw.splitlines():
+            if line.strip():
+                body_lines.append(f"    {line}")
+            else:
+                body_lines.append("")
+
+    if body_lines:
+        assembled = f"{preview.header}\n" + "\n".join(body_lines) + f"\n{preview.footer}"
+    else:
+        assembled = f"{preview.header}\n{preview.footer}"
+
+    norm_cat = category.replace("\\", "/").strip("/").lower()
+    header_key = preview.header.split("=", 1)[0].strip().lower()
+    is_events = (
+        norm_cat == "events"
+        or norm_cat.startswith("events/")
+        or header_key == "event"
+        or header_key.endswith("_event")
+    )
+    relpath = "events/smart_merge.txt" if is_events else "common/smart_merge/smart_merge.txt"
+    objs, parse_warnings = extract_clausewitz_objects(assembled, relpath)
+    if parse_warnings or len(objs) != 1:
+        raise ValueError(
+            f"Assembled block failed Clausewitz re-parse validation (objects={len(objs)}, warnings={parse_warnings})."
+        )
+    if object_id and objs[0].object_id != object_id:
+        raise ValueError(
+            f"Assembled block object_id '{objs[0].object_id}' does not match expected '{object_id}'."
+        )
+    return assembled
+
+
+def build_merge_preview(
+    conflict_id: str = "",
+    tier: str = "object",
+    rule: str = "FIOS",
+    category: str = "",
+    object_id: str = "",
+    left_layer: int = 1,
+    right_layer: int = 2,
+    left_text: str = "",
+    right_text: str = "",
+    base_layer: int | None = None,
+    base_text: str | None = None,
+    left_file_text: str | None = None,
+    right_file_text: str | None = None,
+) -> MergePreview:
+    """Build a 3-way or 2-way field-level merge preview for a Clausewitz object conflict."""
+    is_3way = base_text is not None and base_layer is not None and base_layer not in (left_layer, right_layer)
+    mode: Literal["3way", "2way"] = "3way" if is_3way else "2way"
+    effective_base_layer = base_layer if is_3way else None
+
+    ineligible_reason = _check_eligibility(tier, rule, category)
+    if ineligible_reason is not None:
+        return MergePreview(
+            conflict_id=conflict_id,
+            supported=False,
+            reason=ineligible_reason,
+            mode=mode,
+            base_layer=effective_base_layer,
+            left_layer=left_layer,
+            right_layer=right_layer,
+        )
+
+    try:
+        left_hkey, left_header, left_footer, left_stmts = _extract_block_statements(left_text)
+        _, _, _, right_stmts = _extract_block_statements(right_text)
+        base_stmts: list[_Statement] = []
+        if is_3way and base_text is not None:
+            _, _, _, base_stmts = _extract_block_statements(base_text)
+    except ValueError as exc:
+        return MergePreview(
+            conflict_id=conflict_id,
+            supported=False,
+            reason=str(exc),
+            mode=mode,
+            base_layer=effective_base_layer,
+            left_layer=left_layer,
+            right_layer=right_layer,
+        )
+
+    base_grouped = _group_by_key(base_stmts)
+    left_grouped = _group_by_key(left_stmts)
+    right_grouped = _group_by_key(right_stmts)
+
+    # Deterministic key ordering: base -> right -> left
+    ordered_keys: list[str] = list(
+        dict.fromkeys([*base_grouped.keys(), *right_grouped.keys(), *left_grouped.keys()])
+    )
+
+    norm_cat = category.replace("\\", "/").strip("/").lower()
+    is_events = (
+        norm_cat == "events"
+        or norm_cat.startswith("events/")
+        or left_hkey.lower() == "event"
+        or left_hkey.lower().endswith("_event")
+    )
+
+    fields: list[MergeField] = []
+    for key in ordered_keys:
+        b_occs = base_grouped.get(key, [])
+        l_occs = left_grouped.get(key, [])
+        r_occs = right_grouped.get(key, [])
+
+        block_hashes = {
+            o.norm_hash for o in (*b_occs, *l_occs, *r_occs) if o.is_block
+        }
+        repeatable = (
+            len(b_occs) > 1
+            or len(l_occs) > 1
+            or len(r_occs) > 1
+            or len(block_hashes) > 1
+        )
+        required = is_events and key == "id"
+
+        b_raw = _join_occurrences(b_occs)
+        l_raw = _join_occurrences(l_occs)
+        r_raw = _join_occurrences(r_occs)
+
+        b_hash = _hashes(b_occs)
+        l_hash = _hashes(l_occs)
+        r_hash = _hashes(r_occs)
+
+        both_raw: str | None = None
+        both_warning: str | None = None
+
+        if mode == "3way":
+            # Check auto_both union rule for repeatable keys
+            qualifies_auto_both = False
+            if repeatable and l_occs and r_occs and l_hash != r_hash:
+                b_counts = Counter(o.norm_hash for o in b_occs)
+                l_counts = Counter(o.norm_hash for o in l_occs)
+                r_counts = Counter(o.norm_hash for o in r_occs)
+                if (
+                    b_counts <= l_counts
+                    and b_counts <= r_counts
+                    and len(l_occs) > len(b_occs)
+                    and len(r_occs) > len(b_occs)
+                ):
+                    qualifies_auto_both = True
+
+            if qualifies_auto_both:
+                status: MergeFieldStatus = "auto_both"
+                default_choice: MergeChoice = "both"
+                both_raw = _build_union_both_raw(b_occs, l_occs, r_occs)
+            elif l_hash == r_hash:
+                status = "agreed"
+                default_choice = "left"
+            elif l_hash == b_hash and r_hash != b_hash:
+                if r_hash is None:
+                    status = "removed_right"
+                    default_choice = "omit"
+                else:
+                    status = "auto_right"
+                    default_choice = "right"
+            elif r_hash == b_hash and l_hash != b_hash:
+                if l_hash is None:
+                    status = "removed_left"
+                    default_choice = "right"
+                else:
+                    status = "auto_left"
+                    default_choice = "left"
+            else:
+                status = "conflict"
+                default_choice = "right"
+                if repeatable and l_occs and r_occs:
+                    candidate_both = _build_conflict_both_raw(l_occs, r_occs)
+                    if candidate_both != l_raw and candidate_both != r_raw:
+                        both_raw = candidate_both
+                        both_warning = _BOTH_WARNING
+        else:
+            if l_hash == r_hash:
+                status = "agreed"
+                default_choice = "left"
+            elif r_hash is None:
+                status = "only_left"
+                default_choice = "left"
+            elif l_hash is None:
+                status = "only_right"
+                default_choice = "right"
+            else:
+                status = "conflict"
+                default_choice = "right"
+                if (
+                    repeatable
+                    and any(o.is_block for o in l_occs)
+                    and any(o.is_block for o in r_occs)
+                ):
+                    candidate_both = _build_conflict_both_raw(l_occs, r_occs)
+                    if candidate_both != l_raw and candidate_both != r_raw:
+                        both_raw = candidate_both
+                        both_warning = _BOTH_WARNING
+
+        fields.append(
+            MergeField(
+                key=key,
+                repeatable=repeatable,
+                required=required,
+                status=status,
+                default_choice=default_choice,
+                base_raw=b_raw,
+                left_raw=l_raw,
+                right_raw=r_raw,
+                both_raw=both_raw,
+                both_warning=both_warning,
+            )
+        )
+
+    agreed_count = sum(1 for f in fields if f.status == "agreed")
+    conflicts_count = sum(1 for f in fields if f.status == "conflict")
+    summary = {
+        "total": len(fields),
+        "agreed": agreed_count,
+        "auto_merged": len(fields) - agreed_count - conflicts_count,
+        "conflicts": conflicts_count,
+    }
+
+    var_warnings = detect_var_collisions(left_file_text, left_text, right_file_text, right_text)
+
+    preview = MergePreview(
+        conflict_id=conflict_id,
+        supported=True,
+        reason=None,
+        mode=mode,
+        base_layer=effective_base_layer,
+        left_layer=left_layer,
+        right_layer=right_layer,
+        header=left_header,
+        footer=left_footer,
+        fields=fields,
+        summary=summary,
+        default_merged_text="",
+        var_warnings=var_warnings,
+    )
+
+    try:
+        default_merged_text = assemble_merged_block(
+            preview,
+            category=category,
+            object_id=object_id,
+        )
+    except ValueError as exc:
+        return MergePreview(
+            conflict_id=conflict_id,
+            supported=False,
+            reason=str(exc),
+            mode=mode,
+            base_layer=effective_base_layer,
+            left_layer=left_layer,
+            right_layer=right_layer,
+        )
+
+    return MergePreview(
+        conflict_id=preview.conflict_id,
+        supported=preview.supported,
+        reason=preview.reason,
+        mode=preview.mode,
+        base_layer=preview.base_layer,
+        left_layer=preview.left_layer,
+        right_layer=preview.right_layer,
+        header=preview.header,
+        footer=preview.footer,
+        fields=preview.fields,
+        summary=preview.summary,
+        default_merged_text=default_merged_text,
+        var_warnings=preview.var_warnings,
+    )
