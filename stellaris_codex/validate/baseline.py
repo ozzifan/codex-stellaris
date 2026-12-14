@@ -1,0 +1,592 @@
+"""Baseline playset health audit and cached error.log attribution."""
+
+from __future__ import annotations
+
+import sqlite3
+import re
+from collections import defaultdict
+from contextlib import closing
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from stellaris_codex.index.resolver import WorldIndex
+from stellaris_codex.model.types import GameVersionInfo, ModDescriptor, Playset
+from stellaris_codex.patch.workspace import GitUnavailableError, PatchWorkspace
+from stellaris_codex.validate.rules import (
+    AuditFinding,
+    Severity,
+    analyze_version_signals,
+    make_finding_id,
+    match_dependency_name,
+)
+
+_SEVERITY_RANK: dict[Severity, int] = {"error": 0, "warning": 1, "info": 2}
+_ERROR_LOG_FILE_RE = re.compile(r'\bfile:\s*(?:"([^"]+)"|([^\s,;]+))', re.IGNORECASE)
+
+
+@dataclass(frozen=True)
+class ErrorLogCache:
+    size: int
+    mtime_ns: int
+    relpath_counts: dict[str, int]
+    mtime_sec: float | None
+
+
+@dataclass
+class BaselineReport:
+    summary: dict[str, int]
+    counts_by_code: dict[str, int]
+    findings: list[AuditFinding] = field(default_factory=list)
+    error_log_mtime: float | None = None
+
+
+def _is_benign_error_log_line(line: str) -> bool:
+    if "game_singleobjectdatabase.h:170" in line:
+        return True
+    return "Object with key:" in line and "already exists, using the one at" in line
+
+
+def _norm_relpath(relpath: str) -> str:
+    return relpath.replace("\\", "/").lstrip("/").lower()
+
+
+def parse_error_log_cached(
+    error_log_path: Path,
+    cache: ErrorLogCache | None = None,
+) -> tuple[dict[str, int], float | None, ErrorLogCache]:
+    """Parse Stellaris `error.log` with `(size, mtime_ns)` caching and benign-line filtering."""
+    if not error_log_path.is_file():
+        empty_cache = ErrorLogCache(size=0, mtime_ns=0, relpath_counts={}, mtime_sec=None)
+        return {}, None, empty_cache
+
+    try:
+        st = error_log_path.stat()
+    except OSError:
+        empty_cache = ErrorLogCache(size=0, mtime_ns=0, relpath_counts={}, mtime_sec=None)
+        return {}, None, empty_cache
+
+    size = st.st_size
+    mtime_ns = st.st_mtime_ns
+    mtime_sec = float(st.st_mtime)
+
+    if cache is not None and cache.size == size and cache.mtime_ns == mtime_ns:
+        return dict(cache.relpath_counts), cache.mtime_sec, cache
+
+    relpath_counts: dict[str, int] = {}
+    try:
+        text = error_log_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        empty_cache = ErrorLogCache(size=0, mtime_ns=0, relpath_counts={}, mtime_sec=None)
+        return {}, None, empty_cache
+
+    for line in text.splitlines():
+        if _is_benign_error_log_line(line):
+            continue
+        match = _ERROR_LOG_FILE_RE.search(line)
+        if not match:
+            continue
+        raw_path = match.group(1) or match.group(2) or ""
+        norm_path = _norm_relpath(raw_path.strip())
+        if not norm_path:
+            continue
+        relpath_counts[norm_path] = relpath_counts.get(norm_path, 0) + 1
+
+    new_cache = ErrorLogCache(
+        size=size,
+        mtime_ns=mtime_ns,
+        relpath_counts=dict(relpath_counts),
+        mtime_sec=mtime_sec,
+    )
+    return relpath_counts, mtime_sec, new_cache
+
+
+def _read_registered_mod_ids(user_dir: Path | None) -> set[str] | None:
+    """Read `mods.gameRegistryId` from `launcher-v2.sqlite` using a read-only SQLite URI."""
+    if user_dir is None:
+        return None
+    db_path = user_dir / "launcher-v2.sqlite"
+    if not db_path.is_file():
+        return None
+    uri = f"file:{db_path.as_posix()}?mode=ro"
+    try:
+        with closing(sqlite3.connect(uri, uri=True, timeout=0.5)) as con:
+            rows = con.execute("SELECT gameRegistryId FROM mods").fetchall()
+        return {str(row[0]) for row in rows if row and row[0]}
+    except sqlite3.Error:
+        return None
+
+
+def _add_finding(
+    findings: list[AuditFinding],
+    *,
+    code: str,
+    severity: Severity,
+    category: str,
+    title: str,
+    detail: str,
+    registry_ids: tuple[str, ...],
+    suggested_action: str = "",
+) -> None:
+    findings.append(
+        AuditFinding(
+            finding_id=make_finding_id(code, registry_ids),
+            code=code,
+            severity=severity,
+            category=category,
+            title=title,
+            detail=detail,
+            registry_ids=registry_ids,
+            suggested_action=suggested_action,
+        )
+    )
+
+
+def _check_dependencies(
+    findings: list[AuditFinding],
+    active_regs: list[str],
+    active_layer_by_reg: dict[str, int],
+    descriptors: dict[str, ModDescriptor],
+) -> None:
+    installed_names: dict[str, list[str]] = defaultdict(list)
+    for desc in descriptors.values():
+        installed_names[desc.name].append(desc.registry_id)
+
+    for reg_id in active_regs:
+        desc = descriptors.get(reg_id)
+        if desc is None or not desc.dependencies:
+            continue
+        my_layer_idx = active_layer_by_reg.get(reg_id, 0)
+
+        missing_deps: list[str] = []
+        disabled_targets: dict[str, list[str]] = defaultdict(list)
+        late_targets: dict[str, list[str]] = defaultdict(list)
+        mismatch_targets: dict[str, list[tuple[str, str]]] = defaultdict(list)
+
+        for dep_name in desc.dependencies:
+            match_kind, matched_ids = match_dependency_name(dep_name, installed_names)
+            if match_kind == "missing" or not matched_ids:
+                missing_deps.append(dep_name)
+                continue
+
+            if match_kind in ("normalized", "jaccard"):
+                primary_target = matched_ids[0]
+                mismatch_targets[primary_target].append((dep_name, match_kind))
+
+            active_matches = [tid for tid in matched_ids if tid in active_layer_by_reg]
+            if not active_matches:
+                disabled_targets[matched_ids[0]].append(dep_name)
+                continue
+
+            if my_layer_idx > 0 and all(active_layer_by_reg[tid] > my_layer_idx for tid in active_matches):
+                late_targets[active_matches[0]].append(dep_name)
+
+        if missing_deps:
+            _add_finding(
+                findings,
+                code="missing_dependency",
+                severity="info",
+                category="dependencies",
+                title=f"Optional dependencies not installed for {desc.name}",
+                detail=f"{desc.name} lists uninstalled optional dependencies: {', '.join(missing_deps)}.",
+                registry_ids=(reg_id,),
+                suggested_action="Install the listed mods if needed; Stellaris treats .mod dependencies as optional load-order hints.",
+            )
+
+        for target_id, pairs in mismatch_targets.items():
+            target_desc = descriptors.get(target_id)
+            target_label = target_desc.name if target_desc else target_id
+            dep_labels = ", ".join(f"'{d}' ({kind})" for d, kind in pairs)
+            _add_finding(
+                findings,
+                code="dependency_name_mismatch",
+                severity="info",
+                category="dependencies",
+                title=f"Dependency name mismatch in {desc.name}",
+                detail=f"{desc.name} references {dep_labels}, matched to installed mod '{target_label}'.",
+                registry_ids=tuple(sorted({reg_id, target_id})),
+            )
+
+        for target_id, dep_names in disabled_targets.items():
+            target_desc = descriptors.get(target_id)
+            target_label = target_desc.name if target_desc else target_id
+            _add_finding(
+                findings,
+                code="disabled_dependency",
+                severity="info",
+                category="dependencies",
+                title=f"Disabled dependency for {desc.name}: {target_label}",
+                detail=f"{desc.name} lists {', '.join(dep_names)}, which is installed ({target_label}) but disabled in the active playset.",
+                registry_ids=tuple(sorted({reg_id, target_id})),
+                suggested_action=f"Enable '{target_label}' above '{desc.name}' if this feature is required.",
+            )
+
+        for target_id, dep_names in late_targets.items():
+            target_desc = descriptors.get(target_id)
+            target_label = target_desc.name if target_desc else target_id
+            _add_finding(
+                findings,
+                code="late_dependency",
+                severity="warning",
+                category="dependencies",
+                title=f"Dependency loaded after {desc.name}: {target_label}",
+                detail=(
+                    f"{desc.name} (layer {my_layer_idx}) depends on {', '.join(dep_names)} "
+                    f"({target_label}, layer {active_layer_by_reg[target_id]}), which loads later."
+                ),
+                registry_ids=tuple(sorted({reg_id, target_id})),
+                suggested_action=f"Move '{target_label}' above '{desc.name}' in load order.",
+            )
+
+
+def audit_baseline(
+    playset: Playset | None,
+    world_index: WorldIndex,
+    descriptors: dict[str, ModDescriptor],
+    steam_items: dict[str, dict[str, Any]],
+    game_version: GameVersionInfo | None,
+    user_dir: Path | None,
+    patch_workspace: PatchWorkspace | None = None,
+    include_error_log: bool = True,
+    error_log_cache: ErrorLogCache | None = None,
+) -> tuple[BaselineReport, ErrorLogCache | None]:
+    """Run a read-only baseline health audit on the active playset and resolved WorldIndex."""
+    findings: list[AuditFinding] = []
+
+    if playset is not None:
+        enabled_regs = [
+            item.registry_id
+            for item in playset.items
+            if item.type == "mod" and item.enabled and item.registry_id
+        ]
+    else:
+        enabled_regs = [
+            layer.registry_id
+            for layer in sorted(world_index.layers, key=lambda l: l.layer_index)
+            if layer.layer_index > 0
+        ]
+
+    active_layer_by_reg: dict[str, int] = {}
+    layer_by_idx = {}
+    for layer in sorted(world_index.layers, key=lambda l: l.layer_index):
+        layer_by_idx[layer.layer_index] = layer
+        if layer.layer_index > 0 and layer.registry_id not in active_layer_by_reg:
+            active_layer_by_reg[layer.registry_id] = layer.layer_index
+
+    for idx, reg_id in enumerate(enabled_regs, start=1):
+        if reg_id not in active_layer_by_reg:
+            active_layer_by_reg[reg_id] = idx
+
+    active_regs: list[str] = []
+    for reg_id in enabled_regs:
+        desc = descriptors.get(reg_id)
+        if desc is None:
+            _add_finding(
+                findings,
+                code="missing_descriptor",
+                severity="error",
+                category="files",
+                title=f"Missing descriptor: {reg_id}",
+                detail=f"Enabled playset entry '{reg_id}' has no .mod descriptor on disk.",
+                registry_ids=(reg_id,),
+                suggested_action="Remove the missing entry from the playset or restore its .mod file.",
+            )
+            continue
+
+        active_regs.append(reg_id)
+        has_files = (
+            (desc.path is not None and desc.path.is_dir())
+            or (desc.archive is not None and desc.archive.is_file())
+        )
+        if not has_files:
+            target = str(desc.path or desc.archive or "unknown")
+            _add_finding(
+                findings,
+                code="missing_mod_files",
+                severity="error",
+                category="files",
+                title=f"Missing mod files: {desc.name}",
+                detail=f"Mod '{desc.name}' ({reg_id}) points to missing path/archive: {target}.",
+                registry_ids=(reg_id,),
+                suggested_action="Verify Steam Workshop downloads or fix the .mod path/archive.",
+            )
+
+    active_reg_set = set(active_regs)
+
+    # Dependencies
+    _check_dependencies(findings, active_regs, active_layer_by_reg, descriptors)
+
+    # Duplicate Workshop IDs & normalized display names
+    by_workshop_id: dict[str, list[str]] = defaultdict(list)
+    by_norm_name: dict[str, list[str]] = defaultdict(list)
+    for reg_id in active_regs:
+        desc = descriptors[reg_id]
+        if desc.remote_file_id:
+            by_workshop_id[desc.remote_file_id.strip()].append(reg_id)
+        norm_name = " ".join(desc.name.strip().lower().split())
+        if norm_name:
+            by_norm_name[norm_name].append(reg_id)
+
+    for wid, reg_ids in by_workshop_id.items():
+        if len(reg_ids) >= 2:
+            names = ", ".join(descriptors[r].name for r in reg_ids)
+            _add_finding(
+                findings,
+                code="duplicate_workshop_id",
+                severity="warning",
+                category="launcher",
+                title=f"Duplicate Workshop ID {wid}",
+                detail=f"Multiple active mods share Workshop ID {wid}: {names}.",
+                registry_ids=tuple(sorted(reg_ids)),
+                suggested_action="Disable duplicate copies so only one remains active.",
+            )
+
+    for norm_name, reg_ids in by_norm_name.items():
+        if len(reg_ids) >= 2:
+            _add_finding(
+                findings,
+                code="duplicate_mod_name",
+                severity="warning",
+                category="launcher",
+                title=f"Duplicate mod name: {descriptors[reg_ids[0]].name}",
+                detail=f"Multiple active mods share the normalized name '{norm_name}'.",
+                registry_ids=tuple(sorted(reg_ids)),
+                suggested_action="Check whether duplicate or forked versions are enabled together.",
+            )
+
+    # Dead mods (had >= 1 manifest file, 0 surviving active files)
+    surviving_counts: dict[int, int] = defaultdict(int)
+    for layer_idx, _fe in world_index.active_files.values():
+        surviving_counts[layer_idx] += 1
+
+    for layer in world_index.layers:
+        if layer.layer_index <= 0:
+            continue
+        manifest_count = len(layer.manifest.files)
+        if manifest_count >= 1 and surviving_counts.get(layer.layer_index, 0) == 0:
+            _add_finding(
+                findings,
+                code="dead_mod",
+                severity="warning",
+                category="conflicts",
+                title=f"100% shadowed mod: {layer.mod_name}",
+                detail=f"{layer.mod_name} contains {manifest_count} file(s), but 0 survive in the resolved WorldIndex.",
+                registry_ids=(layer.registry_id,),
+                suggested_action="Check load order or replace_path rules shadowing this mod.",
+            )
+
+    # replace_path clobbers and vanilla_wins FIOS losses
+    clobbered_by_mod: dict[str, list[str]] = defaultdict(list)
+    vanilla_fios_by_mod: dict[str, list[str]] = defaultdict(list)
+
+    for conflict in world_index.conflicts:
+        if conflict.rule == "REPLACE_PATH":
+            for entry in conflict.timeline:
+                if entry.layer_index > 0 and entry.status == "suppressed_by_replace_path":
+                    clobbered_by_mod[entry.registry_id].append(conflict.key)
+        elif conflict.scope == "vanilla_wins" and conflict.rule == "FIOS":
+            for entry in conflict.timeline:
+                if entry.layer_index > 0 and entry.status != "winner":
+                    vanilla_fios_by_mod[entry.registry_id].append(conflict.key)
+
+    for reg_id, paths in clobbered_by_mod.items():
+        desc = descriptors.get(reg_id)
+        mod_label = desc.name if desc else reg_id
+        sample = ", ".join(paths[:5])
+        _add_finding(
+            findings,
+            code="replace_path_clobber",
+            severity="warning",
+            category="conflicts",
+            title=f"Files suppressed by replace_path: {mod_label}",
+            detail=f"{mod_label} lost {len(paths)} file(s) to a later mod's replace_path (e.g. {sample}).",
+            registry_ids=(reg_id,),
+            suggested_action="Review replace_path declarations or move the affected mod below the clobbering mod.",
+        )
+
+    for reg_id, keys in vanilla_fios_by_mod.items():
+        desc = descriptors.get(reg_id)
+        mod_label = desc.name if desc else reg_id
+        sample = ", ".join(keys[:5])
+        _add_finding(
+            findings,
+            code="vanilla_wins_fios",
+            severity="warning",
+            category="conflicts",
+            title=f"Vanilla wins FIOS override in {mod_label}",
+            detail=f"{mod_label} has {len(keys)} FIOS object(s) silently beaten by Vanilla (e.g. {sample}).",
+            registry_ids=(reg_id,),
+            suggested_action="Rename the mod file to sort alphabetically before Vanilla, or create a Codex patch.",
+        )
+
+    # Version & Steam delisted checks
+    for reg_id in active_regs:
+        desc = descriptors[reg_id]
+        steam_entry = steam_items.get(desc.remote_file_id) if desc.remote_file_id else None
+        sig = analyze_version_signals(desc, game_version, steam_entry)
+
+        if sig.version_detail == "major_older":
+            _add_finding(
+                findings,
+                code="major_version_older",
+                severity="warning",
+                category="versions",
+                title=f"Major version mismatch: {desc.name}",
+                detail=f"{desc.name} targets '{desc.supported_version}', which is an older major version than the game.",
+                registry_ids=(reg_id,),
+                suggested_action="Verify compatibility or look for an updated version.",
+            )
+        elif sig.version_detail == "minor_older":
+            _add_finding(
+                findings,
+                code="minor_version_older",
+                severity="warning",
+                category="versions",
+                title=f"Minor version older: {desc.name}",
+                detail=f"{desc.name} targets '{desc.supported_version}', an older minor version than the game.",
+                registry_ids=(reg_id,),
+            )
+        elif sig.version_detail == "invalid":
+            _add_finding(
+                findings,
+                code="version_invalid",
+                severity="warning",
+                category="versions",
+                title=f"Invalid supported_version: {desc.name}",
+                detail=f"{desc.name} has malformed supported_version '{desc.supported_version}'.",
+                registry_ids=(reg_id,),
+            )
+        elif sig.version_detail == "newer":
+            _add_finding(
+                findings,
+                code="version_newer",
+                severity="info",
+                category="versions",
+                title=f"Newer supported_version: {desc.name}",
+                detail=f"{desc.name} targets '{desc.supported_version}', which is newer than the installed game.",
+                registry_ids=(reg_id,),
+            )
+
+        if sig.steam_delisted:
+            _add_finding(
+                findings,
+                code="workshop_delisted",
+                severity="info",
+                category="launcher",
+                title=f"Workshop item delisted: {desc.name}",
+                detail=f"Cached Steam metadata for {desc.name} (Workshop ID {desc.remote_file_id}) returned result=9 (delisted/unavailable).",
+                registry_ids=(reg_id,),
+            )
+
+    # Error log attribution
+    error_log_mtime: float | None = None
+    out_cache = error_log_cache
+    if include_error_log and user_dir is not None:
+        error_log_path = user_dir / "logs" / "error.log"
+        if error_log_path.is_file():
+            relpath_counts, error_log_mtime, out_cache = parse_error_log_cached(
+                error_log_path, cache=error_log_cache
+            )
+            mod_errors: dict[int, dict[str, int]] = defaultdict(dict)
+            for relpath, count in relpath_counts.items():
+                hit = world_index.active_files.get(relpath)
+                if hit is None:
+                    continue
+                layer_idx, _fe = hit
+                if layer_idx > 0:
+                    mod_errors[layer_idx][relpath] = count
+
+            for layer_idx, path_counts in mod_errors.items():
+                layer = layer_by_idx.get(layer_idx)
+                if layer is None:
+                    continue
+                total_hits = sum(path_counts.values())
+                top_paths = ", ".join(
+                    f"{p} ({c})"
+                    for p, c in sorted(path_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:5]
+                )
+                _add_finding(
+                    findings,
+                    code="engine_log_errors",
+                    severity="info",
+                    category="logs",
+                    title=f"Engine log errors in {layer.mod_name} ({total_hits})",
+                    detail=f"error.log attributed {total_hits} error(s) to {layer.mod_name}: {top_paths}.",
+                    registry_ids=(layer.registry_id,),
+                )
+
+    # Codex patch workspace checks
+    if patch_workspace is not None:
+        try:
+            patches = patch_workspace.list_patches()
+        except (GitUnavailableError, OSError):
+            patches = []
+
+        for patch in patches:
+            slug = str(patch.get("slug") or "")
+            reg_id = str(patch.get("registry_id") or f"mod/codex_patch_{slug}.mod")
+            patch_name = str(patch.get("name") or slug)
+            if patch.get("needs_deploy"):
+                _add_finding(
+                    findings,
+                    code="patch_needs_deploy",
+                    severity="info",
+                    category="patches",
+                    title=f"Codex patch needs deploy: {patch_name}",
+                    detail=f"Codex patch '{patch_name}' has commits newer than its deployed copy.",
+                    registry_ids=(reg_id,),
+                    suggested_action="Deploy the patch in Patch Builder so the game uses the latest changes.",
+                )
+            if patch.get("deployed") and reg_id not in active_reg_set:
+                _add_finding(
+                    findings,
+                    code="patch_not_in_playset",
+                    severity="info",
+                    category="patches",
+                    title=f"Deployed patch not in playset: {patch_name}",
+                    detail=f"Deployed Codex patch '{reg_id}' is disabled or absent from the active playset.",
+                    registry_ids=(reg_id,),
+                    suggested_action="Add and enable the patch at the bottom of your playset.",
+                )
+
+    # Unregistered local mods in launcher-v2.sqlite
+    registered_ids = _read_registered_mod_ids(user_dir)
+    if registered_ids is not None:
+        for reg_id in active_regs:
+            desc = descriptors[reg_id]
+            if not desc.remote_file_id and reg_id not in registered_ids:
+                _add_finding(
+                    findings,
+                    code="unregistered_local_mod",
+                    severity="info",
+                    category="launcher",
+                    title=f"Unregistered local mod: {desc.name}",
+                    detail=f"Active local mod '{desc.name}' ({reg_id}) has no row in launcher-v2.sqlite yet.",
+                    registry_ids=(reg_id,),
+                    suggested_action="Open Paradox Launcher once or apply playset so the launcher registers the mod.",
+                )
+
+    findings.sort(key=lambda f: (_SEVERITY_RANK[f.severity], f.code, f.title))
+
+    errors = sum(1 for f in findings if f.severity == "error")
+    warnings = sum(1 for f in findings if f.severity == "warning")
+    infos = sum(1 for f in findings if f.severity == "info")
+    health_score = max(0, 100 - min(60, 15 * errors) - min(40, 2 * warnings))
+
+    counts_by_code: dict[str, int] = {}
+    for f in findings:
+        counts_by_code[f.code] = counts_by_code.get(f.code, 0) + 1
+
+    report = BaselineReport(
+        summary={
+            "errors": errors,
+            "warnings": warnings,
+            "infos": infos,
+            "total_findings": len(findings),
+            "health_score": health_score,
+        },
+        counts_by_code=counts_by_code,
+        findings=findings,
+        error_log_mtime=error_log_mtime,
+    )
+    return report, out_cache

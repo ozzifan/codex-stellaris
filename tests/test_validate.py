@@ -196,3 +196,489 @@ def test_dependency_normalization_and_path_classifiers():
         assert is_ignored_metadata_path(p) is False, p
         assert is_gameplay_path(p) is False, p
         assert is_asset_path(p) is True, p
+
+
+def test_dependency_normalization_and_optional_semantics(tmp_path: Path):
+    from stellaris_codex.index.cache import LayerManifest
+    from stellaris_codex.index.resolver import WorldIndex
+    from stellaris_codex.index.vfs import VfsLayerInput
+    from stellaris_codex.model.types import FileEntry, Playset, PlaysetItem
+    from stellaris_codex.validate.baseline import audit_baseline
+
+    mod_a_dir = tmp_path / "mod_a"
+    mod_b_dir = tmp_path / "mod_b"
+    mod_c_dir = tmp_path / "mod_c"
+    for d in (mod_a_dir, mod_b_dir, mod_c_dir):
+        d.mkdir()
+
+    descriptors = {
+        "mod/a.mod": ModDescriptor(
+            registry_id="mod/a.mod",
+            name="Mod A",
+            path=mod_a_dir,
+            supported_version="v4.5.*",
+            dependencies=[
+                "Completely Missing Mod",
+                "Ethics and Civics Classic 4.6",
+                "Disabled Mod",
+                "Mod C",
+            ],
+        ),
+        "mod/b.mod": ModDescriptor(
+            registry_id="mod/b.mod",
+            name="Ethics and Civics Classic",
+            path=mod_b_dir,
+            supported_version="v4.5.*",
+        ),
+        "mod/c.mod": ModDescriptor(
+            registry_id="mod/c.mod",
+            name="Mod C",
+            path=mod_c_dir,
+            supported_version="v4.5.*",
+        ),
+        "mod/disabled.mod": ModDescriptor(
+            registry_id="mod/disabled.mod",
+            name="Disabled Mod",
+            path=tmp_path / "disabled",
+            supported_version="v4.5.*",
+        ),
+    }
+
+    playset = Playset(
+        slug="default",
+        name="Default",
+        source="codex",
+        updated_at="2026-12-14T00:00:00Z",
+        items=[
+            PlaysetItem(type="mod", registry_id="mod/b.mod", enabled=True),
+            PlaysetItem(type="mod", registry_id="mod/a.mod", enabled=True),
+            PlaysetItem(type="mod", registry_id="mod/c.mod", enabled=True),
+            PlaysetItem(type="mod", registry_id="mod/disabled.mod", enabled=False),
+        ],
+    )
+
+    fe_a = FileEntry(relpath="common/a.txt", display_path="common/a.txt", size=1, mtime_ns=1, sha256="a")
+    fe_b = FileEntry(relpath="common/b.txt", display_path="common/b.txt", size=1, mtime_ns=1, sha256="b")
+    fe_c = FileEntry(relpath="common/c.txt", display_path="common/c.txt", size=1, mtime_ns=1, sha256="c")
+
+    layers = [
+        VfsLayerInput(0, "__vanilla__", "Vanilla", None, None, (), LayerManifest("__vanilla__", "dir")),
+        VfsLayerInput(1, "mod/b.mod", "Ethics and Civics Classic", mod_b_dir, None, (), LayerManifest("mod/b.mod", "dir", files={"common/b.txt": fe_b})),
+        VfsLayerInput(2, "mod/a.mod", "Mod A", mod_a_dir, None, (), LayerManifest("mod/a.mod", "dir", files={"common/a.txt": fe_a})),
+        VfsLayerInput(3, "mod/c.mod", "Mod C", mod_c_dir, None, (), LayerManifest("mod/c.mod", "dir", files={"common/c.txt": fe_c})),
+    ]
+    world_index = WorldIndex(
+        layers=layers,
+        active_files={
+            "common/b.txt": (1, fe_b),
+            "common/a.txt": (2, fe_a),
+            "common/c.txt": (3, fe_c),
+        },
+        conflicts=[],
+    )
+
+    gv = GameVersionInfo(version="Cygnus v4.5.4", raw_version="4.5.4", mods_compatibility_version="4.5")
+    report, _ = audit_baseline(
+        playset=playset,
+        world_index=world_index,
+        descriptors=descriptors,
+        steam_items={},
+        game_version=gv,
+        user_dir=None,
+        include_error_log=False,
+    )
+
+    by_code = {f.code: f for f in report.findings}
+    assert by_code["missing_dependency"].severity == "info"
+    assert by_code["disabled_dependency"].severity == "info"
+    assert by_code["dependency_name_mismatch"].severity == "info"
+    assert by_code["late_dependency"].severity == "warning"
+    assert report.summary["errors"] == 0
+
+
+def test_vanilla_wins_fios_excludes_loca_and_lios(tmp_path: Path):
+    from stellaris_codex.index.cache import LayerManifest
+    from stellaris_codex.index.resolver import WorldIndex
+    from stellaris_codex.index.vfs import VfsLayerInput
+    from stellaris_codex.model.types import ConflictRecord, FileEntry, Playset, PlaysetItem, ProvenanceEntry
+    from stellaris_codex.validate.baseline import audit_baseline
+
+    mod_dir = tmp_path / "mod_vw"
+    mod_dir.mkdir()
+    descriptors = {
+        "mod/vw.mod": ModDescriptor(
+            registry_id="mod/vw.mod",
+            name="VW Mod",
+            path=mod_dir,
+            supported_version="v4.5.*",
+        )
+    }
+    playset = Playset(
+        slug="default",
+        name="Default",
+        source="codex",
+        updated_at="2026-12-14T00:00:00Z",
+        items=[PlaysetItem(type="mod", registry_id="mod/vw.mod", enabled=True)],
+    )
+    fe = FileEntry(relpath="common/buildings/z_mod.txt", display_path="common/buildings/z_mod.txt", size=1, mtime_ns=1, sha256="x")
+    layers = [
+        VfsLayerInput(0, "__vanilla__", "Vanilla", None, None, (), LayerManifest("__vanilla__", "dir")),
+        VfsLayerInput(1, "mod/vw.mod", "VW Mod", mod_dir, None, (), LayerManifest("mod/vw.mod", "dir", files={"common/buildings/z_mod.txt": fe})),
+    ]
+
+    loca_conflict = ConflictRecord(
+        conflict_id="c_loca",
+        tier="object",
+        scope="vanilla_wins",
+        rule="LOCA_ORDINARY",
+        category="localisation/english",
+        key="KEY_LOCA",
+        resolution_reason="Vanilla sorts first",
+        identical=False,
+        winner_layer=0,
+        losing_layers=(1,),
+        timeline=(
+            ProvenanceEntry(0, "Vanilla", "__vanilla__", "localisation/english/a_l_english.yml", 1, 2, "winner"),
+            ProvenanceEntry(1, "VW Mod", "mod/vw.mod", "localisation/english/z_l_english.yml", 1, 2, "overridden"),
+        ),
+    )
+    lios_conflict = ConflictRecord(
+        conflict_id="c_lios",
+        tier="object",
+        scope="vanilla_wins",
+        rule="LIOS",
+        category="events",
+        key="evt.1",
+        resolution_reason="Vanilla sorts after",
+        identical=False,
+        winner_layer=0,
+        losing_layers=(1,),
+        timeline=(
+            ProvenanceEntry(0, "Vanilla", "__vanilla__", "events/zz_vanilla.txt", 1, 5, "winner"),
+            ProvenanceEntry(1, "VW Mod", "mod/vw.mod", "events/00_mod.txt", 1, 5, "overridden"),
+        ),
+    )
+    fios_conflict = ConflictRecord(
+        conflict_id="c_fios",
+        tier="object",
+        scope="vanilla_wins",
+        rule="FIOS",
+        category="common/buildings",
+        key="building_research_lab_1",
+        resolution_reason="FIOS vanilla wins",
+        identical=False,
+        winner_layer=0,
+        losing_layers=(1,),
+        timeline=(
+            ProvenanceEntry(0, "Vanilla", "__vanilla__", "common/buildings/00_buildings.txt", 1, 10, "winner"),
+            ProvenanceEntry(1, "VW Mod", "mod/vw.mod", "common/buildings/z_mod.txt", 1, 10, "overridden"),
+        ),
+    )
+
+    gv = GameVersionInfo(version="Cygnus v4.5.4", raw_version="4.5.4", mods_compatibility_version="4.5")
+
+    # Only LOCA_ORDINARY + LIOS -> NO vanilla_wins_fios
+    wi_no_fios = WorldIndex(layers=layers, active_files={"common/buildings/z_mod.txt": (1, fe)}, conflicts=[loca_conflict, lios_conflict])
+    rep_no_fios, _ = audit_baseline(playset, wi_no_fios, descriptors, {}, gv, None, include_error_log=False)
+    assert "vanilla_wins_fios" not in rep_no_fios.counts_by_code
+
+    # With FIOS -> vanilla_wins_fios emitted as warning
+    wi_fios = WorldIndex(layers=layers, active_files={"common/buildings/z_mod.txt": (1, fe)}, conflicts=[loca_conflict, lios_conflict, fios_conflict])
+    rep_fios, _ = audit_baseline(playset, wi_fios, descriptors, {}, gv, None, include_error_log=False)
+    assert rep_fios.counts_by_code.get("vanilla_wins_fios") == 1
+    f_vw = next(f for f in rep_fios.findings if f.code == "vanilla_wins_fios")
+    assert f_vw.severity == "warning"
+    assert f_vw.registry_ids == ("mod/vw.mod",)
+
+
+def test_error_log_cache_and_benign_filtering(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from stellaris_codex.index.cache import LayerManifest
+    from stellaris_codex.index.resolver import WorldIndex
+    from stellaris_codex.index.vfs import VfsLayerInput
+    from stellaris_codex.model.types import FileEntry, Playset, PlaysetItem
+    from stellaris_codex.validate.baseline import audit_baseline, parse_error_log_cached
+
+    logs_dir = tmp_path / "logs"
+    logs_dir.mkdir()
+    err_log = logs_dir / "error.log"
+    err_log.write_text(
+        "\n".join(
+            [
+                "[12:00:00][game_singleobjectdatabase.h:170]: Object with key: building_foo already exists, using the one at  file: common/buildings/00_benign.txt line: 5",
+                '[12:00:01][effect_impl.cpp:88]: Invalid scope in file: "common/decisions/my_dec.txt" line: 12',
+                "[12:00:02][lexer.cpp:44]: Unexpected token at file: common/traits/my_traits.txt line: 3",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    counts1, mtime1, cache1 = parse_error_log_cached(err_log)
+    assert mtime1 is not None
+    assert "common/buildings/00_benign.txt" not in counts1
+    assert counts1 == {
+        "common/decisions/my_dec.txt": 1,
+        "common/traits/my_traits.txt": 1,
+    }
+
+    # Cache hit on unchanged (size, mtime_ns) must NOT re-read the file
+    def fail_read(*args, **kwargs):
+        raise AssertionError("error.log should not be re-read on cache hit")
+
+    monkeypatch.setattr(Path, "read_text", fail_read)
+    counts2, mtime2, cache2 = parse_error_log_cached(err_log, cache=cache1)
+    assert counts2 == counts1
+    assert mtime2 == mtime1
+    assert cache2 is cache1
+
+    mod_dir = tmp_path / "mod_err"
+    mod_dir.mkdir()
+    fe_dec = FileEntry(relpath="common/decisions/my_dec.txt", display_path="common/decisions/my_dec.txt", size=1, mtime_ns=1, sha256="d")
+    fe_trt = FileEntry(relpath="common/traits/my_traits.txt", display_path="common/traits/my_traits.txt", size=1, mtime_ns=1, sha256="t")
+    fe_ben = FileEntry(relpath="common/buildings/00_benign.txt", display_path="common/buildings/00_benign.txt", size=1, mtime_ns=1, sha256="b")
+
+    descriptors = {
+        "mod/err.mod": ModDescriptor(registry_id="mod/err.mod", name="Err Mod", path=mod_dir, supported_version="v4.5.*")
+    }
+    playset = Playset(
+        slug="default",
+        name="Default",
+        source="codex",
+        updated_at="2026-12-14T00:00:00Z",
+        items=[PlaysetItem(type="mod", registry_id="mod/err.mod", enabled=True)],
+    )
+    layers = [
+        VfsLayerInput(0, "__vanilla__", "Vanilla", None, None, (), LayerManifest("__vanilla__", "dir")),
+        VfsLayerInput(
+            1,
+            "mod/err.mod",
+            "Err Mod",
+            mod_dir,
+            None,
+            (),
+            LayerManifest(
+                "mod/err.mod",
+                "dir",
+                files={
+                    "common/decisions/my_dec.txt": fe_dec,
+                    "common/traits/my_traits.txt": fe_trt,
+                    "common/buildings/00_benign.txt": fe_ben,
+                },
+            ),
+        ),
+    ]
+    wi = WorldIndex(
+        layers=layers,
+        active_files={
+            "common/decisions/my_dec.txt": (1, fe_dec),
+            "common/traits/my_traits.txt": (1, fe_trt),
+            "common/buildings/00_benign.txt": (1, fe_ben),
+        },
+        conflicts=[],
+    )
+    gv = GameVersionInfo(version="Cygnus v4.5.4", raw_version="4.5.4", mods_compatibility_version="4.5")
+    report, out_cache = audit_baseline(
+        playset=playset,
+        world_index=wi,
+        descriptors=descriptors,
+        steam_items={},
+        game_version=gv,
+        user_dir=tmp_path,
+        include_error_log=True,
+        error_log_cache=cache1,
+    )
+    assert out_cache is cache1
+    assert report.error_log_mtime == mtime1
+    log_findings = [f for f in report.findings if f.code == "engine_log_errors"]
+    assert len(log_findings) == 1
+    assert log_findings[0].severity == "info"
+    assert log_findings[0].category == "logs"
+    assert log_findings[0].registry_ids == ("mod/err.mod",)
+
+
+def test_baseline_remaining_checks_and_ro_sqlite(tmp_path: Path):
+    import sqlite3
+    from stellaris_codex.index.cache import LayerManifest
+    from stellaris_codex.index.resolver import WorldIndex
+    from stellaris_codex.index.vfs import VfsLayerInput
+    from stellaris_codex.model.types import ConflictRecord, FileEntry, Playset, PlaysetItem, ProvenanceEntry
+    from stellaris_codex.patch.workspace import PatchWorkspace
+    from stellaris_codex.validate.baseline import audit_baseline
+
+    # Set up launcher-v2.sqlite with one registered mod and leave mod/local_unreg.mod unregistered
+    db_path = tmp_path / "launcher-v2.sqlite"
+    con = sqlite3.connect(db_path)
+    con.execute("CREATE TABLE mods (id TEXT PRIMARY KEY, gameRegistryId TEXT)")
+    con.execute("INSERT INTO mods (id, gameRegistryId) VALUES ('m1', 'mod/reg_local.mod')")
+    con.commit()
+    con.close()
+
+    # Set up PatchWorkspace with one patch needing deploy and another deployed but not in playset
+    patches_root = tmp_path / "codex_patches"
+    ws = PatchWorkspace(patches_root)
+    ws.create_patch("Needs Deploy", slug="needs_deploy")
+    ws.set_deploy_state("needs_deploy", "0" * 40)
+    ws.create_patch("Not In Playset", slug="not_in_playset")
+    sha_nip = ws.get_patch_latest_sha("not_in_playset")
+    ws.set_deploy_state("not_in_playset", sha_nip)
+
+    dir_dup1 = tmp_path / "dup1"
+    dir_dup2 = tmp_path / "dup2"
+    dir_dead = tmp_path / "dead"
+    dir_major = tmp_path / "major"
+    dir_minor = tmp_path / "minor"
+    dir_inv = tmp_path / "inv"
+    dir_new = tmp_path / "new"
+    dir_unreg = tmp_path / "unreg"
+    for d in (dir_dup1, dir_dup2, dir_dead, dir_major, dir_minor, dir_inv, dir_new, dir_unreg):
+        d.mkdir()
+
+    descriptors = {
+        "mod/missing_files.mod": ModDescriptor(
+            registry_id="mod/missing_files.mod",
+            name="Missing Files",
+            path=tmp_path / "does_not_exist",
+            supported_version="v4.5.*",
+        ),
+        "mod/dup1.mod": ModDescriptor(
+            registry_id="mod/dup1.mod",
+            name="Same Name",
+            remote_file_id="12345",
+            path=dir_dup1,
+            supported_version="v4.5.*",
+        ),
+        "mod/dup2.mod": ModDescriptor(
+            registry_id="mod/dup2.mod",
+            name="  same   name ",
+            remote_file_id="12345",
+            path=dir_dup2,
+            supported_version="v4.5.*",
+        ),
+        "mod/dead.mod": ModDescriptor(
+            registry_id="mod/dead.mod",
+            name="Dead Mod",
+            path=dir_dead,
+            supported_version="v4.5.*",
+        ),
+        "mod/major.mod": ModDescriptor(
+            registry_id="mod/major.mod",
+            name="Major Older",
+            path=dir_major,
+            supported_version="v3.14.*",
+            remote_file_id="99999",
+        ),
+        "mod/minor.mod": ModDescriptor(
+            registry_id="mod/minor.mod",
+            name="Minor Older",
+            path=dir_minor,
+            supported_version="v4.4.*",
+        ),
+        "mod/inv.mod": ModDescriptor(
+            registry_id="mod/inv.mod",
+            name="Invalid Ver",
+            path=dir_inv,
+            supported_version="v4.*",
+        ),
+        "mod/new.mod": ModDescriptor(
+            registry_id="mod/new.mod",
+            name="Newer Ver",
+            path=dir_new,
+            supported_version="v4.6.*",
+        ),
+        "mod/reg_local.mod": ModDescriptor(
+            registry_id="mod/reg_local.mod",
+            name="Registered Local",
+            path=dir_unreg,
+            supported_version="v4.5.*",
+        ),
+    }
+
+    playset = Playset(
+        slug="default",
+        name="Default",
+        source="codex",
+        updated_at="2026-12-14T00:00:00Z",
+        items=[
+            PlaysetItem(type="mod", registry_id="mod/missing_desc.mod", enabled=True),
+            *[PlaysetItem(type="mod", registry_id=rid, enabled=True) for rid in descriptors],
+        ],
+    )
+
+    fe_dead = FileEntry(relpath="common/dead.txt", display_path="common/dead.txt", size=1, mtime_ns=1, sha256="dead")
+    fe_dup1 = FileEntry(relpath="common/dup1.txt", display_path="common/dup1.txt", size=1, mtime_ns=1, sha256="d1")
+    layers = [
+        VfsLayerInput(0, "__vanilla__", "Vanilla", None, None, (), LayerManifest("__vanilla__", "dir")),
+        VfsLayerInput(1, "mod/dead.mod", "Dead Mod", dir_dead, None, (), LayerManifest("mod/dead.mod", "dir", files={"common/dead.txt": fe_dead})),
+        VfsLayerInput(2, "mod/dup1.mod", "Same Name", dir_dup1, None, (), LayerManifest("mod/dup1.mod", "dir", files={"common/dup1.txt": fe_dup1})),
+        VfsLayerInput(3, "mod/dup2.mod", "  same   name ", dir_dup2, None, (), LayerManifest("mod/dup2.mod", "dir")),
+        VfsLayerInput(4, "mod/major.mod", "Major Older", dir_major, None, (), LayerManifest("mod/major.mod", "dir")),
+        VfsLayerInput(5, "mod/minor.mod", "Minor Older", dir_minor, None, (), LayerManifest("mod/minor.mod", "dir")),
+        VfsLayerInput(6, "mod/inv.mod", "Invalid Ver", dir_inv, None, (), LayerManifest("mod/inv.mod", "dir")),
+        VfsLayerInput(7, "mod/new.mod", "Newer Ver", dir_new, None, (), LayerManifest("mod/new.mod", "dir")),
+        VfsLayerInput(8, "mod/reg_local.mod", "Registered Local", dir_unreg, None, (), LayerManifest("mod/reg_local.mod", "dir")),
+    ]
+
+    rp_conflict = ConflictRecord(
+        conflict_id="c_rp",
+        tier="file",
+        scope="mod_conflict",
+        rule="REPLACE_PATH",
+        category="common",
+        key="common/dead.txt",
+        resolution_reason="Suppressed by replace_path",
+        identical=False,
+        winner_layer=2,
+        losing_layers=(1,),
+        timeline=(
+            ProvenanceEntry(1, "Dead Mod", "mod/dead.mod", "common/dead.txt", None, None, "suppressed_by_replace_path"),
+            ProvenanceEntry(2, "Same Name", "mod/dup1.mod", "common", None, None, "winner"),
+        ),
+    )
+
+    wi = WorldIndex(
+        layers=layers,
+        active_files={"common/dup1.txt": (2, fe_dup1)},
+        conflicts=[rp_conflict],
+    )
+
+    gv = GameVersionInfo(version="Cygnus v4.5.4", raw_version="4.5.4", mods_compatibility_version="4.5")
+    steam_items = {"99999": {"publishedfileid": "99999", "result": 9, "title": "Major Older"}}
+
+    report, _ = audit_baseline(
+        playset=playset,
+        world_index=wi,
+        descriptors=descriptors,
+        steam_items=steam_items,
+        game_version=gv,
+        user_dir=tmp_path,
+        patch_workspace=ws,
+        include_error_log=False,
+    )
+
+    expected_codes = {
+        "missing_descriptor",
+        "missing_mod_files",
+        "duplicate_workshop_id",
+        "duplicate_mod_name",
+        "dead_mod",
+        "replace_path_clobber",
+        "major_version_older",
+        "minor_version_older",
+        "version_invalid",
+        "version_newer",
+        "workshop_delisted",
+        "patch_needs_deploy",
+        "patch_not_in_playset",
+        "unregistered_local_mod",
+    }
+    assert expected_codes.issubset(set(report.counts_by_code.keys()))
+    assert 0 <= report.summary["health_score"] <= 100
+    expected_score = max(
+        0,
+        100 - min(60, 15 * report.summary["errors"]) - min(40, 2 * report.summary["warnings"]),
+    )
+    assert report.summary["health_score"] == expected_score
+
+    # Verify findings sorting: severity (error -> warning -> info), then code, then title
+    sev_rank = {"error": 0, "warning": 1, "info": 2}
+    sort_keys = [(sev_rank[f.severity], f.code, f.title) for f in report.findings]
+    assert sort_keys == sorted(sort_keys)
