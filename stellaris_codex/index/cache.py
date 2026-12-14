@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import re
+import threading
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -118,9 +119,16 @@ def _load_cached_manifest(cache_file: Path, layer_key: str) -> LayerManifest | N
 
 def _save_manifest(cache_file: Path, manifest: LayerManifest) -> None:
     cache_file.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = cache_file.with_suffix(".json.tmp")
-    tmp_path.write_text(json.dumps(manifest.to_dict(), separators=(",", ":")), encoding="utf-8")
-    os.replace(tmp_path, cache_file)
+    tmp_path = cache_file.with_name(f"{cache_file.stem}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        tmp_path.write_text(json.dumps(manifest.to_dict(), separators=(",", ":")), encoding="utf-8")
+        os.replace(tmp_path, cache_file)
+    except BaseException:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
 
 def _should_skip_relpath(relpath: str) -> bool:
