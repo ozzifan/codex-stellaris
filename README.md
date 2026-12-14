@@ -15,6 +15,7 @@
 - **Paradox & Irony JSON Import/Export:** Import existing Paradox Launcher playsets or Irony Mod Manager JSON exports, and export playsets for sharing.
 - **Two-Tier Conflict Inspector:** Models both Tier 1 file-path overrides and Tier 2 Clausewitz object-level overrides (`FIOS`, `LIOS`, `MERGE`, `DUPL`, `LOCA_REPLACE`, `LOCA_ORDINARY`, `REPLACE_PATH`, `LOAD_ORDER`) with ordered provenance timelines, on-demand unified/side-by-side diffs, **Hide Patched** filtering, and `Patched` status badges.
 - **Multi-Patch Mod Builder & Deployer:** Create multiple independent local patch mods (`codex_patches/`) backed by a local Git repository, resolve conflicts in 1 click or via side-by-side manual merge, and deploy safely into your Stellaris `mod/` directory.
+- **Validate & What-If Sandbox:** Audit active playsets for health issues (including `error.log` mod attribution and optional `.mod` dependency hints), triage disabled mods with `.mod` + cached Steam confirmation signals, and simulate load-order changes in a strictly read-only What-If sandbox.
 - **Zero-Node End-User Runtime:** Ships with a pre-built production web UI in `stellaris_codex/static/` so Python-only users can run the app without Node.js.
 
 ---
@@ -32,6 +33,16 @@ Stellaris Codex lets you resolve Tier 1 and Tier 2 conflicts into one or more lo
 - **Safe `.codex_managed` Deployment & Paradox Launcher Registration:**
   - Deploying writes `user_dir/mod/codex_patch_<slug>/` (marked with `.codex_managed`) and `codex_patch_<slug>.mod` using a Windows-safe 3-step swap, refuses to touch unmanaged mod folders, and blocks deploy/undeploy (`HTTP 409`) while Stellaris or Paradox Launcher is running.
   - **Two-Step Paradox Launcher Local-Mod Registration:** `Apply to Paradox` immediately writes `mod/codex_patch_<slug>.mod` into `dlc_load.json` (ready for direct launch), while `launcher-v2.sqlite` only registers a local `.mod` after Paradox Launcher scans `mod/`. If `Apply to Paradox` reports unregistered local patches (`skipped_unregistered_mods`), open Paradox Launcher once so it registers the new local mod, close it, and click **Apply to Paradox** once more.
+
+---
+
+## Validate & What-If Sandbox
+
+The **Validate** tab provides read-only diagnostics and simulation before you commit changes to your playset or Paradox Launcher:
+
+- **Baseline Health Audit:** Scores your active playset (`0–100` health score) across dependencies (with version-suffix & token-Jaccard normalization so optional `.mod` `dependencies` hints don't emit false errors), missing/shadowed mods, `replace_path` clobbers, silent `vanilla_wins` `FIOS` overrides, major/minor `supported_version` gaps, unpublished Codex patches, unregistered local mods, and cached `user_dir/logs/error.log` mod attribution (filtering benign `game_singleobjectdatabase.h:170` duplicate-key lines).
+- **Disabled-Mod Triage:** Scans and caches disabled/unlisted mods on demand into `Blocked`, `Conflict`, `Caution`, and `Clean` risk tiers—separating gameplay collisions (`common/`, `events/`, `interface/`, `localisation/replace/`) from non-gameplay asset overlaps and combining `.mod` version checks with cached Steam Workshop confirmation (`Confirmed`, `Author Warning`, `Delisted`, `Stale`).
+- **Read-Only What-If Sandbox:** Simulates adding disabled mods (`Bottom`, `Top`, or `Target #`), disabling active mods, or reordering layers using the real `resolve_world_index` engine—reporting new/resolved conflicts, winner changes, and audit deltas without mutating any saved playset or Paradox file until you explicitly click **Apply Simulation to Playset**.
 
 ---
 
@@ -108,6 +119,8 @@ python -m stellaris_codex
 | Flag | Default | Description |
 | :--- | :--- | :--- |
 | `--check` | `false` | Verify paths, descriptors, active playset, and conflict counts without starting the server (read-only) |
+| `--validate` | `false` | Run baseline health audit and disabled-mod triage read-only and print summary counts without starting the server |
+| `--strict` | `false` | With `--validate`, exit with code `2` if any baseline `error` findings are reported |
 | `--rebuild` | `false` | Force rebuild of the incremental layer manifest cache |
 | `--no-open` | `false` | Start the server without opening the web UI in the default browser |
 | `--host` | `127.0.0.1` | Bind host address |
@@ -149,6 +162,7 @@ run.py / stellaris_codex/__main__.py
   ├── playsets/              # store.py, paradox_sync.py, steam_api.py
   ├── index/                 # rules.py, vfs.py, cache.py, resolver.py (Tier 1 & Tier 2 engine)
   ├── patch/                 # materializer.py, workspace.py, deploy.py (Git-backed Patch Builder)
+  ├── validate/              # rules.py, baseline.py, candidates.py, whatif.py (Audit & What-If)
   ├── api/app.py             # FastAPI REST endpoints & SPA static serving
   └── static/                # Pre-built Vite/React/Tailwind production bundle
 web/                         # React + TypeScript + Tailwind frontend source

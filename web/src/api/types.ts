@@ -312,3 +312,134 @@ export interface RevertPatchResponse {
   new_sha: string;
   slug: string | null;
 }
+
+export type Severity = "error" | "warning" | "info";
+export type RiskTier = "Blocked" | "Conflict" | "Caution" | "Clean";
+export type VersionDetail =
+  | "major_older"
+  | "minor_older"
+  | "compatible"
+  | "newer"
+  | "invalid"
+  | "unknown";
+
+export interface AuditFinding {
+  finding_id: string;
+  code: string;
+  severity: Severity;
+  category: string;
+  title: string;
+  detail: string;
+  registry_ids: string[];
+  suggested_action: string;
+}
+
+export interface BaselineReport {
+  summary: {
+    errors: number;
+    warnings: number;
+    infos: number;
+    total_findings: number;
+    health_score: number;
+  };
+  counts_by_code: Record<string, number>;
+  findings: AuditFinding[];
+  error_log_mtime: number | null;
+}
+
+export interface CandidateScore {
+  registry_id: string;
+  name: string;
+  risk_tier: RiskTier;
+  reasons: string[];
+  mod_file_conflicts: number;
+  mod_object_conflicts: number;
+  asset_conflicts: number;
+  vanilla_overrides: number;
+  missing_dependencies: string[];
+  disabled_dependencies: string[];
+  supported_version: string;
+  version_detail: VersionDetail;
+  confirmed_for_game: boolean;
+  confirmed_snippet: string;
+  author_warning: boolean;
+  warning_snippet: string;
+  steam_delisted: boolean;
+  steam_updated_at: number | null;
+  is_outdated: boolean;
+  in_playset: boolean;
+}
+
+export interface CandidatesReport {
+  scanned: boolean;
+  total_candidates: number;
+  scanned_count: number;
+  tier_counts: Record<RiskTier, number>;
+  items: CandidateScore[];
+}
+
+export interface WhatIfAddMod {
+  registry_id: string;
+  placement: "bottom" | "top" | "index";
+  target_index?: number | null;
+}
+
+export interface WhatIfReorder {
+  registry_id: string;
+  target_index: number;
+}
+
+export interface WhatIfRequest {
+  add_mods?: WhatIfAddMod[];
+  disable_mods?: string[];
+  reorder_moves?: WhatIfReorder[];
+}
+
+export interface WhatIfConflictSummary {
+  conflict_id: string;
+  tier: "file" | "object";
+  scope: ConflictScope;
+  rule: string;
+  category: string;
+  key: string;
+  winner_mod: string;
+  winner_registry_id: string;
+  resolution_reason: string;
+  participant_count: number;
+}
+
+export interface WhatIfWinnerChange {
+  conflict_id: string;
+  tier: "file" | "object";
+  category: string;
+  key: string;
+  rule: string;
+  before_winner: string;
+  after_winner: string;
+  before_winner_registry_id: string;
+  after_winner_registry_id: string;
+  resolution_reason: string;
+}
+
+export interface WhatIfDeltaSummary {
+  baseline_mod_conflicts: number;
+  simulated_mod_conflicts: number;
+  delta_mod_conflicts: number;
+  new_conflicts_count: number;
+  resolved_conflicts_count: number;
+  winner_changed_count: number;
+  new_audit_errors: number;
+  resolved_audit_errors: number;
+}
+
+export interface WhatIfReport {
+  summary: WhatIfDeltaSummary;
+  new_conflicts: WhatIfConflictSummary[];
+  resolved_conflicts: WhatIfConflictSummary[];
+  winner_changed: WhatIfWinnerChange[];
+  audit_delta: {
+    new_findings: AuditFinding[];
+    resolved_findings: AuditFinding[];
+  };
+  simulated_enabled_order: string[];
+}
