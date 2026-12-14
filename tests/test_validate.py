@@ -682,3 +682,308 @@ def test_baseline_remaining_checks_and_ro_sqlite(tmp_path: Path):
     sev_rank = {"error": 0, "warning": 1, "info": 2}
     sort_keys = [(sev_rank[f.severity], f.code, f.title) for f in report.findings]
     assert sort_keys == sorted(sort_keys)
+
+
+def test_candidate_metadata_separation_and_risk_tiers(tmp_path: Path):
+    from stellaris_codex.index.resolver import resolve_world_index
+    from stellaris_codex.index.vfs import VfsLayerInput
+    from stellaris_codex.model.types import Playset, PlaysetItem
+    from stellaris_codex.validate.candidates import scan_candidates
+
+    cache_dir = tmp_path / "cache"
+    vanilla_dir = tmp_path / "vanilla"
+    (vanilla_dir / "common" / "buildings").mkdir(parents=True)
+    (vanilla_dir / "common" / "buildings" / "00_vanilla.txt").write_text(
+        "building_research_lab = { base_buildtime = 100 }\n", encoding="utf-8"
+    )
+
+    active_dir = tmp_path / "mod_active"
+    (active_dir / "common" / "buildings").mkdir(parents=True)
+    (active_dir / "common" / "buildings" / "01_active.txt").write_text(
+        "building_active_hub = { base_buildtime = 200 }\n", encoding="utf-8"
+    )
+    (active_dir / "common" / "on_actions").mkdir(parents=True)
+    (active_dir / "common" / "on_actions" / "01_active_oa.txt").write_text(
+        "on_monthly_pulse = { events = { active.1 } }\n", encoding="utf-8"
+    )
+    (active_dir / "gfx" / "interface").mkdir(parents=True)
+    (active_dir / "gfx" / "interface" / "icon.dds").write_bytes(b"DDS_ACTIVE")
+    (active_dir / "thumbnail.png").write_bytes(b"PNG_ACTIVE")
+
+    # 1. Clean candidate: shares thumbnail.png + README.md + MERGE on_actions only, missing optional dep
+    clean_dir = tmp_path / "mod_clean"
+    (clean_dir / "common" / "on_actions").mkdir(parents=True)
+    (clean_dir / "common" / "on_actions" / "02_clean_oa.txt").write_text(
+        "on_monthly_pulse = { events = { clean.1 } }\n", encoding="utf-8"
+    )
+    (clean_dir / "thumbnail.png").write_bytes(b"PNG_CLEAN")
+    (clean_dir / "README.md").write_text("hello", encoding="utf-8")
+
+    # 2. Caution candidate: gfx/ collision only + Steam confirmation/warning/delisted/outdated
+    caution_dir = tmp_path / "mod_caution"
+    (caution_dir / "gfx" / "interface").mkdir(parents=True)
+    (caution_dir / "gfx" / "interface" / "icon.dds").write_bytes(b"DDS_CAUTION")
+
+    # 3. Conflict candidate: common/buildings object collision
+    conflict_dir = tmp_path / "mod_conflict"
+    (conflict_dir / "common" / "buildings").mkdir(parents=True)
+    (conflict_dir / "common" / "buildings" / "02_conflict.txt").write_text(
+        "building_active_hub = { base_buildtime = 300 }\n", encoding="utf-8"
+    )
+
+    # 4. Blocked candidate: major_older (3.14 on 4.5)
+    blocked_ver_dir = tmp_path / "mod_blocked_ver"
+    blocked_ver_dir.mkdir(parents=True)
+
+    # 5. Blocked candidate: missing on disk
+    missing_dir = tmp_path / "does_not_exist"
+
+    from stellaris_codex.index.cache import build_or_load_layer_manifest
+
+    vanilla_manifest, _ = build_or_load_layer_manifest(cache_dir, "vanilla", vanilla_dir, None)
+    active_manifest, _ = build_or_load_layer_manifest(cache_dir, "mod/active.mod", active_dir, None)
+
+    wi = resolve_world_index(
+        [
+            VfsLayerInput(0, "vanilla", "Vanilla", vanilla_dir, None, (), vanilla_manifest),
+            VfsLayerInput(1, "mod/active.mod", "Active Mod", active_dir, None, (), active_manifest),
+        ],
+        compat_version="4.5",
+    )
+
+    playset = Playset(
+        slug="test",
+        name="Test",
+        source="manual",
+        updated_at="",
+        items=[
+            PlaysetItem(type="mod", registry_id="mod/active.mod", enabled=True),
+            PlaysetItem(type="mod", registry_id="mod/caution.mod", enabled=False),
+        ],
+    )
+
+    descriptors = {
+        "mod/active.mod": ModDescriptor(
+            registry_id="mod/active.mod", name="Active Mod", supported_version="v4.5.*", path=active_dir
+        ),
+        "mod/clean.mod": ModDescriptor(
+            registry_id="mod/clean.mod",
+            name="Clean Mod",
+            supported_version="v4.5.*",
+            path=clean_dir,
+            dependencies=["Optional Uninstalled Mod"],
+        ),
+        "mod/caution.mod": ModDescriptor(
+            registry_id="mod/caution.mod",
+            name="Caution Asset Mod",
+            supported_version="v4.5.*",
+            remote_file_id="55555",
+            path=caution_dir,
+        ),
+        "mod/conflict.mod": ModDescriptor(
+            registry_id="mod/conflict.mod",
+            name="Conflict Gameplay Mod",
+            supported_version="v4.5.*",
+            path=conflict_dir,
+        ),
+        "mod/blocked_ver.mod": ModDescriptor(
+            registry_id="mod/blocked_ver.mod",
+            name="Old 3.14 Mod",
+            supported_version="v3.14.*",
+            path=blocked_ver_dir,
+        ),
+        "mod/blocked_missing.mod": ModDescriptor(
+            registry_id="mod/blocked_missing.mod",
+            name="Missing Disk Mod",
+            supported_version="v4.5.*",
+            path=missing_dir,
+        ),
+    }
+
+    gv = GameVersionInfo(version="Cygnus v4.5.4", raw_version="4.5.4", mods_compatibility_version="4.5")
+    steam_items = {
+        "55555": {
+            "publishedfileid": "55555",
+            "title": "Caution Asset Mod",
+            "description": "Updated for 4.5. This mod is abandoned.",
+            "time_updated": 2000,
+            "result": 9,
+        }
+    }
+
+    report = scan_candidates(
+        playset=playset,
+        world_index=wi,
+        descriptors=descriptors,
+        cache_dir=cache_dir,
+        steam_items=steam_items,
+        game_version=gv,
+        user_dir=tmp_path,
+        acf_installed_times={"55555": 1000},
+        acf_latest_times={"55555": 2000},
+    )
+
+    assert report.scanned is True
+    assert report.total_candidates == 5
+    assert report.scanned_count == 5
+    assert report.tier_counts == {"Blocked": 2, "Conflict": 1, "Caution": 1, "Clean": 1}
+
+    by_id = {item.registry_id: item for item in report.items}
+    assert "mod/active.mod" not in by_id
+
+    assert by_id["mod/clean.mod"].risk_tier == "Clean"
+    assert by_id["mod/clean.mod"].mod_file_conflicts == 0
+    assert by_id["mod/clean.mod"].mod_object_conflicts == 0
+    assert by_id["mod/clean.mod"].asset_conflicts == 0
+    assert by_id["mod/clean.mod"].missing_dependencies == ["Optional Uninstalled Mod"]
+    assert by_id["mod/clean.mod"].in_playset is False
+
+    caution = by_id["mod/caution.mod"]
+    assert caution.risk_tier == "Caution"
+    assert caution.asset_conflicts == 1
+    assert caution.mod_file_conflicts == 0
+    assert caution.mod_object_conflicts == 0
+    assert caution.confirmed_for_game is True
+    assert caution.author_warning is True
+    assert caution.steam_delisted is True
+    assert caution.is_outdated is True
+    assert caution.in_playset is True
+
+    conflict = by_id["mod/conflict.mod"]
+    assert conflict.risk_tier == "Conflict"
+    assert conflict.mod_object_conflicts == 1
+
+    assert by_id["mod/blocked_ver.mod"].risk_tier == "Blocked"
+    assert by_id["mod/blocked_ver.mod"].version_detail == "major_older"
+    assert by_id["mod/blocked_missing.mod"].risk_tier == "Blocked"
+
+    # Verify deterministic sort order: Blocked -> Conflict -> Caution -> Clean
+    tiers_in_order = [item.risk_tier for item in report.items]
+    assert tiers_in_order == ["Blocked", "Blocked", "Conflict", "Caution", "Clean"]
+
+
+def test_whatif_read_only_deltas_and_error_log_isolation(tmp_path: Path):
+    from stellaris_codex.index.cache import build_or_load_layer_manifest
+    from stellaris_codex.index.resolver import resolve_world_index
+    from stellaris_codex.index.vfs import VfsLayerInput
+    from stellaris_codex.model.types import Playset, PlaysetItem
+    from stellaris_codex.validate.whatif import WhatIfAddMod, WhatIfReorder, WhatIfRequest, simulate_whatif
+
+    cache_dir = tmp_path / "cache"
+    vanilla_dir = tmp_path / "vanilla"
+    (vanilla_dir / "common" / "buildings").mkdir(parents=True)
+    (vanilla_dir / "common" / "buildings" / "00_vanilla.txt").write_text(
+        "building_vanilla = { base_buildtime = 50 }\n", encoding="utf-8"
+    )
+
+    mod_a_dir = tmp_path / "mod_a"
+    (mod_a_dir / "common" / "buildings").mkdir(parents=True)
+    (mod_a_dir / "common" / "buildings" / "01_a.txt").write_text(
+        "building_shared = { base_buildtime = 100 }\n", encoding="utf-8"
+    )
+    (mod_a_dir / "common" / "on_actions").mkdir(parents=True)
+    (mod_a_dir / "common" / "on_actions" / "01_a.txt").write_text(
+        "on_monthly_pulse = { events = { a.1 } }\n", encoding="utf-8"
+    )
+
+    mod_b_dir = tmp_path / "mod_b"
+    (mod_b_dir / "common" / "buildings").mkdir(parents=True)
+    (mod_b_dir / "common" / "buildings" / "02_b.txt").write_text(
+        "building_shared = { base_buildtime = 200 }\nbuilding_bc = { base_buildtime = 10 }\n",
+        encoding="utf-8",
+    )
+
+    mod_c_dir = tmp_path / "mod_c"
+    (mod_c_dir / "common" / "buildings").mkdir(parents=True)
+    (mod_c_dir / "common" / "buildings" / "03_c.txt").write_text(
+        "building_shared = { base_buildtime = 300 }\nbuilding_bc = { base_buildtime = 20 }\n",
+        encoding="utf-8",
+    )
+    (mod_c_dir / "common" / "on_actions").mkdir(parents=True)
+    (mod_c_dir / "common" / "on_actions" / "03_c.txt").write_text(
+        "on_monthly_pulse = { events = { c.1 } }\n", encoding="utf-8"
+    )
+
+    # Static error.log that must NOT leak into What-If audit_delta
+    logs_dir = tmp_path / "logs"
+    logs_dir.mkdir(parents=True)
+    (logs_dir / "error.log").write_text(
+        '[12:00:00][trigger.cpp:100]: Invalid trigger in file: "common/buildings/01_a.txt" line 1\n',
+        encoding="utf-8",
+    )
+
+    m_van, _ = build_or_load_layer_manifest(cache_dir, "vanilla", vanilla_dir, None)
+    m_a, _ = build_or_load_layer_manifest(cache_dir, "mod/a.mod", mod_a_dir, None)
+    m_b, _ = build_or_load_layer_manifest(cache_dir, "mod/b.mod", mod_b_dir, None)
+
+    wi = resolve_world_index(
+        [
+            VfsLayerInput(0, "vanilla", "Vanilla", vanilla_dir, None, (), m_van),
+            VfsLayerInput(1, "mod/a.mod", "Mod A", mod_a_dir, None, (), m_a),
+            VfsLayerInput(2, "mod/b.mod", "Mod B", mod_b_dir, None, (), m_b),
+        ],
+        compat_version="4.5",
+    )
+
+    playset = Playset(
+        slug="main",
+        name="Main",
+        source="manual",
+        updated_at="",
+        items=[
+            PlaysetItem(type="mod", registry_id="mod/a.mod", enabled=True),
+            PlaysetItem(type="mod", registry_id="mod/b.mod", enabled=True),
+            PlaysetItem(type="mod", registry_id="mod/c.mod", enabled=False),
+        ],
+    )
+    orig_items_snapshot = [(i.registry_id, i.enabled) for i in playset.items]
+    orig_conflict_ids = [c.conflict_id for c in wi.conflicts]
+
+    descriptors = {
+        "mod/a.mod": ModDescriptor(registry_id="mod/a.mod", name="Mod A", supported_version="v4.5.*", path=mod_a_dir),
+        "mod/b.mod": ModDescriptor(registry_id="mod/b.mod", name="Mod B", supported_version="v4.5.*", path=mod_b_dir),
+        "mod/c.mod": ModDescriptor(registry_id="mod/c.mod", name="Mod C", supported_version="v4.5.*", path=mod_c_dir),
+    }
+
+    # Disable B, add C at top (so C < A in load order, wait: 03_c.txt > 01_a.txt in LIOS basename!
+    # Wait: in common/buildings (LIOS), basename "03_c.txt" > "01_a.txt" regardless of layer order,
+    # whereas in baseline B ("02_b.txt") won over A ("01_a.txt"). So winner changes from Mod B to Mod C!)
+    # Also test reorder_moves on A.
+    req = WhatIfRequest(
+        disable_mods=["mod/b.mod"],
+        reorder_moves=[WhatIfReorder(registry_id="mod/a.mod", target_index=0)],
+        add_mods=[WhatIfAddMod(registry_id="mod/c.mod", placement="top")],
+    )
+
+    gv = GameVersionInfo(version="Cygnus v4.5.4", raw_version="4.5.4", mods_compatibility_version="4.5")
+    report = simulate_whatif(
+        playset=playset,
+        baseline_world_index=wi,
+        descriptors=descriptors,
+        request=req,
+        cache_dir=cache_dir,
+        steam_items={},
+        game_version=gv,
+        user_dir=tmp_path,
+    )
+
+    assert report.simulated_enabled_order == ["mod/c.mod", "mod/a.mod"]
+    # Winner for building_shared changed from Mod B to Mod C
+    assert report.summary["winner_changed_count"] == 1
+    assert report.winner_changed[0]["key"] == "building_shared"
+    assert report.winner_changed[0]["before_winner"] == "Mod B"
+    assert report.winner_changed[0]["after_winner"] == "Mod C"
+
+    # additive_merge on_actions must NOT appear in new_conflicts
+    assert report.summary["new_conflicts_count"] == 0
+    assert report.summary["resolved_conflicts_count"] == 0
+
+    # error.log must NOT contaminate audit_delta
+    all_delta_codes = {
+        f.code for f in report.audit_delta["new_findings"] + report.audit_delta["resolved_findings"]
+    }
+    assert "engine_log_errors" not in all_delta_codes
+
+    # Strict read-only check: original playset & world_index untouched
+    assert [(i.registry_id, i.enabled) for i in playset.items] == orig_items_snapshot
+    assert [c.conflict_id for c in wi.conflicts] == orig_conflict_ids
