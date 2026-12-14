@@ -443,3 +443,133 @@ export interface WhatIfReport {
   };
   simulated_enabled_order: string[];
 }
+
+export interface CatalogCategory {
+  id: string;
+  name: string;
+  folders: string[];
+  count: number;
+  curated: boolean;
+}
+
+export interface CatalogEntrySummary {
+  category: string;
+  category_id: string;
+  object_id: string;
+  name: string;
+  description: string;
+  kind: string;
+  winner_layer: number;
+  winner_mod: string;
+  winner_registry_id: string;
+  relpath: string;
+  conflict_id: string | null;
+  layer_count: number;
+}
+
+export interface CatalogEntriesResponse {
+  total: number;
+  limit: number;
+  offset: number;
+  items: CatalogEntrySummary[];
+}
+
+export interface CatalogFormattedModifier {
+  key: string;
+  label: string;
+  value: string;
+}
+
+export interface CatalogTimelineEntry {
+  layer_index: number;
+  mod_name: string;
+  registry_id: string;
+  relpath: string;
+  start_line: number | null;
+  end_line: number | null;
+}
+
+export interface CatalogEntityDetail {
+  category: string;
+  category_id: string;
+  object_id: string;
+  name: string;
+  description: string;
+  kind: string;
+  rule: string;
+  winner_layer: number;
+  winner_mod: string;
+  winner_registry_id: string;
+  relpath: string;
+  start_line: number | null;
+  end_line: number | null;
+  conflict_id: string | null;
+  layer_count: number;
+  stats: Record<string, unknown>;
+  modifiers: CatalogFormattedModifier[];
+  raw_block: string;
+  timeline: CatalogTimelineEntry[];
+}
+
+export interface SendCatalogToPatchRequest {
+  slug: string;
+  category: string;
+  object_id: string;
+  source_layer?: number | null;
+}
+
+export interface TechNodeDto {
+  tech_id: string;
+  name: string;
+  description: string;
+  area: string | null;
+  tier: number | null;
+  raw_tier: string | null;
+  cost: number | null;
+  raw_cost: string | null;
+  category: string[];
+  is_rare: boolean;
+  is_dangerous: boolean;
+  levels: number | string | null;
+  winner_layer: number;
+  winner_mod: string;
+  relpath: string;
+  prerequisites: string[];
+  has_complex_prerequisites: boolean;
+  unlocks: string[];
+}
+
+export interface TechTreeResponse {
+  areas: string[];
+  max_tier: number;
+  total: number;
+  nodes: TechNodeDto[];
+}
+
+export interface TechEdgeDto {
+  source: string;
+  target: string;
+}
+
+export interface TechSubgraphResponse {
+  root: string;
+  nodes: TechNodeDto[];
+  edges: TechEdgeDto[];
+  missing_prerequisites: string[];
+}
+
+export interface TechLayoutEdit {
+  tech_id: string;
+  tier?: number | string | null;
+  prerequisites?: string[] | null;
+}
+
+export interface TechLayoutRequest {
+  edits: TechLayoutEdit[];
+}
+
+export interface TechLayoutResponse {
+  updated_count: number;
+  entries: PatchEntryDto[];
+  patch: PatchDetail;
+}

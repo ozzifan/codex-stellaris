@@ -16,6 +16,7 @@
 - **Two-Tier Conflict Inspector:** Models both Tier 1 file-path overrides and Tier 2 Clausewitz object-level overrides (`FIOS`, `LIOS`, `MERGE`, `DUPL`, `LOCA_REPLACE`, `LOCA_ORDINARY`, `REPLACE_PATH`, `LOAD_ORDER`) with ordered provenance timelines, on-demand unified/side-by-side diffs, **Hide Patched** filtering, and `Patched` status badges.
 - **Multi-Patch Mod Builder & Deployer:** Create multiple independent local patch mods (`codex_patches/`) backed by a local Git repository, resolve conflicts in 1 click or via side-by-side manual merge, and deploy safely into your Stellaris `mod/` directory.
 - **Validate & What-If Sandbox:** Audit active playsets for health issues (including `error.log` mod attribution and optional `.mod` dependency hints), triage disabled mods with `.mod` + cached Steam confirmation signals, and simulate load-order changes in a strictly read-only What-If sandbox.
+- **English Encyclopedia (Catalog) & Pop-Out Tech Whiteboard:** Browse load-order-resolved game objects across 10 curated categories plus generic folders with resolved English tooltips, on-demand stat/modifier parsing, 1-click **Send to Patch**, and a dedicated pop-out **Tech Whiteboard** (`/?view=tech-whiteboard`) for dragging technologies across Tier columns and rewiring prerequisites into patch mods.
 - **Zero-Node End-User Runtime:** Ships with a pre-built production web UI in `stellaris_codex/static/` so Python-only users can run the app without Node.js.
 
 ---
@@ -43,6 +44,19 @@ The **Validate** tab provides read-only diagnostics and simulation before you co
 - **Baseline Health Audit:** Scores your active playset (`0–100` health score) across dependencies (with version-suffix & token-Jaccard normalization so optional `.mod` `dependencies` hints don't emit false errors), missing/shadowed mods, `replace_path` clobbers, silent `vanilla_wins` `FIOS` overrides, major/minor `supported_version` gaps, unpublished Codex patches, unregistered local mods, and cached `user_dir/logs/error.log` mod attribution (filtering benign `game_singleobjectdatabase.h:170` duplicate-key lines).
 - **Disabled-Mod Triage:** Scans and caches disabled/unlisted mods on demand into `Blocked`, `Conflict`, `Caution`, and `Clean` risk tiers—separating gameplay collisions (`common/`, `events/`, `interface/`, `localisation/replace/`) from non-gameplay asset overlaps and combining `.mod` version checks with cached Steam Workshop confirmation (`Confirmed`, `Author Warning`, `Delisted`, `Stale`).
 - **Read-Only What-If Sandbox:** Simulates adding disabled mods (`Bottom`, `Top`, or `Target #`), disabling active mods, or reordering layers using the real `resolve_world_index` engine—reporting new/resolved conflicts, winner changes, and audit deltas without mutating any saved playset or Paradox file until you explicitly click **Apply Simulation to Playset**.
+
+---
+
+## English Encyclopedia (Catalog) & Interactive Tech Whiteboard
+
+The **Catalog** tab turns your active playset's resolved `WorldIndex` into a searchable, load-order-aware English encyclopedia without forcing a cold cache rebuild:
+
+- **Curated Categories & Generic Folders:** Browse 10 curated categories (Technologies, Traditions, Ascension Perks, Civics & Origins, Traits, Buildings, Districts, Edicts & Decisions, Ship Sizes, Relics & Modifiers) plus all other indexed `common/*` and `events/` folders, filtered by search text, winning mod, or **Overridden Only**.
+- **On-Demand Entity Inspector:** Click any entry to view its resolved English name/description (respecting `LOCA_ORDINARY` vs. `localisation/replace/` `LOCA_REPLACE` precedence), parsed stats (with `@var` resolution), depth-1 formatted modifiers, full layer provenance timeline, collapsible raw Clausewitz source, and **Send to Patch...** (which extracts referenced `@var` definitions and computes the winning `LIOS`/`FIOS` filename server-side).
+- **Interactive Pop-Out Tech Whiteboard (`/?view=tech-whiteboard`):** Open the full-screen whiteboard from the Catalog toolbar or any technology's inspector drawer (`&tech=<id>` for focused subgraph mode):
+  - Drag-and-drop technology cards across dynamic **Tier 0..N** and **Untiered** columns (or use each card's accessible Tier selector).
+  - View interactive SVG Bezier prerequisite/unlock curves and toggle prerequisites in **Rewire Prereqs** mode with instant cycle rejection (`OR`/`NOR` complex prerequisite blocks are safely locked for prerequisite rewiring while still allowing Tier edits).
+  - Save all pending layout changes directly to any Codex patch mod in one atomic Git commit via `POST /api/patches/{slug}/tech-layout` using surgical `rewrite_tech_block` edits.
 
 ---
 
@@ -161,6 +175,7 @@ run.py / stellaris_codex/__main__.py
   ├── formats/               # Parsers: descriptor.py, clausewitz.py, localisation.py, vdf.py
   ├── playsets/              # store.py, paradox_sync.py, steam_api.py
   ├── index/                 # rules.py, vfs.py, cache.py, resolver.py (Tier 1 & Tier 2 engine)
+  ├── catalog/               # loca.py, categories.py, parser.py, tech_tree.py (Encyclopedia & Tech Whiteboard)
   ├── patch/                 # materializer.py, workspace.py, deploy.py (Git-backed Patch Builder)
   ├── validate/              # rules.py, baseline.py, candidates.py, whatif.py (Audit & What-If)
   ├── api/app.py             # FastAPI REST endpoints & SPA static serving

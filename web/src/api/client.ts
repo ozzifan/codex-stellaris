@@ -2,6 +2,9 @@ import type {
   ApplyPlaysetResponse,
   BaselineReport,
   CandidatesReport,
+  CatalogCategory,
+  CatalogEntriesResponse,
+  CatalogEntityDetail,
   ConflictDiffResponse,
   ConflictListResponse,
   CreatePatchEntryRequest,
@@ -21,8 +24,13 @@ import type {
   PlaysetListResponse,
   ResolveConflictRequest,
   RevertPatchResponse,
+  SendCatalogToPatchRequest,
   StatusResponse,
   SteamRefreshResponse,
+  TechLayoutRequest,
+  TechLayoutResponse,
+  TechSubgraphResponse,
+  TechTreeResponse,
   UndeployPatchResponse,
   UpdatePatchEntryRequest,
   WhatIfReport,
@@ -425,6 +433,82 @@ export const api = {
       method: "POST",
       body: JSON.stringify(req),
     });
+  },
+
+  getCatalogCategories(): Promise<{ categories: CatalogCategory[] }> {
+    return requestJson<{ categories: CatalogCategory[] }>("/api/catalog/categories");
+  },
+
+  getCatalogEntries(params: {
+    category?: string;
+    folder?: string;
+    mod?: string;
+    search?: string;
+    overridden_only?: boolean;
+    limit?: number;
+    offset?: number;
+  }): Promise<CatalogEntriesResponse> {
+    const qs = new URLSearchParams();
+    if (params.category) qs.set("category", params.category);
+    if (params.folder) qs.set("folder", params.folder);
+    if (params.mod) qs.set("mod", params.mod);
+    if (params.search) qs.set("search", params.search);
+    if (params.overridden_only !== undefined) {
+      qs.set("overridden_only", params.overridden_only ? "true" : "false");
+    }
+    if (params.limit !== undefined) qs.set("limit", String(params.limit));
+    if (params.offset !== undefined) qs.set("offset", String(params.offset));
+    const query = qs.toString();
+    return requestJson<CatalogEntriesResponse>(`/api/catalog/entries${query ? `?${query}` : ""}`);
+  },
+
+  getCatalogEntity(category: string, objectId: string): Promise<CatalogEntityDetail> {
+    const qs = new URLSearchParams({
+      category,
+      object_id: objectId,
+    });
+    return requestJson<CatalogEntityDetail>(`/api/catalog/entity?${qs.toString()}`);
+  },
+
+  sendCatalogEntityToPatch(
+    payload: SendCatalogToPatchRequest,
+  ): Promise<{ entry: PatchEntryDto; patch: PatchDetail }> {
+    return requestJson<{ entry: PatchEntryDto; patch: PatchDetail }>("/api/catalog/send-to-patch", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  getTechTree(params?: {
+    area?: string;
+    tier?: number;
+    mod?: string;
+    search?: string;
+  }): Promise<TechTreeResponse> {
+    const qs = new URLSearchParams();
+    if (params?.area) qs.set("area", params.area);
+    if (params?.tier !== undefined) qs.set("tier", String(params.tier));
+    if (params?.mod) qs.set("mod", params.mod);
+    if (params?.search) qs.set("search", params.search);
+    const query = qs.toString();
+    return requestJson<TechTreeResponse>(`/api/catalog/tech-tree${query ? `?${query}` : ""}`);
+  },
+
+  getTechSubgraph(techId: string, maxDepth = 4): Promise<TechSubgraphResponse> {
+    const qs = new URLSearchParams({ max_depth: String(maxDepth) });
+    return requestJson<TechSubgraphResponse>(
+      `/api/catalog/tech-tree/${encodeURIComponent(techId)}?${qs.toString()}`,
+    );
+  },
+
+  saveTechLayoutToPatch(slug: string, payload: TechLayoutRequest): Promise<TechLayoutResponse> {
+    return requestJson<TechLayoutResponse>(
+      `/api/patches/${encodeURIComponent(slug)}/tech-layout`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      },
+    );
   },
 };
 
