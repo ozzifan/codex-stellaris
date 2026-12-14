@@ -1,7 +1,7 @@
 # Sub-project 6: Script Breakage & Reference Impact Analyzer — Design Specification
 
 **Date:** 2026-12-15
-**Status:** Revised after empirical validation against Stellaris `error.log` and external review by GLM (awaiting user approval)
+**Status:** Finalized after Pass 2 empirical review by GLM
 **Parent Project:** Stellaris Codex (`E:\Projects\Stellaris Codex`)
 **Roadmap Context:** Phase 6 of the Phases 5–8 roadmap
 
@@ -11,19 +11,20 @@
 
 Detect high-signal script breakage in active modlists without modifying `CACHE_VERSION` (`CACHE_VERSION = 1` stays untouched) or slowing down startup/baseline validation (**Approach A: On-demand, lock-free epoch-cached analyzer**).
 
-Empirical testing against a 114-mod playset and Stellaris's own `error.log` showed that pure Tier-1 deleted-symbol breakage is rare on its own, whereas **missing `inline_script` files**, **missing technology references**, and **dropped flags/variables/events inside Tier-1 & Tier-2 overrides** account for the majority of real script breakage. Accordingly, the analyzer combines:
+Empirical testing against a 114-mod playset and Stellaris's `error.log` directly validated **missing `inline_script` files** (`140/141` engine-reported names) and **missing technology references** (`40/40` engine-reported names), while **dropped flags/variables/events inside Tier-1 & Tier-2 overrides** catch silent runtime script breakage that `error.log` does not report at load time. Accordingly, the analyzer combines:
 
-1. **`missing_reference` (`error`)** — validated high-precision missing-target checks across active mod `.txt` files (`layer_index > 0`):
-   - Missing `inline_script` files under `common/inline_scripts/<script>.txt` (`0` false positives in empirical testing).
-   - Missing technology IDs in `prerequisites`, `has_technology`, and `give_technology`.
+1. **`missing_reference` (`error`)** — validated missing-target checks across active mod `.txt` files (`layer_index > 0`):
+   - Missing `inline_script` files under `common/inline_scripts/<script>.txt` reachable via BFS from active non-inline `.txt` scripts (so unreachable/orphan inline scripts do not emit false positives).
+   - Missing technology IDs in `prerequisites` (skipping `OR`/`NOR`/`AND`/`NOT` grouping tokens), `has_technology`, and `give_technology` (suppressed if already reported as a Tier-1 `broken_reference` for that mod).
 2. **`broken_reference` (`error`)** — self-owned symbols defined in a Tier-1 shadowed file (excluding `localisation/*` and `common/inline_scripts/*`) that are absent from `world_index.winning_objects` and still referenced by Mod A's surviving scripts.
-3. **`dropped_producer` (`warning`)** — **Tier-1 whole-file replacements and non-identical Tier-2 overrides** where Mod B's winning block no longer directly sets a `set_*_flag`, `set_variable`/`change_variable`, or chained `*_event` that Mod A's losing block set and Mod A's surviving scripts still consume.
-4. **`overridden_dependency` (`info`)** — non-vanilla-originated, non-identical Tier-2 overrides where Mod A's surviving scripts still reference `(category, object_id)`, grouped by `(affected_mod -> winning_mod)` in the UI so expected compatibility/bug-fix patch pairs do not bury errors and warnings.
+3. **`dropped_producer` (`warning`)** — **Tier-1 whole-file replacements and non-identical Tier-2 overrides** (`affected_layer > 0`, `winning_layer > 0`, `affected_layer != winning_layer`) where Mod B's winning block no longer directly sets a `set_*_flag`, `set_variable`/`change_variable`, or chained `*_event` that Mod A's losing block set and Mod A's surviving scripts still consume.
+4. **`overridden_dependency` (`info`)** — non-vanilla-originated, non-identical Tier-2 overrides (`affected_layer != winning_layer`) where Mod A's surviving scripts still reference `(category, object_id)`, grouped by `(affected_mod -> winning_mod)` in `override_groups` so expected compatibility/bug-fix patch pairs do not bury errors and warnings.
 
 ### Non-Goals
 - **Vanilla-only broken references:** Active files belonging solely to `layer_index == 0` (vanilla) are not flagged for `missing_reference` or `overridden_dependency`.
 - **Dynamic `$PARAM$` / runtime `inline_script` expansion:** Tokens containing `$` or `@var` placeholders are skipped cleanly rather than expanded or emitted as false positives.
-- **Asset / texture / GUI references:** Missing `.dds`, `.wav`, entity locators, or interface sprites are out of scope (handled by asset tools / `error.log`).
+- **Unreached missing reference families (deferred):** Static modifiers, scripted effects/triggers, `@variables`, and script values reported in `error.log` are out of scope for Phase 6 until their call-site forms are validated cleanly.
+- **Asset / texture / GUI references:** Missing `.dds`, `.wav`, entity locators, or interface sprites are out of scope.
 - **Corrupted syntax files:** Unbalanced braces or malformed Clausewitz files are reported by `parse_warnings`, not re-parsed as reference breakages.
 - **Static proof of indirect producers:** Because `dropped_producer` compares direct statements in the losing block vs. the winning block, a winner that delegates flag/variable setup indirectly through a helper `scripted_effect` or `inline_script` is noted as *"not set directly in the winning block"*.
 
@@ -84,37 +85,37 @@ class ScriptImpactReport:
     findings: list[ScriptImpactFinding]      # capped at 500 findings
 ```
 
-`summary` keys: `total`, `errors`, `warnings`, `infos`, `missing_reference`, `broken_reference`, `dropped_producer`, `overridden_dependency`. Findings are sorted by severity (`error` > `warning` > `info`), `call_site_count` descending, `affected_mod`, and `symbol`.
+`summary` and `override_groups` are computed across **all** findings **before** truncating `findings` to 500. `summary` keys: `total`, `errors`, `warnings`, `infos`, `missing_reference`, `broken_reference`, `dropped_producer`, `overridden_dependency`. Findings are sorted by severity (`error` > `warning` > `info`), `call_site_count` descending, `affected_mod`, and `symbol`.
 
 ---
 
 ## 2. Static Extraction & Detection Rules
 
-All tokenization reuses `_tokenize_clausewitz` from `stellaris_codex/formats/clausewitz.py`. Within a single `analyze_script_impact()` run, decoded file text is cached in-memory per `(layer_index, relpath)` so comparing multiple blocks in the same file never re-reads disk or zip archives.
+All tokenization reuses `_tokenize_clausewitz` from `stellaris_codex/formats/clausewitz.py`. Within a single `analyze_script_impact()` run, decoded file text is cached in-memory per `(layer_index, relpath)` so comparing multiple blocks in the same file never re-reads disk or zip archives. Filename sorting reuses `_basename_bytes` imported from `stellaris_codex.index.resolver`.
 
 ### 2.1 Candidate Identification
-1. **Shadowed mod objects (Tier 1):** From `world_index.conflicts` with `tier == "file"` and `not identical`, collect losing `layer_index > 0` files (excluding `localisation/*` and `common/inline_scripts/*`) where `FileEntry.objects` defines objects under `_CLAUSEWITZ_ROOTS`.
+1. **Shadowed mod objects (Tier 1):** From `world_index.conflicts` with `tier == "file"` and `not identical`, collect losing `layer_index > 0` files (`affected_layer != winning_layer`, excluding `localisation/*` and `common/inline_scripts/*`) where `FileEntry.objects` defines objects under `_CLAUSEWITZ_ROOTS`.
    - Symbols absent from `world_index.winning_objects` become `broken_reference` candidates.
    - Symbols that still exist in `world_index.winning_objects` (e.g., Mod B replaced the whole file and re-defined the same object ID) become **Tier-1 `dropped_producer` candidates** comparing Mod A's shadowed block against Mod B's winning block.
-2. **Overridden mod objects (Tier 2):** From `world_index.conflicts` with `tier == "object"` (`not identical` and `rule not in {"MERGE", "DUPL"}`, excluding `localisation/*` and `common/inline_scripts/*`), collect losing `layer_index > 0` mods.
-   - When Mod A has multiple losing entries in the same `(category, object_id)` group, deterministically select Mod A's strongest losing entry using the folder's precedence rule (LIOS/UNKNOWN_DEFAULT: max `(basename_bytes, layer)`; FIOS: min `(basename_bytes, -layer)`) and compare against the single `"winner"` entry.
+2. **Overridden mod objects (Tier 2):** From `world_index.conflicts` with `tier == "object"` (`not identical` and `rule not in {"MERGE", "DUPL"}`, excluding `localisation/*` and `common/inline_scripts/*`), collect losing `layer_index > 0` entries where `winning_layer > 0` and `affected_layer != winning_layer`.
+   - When Mod A has multiple losing entries in the same `(category, object_id)` group, deterministically select Mod A's strongest losing entry using the folder's precedence rule (`LIOS`/`UNKNOWN_DEFAULT`: max `(_basename_bytes, layer)`; `FIOS`: min `(_basename_bytes, -layer)`) and compare against the single `"winner"` entry.
    - Skip objects that also have a vanilla (`layer_index == 0`) definition for `overridden_dependency` so routine vanilla overhauls do not flood info findings.
 
 ### 2.2 Validated Reference, Inline-Script & Consumer Extraction
-Skip any token containing `$`, starting with `@`, or matching boolean/keyword literals (`yes`, `no`, `none`, `all`, `random_common`, `all_negative`).
+Skip any token containing `$`, starting with `@`, or matching boolean/logic/keyword literals (`yes`, `no`, `none`, `all`, `or`, `nor`, `and`, `not`, `random_common`, `all_negative`).
 
-For active mod `.txt` files (`layer_index > 0` under `_CLAUSEWITZ_ROOTS`):
-- **All active mod files (for `missing_reference`):**
+- **Reachable `inline_script` BFS & technology checks (for `missing_reference`):**
+  - Seed BFS from all active non-inline `.txt` files (`layer_index > 0` under `_CLAUSEWITZ_ROOTS` excluding `common/inline_scripts/*`), then follow referenced `common/inline_scripts/<path>.txt` files that exist in `world_index.active_files` (skipping unreachable/orphan inline scripts).
   - `inline_script = <path>` or `inline_script = { script = <path> ... }`: normalize `<path>` to `common/inline_scripts/<path_without_dot_txt>.txt` (lowercased) and check existence in `world_index.active_files`.
-  - `prerequisites = { ... }`, `has_technology = <id>`, `give_technology = <id>` / `give_technology = { tech = <id> }`: check `("common/technology", id)` in `world_index.winning_objects`.
+  - Inside active mod files (`layer_index > 0`), check `prerequisites = { ... }` (skipping `OR`/`NOR`/`AND`/`NOT` grouping tokens), `has_technology = <id>`, and `give_technology = <id>` / `give_technology = { tech = <id> }` against `("common/technology", id)` in `world_index.winning_objects`. Suppress `missing_reference` if the same `(affected_registry_id, "common/technology", id)` is already emitted as `broken_reference`.
 - **Surviving `.txt` files of affected mods (for `broken_reference`, `dropped_producer`, `overridden_dependency`):**
-  - **Typed references:** `has_technology`/`give_technology`/`prerequisites` (`common/technology`), `has_building`/`add_building` (`common/buildings`), `has_civic`/`has_valid_civic` (`common/governments/civics`), `has_trait`/`add_trait`/`remove_trait` (`common/traits`), `has_tradition` (`common/traditions`), `has_ascension_perk` (`common/ascension_perks`), `has_edict` (`common/edicts`), `has_district` (`common/districts`). *(Unvalidated `modifier = X` / dynamic `has_modifier` forms are intentionally omitted.)*
+  - **Typed references:** `has_technology`/`give_technology`/`prerequisites` (`common/technology`), `has_building`/`add_building` (`common/buildings`), `has_civic`/`has_valid_civic` (`common/governments/civics`), `has_trait`/`add_trait`/`remove_trait` (`common/traits`), `has_tradition` (`common/traditions`), `has_ascension_perk` (`common/ascension_perks`), `has_edict` (`common/edicts`), `has_district` (`common/districts`).
   - **Event invocations:** Use `clausewitz.py`'s exact event rule (`key == "event" or key.endswith("_event")`) with `{ id = <event_id> ... }` -> `events`.
   - **Direct scripted trigger / effect calls:** `ATOM = yes|no` or `ATOM = { ... }` where `ATOM` matches one of that mod's shadowed/overridden `common/scripted_triggers` or `common/scripted_effects` IDs.
-  - **Flag & variable consumers:** `has_*_flag = <flag>` (including `{ flag = <flag> }` if present) and `check_variable` / `is_variable_set` (`{ which = <var> ... }`).
+  - **Flag & variable consumers:** `has_*_flag = <flag>` (including `{ flag = <flag> }`), scalar `is_variable_set = <var>`, and `check_variable = { which = <var> ... }`.
 
 ### 2.3 Producer Extraction (`dropped_producer`)
-For every Tier-1 or Tier-2 `(losing_entry, winning_entry)` pair where `affected_layer > 0` and `winning_layer > 0`:
+For every Tier-1 or Tier-2 `(losing_entry, winning_entry)` pair where `affected_layer > 0`, `winning_layer > 0`, and `affected_layer != winning_layer`:
 - Extract direct producers from Mod A's losing block vs. Mod B's winning block:
   - `set_*_flag = <flag>` or `set_*_flag = { flag = <flag> ... }`,
   - `set_variable` / `change_variable` `{ which = <var> ... }`,
@@ -149,6 +150,6 @@ For every Tier-1 or Tier-2 `(losing_entry, winning_entry)` pair where `affected_
 
 ## 5. Verification Criteria
 
-- `tests/test_script_impact.py`: covers `missing_reference` (`inline_script` both forms, `prerequisites`/`has_technology`/`give_technology`), `broken_reference`, Tier-1 & Tier-2 `dropped_producer` (flags, variables, chained events, multi-file deterministic selection), `overridden_dependency` + `override_groups`, `$PARAM$` / `@var` / keyword skipping, `common/inline_scripts` exclusion from object candidates, vanilla-originated filtering, and `.zip` mod layers.
+- `tests/test_script_impact.py`: covers `missing_reference` (`inline_script` BFS reachability & orphan skipping, `prerequisites` skipping `OR`/`AND`/`has_technology`/`give_technology`, dedup against `broken_reference`), `broken_reference`, Tier-1 & Tier-2 `dropped_producer` (flags, scalar `is_variable_set`, `check_variable`, chained events, `affected_layer != winning_layer` self-conflict exclusion, multi-file deterministic selection), `overridden_dependency` + pre-cap `override_groups`, `$PARAM$` / `@var` / keyword skipping, `common/inline_scripts` exclusion from object candidates, vanilla-originated filtering, and `.zip` mod layers.
 - `tests/test_api.py`: covers `GET /api/validate/script-impact`, `POST /api/validate/script-impact/scan`, epoch invalidation on playset switch, and updated 48-route + 48-`operationId` inventory.
 - Full verification: `pytest -v`, `cd web && npm test && npx tsc --noEmit && npm run build`, and `python run.py --check`.
