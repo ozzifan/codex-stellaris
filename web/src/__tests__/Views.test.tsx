@@ -1,13 +1,17 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "../api/client";
 import type {
   ConflictRecordDto,
+  MergePreviewResponse,
   ModSummary,
+  PatchDetail,
+  PatchEntryDto,
   PlaysetDetail,
   ScriptImpactReportDto,
   TechNodeDto,
 } from "../api/types";
+import { ManualMergeModal } from "../components/ManualMergeModal";
 import { ScriptImpactPanel } from "../components/ScriptImpactPanel";
 import { CatalogView } from "../views/CatalogView";
 import { ConflictsView } from "../views/ConflictsView";
@@ -40,6 +44,8 @@ vi.mock("../api/client", () => {
       listConflicts: vi.fn(),
       fetchScriptImpact: vi.fn(),
       scanScriptImpact: vi.fn(),
+      getConflictMergePreview: vi.fn(),
+      resolveConflictToPatch: vi.fn(),
     },
   };
 });
@@ -447,5 +453,268 @@ describe("Views smoke tests", () => {
 
     fireEvent.click(screen.getAllByRole("button", { name: /View Conflicts/i })[0]);
     expect(onJumpToConflicts).toHaveBeenCalledWith("mod_a");
+  });
+
+  it("ManualMergeModal renders 3-way Smart Field Merge, disables Omit on required fields, assembles edits into Raw tab, and saves with extra_source_layers", async () => {
+    const leftText = "country_event = {\n    id = my_event.1\n    title = left_title\n}";
+    const rightText = "country_event = {\n    id = my_event.1\n    title = right_title\n}";
+    const conflict: ConflictRecordDto = {
+      conflict_id: "c_merge",
+      tier: "object",
+      scope: "mod_conflict",
+      category: "events",
+      key: "my_event.1",
+      rule: "FIOS",
+      resolution_reason: "ASCII filename sorting (FIOS)",
+      identical: false,
+      winner_layer: 1,
+      losing_layers: [0, 2],
+      patched_by: [],
+      timeline: [
+        {
+          layer_index: 0,
+          mod_name: "Vanilla",
+          registry_id: "vanilla",
+          relpath: "events/00_vanilla.txt",
+          start_line: 1,
+          end_line: 5,
+          status: "overridden",
+          normalized_hash: "h0",
+        },
+        {
+          layer_index: 1,
+          mod_name: "Mod A",
+          registry_id: "mod_a",
+          relpath: "events/01_mod_a.txt",
+          start_line: 1,
+          end_line: 6,
+          status: "winner",
+          normalized_hash: "h1",
+        },
+        {
+          layer_index: 2,
+          mod_name: "Mod B",
+          registry_id: "mod_b",
+          relpath: "events/02_mod_b.txt",
+          start_line: 1,
+          end_line: 6,
+          status: "overridden",
+          normalized_hash: "h2",
+        },
+      ],
+    };
+
+    const preview: MergePreviewResponse = {
+      conflict_id: "c_merge",
+      supported: true,
+      reason: null,
+      mode: "3way",
+      base_layer: 0,
+      left_layer: 1,
+      right_layer: 2,
+      header: "country_event = {",
+      footer: "}",
+      fields: [
+        {
+          key: "id",
+          repeatable: false,
+          required: true,
+          status: "agreed",
+          default_choice: "right",
+          base_raw: "id = my_event.1",
+          left_raw: "id = my_event.1",
+          right_raw: "id = my_event.1",
+          both_raw: null,
+          both_warning: null,
+        },
+        {
+          key: "option",
+          repeatable: true,
+          required: false,
+          status: "auto_both",
+          default_choice: "both",
+          base_raw: "option = { name = base_opt }",
+          left_raw: "option = { name = base_opt }\noption = { name = left_opt }",
+          right_raw: "option = { name = base_opt }\noption = { name = right_opt }",
+          both_raw:
+            "option = { name = base_opt }\noption = { name = right_opt }\noption = { name = left_opt }",
+          both_warning: null,
+        },
+        {
+          key: "title",
+          repeatable: false,
+          required: false,
+          status: "conflict",
+          default_choice: "right",
+          base_raw: "title = base_title",
+          left_raw: "title = left_title",
+          right_raw: "title = right_title",
+          both_raw: "title = left_title\ntitle = right_title",
+          both_warning: "Key 'title' is normally singular; keeping both may cause duplicate behavior.",
+        },
+      ],
+      summary: { conflicts: 1, auto_merged: 1, agreed: 1 },
+      default_merged_text:
+        "country_event = {\n    id = my_event.1\n    option = { name = base_opt }\n    option = { name = right_opt }\n    option = { name = left_opt }\n    title = right_title\n}",
+      var_warnings: [],
+    };
+
+    const mockEntry: PatchEntryDto = {
+      entry_id: "e1",
+      tier: "object",
+      category: "events",
+      key: "my_event.1",
+      rule: "FIOS",
+      conflict_id: "c_merge",
+      source_mod: "Mod B",
+      source_relpath: "events/02_mod_b.txt",
+      target_filename: "!00_codex_my_patch.txt",
+      content_kind: "text",
+      local_vars: {},
+      content: "country_event = {}",
+      blob_path: null,
+      updated_at: "2026-12-15T00:00:00Z",
+    };
+
+    const mockPatch: PatchDetail = {
+      meta: {
+        slug: "my_patch",
+        name: "My Patch",
+        description: "",
+        supported_version: "3.14.*",
+        tags: [],
+        created_at: "2026-12-15T00:00:00Z",
+        updated_at: "2026-12-15T00:00:00Z",
+      },
+      entries: [mockEntry],
+      files: ["events/!00_codex_my_patch.txt"],
+      latest_sha: "abc123",
+      last_deployed_sha: null,
+      deployed: false,
+      needs_deploy: true,
+      registry_id: "codex_patch_my_patch",
+    };
+
+    vi.mocked(api.getConflictMergePreview).mockResolvedValue(preview);
+    vi.mocked(api.resolveConflictToPatch).mockResolvedValue({
+      entry: mockEntry,
+      patch: mockPatch,
+    });
+
+    const onClose = vi.fn();
+    const onSaved = vi.fn();
+
+    render(
+      <ManualMergeModal
+        open={true}
+        conflict={conflict}
+        patchSlug="my_patch"
+        patchName="My Patch"
+        leftLabel="Mod A"
+        rightLabel="Mod B"
+        leftLayer={1}
+        rightLayer={2}
+        leftText={leftText}
+        rightText={rightText}
+        initialSeedSide="right"
+        onClose={onClose}
+        onSaved={onSaved}
+      />,
+    );
+
+    expect(await screen.findByText("3-Way (Base: Vanilla)")).toBeInTheDocument();
+    expect(screen.getByText("Auto-Both")).toBeInTheDocument();
+
+    const omitButtons = screen.getAllByRole("button", { name: "Omit" });
+    expect(omitButtons[0]).toBeDisabled();
+    expect(omitButtons[1]).not.toBeDisabled();
+
+    // Pick Left for the 'title' conflict field (3rd field card)
+    const leftButtons = screen.getAllByRole("button", { name: "Left" });
+    fireEvent.click(leftButtons[leftButtons.length - 1]);
+
+    // Switch to Raw Clausewitz Editor tab and verify assembled content
+    fireEvent.click(screen.getByRole("tab", { name: /Raw Clausewitz Editor/i }));
+    const rawEditor = screen.getByDisplayValue(/title = left_title/) as HTMLTextAreaElement;
+    expect(rawEditor.value).toContain("option = { name = left_opt }");
+    expect(rawEditor.value).toContain("option = { name = right_opt }");
+
+    // Save and verify extra_source_layers is passed
+    fireEvent.click(screen.getByRole("button", { name: /Save & Commit to Patch/i }));
+    await waitFor(() => {
+      expect(api.resolveConflictToPatch).toHaveBeenCalledWith(
+        "my_patch",
+        expect.objectContaining({
+          conflict_id: "c_merge",
+          source_layer: 2,
+          extra_source_layers: [1],
+          custom_content: expect.stringContaining("title = left_title"),
+        }),
+      );
+    });
+    expect(onSaved).toHaveBeenCalledTimes(1);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("ManualMergeModal falls back to Raw Clausewitz Editor with reason banner when supported is false", async () => {
+    const leftText = "NDefines = { NGameplay = { TECH_COST = 1 } }";
+    const rightText = "NDefines = { NGameplay = { TECH_COST = 2 } }";
+    const conflict: ConflictRecordDto = {
+      conflict_id: "c_unsupported",
+      tier: "file",
+      scope: "mod_conflict",
+      category: "common/defines",
+      key: "common/defines/00_defines.txt",
+      rule: "LOAD_ORDER",
+      resolution_reason: "Load order override",
+      identical: false,
+      winner_layer: 2,
+      losing_layers: [1],
+      patched_by: [],
+      timeline: [],
+    };
+
+    vi.mocked(api.getConflictMergePreview).mockResolvedValue({
+      conflict_id: "c_unsupported",
+      supported: false,
+      reason: "File-level Tier 1 conflicts cannot be field-merged.",
+      mode: "2way",
+      base_layer: null,
+      left_layer: 1,
+      right_layer: 2,
+      header: "",
+      footer: "",
+      fields: [],
+      summary: {},
+      default_merged_text: "",
+      var_warnings: [],
+    });
+
+    render(
+      <ManualMergeModal
+        open={true}
+        conflict={conflict}
+        patchSlug="my_patch"
+        patchName="My Patch"
+        leftLabel="Mod A"
+        rightLabel="Mod B"
+        leftLayer={1}
+        rightLayer={2}
+        leftText={leftText}
+        rightText={rightText}
+        onClose={vi.fn()}
+        onSaved={vi.fn()}
+      />,
+    );
+
+    expect(
+      await screen.findByText("File-level Tier 1 conflicts cannot be field-merged."),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/Smart Field Merge unavailable:/i)).toBeInTheDocument();
+
+    const smartTab = screen.getByRole("tab", { name: /Smart Field Merge/i });
+    const rawTab = screen.getByRole("tab", { name: /Raw Clausewitz Editor/i });
+    expect(smartTab).toBeDisabled();
+    expect(rawTab).toHaveAttribute("aria-selected", "true");
   });
 });
