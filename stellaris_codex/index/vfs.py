@@ -8,7 +8,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from stellaris_codex.index.cache import LayerManifest
+from stellaris_codex.index.cache import LayerManifest, is_non_mod_relpath
 from stellaris_codex.model.types import ConflictRecord, FileEntry, ProvenanceEntry
 
 
@@ -57,6 +57,8 @@ def build_vfs_plan(layers: list[VfsLayerInput]) -> VfsPlan:
 
     for layer in ordered:
         for relpath, fe in layer.manifest.files.items():
+            if is_non_mod_relpath(relpath):
+                continue
             parent_dir = posixpath.dirname(relpath)
             declarers = rp_declarers.get(parent_dir)
             suppressors = [k for k in declarers if k > layer.layer_index] if declarers else []

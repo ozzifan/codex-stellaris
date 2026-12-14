@@ -131,12 +131,27 @@ def _save_manifest(cache_file: Path, manifest: LayerManifest) -> None:
         raise
 
 
-def _should_skip_relpath(relpath: str) -> bool:
-    if not relpath or relpath == "descriptor.mod":
+_SKIP_TOP_DIRS = frozenset({"__macosx", "__pycache__", "node_modules"})
+_SKIP_FILENAMES = frozenset({"thumbs.db", "desktop.ini"})
+
+
+def is_non_mod_relpath(relpath: str) -> bool:
+    """Return True for root-level metadata, dotfiles, and IDE/OS junk outside Stellaris VFS."""
+    norm = relpath.lower()
+    if not norm or "/" not in norm:
         return True
-    if relpath.startswith(".git/") or "/.git/" in relpath:
+    parts = norm.split("/")
+    if any(part.startswith(".") for part in parts):
+        return True
+    if parts[0] in _SKIP_TOP_DIRS:
+        return True
+    if parts[-1] in _SKIP_FILENAMES:
         return True
     return False
+
+
+def _should_skip_relpath(relpath: str) -> bool:
+    return is_non_mod_relpath(relpath)
 
 
 def _is_english_localisation(relpath: str) -> bool:
