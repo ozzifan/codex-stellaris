@@ -6,6 +6,7 @@ import {
   ArrowRight,
   CheckCircle2,
   CloudDownload,
+  Code2,
   FlaskConical,
   Info,
   Loader2,
@@ -20,6 +21,7 @@ import {
   Wrench,
 } from "lucide-react";
 import { api, ApiError } from "../api/client";
+import { ScriptImpactPanel } from "../components/ScriptImpactPanel";
 import type {
   AuditFinding,
   BaselineReport,
@@ -34,7 +36,7 @@ import type {
   WhatIfReport,
 } from "../api/types";
 
-type ValidateSubTab = "baseline" | "triage" | "whatif";
+type ValidateSubTab = "baseline" | "triage" | "whatif" | "script-impact";
 type WhatIfResultTab = "new" | "resolved" | "winners" | "audit";
 
 interface ValidateViewProps {
@@ -459,6 +461,19 @@ export function ValidateView({
                 {selectedAddList.length + disableModIds.length} queued
               </span>
             )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setSubTab("script-impact")}
+            className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition ${
+              subTab === "script-impact"
+                ? "bg-cyan-500/20 text-cyan-200 ring-1 ring-cyan-500/40"
+                : "text-slate-400 hover:bg-slate-800 hover:text-slate-200"
+            }`}
+          >
+            <Code2 className="h-3.5 w-3.5" />
+            Script Impact
           </button>
         </div>
 
@@ -1348,6 +1363,14 @@ export function ValidateView({
             </div>
           )}
         </div>
+      )}
+
+      {subTab === "script-impact" && (
+        <ScriptImpactPanel
+          activePlaysetSlug={activePlayset?.slug ?? null}
+          onInspectMod={onInspectMod}
+          onJumpToConflicts={onJumpToConflicts}
+        />
       )}
     </div>
   );

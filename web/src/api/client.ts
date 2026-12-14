@@ -24,6 +24,7 @@ import type {
   PlaysetListResponse,
   ResolveConflictRequest,
   RevertPatchResponse,
+  ScriptImpactReportDto,
   SendCatalogToPatchRequest,
   StatusResponse,
   SteamRefreshResponse,
@@ -440,6 +441,16 @@ export const api = {
     });
   },
 
+  fetchScriptImpact(): Promise<ScriptImpactReportDto> {
+    return requestJson<ScriptImpactReportDto>("/api/validate/script-impact");
+  },
+
+  scanScriptImpact(): Promise<ScriptImpactReportDto> {
+    return requestJson<ScriptImpactReportDto>("/api/validate/script-impact/scan", {
+      method: "POST",
+    });
+  },
+
   getCatalogCategories(): Promise<{ categories: CatalogCategory[] }> {
     return requestJson<{ categories: CatalogCategory[] }>("/api/catalog/categories");
   },
@@ -521,3 +532,5 @@ export const fetchValidateBaseline = () => api.fetchValidateBaseline();
 export const fetchValidateCandidates = () => api.fetchValidateCandidates();
 export const scanValidateCandidates = () => api.scanValidateCandidates();
 export const runWhatIfSimulation = (req: WhatIfRequest) => api.runWhatIfSimulation(req);
+export const fetchScriptImpact = () => api.fetchScriptImpact();
+export const scanScriptImpact = () => api.scanScriptImpact();

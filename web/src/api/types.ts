@@ -584,3 +584,60 @@ export interface TechLayoutResponse {
   entries: PatchEntryDto[];
   patch: PatchDetail;
 }
+
+export type ScriptImpactKind =
+  | "missing_reference"
+  | "broken_reference"
+  | "dropped_producer"
+  | "overridden_dependency";
+
+export interface ScriptCallSiteDto {
+  relpath: string;
+  line: number;
+  context: string;
+}
+
+export interface ScriptImpactFindingDto {
+  finding_id: string;
+  kind: ScriptImpactKind;
+  severity: Severity;
+  tier: "file" | "object" | "script";
+  rule: string;
+  affected_layer: number;
+  affected_mod: string;
+  affected_registry_id: string;
+  winning_layer: number;
+  winning_mod: string;
+  winning_registry_id: string;
+  category: string;
+  symbol: string;
+  conflict_id: string | null;
+  source_relpath: string;
+  title: string;
+  detail: string;
+  call_site_count: number;
+  sample_call_sites: ScriptCallSiteDto[];
+}
+
+export interface OverrideImpactGroupDto {
+  affected_registry_id: string;
+  affected_mod: string;
+  winning_registry_id: string;
+  winning_mod: string;
+  finding_count: number;
+  symbols: string[];
+}
+
+export interface ScriptImpactReportDto {
+  scanned: boolean;
+  playset_slug: string | null;
+  generated_at: string;
+  elapsed_ms: number;
+  affected_mod_count: number;
+  scanned_file_count: number;
+  truncated: boolean;
+  total_findings: number;
+  summary: Record<string, number>;
+  override_groups: OverrideImpactGroupDto[];
+  findings: ScriptImpactFindingDto[];
+}
