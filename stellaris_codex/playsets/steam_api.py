@@ -94,6 +94,7 @@ class SteamWorkshopClient:
                             continue
                         items_cache[wid] = {
                             "publishedfileid": wid,
+                            "result": entry.get("result", 1),
                             "title": entry.get("title", ""),
                             "time_updated": entry.get("time_updated"),
                             "file_size": entry.get("file_size"),

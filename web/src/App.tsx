@@ -1,7 +1,16 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { AlertCircle, CheckCircle2, Layers, Swords, Wrench, X } from "lucide-react";
+import {
+  AlertCircle,
+  CheckCircle2,
+  Layers,
+  ShieldCheck,
+  Swords,
+  Wrench,
+  X,
+} from "lucide-react";
 import { api, ApiError } from "./api/client";
 import type {
+  BaselineReport,
   ConflictRecordDto,
   ModSummary,
   ParadoxStatus,
@@ -18,8 +27,9 @@ import { TopBar } from "./components/TopBar";
 import { ConflictsView } from "./views/ConflictsView";
 import { LoadOrderView } from "./views/LoadOrderView";
 import { PatchBuilderView } from "./views/PatchBuilderView";
+import { ValidateView } from "./views/ValidateView";
 
-type ActiveTab = "load-order" | "conflicts" | "patches";
+type ActiveTab = "load-order" | "conflicts" | "patches" | "validate";
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>("load-order");
@@ -31,6 +41,8 @@ export default function App() {
   const [activePlayset, setActivePlayset] = useState<PlaysetDetail | null>(null);
   const [mods, setMods] = useState<ModSummary[]>([]);
   const [patches, setPatches] = useState<PatchSummary[]>([]);
+  const [baselineReport, setBaselineReport] = useState<BaselineReport | null>(null);
+  const [baselineLoading, setBaselineLoading] = useState(false);
 
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [toast, setToast] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
@@ -45,18 +57,34 @@ export default function App() {
     setToast({ kind, text });
   }, []);
 
+  const refreshBaseline = useCallback(async () => {
+    setBaselineLoading(true);
+    try {
+      const report = await api.fetchValidateBaseline();
+      setBaselineReport(report);
+    } catch {
+      // Keep previous baseline report if transient error occurs
+    } finally {
+      setBaselineLoading(false);
+    }
+  }, []);
+
   const refreshAll = useCallback(async () => {
     try {
-      const [statusRes, listRes, modsRes, patchesRes] = await Promise.all([
+      const [statusRes, listRes, modsRes, patchesRes, baselineRes] = await Promise.all([
         api.getStatus(),
         api.listPlaysets(),
         api.listMods(),
         api.listPatches().catch(() => ({ patches: [] as PatchSummary[] })),
+        api.fetchValidateBaseline().catch(() => null),
       ]);
       setStatus(statusRes);
       setPlaysets(listRes.playsets);
       setMods(modsRes.mods);
       setPatches(patchesRes.patches);
+      if (baselineRes) {
+        setBaselineReport(baselineRes);
+      }
 
       if (listRes.active_slug) {
         const ps = await api.getPlayset(listRes.active_slug);
@@ -224,6 +252,60 @@ export default function App() {
     }
   };
 
+  const handleApplySimulatedOrder = async (simulatedEnabledOrder: string[]) => {
+    if (!activePlayset) return;
+    const simSet = new Set(simulatedEnabledOrder);
+    const existingByRegId = new Map<string, PlaysetItemDto>();
+    for (const item of activePlayset.items) {
+      if (item.type === "mod" && item.registry_id) {
+        existingByRegId.set(item.registry_id, item);
+      }
+    }
+
+    const toEnabledItem = (regId: string): PlaysetItemDto => {
+      const prev = existingByRegId.get(regId);
+      return {
+        type: "mod",
+        registry_id: regId,
+        enabled: true,
+        note: prev?.note ?? "",
+        id: null,
+        title: null,
+        collapsed: false,
+        color: null,
+      };
+    };
+
+    const nextItems: PlaysetItemDto[] = [];
+    let simCursor = 0;
+    for (const item of activePlayset.items) {
+      if (item.type === "separator") {
+        nextItems.push(item);
+        continue;
+      }
+      const regId = item.registry_id;
+      if (!regId) continue;
+      if (simSet.has(regId)) {
+        if (simCursor < simulatedEnabledOrder.length) {
+          nextItems.push(toEnabledItem(simulatedEnabledOrder[simCursor]));
+          simCursor += 1;
+        }
+      } else {
+        nextItems.push({ ...item, enabled: false });
+      }
+    }
+    while (simCursor < simulatedEnabledOrder.length) {
+      nextItems.push(toEnabledItem(simulatedEnabledOrder[simCursor]));
+      simCursor += 1;
+    }
+
+    await handleUpdateItems(nextItems);
+    showToast(
+      "ok",
+      `Applied simulated load order (${simulatedEnabledOrder.length} enabled mods) to "${activePlayset.name}".`,
+    );
+  };
+
   const handleRefreshSteam = async () => {
     setBusyAction("steam");
     try {
@@ -246,6 +328,10 @@ export default function App() {
     () => patches.filter((p) => p.needs_deploy).length,
     [patches],
   );
+
+  const baselineErrors = baselineReport?.summary.errors ?? 0;
+  const baselineWarnings = baselineReport?.summary.warnings ?? 0;
+  const baselineIssueCount = baselineErrors + baselineWarnings;
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100">
@@ -348,6 +434,31 @@ export default function App() {
                 </span>
               )}
             </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab("validate")}
+              className={`inline-flex items-center gap-2 border-b-2 px-4 py-2.5 text-xs font-semibold transition ${
+                activeTab === "validate"
+                  ? "border-cyan-400 text-cyan-300"
+                  : "border-transparent text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              <ShieldCheck className="h-3.5 w-3.5" />
+              Validate
+              {baselineIssueCount > 0 && (
+                <span
+                  title={`${baselineErrors} error(s), ${baselineWarnings} warning(s)`}
+                  className={`rounded-full border px-1.5 py-0.5 font-mono text-[10px] ${
+                    baselineErrors > 0
+                      ? "border-rose-500/40 bg-rose-500/15 text-rose-300"
+                      : "border-amber-500/40 bg-amber-500/15 text-amber-300"
+                  }`}
+                >
+                  {baselineIssueCount}
+                </span>
+              )}
+            </button>
           </nav>
 
           {status && (
@@ -381,12 +492,29 @@ export default function App() {
             onSelectConflict={(conflict) => setSelectedConflict(conflict)}
             refreshToken={conflictRefreshToken}
           />
-        ) : (
+        ) : activeTab === "patches" ? (
           <PatchBuilderView
             patches={patches}
             paradoxStatus={paradoxStatus}
             onRefresh={refreshAll}
             onToast={showToast}
+          />
+        ) : (
+          <ValidateView
+            activePlayset={activePlayset}
+            mods={mods}
+            baselineReport={baselineReport}
+            baselineLoading={baselineLoading}
+            busyAction={busyAction}
+            onRefreshBaseline={() => void refreshBaseline()}
+            onInspectMod={(regId) => setInspectedModId(regId)}
+            onJumpToConflicts={(regId) => {
+              setConflictModFilter(regId ?? null);
+              setActiveTab("conflicts");
+            }}
+            onJumpToPatchBuilder={() => setActiveTab("patches")}
+            onRefreshSteam={handleRefreshSteam}
+            onApplySimulatedOrder={handleApplySimulatedOrder}
           />
         )}
       </main>

@@ -1,5 +1,7 @@
 import type {
   ApplyPlaysetResponse,
+  BaselineReport,
+  CandidatesReport,
   ConflictDiffResponse,
   ConflictListResponse,
   CreatePatchEntryRequest,
@@ -23,6 +25,8 @@ import type {
   SteamRefreshResponse,
   UndeployPatchResponse,
   UpdatePatchEntryRequest,
+  WhatIfReport,
+  WhatIfRequest,
 } from "./types";
 
 export class ApiError extends Error {
@@ -401,4 +405,30 @@ export const api = {
       { method: "POST" },
     );
   },
+
+  fetchValidateBaseline(): Promise<BaselineReport> {
+    return requestJson<BaselineReport>("/api/validate/baseline");
+  },
+
+  fetchValidateCandidates(): Promise<CandidatesReport> {
+    return requestJson<CandidatesReport>("/api/validate/candidates");
+  },
+
+  scanValidateCandidates(): Promise<CandidatesReport> {
+    return requestJson<CandidatesReport>("/api/validate/candidates/scan", {
+      method: "POST",
+    });
+  },
+
+  runWhatIfSimulation(req: WhatIfRequest): Promise<WhatIfReport> {
+    return requestJson<WhatIfReport>("/api/validate/whatif", {
+      method: "POST",
+      body: JSON.stringify(req),
+    });
+  },
 };
+
+export const fetchValidateBaseline = () => api.fetchValidateBaseline();
+export const fetchValidateCandidates = () => api.fetchValidateCandidates();
+export const scanValidateCandidates = () => api.scanValidateCandidates();
+export const runWhatIfSimulation = (req: WhatIfRequest) => api.runWhatIfSimulation(req);

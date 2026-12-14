@@ -12,6 +12,8 @@ import uvicorn
 
 from stellaris_codex.api.app import CodexState, create_app
 from stellaris_codex.env import discover_paths
+from stellaris_codex.validate.baseline import audit_baseline
+from stellaris_codex.validate.candidates import scan_candidates
 
 
 def _find_available_port(host: str, start_port: int, max_attempts: int = 50) -> int:
@@ -31,6 +33,8 @@ def _build_parser() -> argparse.ArgumentParser:
         description="Stellaris Mod Codex - load-order manager and Clausewitz conflict inspector",
     )
     parser.add_argument("--check", action="store_true", help="Verify paths, descriptors, and conflicts without starting the server")
+    parser.add_argument("--validate", action="store_true", help="Run read-only baseline health audit and disabled-mod triage")
+    parser.add_argument("--strict", action="store_true", help="Exit with code 2 when --validate finds baseline errors")
     parser.add_argument("--rebuild", action="store_true", help="Force rebuild of incremental layer manifest cache")
     parser.add_argument("--no-open", action="store_true", help="Do not open the web UI in the default browser")
     parser.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1)")
@@ -73,6 +77,66 @@ def main(argv: list[str] | None = None) -> int:
         if status["paths"]["errors"]:
             for err in status["paths"]["errors"]:
                 print(f"Path warning: {err}")
+        return 0
+
+    if args.validate:
+        if (
+            paths.game_dir is None
+            or not paths.game_dir.is_dir()
+            or paths.user_dir is None
+            or not paths.user_dir.is_dir()
+        ):
+            print("Error: Stellaris game_dir and user_dir must be configured and exist for --validate.")
+            if paths.errors:
+                for err in paths.errors:
+                    print(f"Path error: {err}")
+            return 1
+
+        state = CodexState(paths=paths, data_root=args.data_root, force_rebuild=args.rebuild)
+        active_ps = state.get_active_playset()
+        steam_items = state.steam_client._load_cache().get("items", {})
+
+        report, _ = audit_baseline(
+            playset=active_ps,
+            world_index=state.world_index,
+            descriptors=state.descriptor_map,
+            steam_items=steam_items,
+            game_version=state.paths.game_version,
+            user_dir=state.paths.user_dir,
+            patch_workspace=state.workspace,
+            include_error_log=True,
+        )
+        candidates_report = scan_candidates(
+            playset=active_ps,
+            world_index=state.world_index,
+            descriptors=state.descriptor_map,
+            cache_dir=state.cache_dir,
+            steam_items=steam_items,
+            game_version=state.paths.game_version,
+            user_dir=state.paths.user_dir,
+            acf_installed_times=state.acf_installed_times,
+            acf_latest_times=state.acf_latest_times,
+        )
+
+        s = report.summary
+        tc = candidates_report.tier_counts
+        ps_label = f"{active_ps.name} ({active_ps.slug})" if active_ps else "none"
+        print(f"Active playset: {ps_label}")
+        print(
+            f"Health score:   {s['health_score']}/100 "
+            f"(errors={s['errors']}, warnings={s['warnings']}, infos={s['infos']})"
+        )
+        if report.findings:
+            print("Top findings:")
+            for f in report.findings[:10]:
+                print(f"  [{f.severity.upper()}] {f.code}: {f.title}")
+        print(
+            f"Disabled mods:  total={candidates_report.total_candidates} "
+            f"(Blocked={tc['Blocked']}, Conflict={tc['Conflict']}, "
+            f"Caution={tc['Caution']}, Clean={tc['Clean']})"
+        )
+        if args.strict and s["errors"] > 0:
+            return 2
         return 0
 
     app = create_app(paths=paths, data_root=args.data_root, force_rebuild=args.rebuild)
