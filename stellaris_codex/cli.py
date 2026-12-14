@@ -28,9 +28,25 @@ def _find_available_port(host: str, start_port: int, max_attempts: int = 50) -> 
     raise RuntimeError(f"No available port found in range {start_port}..{start_port + max_attempts - 1}")
 
 
+def _connect_host(host: str) -> str:
+    """Map wildcard or empty bind hosts to a connectable loopback address."""
+    if host in ("0.0.0.0", ""):
+        return "127.0.0.1"
+    if host == "::":
+        return "::1"
+    return host
+
+
+def _browser_url(host: str, port: int) -> str:
+    """Build the local browser URL for the given bind host and port."""
+    h = _connect_host(host)
+    formatted = f"[{h}]" if ":" in h and not h.startswith("[") else h
+    return f"http://{formatted}:{port}"
+
+
 def _open_browser_when_ready(host: str, port: int, url: str, timeout: float = 5.0) -> bool:
     """Wait until the server port accepts TCP connections, then open the browser."""
-    connect_host = "127.0.0.1" if host == "0.0.0.0" else ("::1" if host == "::" else host)
+    connect_host = _connect_host(host)
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         try:
@@ -161,7 +177,7 @@ def main(argv: list[str] | None = None) -> int:
         defer_index=True,
     )
     port = _find_available_port(args.host, args.port)
-    url = f"http://{args.host}:{port}"
+    url = _browser_url(args.host, port)
 
     if not args.no_open:
         threading.Thread(

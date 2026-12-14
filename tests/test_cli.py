@@ -126,10 +126,43 @@ def test_open_browser_when_ready_maps_wildcard_hosts(monkeypatch):
     monkeypatch.setattr(cli.socket, "create_connection", fake_create_connection)
     monkeypatch.setattr(cli.webbrowser, "open", lambda url: opened.append(url) or True)
 
-    assert cli._open_browser_when_ready("0.0.0.0", 8765, "http://0.0.0.0:8765", timeout=1.0) is True
-    assert cli._open_browser_when_ready("::", 8765, "http://[::]:8765", timeout=1.0) is True
+    assert cli._open_browser_when_ready("0.0.0.0", 8765, "http://127.0.0.1:8765", timeout=1.0) is True
+    assert cli._open_browser_when_ready("::", 8765, "http://[::1]:8765", timeout=1.0) is True
     assert attempts == [("127.0.0.1", 8765), ("::1", 8765)]
-    assert opened == ["http://0.0.0.0:8765", "http://[::]:8765"]
+    assert opened == ["http://127.0.0.1:8765", "http://[::1]:8765"]
+
+
+def test_browser_url_maps_wildcard_and_ipv6_hosts():
+    assert cli._browser_url("0.0.0.0", 8765) == "http://127.0.0.1:8765"
+    assert cli._browser_url("", 8765) == "http://127.0.0.1:8765"
+    assert cli._browser_url("::", 8765) == "http://[::1]:8765"
+    assert cli._browser_url("::1", 8765) == "http://[::1]:8765"
+    assert cli._browser_url("127.0.0.1", 8765) == "http://127.0.0.1:8765"
+
+
+def test_cli_server_mode_maps_wildcard_and_ipv6_browser_urls(tmp_path: Path, monkeypatch):
+    paths = _dummy_paths(tmp_path)
+    monkeypatch.setattr(cli, "discover_paths", lambda **kwargs: paths)
+    monkeypatch.setattr(cli, "create_app", lambda **kwargs: object())
+    monkeypatch.setattr(cli, "_find_available_port", lambda host, port: port)
+    monkeypatch.setattr(cli.uvicorn, "run", lambda *args, **kwargs: None)
+
+    thread_calls: list[dict] = []
+
+    class FakeThread:
+        def __init__(self, target=None, args=(), daemon=None, **kwargs):
+            thread_calls.append({"target": target, "args": args, "daemon": daemon})
+
+        def start(self):
+            pass
+
+    monkeypatch.setattr(cli.threading, "Thread", FakeThread)
+
+    assert cli_main(["--host", "0.0.0.0", "--port", "9001"]) == 0
+    assert thread_calls[-1]["args"] == ("0.0.0.0", 9001, "http://127.0.0.1:9001")
+
+    assert cli_main(["--host", "::", "--port", "9002"]) == 0
+    assert thread_calls[-1]["args"] == ("::", 9002, "http://[::1]:9002")
 
 
 def test_open_browser_when_ready_times_out_cleanly(monkeypatch):
