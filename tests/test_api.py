@@ -602,6 +602,69 @@ def test_validate_endpoints_and_steam_refresh_invalidation(tmp_path: Path, monke
     assert client.get("/api/validate/candidates").json()["scanned"] is False
 
 
+def test_validate_script_impact_scan_cache_and_invalidation(tmp_path: Path):
+    game, user, data = _setup_fixture_env(tmp_path)
+    mod1_root = tmp_path / "ws" / "683230077"
+    (mod1_root / "common" / "scripted_effects").mkdir(parents=True, exist_ok=True)
+    (mod1_root / "common" / "scripted_effects" / "00_test_effects.txt").write_text(
+        "my_test_effect = { inline_script = missing/script_name }\n",
+        encoding="utf-8",
+    )
+
+    app = create_app(paths=discover_paths(game_dir=game, user_dir=user), data_root=data)
+    client = TestClient(app, headers={"X-Codex-Request": "1"})
+
+    # 1. Uncached GET returns scanned=False
+    before = client.get("/api/validate/script-impact")
+    assert before.status_code == 200
+    before_data = before.json()
+    assert before_data["scanned"] is False
+    assert before_data["findings"] == []
+    assert before_data["override_groups"] == []
+    assert before_data["summary"]["total"] == 0
+
+    # 2. POST /scan runs analysis and returns findings
+    scan = client.post("/api/validate/script-impact/scan")
+    assert scan.status_code == 200
+    scan_data = scan.json()
+    assert scan_data["scanned"] is True
+    assert scan_data["playset_slug"] == "default"
+    assert scan_data["summary"]["total"] >= 1
+    assert scan_data["summary"]["missing_reference"] >= 1
+    assert any(
+        f["kind"] == "missing_reference"
+        and f["symbol"] == "missing/script_name"
+        for f in scan_data["findings"]
+    )
+
+    # 3. Cached GET returns the same report
+    cached = client.get("/api/validate/script-impact")
+    assert cached.status_code == 200
+    cached_data = cached.json()
+    assert cached_data["scanned"] is True
+    assert cached_data["generated_at"] == scan_data["generated_at"]
+    assert cached_data["findings"] == scan_data["findings"]
+
+    # 4. Updating active playset invalidates the cache via epoch bump
+    put_res = client.put("/api/playsets/default", json={"name": "Renamed Default"})
+    assert put_res.status_code == 200
+    after_put = client.get("/api/validate/script-impact")
+    assert after_put.status_code == 200
+    assert after_put.json()["scanned"] is False
+
+    # 5. Re-scan, then switching playset invalidates the cache
+    assert client.post("/api/validate/script-impact/scan").status_code == 200
+    assert client.get("/api/validate/script-impact").json()["scanned"] is True
+    imp_res = client.post(
+        "/api/playsets/import/json",
+        json={"name": "Empty Playset", "mods": []},
+    )
+    assert imp_res.status_code == 200
+    after_switch = client.get("/api/validate/script-impact")
+    assert after_switch.status_code == 200
+    assert after_switch.json()["scanned"] is False
+
+
 def test_cli_validate_and_strict_exit_codes(tmp_path: Path, capsys):
     game, user, data = _setup_fixture_env(tmp_path)
 
@@ -1022,9 +1085,11 @@ def test_api_route_table_order_and_operation_ids(tmp_path: Path):
         ("GET", "/api/validate/candidates"),
         ("POST", "/api/validate/candidates/scan"),
         ("POST", "/api/validate/whatif"),
+        ("GET", "/api/validate/script-impact"),
+        ("POST", "/api/validate/script-impact/scan"),
     ]
 
-    assert len(api_routes) == 46
+    assert len(api_routes) == 48
     assert api_routes == expected_api_routes
 
     # Route-order invariants
@@ -1032,7 +1097,7 @@ def test_api_route_table_order_and_operation_ids(tmp_path: Path):
     assert api_routes.index(("GET", "/api/patches/history")) < api_routes.index(("GET", "/api/patches/{slug}"))
     assert all_routes[-1] == ("GET", "/{full_path:path}")
 
-    # OpenAPI operationIds present and unique for all 46 /api/* operations
+    # OpenAPI operationIds present and unique for all 48 /api/* operations
     schema = app.openapi()
     operation_ids: list[str] = []
     for method, path in expected_api_routes:
@@ -1040,7 +1105,7 @@ def test_api_route_table_order_and_operation_ids(tmp_path: Path):
         op_id = op.get("operationId")
         assert isinstance(op_id, str) and op_id
         operation_ids.append(op_id)
-    assert len(set(operation_ids)) == 46
+    assert len(set(operation_ids)) == 48
 
 
 def test_patch_entry_crud_and_sync_reindex(tmp_path: Path):

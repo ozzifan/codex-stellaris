@@ -29,6 +29,7 @@ from stellaris_codex.playsets.steam_api import SteamWorkshopClient
 from stellaris_codex.playsets.store import PlaysetStore, _atomic_write_json, _slugify_name
 from stellaris_codex.validate.baseline import ErrorLogCache
 from stellaris_codex.validate.candidates import CandidatesReport
+from stellaris_codex.validate.script_impact import ScriptImpactReport
 
 
 @dataclass
@@ -84,6 +85,8 @@ class CodexState:
         self.world_index: WorldIndex = WorldIndex(layers=[], active_files={}, conflicts=[])
         self.candidates_report: CandidatesReport | None = None
         self._candidates_epoch: int = 0
+        self.script_impact_report: ScriptImpactReport | None = None
+        self._script_impact_epoch: int = 0
         self.loca_store: LocaStore | None = None
         self.tech_graph: TechGraph | None = None
         self._catalog_epoch: int = 0
@@ -274,6 +277,10 @@ class CodexState:
         self.candidates_report = None
         self._candidates_epoch += 1
 
+    def invalidate_script_impact(self) -> None:
+        self.script_impact_report = None
+        self._script_impact_epoch += 1
+
     def invalidate_catalog(self) -> None:
         self.loca_store = None
         self.tech_graph = None
@@ -403,6 +410,7 @@ class CodexState:
         log_stderr: bool = False,
     ) -> WorldIndex:
         self.invalidate_candidates()
+        self.invalidate_script_impact()
         self.invalidate_catalog()
         if self.vanilla_manifest is None:
             if self.paths.game_dir is not None and self.paths.game_dir.is_dir():
