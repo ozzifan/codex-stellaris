@@ -17,6 +17,7 @@ from stellaris_codex.validate.candidates import (
     build_active_lookup_maps,
     score_candidates_from_manifests,
 )
+from stellaris_codex.validate.script_impact import analyze_script_impact
 from stellaris_codex.validate.whatif import (
     WhatIfAddMod,
     WhatIfReorder,
@@ -184,3 +185,48 @@ def validate_whatif(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return asdict(report)
+
+
+@router.get("/api/validate/script-impact")
+def validate_script_impact_cached(state: CodexState = Depends(get_codex_state)) -> dict[str, Any]:
+    with state._lock:
+        if state.script_impact_report is not None:
+            return asdict(state.script_impact_report)
+        playset_slug = state.active_slug
+    return {
+        "scanned": False,
+        "playset_slug": playset_slug,
+        "generated_at": "",
+        "elapsed_ms": 0,
+        "affected_mod_count": 0,
+        "scanned_file_count": 0,
+        "truncated": False,
+        "total_findings": 0,
+        "summary": {
+            "total": 0,
+            "errors": 0,
+            "warnings": 0,
+            "infos": 0,
+            "missing_reference": 0,
+            "broken_reference": 0,
+            "dropped_producer": 0,
+            "overridden_dependency": 0,
+        },
+        "override_groups": [],
+        "findings": [],
+    }
+
+
+@router.post("/api/validate/script-impact/scan")
+def validate_script_impact_scan(state: CodexState = Depends(get_codex_state)) -> dict[str, Any]:
+    with state._lock:
+        scan_epoch = state._script_impact_epoch
+        world_index = state.world_index
+        playset_slug = state.active_slug
+
+    report = analyze_script_impact(world_index, playset_slug=playset_slug)
+
+    with state._lock:
+        if state._script_impact_epoch == scan_epoch:
+            state.script_impact_report = report
+        return asdict(report)
