@@ -213,6 +213,48 @@ export interface ConflictDiffResponse {
   timeline: ProvenanceEntryDto[];
 }
 
+export type MergeFieldStatus =
+  | "agreed"
+  | "auto_left"
+  | "auto_right"
+  | "auto_both"
+  | "only_left"
+  | "only_right"
+  | "removed_left"
+  | "removed_right"
+  | "conflict";
+
+export type MergeChoice = "left" | "right" | "both" | "base" | "omit";
+
+export interface MergeFieldDto {
+  key: string;
+  repeatable: boolean;
+  required: boolean;
+  status: MergeFieldStatus;
+  default_choice: MergeChoice;
+  base_raw: string | null;
+  left_raw: string | null;
+  right_raw: string | null;
+  both_raw: string | null;
+  both_warning: string | null;
+}
+
+export interface MergePreviewResponse {
+  conflict_id: string;
+  supported: boolean;
+  reason: string | null;
+  mode: "3way" | "2way";
+  base_layer: number | null;
+  left_layer: number;
+  right_layer: number;
+  header: string;
+  footer: string;
+  fields: MergeFieldDto[];
+  summary: Record<string, number>;
+  default_merged_text: string;
+  var_warnings: string[];
+}
+
 export interface PatchSummary {
   slug: string;
   name: string;
@@ -276,6 +318,7 @@ export interface PatchCommitDto {
 export interface ResolveConflictRequest {
   conflict_id: string;
   source_layer: number;
+  extra_source_layers?: number[];
   custom_content?: string | null;
   target_filename?: string | null;
   tier_override?: "file" | null;
