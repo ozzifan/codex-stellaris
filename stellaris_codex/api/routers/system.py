@@ -1,0 +1,90 @@
+"""System, status, reindex, and game-launch endpoints."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import threading
+import time
+import webbrowser
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import JSONResponse
+
+from stellaris_codex.api.deps import get_codex_state, resolve_paradox_status_fn
+from stellaris_codex.api.schemas import LaunchRequest
+from stellaris_codex.api.state import CodexState
+from stellaris_codex.env import STELLARIS_APP_ID
+
+router = APIRouter()
+
+
+@router.get("/api/status")
+def get_status(state: CodexState = Depends(get_codex_state)) -> dict[str, Any]:
+    return state.status_payload()
+
+
+@router.get("/api/system/paradox-status")
+def get_system_paradox_status(request: Request) -> dict[str, bool]:
+    lock: threading.Lock | None = getattr(request.app.state, "_paradox_cache_lock", None)
+    if lock is None:
+        lock = threading.Lock()
+        request.app.state._paradox_cache_lock = lock
+        request.app.state._paradox_cache_ts = 0.0
+        request.app.state._paradox_cache_val = None
+
+    now = time.monotonic()
+    with lock:
+        cached_val = getattr(request.app.state, "_paradox_cache_val", None)
+        cached_ts = getattr(request.app.state, "_paradox_cache_ts", 0.0)
+        if cached_val is not None and (now - cached_ts) < 5.0:
+            return dict(cached_val)
+
+    fresh = resolve_paradox_status_fn()()
+    with lock:
+        request.app.state._paradox_cache_val = dict(fresh)
+        request.app.state._paradox_cache_ts = time.monotonic()
+    return fresh
+
+
+@router.post("/api/reindex")
+def post_reindex(
+    full: bool = Query(default=False),
+    background: bool = Query(default=False),
+    state: CodexState = Depends(get_codex_state),
+) -> Any:
+    if state.is_indexing():
+        raise HTTPException(status_code=409, detail="Indexing already in progress")
+    if background:
+        if not state.start_background_reindex(full=full):
+            raise HTTPException(status_code=409, detail="Indexing already in progress")
+        return JSONResponse(status_code=202, content=state.status_payload())
+    state.reindex(full=full)
+    return state.status_payload()
+
+
+@router.post("/api/launch")
+def post_launch(
+    req: LaunchRequest,
+    state: CodexState = Depends(get_codex_state),
+) -> dict[str, str]:
+    mode = req.mode.strip().lower()
+    if mode == "steam":
+        uri = f"steam://rungameid/{STELLARIS_APP_ID}"
+        if sys.platform == "win32":
+            os.startfile(uri)  # type: ignore[attr-defined]
+        else:
+            webbrowser.open(uri)
+        return {"status": "launched", "mode": "steam"}
+    if mode == "direct":
+        if state.paths.game_dir is None:
+            raise HTTPException(status_code=404, detail="Stellaris game_dir is not configured.")
+        exe_name = "stellaris.exe" if sys.platform == "win32" else "stellaris"
+        exe_path = state.paths.game_dir / exe_name
+        if not exe_path.is_file():
+            raise HTTPException(status_code=404, detail=f"Stellaris executable not found: {exe_path}")
+        subprocess.Popen([str(exe_path)], cwd=str(state.paths.game_dir))
+        return {"status": "launched", "mode": "direct"}
+    raise HTTPException(status_code=400, detail=f"Unsupported launch mode: {req.mode!r}")

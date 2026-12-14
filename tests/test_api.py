@@ -1221,6 +1221,118 @@ def test_codex_state_stale_tmp_cleanup_and_progress_transitions(tmp_path: Path, 
     assert observed[-1]["phase"] == "ready"
 
 
+def test_readiness_gate_while_indexing_and_recovery(tmp_path: Path):
+    import threading
+    import time
+
+    game, user, data = _setup_fixture_env(tmp_path)
+    pause_event = threading.Event()
+    app = create_app(
+        paths=discover_paths(game_dir=game, user_dir=user),
+        data_root=data,
+        defer_index=True,
+        index_pause_event=pause_event,
+    )
+    client = TestClient(app, headers={"X-Codex-Request": "1"})
+
+    try:
+        # Exempt routes return 200 while indexing
+        status_res = client.get("/api/status")
+        assert status_res.status_code == 200
+        status_body = status_res.json()
+        assert status_body["indexing"]["state"] == "indexing"
+        active_slug = status_body["active_playset_slug"]
+
+        paradox_res = client.get("/api/system/paradox-status")
+        assert paradox_res.status_code == 200
+
+        # Data routes return 503 Service Unavailable while indexing
+        mods_res = client.get("/api/mods")
+        assert mods_res.status_code == 503
+        assert mods_res.json()["indexing"]["state"] == "indexing"
+
+        cats_res = client.get("/api/catalog/categories")
+        assert cats_res.status_code == 503
+
+        apply_res = client.post(f"/api/playsets/{active_slug}/apply")
+        assert apply_res.status_code == 503
+
+        # Concurrent reindex returns 409 Conflict
+        assert client.post("/api/reindex").status_code == 409
+        assert client.post("/api/reindex", params={"background": True}).status_code == 409
+    finally:
+        pause_event.set()
+
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline:
+        st = client.get("/api/status").json()
+        if st["indexing"]["state"] == "ready":
+            break
+        time.sleep(0.01)
+
+    assert client.get("/api/status").json()["indexing"]["state"] == "ready"
+    assert client.get("/api/mods").status_code == 200
+    assert client.get("/api/catalog/categories").status_code == 200
+
+
+def test_readiness_gate_failed_initial_index_and_background_recovery(tmp_path: Path, monkeypatch):
+    import time
+
+    from stellaris_codex.api import state as state_mod
+
+    game, user, data = _setup_fixture_env(tmp_path)
+    real_build = state_mod.build_or_load_layer_manifest
+    calls = {"count": 0}
+
+    def flaky_build(cdir, layer_key, root_path, archive_path, force_rebuild=False):
+        calls["count"] += 1
+        if calls["count"] == 1:
+            raise RuntimeError("Simulated disk failure")
+        return real_build(cdir, layer_key, root_path, archive_path, force_rebuild=force_rebuild)
+
+    monkeypatch.setattr(state_mod, "build_or_load_layer_manifest", flaky_build)
+
+    app = create_app(
+        paths=discover_paths(game_dir=game, user_dir=user),
+        data_root=data,
+        defer_index=True,
+    )
+    client = TestClient(app, headers={"X-Codex-Request": "1"})
+
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline:
+        st = client.get("/api/status").json()
+        if st["indexing"]["state"] != "indexing":
+            break
+        time.sleep(0.01)
+
+    err_status = client.get("/api/status")
+    assert err_status.status_code == 200
+    assert err_status.json()["indexing"]["state"] == "error"
+    assert "Simulated disk failure" in (err_status.json()["indexing"]["error"] or "")
+    assert app.state.codex.has_ready_index() is False
+
+    # Data routes return 503 (not 200 with empty WorldIndex)
+    assert client.get("/api/mods").status_code == 503
+    assert client.get("/api/catalog/categories").status_code == 503
+
+    # Background reindex returns 202 Accepted and recovers
+    bg_res = client.post("/api/reindex", params={"background": True})
+    assert bg_res.status_code == 202
+    assert bg_res.json()["indexing"]["state"] in ("indexing", "ready")
+
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline:
+        st = client.get("/api/status").json()
+        if st["indexing"]["state"] == "ready":
+            break
+        time.sleep(0.01)
+
+    assert client.get("/api/status").json()["indexing"]["state"] == "ready"
+    assert client.get("/api/mods").status_code == 200
+    assert client.get("/api/catalog/categories").status_code == 200
+
+
 
 
 

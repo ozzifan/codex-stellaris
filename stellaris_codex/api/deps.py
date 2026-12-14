@@ -6,9 +6,12 @@ import sys
 from contextlib import contextmanager
 from dataclasses import asdict
 from datetime import datetime, timezone
-from typing import Any, Callable, Iterator
+from typing import TYPE_CHECKING, Any, Callable, Iterator
 
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
+
+if TYPE_CHECKING:
+    from stellaris_codex.api.state import CodexState
 
 from stellaris_codex.model.types import ConflictRecord
 from stellaris_codex.patch.deploy import UnmanagedModError
@@ -78,3 +81,8 @@ def resolve_paradox_status_fn() -> Callable[[], dict[str, bool]]:
         if callable(fn):
             return fn
     return get_paradox_process_status
+
+
+def get_codex_state(request: Request) -> CodexState:
+    """FastAPI dependency returning the active CodexState from app.state."""
+    return request.app.state.codex
