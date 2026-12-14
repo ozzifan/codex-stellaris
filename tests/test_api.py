@@ -1129,5 +1129,98 @@ def test_patch_entry_crud_and_sync_reindex(tmp_path: Path):
     assert reindex_full_res.json()["active_mods"] == 1
 
 
+def test_codex_state_stale_tmp_cleanup_and_progress_transitions(tmp_path: Path, monkeypatch):
+    import threading
+    import time
+
+    from stellaris_codex.api import state as state_mod
+    from stellaris_codex.api.state import CodexState, IndexingProgress
+
+    game, user, data = _setup_fixture_env(tmp_path)
+    cache_dir = data / ".stellariscodex_cache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    stale_a = cache_dir / "vanilla.manifest.json.tmp"
+    stale_b = cache_dir / "abandoned.tmp"
+    keep_file = cache_dir / "keep.json"
+    stale_a.write_text("partial", encoding="utf-8")
+    stale_b.write_text("partial", encoding="utf-8")
+    keep_file.write_text("{}", encoding="utf-8")
+
+    observed: list[dict[str, object]] = []
+    real_build = state_mod.build_or_load_layer_manifest
+    real_resolve = state_mod.resolve_world_index
+
+    def spy_build(cdir, layer_key, root_path, archive_path, force_rebuild=False):
+        observed.append({"hook": f"build:{layer_key}", **active_state.indexing_payload()})
+        return real_build(cdir, layer_key, root_path, archive_path, force_rebuild=force_rebuild)
+
+    def spy_resolve(layers, compat_version=None):
+        observed.append({"hook": "resolve", **active_state.indexing_payload()})
+        return real_resolve(layers, compat_version=compat_version)
+
+    pause_event = threading.Event()
+    monkeypatch.setattr(state_mod, "build_or_load_layer_manifest", spy_build)
+    monkeypatch.setattr(state_mod, "resolve_world_index", spy_resolve)
+
+    active_state = CodexState(
+        paths=discover_paths(game_dir=game, user_dir=user),
+        data_root=data,
+        defer_index=True,
+        index_pause_event=pause_event,
+    )
+
+    # Stale *.tmp files swept on init; non-tmp files preserved
+    assert not stale_a.exists()
+    assert not stale_b.exists()
+    assert keep_file.is_file()
+
+    # Deterministic pause holds indexing in "indexing"
+    assert active_state.is_indexing() is True
+    assert active_state.has_ready_index() is False
+    paused_payload = active_state.indexing_payload()
+    assert paused_payload["state"] == "indexing"
+    assert isinstance(IndexingProgress(), IndexingProgress)
+    # Concurrent background reindex is rejected while indexing
+    assert active_state.start_background_reindex() is False
+
+    pause_event.set()
+    deadline = time.monotonic() + 5.0
+    while active_state.is_indexing() and time.monotonic() < deadline:
+        time.sleep(0.01)
+
+    assert active_state.is_indexing() is False
+    assert active_state.has_ready_index() is True
+    ready_payload = active_state.indexing_payload()
+    assert ready_payload["state"] == "ready"
+    assert ready_payload["phase"] == "ready"
+
+    by_hook = {item["hook"]: item for item in observed}
+    assert by_hook["build:vanilla"]["state"] == "indexing"
+    assert by_hook["build:vanilla"]["phase"] == "vanilla"
+    assert by_hook["build:vanilla"]["current_layer_name"] == "Stellaris (Vanilla)"
+
+    assert by_hook["build:mod/ugc_683230077.mod"]["state"] == "indexing"
+    assert by_hook["build:mod/ugc_683230077.mod"]["phase"] == "mods"
+    assert by_hook["build:mod/ugc_683230077.mod"]["total_layers"] == 1
+    assert by_hook["build:mod/ugc_683230077.mod"]["completed_layers"] == 0
+    assert by_hook["build:mod/ugc_683230077.mod"]["current_layer_name"] == "NSC3"
+
+    assert by_hook["resolve"]["state"] == "indexing"
+    assert by_hook["resolve"]["phase"] == "resolving"
+    assert by_hook["resolve"]["completed_layers"] == 1
+    assert by_hook["resolve"]["total_layers"] == 1
+
+    # resolve_active(report_progress=False) leaves IndexingProgress unchanged
+    observed.clear()
+    before_resolve = active_state.indexing_payload()
+    active_state.resolve_active(report_progress=False)
+    after_resolve = active_state.indexing_payload()
+    assert after_resolve == before_resolve
+    assert observed[-1]["hook"] == "resolve"
+    assert observed[-1]["state"] == "ready"
+    assert observed[-1]["phase"] == "ready"
+
+
+
 
 
