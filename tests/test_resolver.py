@@ -292,3 +292,50 @@ def test_non_mod_files_excluded_from_vfs_and_conflicts(tmp_path: Path):
     assert set(plan.active_files.keys()) == {"gfx/interface/icon.dds"}
     assert [c.key for c in plan.file_conflicts] == ["gfx/interface/icon.dds"]
 
+
+def test_lazy_binary_hashing_dirty_manifest_and_newline_alignment(tmp_path: Path):
+    cache_dir = tmp_path / ".cache"
+    mod_a = tmp_path / "ModA"
+    mod_b = tmp_path / "ModB"
+    (mod_a / "gfx").mkdir(parents=True)
+    (mod_b / "gfx").mkdir(parents=True)
+    (mod_a / "gfx" / "same.dds").write_bytes(b"DDS_SAME")
+    (mod_b / "gfx" / "same.dds").write_bytes(b"DDS_SAME")
+    (mod_a / "gfx" / "diff.dds").write_bytes(b"DDS_ONE")
+    (mod_b / "gfx" / "diff.dds").write_bytes(b"DDS_TWO")
+
+    manifest_a, _ = build_or_load_layer_manifest(cache_dir, "layer_a", mod_a, None)
+    manifest_b, _ = build_or_load_layer_manifest(cache_dir, "layer_b", mod_b, None)
+    assert manifest_a.files["gfx/same.dds"].sha256 == ""
+    assert manifest_a.files["gfx/diff.dds"].sha256 == ""
+
+    cache_files = list(cache_dir.glob("*.json"))
+    assert len(cache_files) == 2
+    mtimes_before = {p: p.stat().st_mtime_ns for p in cache_files}
+
+    # Warm re-load with no file changes must NOT rewrite manifest files
+    build_or_load_layer_manifest(cache_dir, "layer_a", mod_a, None)
+    build_or_load_layer_manifest(cache_dir, "layer_b", mod_b, None)
+    assert {p: p.stat().st_mtime_ns for p in cache_files} == mtimes_before
+
+    plan = build_vfs_plan(
+        [
+            VfsLayerInput(1, "mod_a", "ModA", mod_a, None, (), manifest_a),
+            VfsLayerInput(2, "mod_b", "ModB", mod_b, None, (), manifest_b),
+        ]
+    )
+    by_key = {c.key: c for c in plan.file_conflicts}
+    assert by_key["gfx/same.dds"].identical is True
+    assert by_key["gfx/diff.dds"].identical is False
+
+    # Lone CR or U+2028 inside comments must not shift read_layer_lines vs clausewitz.py
+    (mod_a / "common" / "traits").mkdir(parents=True)
+    trait_path = mod_a / "common" / "traits" / "00_traits.txt"
+    trait_path.write_bytes(b"# comment with lone \r and \xe2\x80\xa8 sep\ntrait_test = {\n    cost = 1\n}\n")
+    manifest_cr, _ = build_or_load_layer_manifest(cache_dir, "layer_cr", mod_a, None, force_rebuild=True)
+    obj = manifest_cr.files["common/traits/00_traits.txt"].objects[0]
+    layer_cr = VfsLayerInput(1, "mod_a", "ModA", mod_a, None, (), manifest_cr)
+    extracted = read_layer_lines(layer_cr, "common/traits/00_traits.txt", obj.start_line, obj.end_line)
+    assert extracted.startswith("trait_test = {")
+    assert extracted.strip().endswith("}")
+

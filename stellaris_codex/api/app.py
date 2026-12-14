@@ -8,6 +8,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 import webbrowser
 from contextlib import contextmanager
 from dataclasses import asdict
@@ -15,7 +16,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator, Literal
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -658,13 +659,39 @@ def create_app(
     app = FastAPI(title="Stellaris Codex", version="0.1.0")
     app.state.codex = state
 
+    _paradox_cache_lock = threading.Lock()
+    _paradox_cache_ts = 0.0
+    _paradox_cache_val: dict[str, bool] | None = None
+
+    @app.middleware("http")
+    async def _csrf_guard(request: Request, call_next):
+        if request.url.path.startswith("/api/") and request.method in {"POST", "PUT", "PATCH", "DELETE"}:
+            if request.headers.get("sec-fetch-site", "").lower() == "cross-site":
+                return JSONResponse({"detail": "Cross-site mutating requests are forbidden"}, status_code=403)
+            origin = request.headers.get("origin")
+            expected_origin = f"{request.url.scheme}://{request.url.netloc}".lower()
+            if origin is not None and origin.rstrip("/").lower() != expected_origin:
+                return JSONResponse({"detail": "Cross-origin mutating requests are forbidden"}, status_code=403)
+            if request.headers.get("x-codex-request") != "1":
+                return JSONResponse({"detail": "Missing X-Codex-Request header"}, status_code=403)
+        return await call_next(request)
+
     @app.get("/api/status")
     def get_status() -> dict[str, Any]:
         return state.status_payload()
 
     @app.get("/api/system/paradox-status")
     def get_system_paradox_status() -> dict[str, bool]:
-        return get_paradox_process_status()
+        nonlocal _paradox_cache_ts, _paradox_cache_val
+        now = time.monotonic()
+        with _paradox_cache_lock:
+            if _paradox_cache_val is not None and (now - _paradox_cache_ts) < 5.0:
+                return dict(_paradox_cache_val)
+        fresh = get_paradox_process_status()
+        with _paradox_cache_lock:
+            _paradox_cache_val = dict(fresh)
+            _paradox_cache_ts = time.monotonic()
+        return fresh
 
     @app.post("/api/reindex")
     def post_reindex(full: bool = Query(default=False)) -> dict[str, Any]:

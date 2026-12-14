@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import posixpath
+import zipfile
 from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -35,6 +36,21 @@ def _conflict_id(tier: str, category: str, key: str) -> str:
 
 def _normalize_replace_path(rp: str) -> str:
     return rp.replace("\\", "/").strip("/").lower()
+
+
+def _lazy_file_sha256(layer: VfsLayerInput, fe: FileEntry) -> str:
+    """Return cached sha256 or lazily hash raw file bytes for colliding unparsed assets."""
+    if fe.sha256:
+        return fe.sha256
+    try:
+        if layer.archive_path is not None:
+            with zipfile.ZipFile(layer.archive_path, "r") as zf:
+                return hashlib.sha256(zf.read(fe.display_path)).hexdigest()
+        if layer.root_path is not None:
+            return hashlib.sha256((layer.root_path / fe.display_path).read_bytes()).hexdigest()
+    except (OSError, KeyError, zipfile.BadZipFile):
+        return ""
+    return ""
 
 
 def build_vfs_plan(layers: list[VfsLayerInput]) -> VfsPlan:
@@ -82,7 +98,8 @@ def build_vfs_plan(layers: list[VfsLayerInput]) -> VfsPlan:
             losers = entries[:-1]
             mod_count = sum(1 for idx, _ in entries if idx > 0)
             scope = "mod_conflict" if mod_count >= 2 else "vanilla_override"
-            identical = len({fe.sha256 for _, fe in entries}) == 1
+            hashes = {idx: _lazy_file_sha256(layer_by_idx[idx], fe) for idx, fe in entries}
+            identical = all(hashes.values()) and len(set(hashes.values())) == 1
             prev_idx, _ = losers[-1]
             prev_layer = layer_by_idx[prev_idx]
 
@@ -95,7 +112,7 @@ def build_vfs_plan(layers: list[VfsLayerInput]) -> VfsPlan:
                     start_line=None,
                     end_line=None,
                     status="winner" if idx == winner_idx else "shadowed_by_file",
-                    normalized_hash=fe.sha256,
+                    normalized_hash=hashes[idx],
                 )
                 for idx, fe in entries
             )

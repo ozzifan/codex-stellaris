@@ -1056,3 +1056,58 @@ def test_whatif_read_only_deltas_and_error_log_isolation(tmp_path: Path):
     # Strict read-only check: original playset & world_index untouched
     assert [(i.registry_id, i.enabled) for i in playset.items] == orig_items_snapshot
     assert [c.conflict_id for c in wi.conflicts] == orig_conflict_ids
+
+
+def test_whatif_excludes_identical_conflicts_from_deltas(tmp_path: Path):
+    from stellaris_codex.index.cache import build_or_load_layer_manifest
+    from stellaris_codex.index.resolver import resolve_world_index
+    from stellaris_codex.index.vfs import VfsLayerInput
+    from stellaris_codex.model.types import Playset, PlaysetItem
+    from stellaris_codex.validate.whatif import WhatIfRequest, simulate_whatif
+
+    cache_dir = tmp_path / ".cache"
+    vanilla_dir = tmp_path / "vanilla"
+    mod_a = tmp_path / "mod_a"
+    mod_b = tmp_path / "mod_b"
+    vanilla_dir.mkdir(parents=True)
+    for d in (mod_a, mod_b):
+        (d / "common" / "buildings").mkdir(parents=True)
+        (d / "common" / "buildings" / "00_same.txt").write_text(
+            "building_identical = { cost = 100 }\n", encoding="utf-8"
+        )
+
+    descriptors = {
+        "mod/a.mod": ModDescriptor("mod/a.mod", "Mod A", path=mod_a, supported_version="4.5.*"),
+        "mod/b.mod": ModDescriptor("mod/b.mod", "Mod B", path=mod_b, supported_version="4.5.*"),
+    }
+    playset = Playset(
+        slug="test",
+        name="Test",
+        source="local",
+        updated_at="2026-12-15T00:00:00Z",
+        items=[
+            PlaysetItem(type="mod", registry_id="mod/a.mod", enabled=True),
+            PlaysetItem(type="mod", registry_id="mod/b.mod", enabled=True),
+        ],
+    )
+    layers = [
+        VfsLayerInput(0, "vanilla", "Vanilla", vanilla_dir, None, (), build_or_load_layer_manifest(cache_dir, "vanilla", vanilla_dir, None)[0]),
+        VfsLayerInput(1, "mod/a.mod", "Mod A", mod_a, None, (), build_or_load_layer_manifest(cache_dir, "mod_a", mod_a, None)[0]),
+        VfsLayerInput(2, "mod/b.mod", "Mod B", mod_b, None, (), build_or_load_layer_manifest(cache_dir, "mod_b", mod_b, None)[0]),
+    ]
+    wi = resolve_world_index(layers, compat_version="4.5")
+    assert any(c.identical for c in wi.conflicts)
+
+    gv = GameVersionInfo(version="Cygnus v4.5.4", raw_version="4.5.4", mods_compatibility_version="4.5")
+    report = simulate_whatif(
+        playset=playset,
+        baseline_world_index=wi,
+        descriptors=descriptors,
+        request=WhatIfRequest(disable_mods=["mod/b.mod"]),
+        cache_dir=cache_dir,
+        steam_items={},
+        game_version=gv,
+        user_dir=tmp_path,
+    )
+    assert report.summary["resolved_conflicts_count"] == 0
+    assert report.summary["new_conflicts_count"] == 0

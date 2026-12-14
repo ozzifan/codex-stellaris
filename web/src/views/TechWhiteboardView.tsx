@@ -770,6 +770,9 @@ export function TechWhiteboardView() {
             {tierColumns.map((tierVal) => {
               const colKey = tierVal === null ? "untiered" : String(tierVal);
               const colNodes = nodesByTier.get(colKey) ?? [];
+              if (focusTechId !== null && colNodes.length === 0) {
+                return null;
+              }
               const isDropActive = dragOverTier === colKey;
 
               return (

@@ -268,7 +268,11 @@ def read_layer_lines(
     if start_line is None and end_line is None:
         return text
 
-    lines = text.splitlines(keepends=True)
+    raw_parts = text.split("\n")
+    lines = [
+        part + ("\n" if i < len(raw_parts) - 1 else "")
+        for i, part in enumerate(raw_parts)
+    ]
     s = max(0, (start_line - 1) if start_line is not None else 0)
     e = end_line if end_line is not None else len(lines)
     return "".join(lines[s:e])

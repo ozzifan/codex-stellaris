@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertCircle,
   BookOpen,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   ExternalLink,
@@ -42,6 +43,7 @@ export function CatalogView({
   const [searchQuery, setSearchQuery] = useState("");
   const [modFilter, setModFilter] = useState<string>("");
   const [overriddenOnly, setOverriddenOnly] = useState(false);
+  const [showOtherFolders, setShowOtherFolders] = useState(false);
   const [offset, setOffset] = useState(0);
 
   const [items, setItems] = useState<CatalogEntrySummary[]>([]);
@@ -199,32 +201,45 @@ export function CatalogView({
 
         {genericFolders.length > 0 && (
           <div className="space-y-1">
-            <div className="flex items-center gap-1 px-1 text-[10px] font-semibold tracking-wider text-slate-400 uppercase">
-              <FolderTree className="h-3 w-3" />
-              Other Folders ({genericFolders.length})
-            </div>
-            <div className="max-h-72 space-y-0.5 overflow-y-auto pr-1">
-              {genericFolders.map((folder) => {
-                const active = selectedCategoryId === folder.id && !selectedIsCurated;
-                return (
-                  <button
-                    key={folder.id}
-                    type="button"
-                    onClick={() => handleSelectCategory(folder.id, false)}
-                    className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1 text-left text-[11px] transition ${
-                      active
-                        ? "bg-cyan-500/15 font-semibold text-cyan-200 ring-1 ring-cyan-500/40"
-                        : "text-slate-400 hover:bg-slate-800/70 hover:text-slate-200"
-                    }`}
-                  >
-                    <span className="truncate font-mono">{folder.name}</span>
-                    <span className="ml-2 shrink-0 font-mono text-[10px] text-slate-500">
-                      {folder.count}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
+            <button
+              type="button"
+              onClick={() => setShowOtherFolders((v) => !v)}
+              className="flex w-full items-center justify-between rounded-lg px-1 py-1 text-[10px] font-semibold tracking-wider text-slate-400 uppercase transition hover:bg-slate-800/50 hover:text-slate-200"
+            >
+              <span className="flex items-center gap-1">
+                <FolderTree className="h-3 w-3" />
+                Other Folders ({genericFolders.length})
+              </span>
+              {showOtherFolders ? (
+                <ChevronDown className="h-3 w-3" />
+              ) : (
+                <ChevronRight className="h-3 w-3" />
+              )}
+            </button>
+            {showOtherFolders && (
+              <div className="max-h-72 space-y-0.5 overflow-y-auto pr-1">
+                {genericFolders.map((folder) => {
+                  const active = selectedCategoryId === folder.id && !selectedIsCurated;
+                  return (
+                    <button
+                      key={folder.id}
+                      type="button"
+                      onClick={() => handleSelectCategory(folder.id, false)}
+                      className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1 text-left text-[11px] transition ${
+                        active
+                          ? "bg-cyan-500/15 font-semibold text-cyan-200 ring-1 ring-cyan-500/40"
+                          : "text-slate-400 hover:bg-slate-800/70 hover:text-slate-200"
+                      }`}
+                    >
+                      <span className="truncate font-mono">{folder.name}</span>
+                      <span className="ml-2 shrink-0 font-mono text-[10px] text-slate-500">
+                        {folder.count}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
         )}
       </aside>
