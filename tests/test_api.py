@@ -590,6 +590,16 @@ def test_validate_endpoints_and_steam_refresh_invalidation(tmp_path: Path, monke
     assert put_res.status_code == 200
     assert client.get("/api/validate/candidates").json()["scanned"] is False
 
+    # Re-scan, then import/json (changing active playset) must also invalidate candidate cache
+    assert client.post("/api/validate/candidates/scan").status_code == 200
+    assert client.get("/api/validate/candidates").json()["scanned"] is True
+    imp_res = client.post(
+        "/api/playsets/import/json",
+        json={"name": "Imported Test Playset", "mods": []},
+    )
+    assert imp_res.status_code == 200
+    assert client.get("/api/validate/candidates").json()["scanned"] is False
+
 
 def test_cli_validate_and_strict_exit_codes(tmp_path: Path, capsys):
     game, user, data = _setup_fixture_env(tmp_path)

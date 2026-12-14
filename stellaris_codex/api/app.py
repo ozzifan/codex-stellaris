@@ -234,6 +234,7 @@ class CodexState:
         self.active_slug: str | None = None
         self.world_index: WorldIndex = WorldIndex(layers=[], active_files={}, conflicts=[])
         self.candidates_report: CandidatesReport | None = None
+        self._candidates_epoch: int = 0
         self.error_log_cache: ErrorLogCache | None = None
 
         self._refresh_descriptors()
@@ -352,8 +353,11 @@ class CodexState:
             idx += 1
         return f"{base}-{idx}"
 
-    def _reindex_unlocked(self, full: bool = False) -> None:
+    def invalidate_candidates(self) -> None:
         self.candidates_report = None
+        self._candidates_epoch += 1
+
+    def _reindex_unlocked(self, full: bool = False) -> None:
         self._refresh_descriptors()
         self._load_acf_times()
         self.manifest_warnings = []
@@ -381,6 +385,7 @@ class CodexState:
             self._reindex_unlocked(full=full)
 
     def resolve_active(self, force_rebuild: bool = False) -> WorldIndex:
+        self.invalidate_candidates()
         if self.vanilla_manifest is None:
             if self.paths.game_dir is not None and self.paths.game_dir.is_dir():
                 manifest, warns = build_or_load_layer_manifest(
@@ -813,8 +818,6 @@ def create_app(
             ps.items = [_item_from_dict(item) for item in req.items]
         ps.updated_at = _utc_now_iso()
         state.store.save_playset(ps)
-        with state._lock:
-            state.candidates_report = None
 
         if valid == state.active_slug:
             state.resolve_active()
@@ -840,8 +843,6 @@ def create_app(
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         state._save_active_slug(valid)
-        with state._lock:
-            state.candidates_report = None
         state.resolve_active()
         return {"active_slug": valid, "name": ps.name}
 
@@ -910,7 +911,7 @@ def create_app(
         workshop_ids = [d.remote_file_id for d in state.descriptors if d.remote_file_id]
         refreshed = state.steam_client.fetch_published_file_details(workshop_ids)
         with state._lock:
-            state.candidates_report = None
+            state.invalidate_candidates()
         return {
             "refreshed_count": len(refreshed),
             "warnings": list(state.steam_client.last_warnings),
@@ -1342,6 +1343,7 @@ def create_app(
     @app.post("/api/validate/candidates/scan")
     def validate_candidates_scan() -> dict[str, Any]:
         with state._lock:
+            scan_epoch = state._candidates_epoch
             active_ps = state.get_active_playset()
             descriptors = dict(state.descriptor_map)
             steam_items = state.steam_client._load_cache().get("items", {})
@@ -1385,7 +1387,8 @@ def create_app(
                 acf_installed_times=acf_installed_times,
                 acf_latest_times=acf_latest_times,
             )
-            state.candidates_report = report
+            if state._candidates_epoch == scan_epoch:
+                state.candidates_report = report
             return asdict(report)
 
     @app.post("/api/validate/whatif")
