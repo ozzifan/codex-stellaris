@@ -14,7 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 
 from stellaris_codex.api.deps import get_codex_state, resolve_paradox_status_fn
-from stellaris_codex.api.schemas import LaunchRequest
+from stellaris_codex.api.schemas import LaunchRequest, TargetGameVersionRequest
 from stellaris_codex.api.state import CodexState
 from stellaris_codex.env import STELLARIS_APP_ID
 
@@ -88,3 +88,15 @@ def post_launch(
         subprocess.Popen([str(exe_path)], cwd=str(state.paths.game_dir))
         return {"status": "launched", "mode": "direct"}
     raise HTTPException(status_code=400, detail=f"Unsupported launch mode: {req.mode!r}")
+
+
+@router.put("/api/system/target-version")
+def set_target_game_version(
+    req: TargetGameVersionRequest,
+    state: CodexState = Depends(get_codex_state),
+) -> dict[str, Any]:
+    try:
+        state.set_target_game_version(req.target_version)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return state.status_payload()

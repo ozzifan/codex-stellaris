@@ -74,6 +74,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--user-dir", type=Path, default=None, help="Override Paradox Stellaris user directory")
     parser.add_argument("--workshop-dir", type=Path, default=None, help="Override Steam Workshop 281990 directory")
     parser.add_argument("--data-root", type=Path, default=None, help="Directory for Codex playsets and cache (default: cwd)")
+    parser.add_argument("--target-version", default=None, help="Override target Stellaris version (e.g. 4.6 or auto)")
     return parser
 
 
@@ -88,7 +89,12 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     if args.check:
-        state = CodexState(paths=paths, data_root=args.data_root, force_rebuild=args.rebuild)
+        state = CodexState(
+            paths=paths,
+            data_root=args.data_root,
+            force_rebuild=args.rebuild,
+            target_game_version=args.target_version,
+        )
         status = state.status_payload()
         gv = status["game_version"]
         ver_str = f"{gv['version']} (compat {gv['mods_compatibility_version']})" if gv else "unknown"
@@ -123,16 +129,26 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"Path error: {err}")
             return 1
 
-        state = CodexState(paths=paths, data_root=args.data_root, force_rebuild=args.rebuild)
+        state = CodexState(
+            paths=paths,
+            data_root=args.data_root,
+            force_rebuild=args.rebuild,
+            target_game_version=args.target_version,
+        )
         active_ps = state.get_active_playset()
         steam_items = state.steam_client._load_cache().get("items", {})
 
+        game_version = (
+            state.effective_game_version()
+            if hasattr(state, "effective_game_version")
+            else state.paths.game_version
+        )
         report, _ = audit_baseline(
             playset=active_ps,
             world_index=state.world_index,
             descriptors=state.descriptor_map,
             steam_items=steam_items,
-            game_version=state.paths.game_version,
+            game_version=game_version,
             user_dir=state.paths.user_dir,
             patch_workspace=state.workspace,
             include_error_log=True,
@@ -143,7 +159,7 @@ def main(argv: list[str] | None = None) -> int:
             descriptors=state.descriptor_map,
             cache_dir=state.cache_dir,
             steam_items=steam_items,
-            game_version=state.paths.game_version,
+            game_version=game_version,
             user_dir=state.paths.user_dir,
             acf_installed_times=state.acf_installed_times,
             acf_latest_times=state.acf_latest_times,
@@ -175,6 +191,7 @@ def main(argv: list[str] | None = None) -> int:
         data_root=args.data_root,
         force_rebuild=args.rebuild,
         defer_index=True,
+        target_game_version=args.target_version,
     )
     port = _find_available_port(args.host, args.port)
     url = _browser_url(args.host, port)

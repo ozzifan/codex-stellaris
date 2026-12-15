@@ -25,6 +25,7 @@ interface TopBarProps {
   onReindex: (full: boolean) => Promise<void>;
   onApplyToParadox: (slug: string) => Promise<void>;
   onLaunch: (mode: "steam" | "direct") => Promise<void>;
+  onSetTargetVersion?: (targetVersion: string | null) => Promise<void>;
 }
 
 export function TopBar({
@@ -39,6 +40,7 @@ export function TopBar({
   onReindex,
   onApplyToParadox,
   onLaunch,
+  onSetTargetVersion,
 }: TopBarProps) {
   const [paradoxStatus, setParadoxStatus] = useState<ParadoxStatus>({
     stellaris_running: false,
@@ -49,6 +51,8 @@ export function TopBar({
   const [createMode, setCreateMode] = useState<"new" | "clone">("new");
   const [newPlaysetName, setNewPlaysetName] = useState("");
   const [launchMenuOpen, setLaunchMenuOpen] = useState(false);
+  const [versionMenuOpen, setVersionMenuOpen] = useState(false);
+  const [customVersionInput, setCustomVersionInput] = useState("");
 
   useEffect(() => {
     let cancelled = false;
@@ -121,9 +125,117 @@ export function TopBar({
                   Stellaris Codex
                 </h1>
                 {status?.game_version && (
-                  <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[11px] text-cyan-300 ring-1 ring-slate-700">
-                    v{status.game_version.version}
-                  </span>
+                  <div className="relative">
+                    <button
+                      type="button"
+                      title={
+                        status.target_game_version
+                          ? `Target game version override active (installed: v${status.installed_game_version?.version ?? "unknown"})`
+                          : "Target game version (Auto: installed Stellaris). Click to aim for another version."
+                      }
+                      disabled={busyAction !== null}
+                      onClick={() => {
+                        setCustomVersionInput(status.target_game_version ?? "");
+                        setVersionMenuOpen((v) => !v);
+                      }}
+                      className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[11px] ring-1 transition disabled:opacity-50 ${
+                        status.target_game_version
+                          ? "bg-amber-500/15 text-amber-200 ring-amber-500/50 hover:bg-amber-500/25"
+                          : "bg-slate-800 text-cyan-300 ring-slate-700 hover:bg-slate-700"
+                      }`}
+                    >
+                      <span>
+                        {status.target_game_version
+                          ? `Target: v${status.target_game_version}`
+                          : `v${status.game_version.version}`}
+                      </span>
+                    </button>
+
+                    {versionMenuOpen && (
+                      <div className="absolute left-0 z-30 mt-1.5 w-64 rounded-lg border border-slate-700 bg-slate-900 p-2.5 shadow-xl">
+                        <div className="mb-2 flex items-center justify-between">
+                          <span className="text-[11px] font-semibold text-slate-200">
+                            Target Game Version
+                          </span>
+                          {status.installed_game_version && (
+                            <span className="font-mono text-[10px] text-slate-400">
+                              Installed: {status.installed_game_version.mods_compatibility_version}
+                            </span>
+                          )}
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setVersionMenuOpen(false);
+                            if (onSetTargetVersion) void onSetTargetVersion(null);
+                          }}
+                          className={`mb-2 flex w-full items-center justify-between rounded px-2 py-1 text-left text-[11px] transition ${
+                            !status.target_game_version
+                              ? "bg-cyan-500/15 font-semibold text-cyan-200 ring-1 ring-cyan-500/40"
+                              : "bg-slate-800/70 text-slate-300 hover:bg-slate-800"
+                          }`}
+                        >
+                          <span>Auto (Installed)</span>
+                          <span className="font-mono text-[10px] text-slate-400">
+                            {status.installed_game_version?.mods_compatibility_version ?? "auto"}
+                          </span>
+                        </button>
+
+                        {(status.available_target_versions?.length ?? 0) > 0 && (
+                          <div className="mb-2 flex flex-wrap gap-1">
+                            {status.available_target_versions?.slice(0, 10).map((ver) => {
+                              const active = status.target_game_version === ver;
+                              return (
+                                <button
+                                  key={ver}
+                                  type="button"
+                                  onClick={() => {
+                                    setVersionMenuOpen(false);
+                                    if (onSetTargetVersion) void onSetTargetVersion(ver);
+                                  }}
+                                  className={`rounded px-2 py-0.5 font-mono text-[11px] transition ${
+                                    active
+                                      ? "bg-amber-500/20 font-semibold text-amber-200 ring-1 ring-amber-500/50"
+                                      : "border border-slate-700 bg-slate-950 text-slate-300 hover:border-cyan-500/50 hover:text-cyan-200"
+                                  }`}
+                                >
+                                  {ver}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+
+                        <form
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            const trimmed = customVersionInput.trim();
+                            setVersionMenuOpen(false);
+                            if (onSetTargetVersion) {
+                              void onSetTargetVersion(trimmed || null);
+                            }
+                          }}
+                          className="flex items-center gap-1.5 border-t border-slate-800 pt-2"
+                        >
+                          <input
+                            type="text"
+                            value={customVersionInput}
+                            onChange={(e) => setCustomVersionInput(e.target.value)}
+                            placeholder="e.g. 4.6 or 4.5.4"
+                            aria-label="Custom Target Version"
+                            className="h-7 min-w-0 flex-1 rounded border border-slate-700 bg-slate-950 px-2 font-mono text-[11px] text-slate-100 placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none"
+                          />
+                          <button
+                            type="submit"
+                            className="h-7 rounded bg-cyan-600 px-2.5 text-[11px] font-semibold text-white hover:bg-cyan-500"
+                          >
+                            Apply
+                          </button>
+                        </form>
+                      </div>
+                    )}
+                  </div>
                 )}
               </div>
               <p className="text-[11px] text-slate-400">

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sys
 import threading
 import time
@@ -12,12 +13,12 @@ from typing import Any, Literal
 
 from stellaris_codex.api.deps import _validate_slug_or_400
 from stellaris_codex.catalog import LocaStore, TechGraph, build_loca_store, build_tech_graph
-from stellaris_codex.env import discover_paths
+from stellaris_codex.env import classify_supported_version, discover_paths
 from stellaris_codex.formats.descriptor import discover_descriptors
 from stellaris_codex.formats.vdf import parse_vdf
 from stellaris_codex.index.cache import LayerManifest, build_or_load_layer_manifest
 from stellaris_codex.index.resolver import VfsLayerInput, WorldIndex, resolve_world_index
-from stellaris_codex.model.types import ModDescriptor, Playset, StellarisPaths
+from stellaris_codex.model.types import GameVersionInfo, ModDescriptor, Playset, StellarisPaths
 from stellaris_codex.patch.workspace import PatchWorkspace
 from stellaris_codex.playsets.paradox_sync import (
     SchemaMismatchError,
@@ -30,6 +31,34 @@ from stellaris_codex.playsets.store import PlaysetStore, _atomic_write_json, _sl
 from stellaris_codex.validate.baseline import ErrorLogCache
 from stellaris_codex.validate.candidates import CandidatesReport
 from stellaris_codex.validate.script_impact import ScriptImpactReport
+
+
+_TARGET_VERSION_RE = re.compile(r"^(\d+)\.(\d+)(?:\.(\d+))?$")
+_COMMON_TARGET_VERSIONS = ("4.6", "4.5", "4.4", "4.3", "4.2", "4.1", "4.0", "3.14")
+
+
+def normalize_target_game_version(value: str | None) -> str | None:
+    """Normalize a user-chosen target Stellaris version (or None for auto/installed)."""
+    if value is None:
+        return None
+    cleaned = value.strip()
+    if not cleaned or cleaned.lower() == "auto":
+        return None
+    if cleaned[0] in ("v", "V"):
+        cleaned = cleaned[1:].strip()
+    if cleaned.endswith(".*"):
+        cleaned = cleaned[:-2].strip()
+    elif cleaned.endswith("*"):
+        cleaned = cleaned[:-1].rstrip(".").strip()
+    m = _TARGET_VERSION_RE.match(cleaned)
+    if m is None:
+        raise ValueError(
+            f"Invalid Stellaris version {value!r}; expected M.m or M.m.p (e.g. '4.6' or '4.5.4')."
+        )
+    major, minor, patch = int(m.group(1)), int(m.group(2)), m.group(3)
+    if patch is not None:
+        return f"{major}.{minor}.{int(patch)}"
+    return f"{major}.{minor}"
 
 
 @dataclass
@@ -54,6 +83,7 @@ class CodexState:
         force_rebuild: bool = False,
         defer_index: bool = False,
         index_pause_event: threading.Event | None = None,
+        target_game_version: str | None = None,
     ) -> None:
         self.paths: StellarisPaths = paths if paths is not None else discover_paths()
         self.data_root: Path = Path(data_root) if data_root is not None else Path.cwd()
@@ -82,6 +112,18 @@ class CodexState:
         self.acf_latest_times: dict[str, int] = {}
 
         self.active_slug: str | None = None
+        self.target_game_version: str | None = None
+        if target_game_version is not None:
+            self.target_game_version = normalize_target_game_version(target_game_version)
+        else:
+            saved_ui = self._load_ui_state()
+            raw_target = saved_ui.get("target_game_version")
+            if isinstance(raw_target, str) and raw_target.strip():
+                try:
+                    self.target_game_version = normalize_target_game_version(raw_target)
+                except ValueError:
+                    self.target_game_version = None
+
         self.world_index: WorldIndex = WorldIndex(layers=[], active_files={}, conflicts=[])
         self.candidates_report: CandidatesReport | None = None
         self._candidates_epoch: int = 0
@@ -95,6 +137,8 @@ class CodexState:
         self._refresh_descriptors()
         self._load_acf_times()
         self._init_active_playset()
+        if target_game_version is not None:
+            self._save_ui_state()
         if defer_index:
             self.start_background_reindex(full=force_rebuild)
         else:
@@ -162,10 +206,60 @@ class CodexState:
             # Error state and message are already recorded in self.progress by reindex().
             pass
 
+    def effective_game_version(self) -> GameVersionInfo | None:
+        installed = self.paths.game_version
+        if self.target_game_version is None:
+            return installed
+        parts = self.target_game_version.split(".")
+        major_minor = f"{parts[0]}.{parts[1]}"
+        if installed is not None and installed.mods_compatibility_version == major_minor:
+            return GameVersionInfo(
+                version=installed.version,
+                raw_version=self.target_game_version if len(parts) == 3 else installed.raw_version,
+                mods_compatibility_version=major_minor,
+            )
+        return GameVersionInfo(
+            version=f"Target v{self.target_game_version}",
+            raw_version=self.target_game_version,
+            mods_compatibility_version=major_minor,
+        )
+
     def _compat_version(self) -> str | None:
-        if self.paths.game_version is not None:
-            return self.paths.game_version.mods_compatibility_version or None
+        eff = self.effective_game_version()
+        if eff is not None:
+            return eff.mods_compatibility_version or None
         return None
+
+    def available_target_versions(self) -> list[str]:
+        versions: set[str] = set(_COMMON_TARGET_VERSIONS)
+        if self.paths.game_version and self.paths.game_version.mods_compatibility_version:
+            versions.add(self.paths.game_version.mods_compatibility_version)
+        if self.target_game_version:
+            parts = self.target_game_version.split(".")
+            versions.add(f"{parts[0]}.{parts[1]}")
+        for d in self.descriptors:
+            if not d.supported_version:
+                continue
+            cleaned = d.supported_version.strip().lstrip("vV")
+            m = re.match(r"^(\d+)\.(\d+)", cleaned)
+            if m:
+                versions.add(f"{int(m.group(1))}.{int(m.group(2))}")
+
+        def _ver_key(v: str) -> tuple[int, int]:
+            p = v.split(".")
+            return (int(p[0]), int(p[1]))
+
+        return sorted(versions, key=_ver_key, reverse=True)
+
+    def set_target_game_version(self, value: str | None) -> None:
+        normalized = normalize_target_game_version(value)
+        with self._lock:
+            self.target_game_version = normalized
+            self._save_ui_state()
+            compat = self._compat_version()
+            for desc in self.descriptors:
+                desc.version_status = classify_supported_version(desc.supported_version, compat)
+            self.resolve_active()
 
     def _refresh_descriptors(self) -> None:
         if self.paths.user_dir is not None and self.paths.user_dir.is_dir():
@@ -209,20 +303,33 @@ class CodexState:
                         except (TypeError, ValueError):
                             pass
 
-    def _save_active_slug(self, slug: str | None) -> None:
-        self.active_slug = slug
-        if slug is not None:
-            _atomic_write_json(self.state_file, {"active_slug": slug})
-
-    def _load_saved_active_slug(self) -> str | None:
+    def _load_ui_state(self) -> dict[str, Any]:
         if not self.state_file.is_file():
-            return None
+            return {}
         try:
             data = json.loads(self.state_file.read_text(encoding="utf-8"))
-            slug = data.get("active_slug")
-            return str(slug) if slug else None
+            return data if isinstance(data, dict) else {}
         except (OSError, ValueError, TypeError):
-            return None
+            return {}
+
+    def _save_ui_state(self) -> None:
+        _atomic_write_json(
+            self.state_file,
+            {
+                "active_slug": self.active_slug,
+                "target_game_version": self.target_game_version,
+            },
+        )
+
+    def _save_active_slug(self, slug: str | None) -> None:
+        self.active_slug = slug
+        if slug is not None or self.target_game_version is not None:
+            self._save_ui_state()
+
+    def _load_saved_active_slug(self) -> str | None:
+        data = self._load_ui_state()
+        slug = data.get("active_slug")
+        return str(slug) if slug else None
 
     def _init_active_playset(self) -> None:
         existing = self.store.list_playsets()
@@ -536,6 +643,7 @@ class CodexState:
                 seen_w.add(w)
                 warnings.append(w)
 
+        eff_version = self.effective_game_version()
         return {
             "paths": {
                 "game_dir": str(self.paths.game_dir) if self.paths.game_dir else None,
@@ -544,7 +652,10 @@ class CodexState:
                 "appworkshop_acf": str(self.paths.appworkshop_acf) if self.paths.appworkshop_acf else None,
                 "errors": list(self.paths.errors),
             },
-            "game_version": asdict(self.paths.game_version) if self.paths.game_version else None,
+            "game_version": asdict(eff_version) if eff_version else None,
+            "installed_game_version": asdict(self.paths.game_version) if self.paths.game_version else None,
+            "target_game_version": self.target_game_version,
+            "available_target_versions": self.available_target_versions(),
             "active_playset_slug": active_ps.slug if active_ps else None,
             "active_playset_name": active_ps.name if active_ps else None,
             "has_unapplied_changes": unapplied,
