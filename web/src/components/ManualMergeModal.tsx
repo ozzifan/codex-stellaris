@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { ModalShell } from "./ModalShell";
 import {
   AlertCircle,
   AlertTriangle,
@@ -354,8 +355,13 @@ export function ManualMergeModal({
     (preview?.fields.filter((f) => f.status === "agreed").length ?? 0);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-xs">
-      <div className="flex h-[88vh] w-full max-w-6xl flex-col rounded-xl border border-slate-700 bg-slate-900 shadow-2xl">
+    <ModalShell
+      ariaLabel="Manual Merge and Edit"
+      onClose={onClose}
+      closeDisabled={saving}
+      backdropClassName="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-xs"
+      panelClassName="flex h-[88vh] w-full max-w-6xl flex-col rounded-xl border border-slate-700 bg-slate-900 shadow-2xl"
+    >
         {/* Header */}
         <div className="flex items-start justify-between gap-4 border-b border-slate-800 px-5 py-3.5">
           <div className="min-w-0 space-y-1">
@@ -881,7 +887,6 @@ export function ManualMergeModal({
             </button>
           </div>
         </div>
-      </div>
-    </div>
+    </ModalShell>
   );
 }

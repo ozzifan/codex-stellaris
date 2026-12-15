@@ -198,8 +198,11 @@ class PatchWorkspace:
         for path in sorted(entries_dir.glob("*.json")):
             if not path.is_file():
                 continue
-            data = json.loads(path.read_text(encoding="utf-8"))
-            entries.append(_entry_from_dict(data))
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+                entries.append(_entry_from_dict(data))
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
         return entries
 
     def _list_mod_tree_files(self, slug: str) -> list[str]:

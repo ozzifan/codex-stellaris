@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { ModalShell } from "./ModalShell";
 import { AlertCircle, ArrowRight, GitCompare, X } from "lucide-react";
 import { api, ApiError } from "../api/client";
 import type {
@@ -144,8 +145,12 @@ export function PlaysetCompareModal({
   ];
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-xs">
-      <div className="flex max-h-[88vh] w-full max-w-3xl flex-col rounded-xl border border-slate-700 bg-slate-900 shadow-2xl">
+    <ModalShell
+      ariaLabel="Compare Playsets and Snapshots"
+      onClose={onClose}
+      backdropClassName="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-xs"
+      panelClassName="flex max-h-[88vh] w-full max-w-3xl flex-col rounded-xl border border-slate-700 bg-slate-900 shadow-2xl"
+    >
         {/* Header */}
         <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3.5">
           <div className="flex items-center gap-2">
@@ -379,7 +384,6 @@ export function PlaysetCompareModal({
             ))
           )}
         </div>
-      </div>
-    </div>
+    </ModalShell>
   );
 }

@@ -215,7 +215,7 @@ export function LoadOrderView({
     return map;
   }, [mods]);
 
-  const items = playset?.items ?? [];
+  const items = useMemo(() => playset?.items ?? [], [playset?.items]);
 
   useEffect(() => {
     setTargetSepKey(null);

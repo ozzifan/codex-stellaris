@@ -232,7 +232,7 @@ describe("App smoke tests", () => {
     expect(screen.getByText("Alpha Mod")).toBeInTheDocument();
 
     await waitFor(() => {
-      expect(screen.getByRole("button", { name: /Load Order/i })).toBeInTheDocument();
+      expect(screen.getByRole("tab", { name: /Load Order/i })).toBeInTheDocument();
     });
     expect(await screen.findByText("Alpha Mod")).toBeInTheDocument();
   });
@@ -260,7 +260,7 @@ describe("App smoke tests", () => {
       await screen.findByRole("heading", { name: "Alpha Mod" }),
     ).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: /Conflicts & Overrides/i }));
+    fireEvent.click(screen.getByRole("tab", { name: /Conflicts & Overrides/i }));
 
     await waitFor(() => {
       expect(

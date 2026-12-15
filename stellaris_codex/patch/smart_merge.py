@@ -446,6 +446,115 @@ def assemble_merged_block(
     return assembled
 
 
+def _classify_merge_field(
+    key: str,
+    mode: Literal["3way", "2way"],
+    is_events: bool,
+    b_occs: list[_Statement],
+    l_occs: list[_Statement],
+    r_occs: list[_Statement],
+) -> MergeField:
+    """Classify one field key across base/left/right occurrences into a `MergeField`."""
+    block_hashes = {o.norm_hash for o in (*b_occs, *l_occs, *r_occs) if o.is_block}
+    repeatable = (
+        len(b_occs) > 1
+        or len(l_occs) > 1
+        or len(r_occs) > 1
+        or len(block_hashes) > 1
+    )
+    required = is_events and key == "id"
+
+    b_raw = _join_occurrences(b_occs)
+    l_raw = _join_occurrences(l_occs)
+    r_raw = _join_occurrences(r_occs)
+
+    b_hash = _hashes(b_occs)
+    l_hash = _hashes(l_occs)
+    r_hash = _hashes(r_occs)
+
+    both_raw: str | None = None
+    both_warning: str | None = None
+
+    if mode == "3way":
+        qualifies_auto_both = False
+        if repeatable and l_occs and r_occs and l_hash != r_hash:
+            b_counts = Counter(o.norm_hash for o in b_occs)
+            l_counts = Counter(o.norm_hash for o in l_occs)
+            r_counts = Counter(o.norm_hash for o in r_occs)
+            if (
+                b_counts <= l_counts
+                and b_counts <= r_counts
+                and len(l_occs) > len(b_occs)
+                and len(r_occs) > len(b_occs)
+            ):
+                qualifies_auto_both = True
+
+        if qualifies_auto_both:
+            status: MergeFieldStatus = "auto_both"
+            default_choice: MergeChoice = "both"
+            both_raw = _build_union_both_raw(b_occs, l_occs, r_occs)
+        elif l_hash == r_hash:
+            status = "agreed"
+            default_choice = "left"
+        elif l_hash == b_hash and r_hash != b_hash:
+            if r_hash is None:
+                status = "removed_right"
+                default_choice = "omit"
+            else:
+                status = "auto_right"
+                default_choice = "right"
+        elif r_hash == b_hash and l_hash != b_hash:
+            if l_hash is None:
+                status = "removed_left"
+                default_choice = "right"
+            else:
+                status = "auto_left"
+                default_choice = "left"
+        else:
+            status = "conflict"
+            default_choice = "right"
+            if repeatable and l_occs and r_occs:
+                candidate_both = _build_conflict_both_raw(l_occs, r_occs)
+                if candidate_both != l_raw and candidate_both != r_raw:
+                    both_raw = candidate_both
+                    both_warning = _BOTH_WARNING
+    else:
+        if l_hash == r_hash:
+            status = "agreed"
+            default_choice = "left"
+        elif r_hash is None:
+            status = "only_left"
+            default_choice = "left"
+        elif l_hash is None:
+            status = "only_right"
+            default_choice = "right"
+        else:
+            status = "conflict"
+            default_choice = "right"
+            if (
+                repeatable
+                and any(o.is_block for o in l_occs)
+                and any(o.is_block for o in r_occs)
+            ):
+                candidate_both = _build_conflict_both_raw(l_occs, r_occs)
+                if candidate_both != l_raw and candidate_both != r_raw:
+                    both_raw = candidate_both
+                    both_warning = _BOTH_WARNING
+
+    return MergeField(
+        key=key,
+        repeatable=repeatable,
+        required=required,
+        status=status,
+        default_choice=default_choice,
+        base_raw=b_raw,
+        left_raw=l_raw,
+        right_raw=r_raw,
+        both_raw=both_raw,
+        both_warning=both_warning,
+    )
+
+
 def build_merge_preview(
     conflict_id: str = "",
     tier: str = "object",
@@ -512,115 +621,17 @@ def build_merge_preview(
         or left_hkey.lower().endswith("_event")
     )
 
-    fields: list[MergeField] = []
-    for key in ordered_keys:
-        b_occs = base_grouped.get(key, [])
-        l_occs = left_grouped.get(key, [])
-        r_occs = right_grouped.get(key, [])
-
-        block_hashes = {
-            o.norm_hash for o in (*b_occs, *l_occs, *r_occs) if o.is_block
-        }
-        repeatable = (
-            len(b_occs) > 1
-            or len(l_occs) > 1
-            or len(r_occs) > 1
-            or len(block_hashes) > 1
+    fields: list[MergeField] = [
+        _classify_merge_field(
+            key,
+            mode,
+            is_events,
+            base_grouped.get(key, []),
+            left_grouped.get(key, []),
+            right_grouped.get(key, []),
         )
-        required = is_events and key == "id"
-
-        b_raw = _join_occurrences(b_occs)
-        l_raw = _join_occurrences(l_occs)
-        r_raw = _join_occurrences(r_occs)
-
-        b_hash = _hashes(b_occs)
-        l_hash = _hashes(l_occs)
-        r_hash = _hashes(r_occs)
-
-        both_raw: str | None = None
-        both_warning: str | None = None
-
-        if mode == "3way":
-            # Check auto_both union rule for repeatable keys
-            qualifies_auto_both = False
-            if repeatable and l_occs and r_occs and l_hash != r_hash:
-                b_counts = Counter(o.norm_hash for o in b_occs)
-                l_counts = Counter(o.norm_hash for o in l_occs)
-                r_counts = Counter(o.norm_hash for o in r_occs)
-                if (
-                    b_counts <= l_counts
-                    and b_counts <= r_counts
-                    and len(l_occs) > len(b_occs)
-                    and len(r_occs) > len(b_occs)
-                ):
-                    qualifies_auto_both = True
-
-            if qualifies_auto_both:
-                status: MergeFieldStatus = "auto_both"
-                default_choice: MergeChoice = "both"
-                both_raw = _build_union_both_raw(b_occs, l_occs, r_occs)
-            elif l_hash == r_hash:
-                status = "agreed"
-                default_choice = "left"
-            elif l_hash == b_hash and r_hash != b_hash:
-                if r_hash is None:
-                    status = "removed_right"
-                    default_choice = "omit"
-                else:
-                    status = "auto_right"
-                    default_choice = "right"
-            elif r_hash == b_hash and l_hash != b_hash:
-                if l_hash is None:
-                    status = "removed_left"
-                    default_choice = "right"
-                else:
-                    status = "auto_left"
-                    default_choice = "left"
-            else:
-                status = "conflict"
-                default_choice = "right"
-                if repeatable and l_occs and r_occs:
-                    candidate_both = _build_conflict_both_raw(l_occs, r_occs)
-                    if candidate_both != l_raw and candidate_both != r_raw:
-                        both_raw = candidate_both
-                        both_warning = _BOTH_WARNING
-        else:
-            if l_hash == r_hash:
-                status = "agreed"
-                default_choice = "left"
-            elif r_hash is None:
-                status = "only_left"
-                default_choice = "left"
-            elif l_hash is None:
-                status = "only_right"
-                default_choice = "right"
-            else:
-                status = "conflict"
-                default_choice = "right"
-                if (
-                    repeatable
-                    and any(o.is_block for o in l_occs)
-                    and any(o.is_block for o in r_occs)
-                ):
-                    candidate_both = _build_conflict_both_raw(l_occs, r_occs)
-                    if candidate_both != l_raw and candidate_both != r_raw:
-                        both_raw = candidate_both
-                        both_warning = _BOTH_WARNING
-
-        fields.append(
-            MergeField(
-                key=key,
-                repeatable=repeatable,
-                required=required,
-                status=status,
-                default_choice=default_choice,
-                base_raw=b_raw,
-                left_raw=l_raw,
-                right_raw=r_raw,
-                both_raw=both_raw,
-                both_warning=both_warning,
-            )
-        )
+        for key in ordered_keys
+    ]
 
     agreed_count = sum(1 for f in fields if f.status == "agreed")
     conflicts_count = sum(1 for f in fields if f.status == "conflict")

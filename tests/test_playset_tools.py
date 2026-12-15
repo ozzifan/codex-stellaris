@@ -347,3 +347,25 @@ def test_plan_dependency_fix_cycle_and_match_kind() -> None:
     # Either the base moved up or the dep moved down; match_kind should reflect normalized & jaccard
     assert "normalized" in kinds_by_reg.values()
     assert "jaccard" in kinds_by_reg.values()
+
+
+def test_sorter_reports_pinned_codex_patch_move() -> None:
+    descriptors = {
+        "mod/codex_patch_main.mod": _mod("mod/codex_patch_main.mod", "Codex Patch"),
+        "mod/a.mod": _mod("mod/a.mod", "Mod A"),
+    }
+    ps = _playset(
+        "patch-top",
+        "Patch Top",
+        [
+            PlaysetItem(type="mod", registry_id="mod/codex_patch_main.mod", enabled=True),
+            PlaysetItem(type="mod", registry_id="mod/a.mod", enabled=True),
+        ],
+    )
+    plan = plan_dependency_fix(ps, descriptors, strategy="minimal")
+    assert plan.plan_enabled_order == ["mod/a.mod", "mod/codex_patch_main.mod"]
+    patch_moves = [m for m in plan.moves if m.registry_id == "mod/codex_patch_main.mod"]
+    assert len(patch_moves) == 1
+    assert patch_moves[0].from_pos == 1
+    assert patch_moves[0].to_pos == 2
+

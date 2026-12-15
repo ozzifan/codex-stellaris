@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class CreatePlaysetRequest(BaseModel):
@@ -167,3 +167,82 @@ class FixDependenciesRequest(BaseModel):
 
 class TargetGameVersionRequest(BaseModel):
     target_version: str | None = None
+
+
+class ParadoxStatusResponse(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    stellaris_running: bool
+    launcher_running: bool
+    blocked_apply: bool
+    check_failed: bool = False
+
+
+class ApplyPlaysetResponse(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    applied: bool
+    enabled_count: int
+    playset_id: str | None = None
+    sqlite_updated: bool = False
+    backups: list[str] = Field(default_factory=list)
+    skipped_unregistered_mods: list[str] = Field(default_factory=list)
+
+
+class PlaysetSummaryDto(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    slug: str
+    name: str
+    source: str
+    updated_at: str
+    mod_count: int = 0
+    enabled_count: int = 0
+
+
+class PlaysetsListResponse(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    active_slug: str | None = None
+    playsets: list[PlaysetSummaryDto] = Field(default_factory=list)
+
+
+class PatchSummaryDto(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    slug: str
+    name: str
+    description: str = ""
+    supported_version: str = ""
+    tags: list[str] = Field(default_factory=list)
+    entry_count: int = 0
+    latest_sha: str | None = None
+    last_deployed_sha: str | None = None
+    deployed: bool = False
+    needs_deploy: bool = False
+    registry_id: str = ""
+
+
+class PatchesListResponse(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    patches: list[PatchSummaryDto] = Field(default_factory=list)
+
+
+class StatusResponse(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    paths: dict[str, Any]
+    game_version: dict[str, Any] | None = None
+    installed_game_version: dict[str, Any] | None = None
+    target_game_version: str | None = None
+    available_target_versions: list[str] = Field(default_factory=list)
+    active_playset_slug: str | None = None
+    active_playset_name: str | None = None
+    unapplied_changes: bool = False
+    total_mods: int = 0
+    enabled_mods: int = 0
+    layer_count: int = 0
+    file_count: int = 0
+    object_count: int = 0
+    mod_conflicts: int = 0
+    vanilla_overrides: int = 0
+    vanilla_wins: int = 0
+    additive_merges: int = 0
+    duplicate_ok: int = 0
+    parse_warnings: list[str] = Field(default_factory=list)
+    indexing: dict[str, Any] = Field(default_factory=dict)
+

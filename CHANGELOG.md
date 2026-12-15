@@ -5,6 +5,11 @@ All notable changes to **codex; Stellaris** will be documented in this file.
 ## [Unreleased]
 
 ### Improved
+- Low-severity polish: clean CLI exit (`2`) on invalid `--target-version`, IPv6 `AF_INET6` port auto-pick, resilient skipping of corrupt patch entry JSONs, reporting of pinned Codex patch moves in dependency sorter, and `THIRD_PARTY_NOTICES.md`.
+- Frontend accessibility & state preservation: shared `ModalShell` (`role="dialog"`, `aria-modal`, Escape-to-close) across all 9 modals/drawers, `role="tablist"`/`role="tab"` on main tabs, `aria-live="polite"` on toasts, and re-index overlay that preserves active tabs/filters.
+- Added ESLint (`eslint-plugin-react-hooks`) to `web/` and `.github/workflows/ci.yml`.
+- Added Pydantic `response_model` schemas on core `/api/*` endpoints, `tools/agent/export_openapi.py`, and OpenAPI schema drift tests.
+- Extracted `stellaris_codex/api/state_helpers.py`, `BaselineAuditPanel.tsx` from `ValidateView.tsx`, and decomposed helpers in `smart_merge.py` and `baseline.py`.
 - Hardened Clausewitz & localisation parsers: preserved Windows backslashes in `.mod` files, ignored top-level `inline_script` in `common/*`, fingerprinted `@[ ... ]` inline math and `rgb`/`hsv`/`hsv360` colors, supported `localisation/<lang>/replace/` and inner quotes in `.yml` values, and persisted parser warnings + case-rename invalidation in `CACHE_VERSION = 2`.
 - Fixed `resolver.py` intra-mod duplicate scope (`duplicate_ok` instead of `vanilla_override`) and deterministic tie-breaking by `start_line`.
 - Suppressed false-positive `dropped_producer` flags/variables when still set by another surviving script in the same mod.

@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { ModalShell } from "./ModalShell";
 import { AlertCircle, CheckCircle2, FileJson, FolderInput, Globe, X } from "lucide-react";
 import { api, ApiError } from "../api/client";
 import type { ParadoxPlaysetsResponse } from "../api/types";
@@ -151,8 +152,13 @@ export function ImportModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm">
-      <div className="w-full max-w-xl rounded-xl border border-slate-700 bg-slate-900 shadow-2xl">
+    <ModalShell
+      ariaLabel="Import Playset"
+      onClose={onClose}
+      closeDisabled={submitting}
+      backdropClassName="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm"
+      panelClassName="w-full max-w-xl rounded-xl border border-slate-700 bg-slate-900 shadow-2xl"
+    >
         <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3.5">
           <h2 className="text-sm font-semibold text-slate-100">Import Playset</h2>
           <button
@@ -380,7 +386,6 @@ export function ImportModal({
             )}
           </div>
         </form>
-      </div>
-    </div>
+    </ModalShell>
   );
 }

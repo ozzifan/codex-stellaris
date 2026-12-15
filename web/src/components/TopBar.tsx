@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { api } from "../api/client";
 import type { ParadoxStatus, PlaysetSummary, StatusResponse } from "../api/types";
+import { ModalShell } from "./ModalShell";
 
 interface TopBarProps {
   status: StatusResponse | null;
@@ -463,11 +464,13 @@ export function TopBar({
 
       {/* Create / Clone Playset Dialog */}
       {showCreateDialog && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm">
-          <form
-            onSubmit={(e) => void handleCreateSubmit(e)}
-            className="w-full max-w-md rounded-xl border border-slate-700 bg-slate-900 p-5 shadow-2xl"
-          >
+        <ModalShell
+          ariaLabel={createMode === "clone" ? "Clone Active Playset" : "Create New Playset"}
+          onClose={() => setShowCreateDialog(false)}
+          backdropClassName="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm"
+          panelClassName="w-full max-w-md rounded-xl border border-slate-700 bg-slate-900 p-5 shadow-2xl"
+        >
+          <form onSubmit={(e) => void handleCreateSubmit(e)}>
             <h2 className="text-sm font-semibold text-slate-100">
               {createMode === "clone" ? "Clone Active Playset" : "Create New Playset"}
             </h2>
@@ -501,7 +504,7 @@ export function TopBar({
               </button>
             </div>
           </form>
-        </div>
+        </ModalShell>
       )}
     </header>
   );
