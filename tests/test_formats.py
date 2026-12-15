@@ -152,3 +152,39 @@ def test_m1_descriptor_preserves_windows_backslashes(tmp_path: Path):
     assert parsed_unc.version == "1.2.3"
     assert not any("unterminated" in w.lower() for w in parsed_unc.parse_warnings)
 
+
+
+def test_descriptor_text_fields_keep_escaped_quotes_before_hash(tmp_path: Path):
+    """R1: an escaped quote followed by '#' inside a name must not end the string."""
+    desc = tmp_path / "hash.mod"
+    desc.write_text(
+        r'name="Top \"#1\" Edition"' + "\n" + 'version="1.0"\n',
+        encoding="utf-8",
+    )
+    parsed = parse_descriptor_file(desc, user_dir=tmp_path)
+    assert parsed.name == 'Top "#1" Edition'
+    assert parsed.version == "1.0"
+    assert not any("unterminated" in w.lower() for w in parsed.parse_warnings)
+
+
+def test_descriptor_unc_rule_only_applies_to_path_fields(tmp_path: Path):
+    """R3: a text value starting with a double backslash is unescaped normally; paths stay literal."""
+    desc = tmp_path / "unc.mod"
+    desc.write_text(
+        r'name="\\o/ yay"' + "\n"
+        + r'path="C:\mods\x\" version="2.0"' + "\n"
+        + r'replace_path = { "common\buildings" "events\" }' + "\n",
+        encoding="utf-8",
+    )
+    parsed = parse_descriptor_file(desc, user_dir=tmp_path)
+    assert parsed.name == r"\o/ yay"
+    assert parsed.path == Path("C:/mods/x")
+    assert parsed.version == "2.0"
+    assert not any("unterminated" in w.lower() for w in parsed.parse_warnings)
+
+
+def test_descriptor_unc_path_collapses_doubled_separators(tmp_path: Path):
+    desc = tmp_path / "unc2.mod"
+    desc.write_text('name="U"\n' + r'path="\\nas\\share\\mod"' + "\n", encoding="utf-8")
+    parsed = parse_descriptor_file(desc, user_dir=tmp_path)
+    assert str(parsed.path).replace("/", "\\") == r"\\nas\share\mod"
