@@ -1,0 +1,36 @@
+> [!WARNING]
+> **Beta: for testing, not yet for everyday use.**
+> Codex: Stellaris can write to your Paradox launcher files (`launcher-v2.sqlite` and `dlc_load.json`) when you click **Apply to Paradox**, and to your `mod` folder when you deploy a patch. It makes its own backups, but before you try it, please also make your own copy of:
+> - your Stellaris user folder's `launcher-v2.sqlite` and `dlc_load.json`
+> - any playsets you care about
+>
+> Close Stellaris and the Paradox launcher before applying changes; the app refuses to write while they are running.
+
+## Installing
+There is no installer yet. It runs from source and needs Python 3.11 or newer. Download the source code (below), then follow [Requirements & Installation](https://github.com/ozzifan/codex-stellaris/blob/{{TAG}}/README.md#requirements--installation) in the README. Before you change anything, `codex-stellaris --check` does a read-only test run against your game.
+
+## What's changed in {{VERSION}}
+{{CHANGES}}
+
+The full history is in [CHANGELOG.md](https://github.com/ozzifan/codex-stellaris/blob/{{TAG}}/CHANGELOG.md).
+
+## How to help test
+Reports are very welcome in the [Issues](https://github.com/ozzifan/codex-stellaris/issues) tab, especially about:
+1. **Your real modlist:** do the conflict results match what you see in game?
+2. **Unusual setups:** Windows mods on another drive or a network share, Linux/Proton, a non-default user folder.
+3. **Apply to Paradox:** does the launcher show the right mods and order afterwards? (Back up first, as above.)
+4. **Patch Builder and Smart Merge:** does a patch you build load and behave in game?
+
+When reporting, please include:
+- your operating system
+- your Stellaris version
+- what you did, what you expected, and what happened
+- any error text
+
+## Credits
+- Project direction, design decisions and review by **ozzifan**.
+- Authored by **Gemini 4 Neon**.
+- External design and code review by **GLM 5.4**.
+- Public-release readiness review and fixes by **Claude Opus 5.5**.
+
+*Stellaris* is a trademark of Paradox Interactive AB. This project is not affiliated with or endorsed by Paradox Interactive.

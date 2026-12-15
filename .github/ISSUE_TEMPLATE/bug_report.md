@@ -1,6 +1,6 @@
 ---
 name: Bug Report
-about: Report a bug or unexpected behavior in Codex: Stellaris
+about: "Report a bug or unexpected behavior in Codex: Stellaris"
 labels: bug
 ---
 
