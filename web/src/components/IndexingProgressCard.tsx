@@ -9,7 +9,7 @@ interface IndexingProgressCardProps {
 }
 
 const PHASE_LABELS: Record<IndexingProgressDto["phase"], string> = {
-  idle: "Preparing codex; Stellaris...",
+  idle: "Preparing Codex: Stellaris...",
   descriptors: "Scanning mod descriptors...",
   vanilla: "Indexing vanilla game files...",
   mods: "Indexing active mod layers...",
@@ -57,7 +57,7 @@ export function IndexingProgressCard({
           </div>
           <div className="min-w-0 flex-1">
             <h1 className="text-base font-semibold tracking-wide text-slate-100">
-              codex; Stellaris
+              Codex: Stellaris
             </h1>
             <p className="text-xs text-slate-400">
               {isError ? "Unable to build VFS index" : "Building VFS Load Order & Conflict Index"}

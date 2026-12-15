@@ -1,4 +1,4 @@
-"""Git-backed workspace for building and committing local patch mods for codex; Stellaris."""
+"""Git-backed workspace for building and committing local patch mods for Codex: Stellaris."""
 
 from __future__ import annotations
 
@@ -149,7 +149,7 @@ class PatchWorkspace:
             if init_proc.returncode != 0:
                 self._run_git(["init"])
                 self._run_git(["symbolic-ref", "HEAD", "refs/heads/main"])
-            self._run_git(["config", "user.name", "codex; Stellaris"])
+            self._run_git(["config", "user.name", "Codex: Stellaris"])
             self._run_git(["config", "user.email", "codex@local"])
             gitignore_path.write_text(".deploy_state.json\n", encoding="utf-8")
             self._run_git(["add", ".gitignore"])

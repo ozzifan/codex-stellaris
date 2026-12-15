@@ -1,4 +1,4 @@
-"""Export the FastAPI OpenAPI schema for codex; Stellaris without indexing a game folder."""
+"""Export the FastAPI OpenAPI schema for Codex: Stellaris without indexing a game folder."""
 
 from __future__ import annotations
 
