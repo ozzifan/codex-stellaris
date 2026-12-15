@@ -2,7 +2,9 @@
 
 All notable changes to **codex; Stellaris** will be documented in this file.
 
-## [0.1.0] - 2026-12-15
+## [0.1.0-beta.1] - 2026-12-15
+
+First public pre-release, for testing. Python package version `0.1.0b1`.
 
 ### Added
 - **Playsets & Paradox Launcher Sync:** Named playsets (`playsets/<slug>.json`) with Mod Organizer 2–style collapsible section separators, ring-buffer snapshots with undo/restore, side-by-side playset comparison, fixpoint dependency auto-sorter, Steam Workshop metadata & collection import, Irony JSON import/export, and Paradox Launcher sync (`dlc_load.json` + `launcher-v2.sqlite`).
