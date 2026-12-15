@@ -8,10 +8,14 @@ import type {
   PatchDetail,
   PatchEntryDto,
   PlaysetDetail,
+  PlaysetSummary,
   ScriptImpactReportDto,
   TechNodeDto,
 } from "../api/types";
+import { FixDependenciesModal } from "../components/FixDependenciesModal";
 import { ManualMergeModal } from "../components/ManualMergeModal";
+import { PlaysetCompareModal } from "../components/PlaysetCompareModal";
+import { PlaysetHistoryModal } from "../components/PlaysetHistoryModal";
 import { ScriptImpactPanel } from "../components/ScriptImpactPanel";
 import { CatalogView } from "../views/CatalogView";
 import { ConflictsView } from "../views/ConflictsView";
@@ -46,6 +50,12 @@ vi.mock("../api/client", () => {
       scanScriptImpact: vi.fn(),
       getConflictMergePreview: vi.fn(),
       resolveConflictToPatch: vi.fn(),
+      listPlaysetSnapshots: vi.fn(),
+      createPlaysetSnapshot: vi.fn(),
+      restorePlaysetSnapshot: vi.fn(),
+      comparePlaysets: vi.fn(),
+      previewFixDependencies: vi.fn(),
+      applyFixDependencies: vi.fn(),
     },
   };
 });
@@ -716,5 +726,312 @@ describe("Views smoke tests", () => {
     const rawTab = screen.getByRole("tab", { name: /Raw Clausewitz Editor/i });
     expect(smartTab).toBeDisabled();
     expect(rawTab).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("PlaysetHistoryModal lists snapshots, creates a named snapshot, triggers Compare vs Current, and triggers Restore", async () => {
+    const snap1 = {
+      snapshot_id: "20261215T000000Z_auto",
+      slug: "default",
+      name: "Default",
+      created_at: "2026-12-15T00:00:00Z",
+      reason: "auto_edit",
+      label: "Before reorder",
+      mod_count: 10,
+      enabled_count: 8,
+      items: [],
+    };
+    const snap2 = {
+      snapshot_id: "20261215T000100Z_manual",
+      slug: "default",
+      name: "Default",
+      created_at: "2026-12-15T00:01:00Z",
+      reason: "manual",
+      label: "Before ACOT",
+      mod_count: 10,
+      enabled_count: 8,
+      items: [],
+    };
+
+    vi.mocked(api.listPlaysetSnapshots)
+      .mockResolvedValueOnce({ slug: "default", snapshots: [snap1] })
+      .mockResolvedValueOnce({ slug: "default", snapshots: [snap2, snap1] });
+    vi.mocked(api.createPlaysetSnapshot).mockResolvedValue(snap2);
+    vi.mocked(api.restorePlaysetSnapshot).mockResolvedValue({
+      restored_snapshot_id: snap1.snapshot_id,
+      playset: {
+        slug: "default",
+        name: "Default",
+        source: "manual",
+        updated_at: "2026-12-15T00:00:00Z",
+        items: [],
+      },
+    });
+
+    const onClose = vi.fn();
+    const onRestored = vi.fn();
+    const onCompareSnapshot = vi.fn();
+
+    render(
+      <PlaysetHistoryModal
+        open={true}
+        playsetSlug="default"
+        playsetName="Default"
+        onClose={onClose}
+        onRestored={onRestored}
+        onCompareSnapshot={onCompareSnapshot}
+      />,
+    );
+
+    expect(await screen.findByText("Before reorder")).toBeInTheDocument();
+    expect(screen.getByText("8/10 enabled")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByPlaceholderText(/Snapshot label/i), {
+      target: { value: "Before ACOT" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Save Snapshot/i }));
+
+    await waitFor(() => {
+      expect(api.createPlaysetSnapshot).toHaveBeenCalledWith("default", "Before ACOT");
+    });
+    expect(await screen.findByText("Before ACOT")).toBeInTheDocument();
+
+    const compareButtons = screen.getAllByRole("button", { name: /Compare vs Current/i });
+    fireEvent.click(compareButtons[1]);
+    expect(onCompareSnapshot).toHaveBeenCalledWith(snap1.snapshot_id);
+
+    const restoreButtons = screen.getAllByRole("button", { name: /^Restore$/i });
+    fireEvent.click(restoreButtons[1]);
+
+    await waitFor(() => {
+      expect(api.restorePlaysetSnapshot).toHaveBeenCalledWith("default", snap1.snapshot_id);
+    });
+    expect(onRestored).toHaveBeenCalledTimes(1);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("PlaysetCompareModal renders summary counts and Moved, Added, Removed, Toggled tabs", async () => {
+    const playsets: PlaysetSummary[] = [
+      {
+        slug: "default",
+        name: "Default",
+        source: "manual",
+        updated_at: "2026-12-15T00:00:00Z",
+        mod_count: 104,
+        enabled_count: 100,
+      },
+      {
+        slug: "alt",
+        name: "Alt Playset",
+        source: "manual",
+        updated_at: "2026-12-15T00:00:00Z",
+        mod_count: 104,
+        enabled_count: 101,
+      },
+    ];
+
+    vi.mocked(api.listPlaysetSnapshots).mockResolvedValue({ slug: "default", snapshots: [] });
+    vi.mocked(api.comparePlaysets).mockResolvedValue({
+      left_label: "Default",
+      right_label: "Alt Playset",
+      moved: [
+        {
+          registry_id: "mod_alpha",
+          mod_name: "Alpha Overhaul",
+          left_pos: 111,
+          right_pos: 9,
+          delta: -102,
+        },
+      ],
+      added: [
+        {
+          registry_id: "mod_beta",
+          mod_name: "Beta Expansion",
+          right_pos: 10,
+          enabled: true,
+        },
+      ],
+      removed: [
+        {
+          registry_id: "mod_gamma",
+          mod_name: "Gamma Patch",
+          left_pos: 5,
+          enabled: false,
+        },
+      ],
+      toggled: [
+        {
+          registry_id: "mod_delta",
+          mod_name: "Delta UI",
+          left_enabled: false,
+          right_enabled: true,
+          left_pos: 2,
+          right_pos: 2,
+        },
+      ],
+      unchanged_count: 100,
+      summary: {
+        added: 1,
+        removed: 1,
+        toggled: 1,
+        moved: 1,
+        unchanged: 100,
+      },
+    });
+
+    render(
+      <PlaysetCompareModal
+        open={true}
+        currentSlug="default"
+        playsets={playsets}
+        onClose={vi.fn()}
+      />,
+    );
+
+    expect(await screen.findByText("100 unchanged")).toBeInTheDocument();
+    expect(screen.getByText("Alpha Overhaul")).toBeInTheDocument();
+    expect(screen.getByText("#111")).toBeInTheDocument();
+    expect(screen.getByText("#9")).toBeInTheDocument();
+    expect(screen.getByText("-102")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Added/i }));
+    expect(screen.getByText("Beta Expansion")).toBeInTheDocument();
+    expect(screen.getByText("#10")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Removed/i }));
+    expect(screen.getByText("Gamma Patch")).toBeInTheDocument();
+    expect(screen.getByText("was #5")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Toggled/i }));
+    expect(screen.getByText("Delta UI")).toBeInTheDocument();
+    expect(screen.getByText("disabled")).toBeInTheDocument();
+    expect(screen.getByText("enabled")).toBeInTheDocument();
+  });
+
+  it("FixDependenciesModal renders jaccard badge, whatif_summary conflict deltas, strategy switching, and Apply Fix", async () => {
+    vi.mocked(api.previewFixDependencies)
+      .mockResolvedValueOnce({
+        strategy_requested: "minimal",
+        strategy_used: "move_requirements_up",
+        moves: [
+          {
+            registry_id: "mod_ui",
+            mod_name: "UI Overhaul Dynamic",
+            from_pos: 12,
+            to_pos: 3,
+            direction: "up",
+            anchor_registry_id: "mod_patch",
+            anchor_mod_name: "UI Patch",
+            match_kind: "jaccard",
+            dependencies: ["UI Overhaul"],
+          },
+        ],
+        reordered_items: [],
+        baseline_enabled_order: ["mod_patch", "mod_ui"],
+        plan_enabled_order: ["mod_ui", "mod_patch"],
+        initial_late_count: 1,
+        remaining_late_count: 0,
+        cycles: [],
+        whatif_summary: {
+          resolved_conflicts_count: 2,
+          new_conflicts_count: 0,
+          winner_changed_count: 1,
+        },
+        simulated_enabled_order: ["mod_ui", "mod_patch"],
+      })
+      .mockResolvedValueOnce({
+        strategy_requested: "move_dependents_down",
+        strategy_used: "move_dependents_down",
+        moves: [
+          {
+            registry_id: "mod_patch",
+            mod_name: "UI Patch",
+            from_pos: 3,
+            to_pos: 12,
+            direction: "down",
+            anchor_registry_id: "mod_ui",
+            anchor_mod_name: "UI Overhaul Dynamic",
+            match_kind: "jaccard",
+            dependencies: ["UI Overhaul"],
+          },
+        ],
+        reordered_items: [],
+        baseline_enabled_order: ["mod_patch", "mod_ui"],
+        plan_enabled_order: ["mod_ui", "mod_patch"],
+        initial_late_count: 1,
+        remaining_late_count: 0,
+        cycles: [],
+        whatif_summary: {
+          resolved_conflicts_count: 1,
+          new_conflicts_count: 0,
+          winner_changed_count: 1,
+        },
+        simulated_enabled_order: ["mod_ui", "mod_patch"],
+      });
+
+    vi.mocked(api.applyFixDependencies).mockResolvedValue({
+      applied: true,
+      plan: {
+        strategy_requested: "move_dependents_down",
+        strategy_used: "move_dependents_down",
+        moves: [
+          {
+            registry_id: "mod_patch",
+            mod_name: "UI Patch",
+            from_pos: 3,
+            to_pos: 12,
+            direction: "down",
+            anchor_registry_id: "mod_ui",
+            anchor_mod_name: "UI Overhaul Dynamic",
+            match_kind: "jaccard",
+            dependencies: ["UI Overhaul"],
+          },
+        ],
+        reordered_items: [],
+        baseline_enabled_order: ["mod_patch", "mod_ui"],
+        plan_enabled_order: ["mod_ui", "mod_patch"],
+        initial_late_count: 1,
+        remaining_late_count: 0,
+        cycles: [],
+      },
+      playset: {
+        slug: "default",
+        name: "Default",
+        source: "manual",
+        updated_at: "2026-12-15T00:00:00Z",
+        items: [],
+      },
+    });
+
+    const onClose = vi.fn();
+    const onApplied = vi.fn();
+
+    render(
+      <FixDependenciesModal
+        open={true}
+        playsetSlug="default"
+        playsetName="Default"
+        onClose={onClose}
+        onApplied={onApplied}
+      />,
+    );
+
+    expect(await screen.findByText("UI Overhaul Dynamic")).toBeInTheDocument();
+    expect(screen.getByText("jaccard")).toBeInTheDocument();
+    expect(screen.getByText("Resolved: 2")).toBeInTheDocument();
+    expect(screen.getByText("New Conflicts: 0")).toBeInTheDocument();
+    expect(screen.getByText("Winner Changed: 1")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Move Dependents Down/i }));
+    await waitFor(() => {
+      expect(api.previewFixDependencies).toHaveBeenCalledWith("default", "move_dependents_down");
+    });
+    expect(await screen.findByText("Resolved: 1")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Apply Fix/i }));
+    await waitFor(() => {
+      expect(api.applyFixDependencies).toHaveBeenCalledWith("default", "move_dependents_down");
+    });
+    expect(onApplied).toHaveBeenCalledTimes(1);
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });
