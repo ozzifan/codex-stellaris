@@ -467,7 +467,7 @@ describe("Views smoke tests", () => {
     expect(onJumpToConflicts).toHaveBeenCalledWith("mod_a");
   });
 
-  it("ManualMergeModal renders 3-way Smart Field Merge, disables Omit on required fields, assembles edits into Raw tab, and saves with extra_source_layers", async () => {
+  it("ManualMergeModal renders 3-way Smart Merge, disables Omit on required fields, assembles edits into Raw tab, and saves with extra_source_layers", async () => {
     const leftText = "country_event = {\n    id = my_event.1\n    title = left_title\n}";
     const rightText = "country_event = {\n    id = my_event.1\n    title = right_title\n}";
     const conflict: ConflictRecordDto = {
