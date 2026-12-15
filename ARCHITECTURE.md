@@ -1,0 +1,37 @@
+# Architecture
+
+**codex; Stellaris** is a local FastAPI + React/TypeScript application that models *Stellaris* mod overrides in two tiers without modifying third-party Workshop mods.
+
+## High-Level Data Flow
+
+```text
+Browser UI (React, web/src)  ──HTTP──▶  FastAPI server (stellaris_codex/api)
+                                              │  one shared CodexState object
+        ┌──────────────┬───────────────┬──────┴───────┬──────────────┬──────────────┐
+   formats/        index/          playsets/        patch/        validate/       catalog/
+   (read files)    (who wins?)     (load orders,    (write patch  (health audit, (encyclopedia,
+                                    launcher sync)   mods, git)    what-if)       tech tree)
+```
+
+1. **Discovery (`env.py`, `formats/descriptor.py`):** Locates `game_dir`, `user_dir`, and `workshop_dir`, then parses `.mod` descriptors into `ModDescriptor` dataclasses.
+2. **Manifest Caching (`index/cache.py`, `formats/clausewitz.py`, `formats/localisation.py`):** Parses script `.txt` blocks and English `.yml` localisation into per-layer JSON manifests under `.stellariscodex_cache/` (lazily deferring binary asset SHA-256 hashing until collision).
+3. **Two-Tier Resolution (`index/vfs.py`, `index/rules.py`, `index/resolver.py`):**
+   - **Tier 1 (`build_vfs_plan`):** Applies `replace_path` rules and same-path `LOAD_ORDER` overrides.
+   - **Tier 2 (`resolve_world_index`):** Groups Clausewitz objects by folder & ID and picks winners via `FIOS`, `LIOS`, `MERGE`, `DUPL`, `LOCA_ORDINARY`, or `LOCA_REPLACE` rules.
+4. **Consumers:**
+   - **Playsets & Launcher Sync (`playsets/`):** Manages `playsets/<slug>.json`, snapshots, dependency sorting, and atomic sync to `dlc_load.json` and `launcher-v2.sqlite`.
+   - **Patch Builder (`patch/`):** Stores patch entries in a Git-backed `codex_patches/` workspace, materializes deterministic `~zz_` / `!00_` files, and deploys `.codex_managed` folders to `user_dir/mod/`.
+   - **Validate (`validate/`):** Runs baseline health audits, candidate triage, non-mutating What-If simulations, and static Script Impact analysis.
+   - **Catalog & Tech Whiteboard (`catalog/`):** Builds English encyclopedia views and the interactive technology prerequisite graph.
+
+## Server Threading & Locking
+
+- `create_app()` (`api/app.py`) instantiates one `CodexState` (`api/state.py`).
+- FastAPI routes are synchronous functions running on AnyIO worker threads; initial/rebuild indexing can run in a background thread (`defer_index=True`).
+- `CodexState._lock` (`threading.RLock`) serializes `resolve_active()`, `reindex()`, and mutating playset/target-version operations, and report epochs are invalidated only after `world_index` is replaced.
+- Security middlewares enforce `TrustedHostMiddleware` (`127.0.0.1`, `localhost`, `[::1]` by default) and CSRF origin + `X-Codex-Request: 1` checks on mutating `/api/*` routes.
+
+## Frontend (`web/src/`)
+
+- Single React 19 + TypeScript + Tailwind v4 app built with Vite into `stellaris_codex/static/` so Python-only users do not need Node.js.
+- All HTTP requests go through `requestJson()` in `web/src/api/client.ts`.

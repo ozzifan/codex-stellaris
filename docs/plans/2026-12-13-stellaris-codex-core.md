@@ -1,6 +1,5 @@
 # Stellaris Codex (Sub-project 1: Core Engine, Load Order Manager & Conflict Inspector) Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Build the MIT-licensed, cross-platform **Stellaris Codex** Sub-project 1 application (`stellaris_codex` Python backend + React/TypeScript SPA) that discovers Stellaris and Workshop paths, manages named playsets with MO2-style separators, syncs safely with Paradox Launcher (`dlc_load.json` + `launcher-v2.sqlite`), imports Steam Workshop collections, caches Clausewitz `.txt`/`.yml` parses, and resolves Tier 1 (file) and Tier 2 (FIOS/LIOS/MERGE/DUPL object) conflicts with full provenance and on-demand diffs.
 
@@ -8,7 +7,7 @@
 
 **Tech Stack:** Python 3.11+, `fastapi>=0.115`, `uvicorn>=0.30`, `httpx>=0.27`, `pytest>=8.0`; Node 20+, Vite, React, TypeScript, Tailwind CSS.
 
-**Spec:** `docs/superpowers/specs/2026-12-13-stellaris-codex-core-design.md`
+**Spec:** `docs/specs/2026-12-13-stellaris-codex-core-design.md`
 
 ## Global Constraints
 

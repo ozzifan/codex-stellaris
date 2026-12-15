@@ -120,3 +120,19 @@ def test_parse_localisation_yml_bom_and_version_tag():
     assert warns == []
     assert [o.object_id for o in objs] == ["tech_lasers", "tech_shields"]
     assert all(o.kind == "loca" for o in objs)
+
+
+def test_m1_descriptor_preserves_windows_backslashes(tmp_path: Path):
+    mod_dir = tmp_path / "mod"
+    mod_dir.mkdir()
+    desc = mod_dir / "win_paths.mod"
+    desc.write_text(
+        'name="Backslash Test"\n'
+        + r'path="C:\new\mods\test"' + "\n"
+        + r'replace_path="common\buildings"' + "\n",
+        encoding="utf-8",
+    )
+    parsed = parse_descriptor_file(desc, user_dir=tmp_path)
+    assert parsed.path == Path("C:/new/mods/test")
+    assert parsed.replace_path == ["common/buildings"]
+

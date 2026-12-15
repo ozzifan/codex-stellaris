@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import shutil
 import subprocess
 from pathlib import Path
@@ -73,7 +72,7 @@ def test_workspace_auto_init_crud_and_validation(tmp_path: Path, monkeypatch: py
         text=True,
         check=True,
     ).stdout.strip()
-    assert user_name == "Stellaris Codex"
+    assert user_name == "codex; Stellaris"
 
     # Invalid entry_id rejected
     with pytest.raises(ValueError):
@@ -358,4 +357,71 @@ def test_upsert_entries_batch_single_commit(tmp_path: Path) -> None:
     empty_res = ws.upsert_entries_batch("batch-patch", [])
     assert empty_res == []
     assert len(ws.get_history("batch-patch")) == len(history_after)
+
+
+def test_c5_bad_entry_rejected_before_write_and_preserves_mod_tree(tmp_path: Path) -> None:
+    ws_root = tmp_path / "codex_patches"
+    ws = PatchWorkspace(ws_root)
+    ws.create_patch(name="Atomic Test", slug="atomic-test")
+
+    good_entry = PatchEntry(
+        entry_id="good111111111111",
+        tier="object",
+        category="common/buildings",
+        key="b_ok",
+        rule="LIOS",
+        target_filename="~zz_codex_atomic-test.txt",
+        content="b_ok = { cost = 10 }\n",
+    )
+    ws.upsert_entry("atomic-test", good_entry)
+    mod_file = ws_root / "atomic-test" / "mod_tree" / "common/buildings/~zz_codex_atomic-test.txt"
+    assert mod_file.is_file()
+
+    bad_entry = PatchEntry(
+        entry_id="bad2222222222222",
+        tier="file",
+        category="common/buildings",
+        key="evil",
+        rule="LOAD_ORDER",
+        target_filename="../evil.txt",
+        content="evil = 1\n",
+    )
+    with pytest.raises(Exception):
+        ws.upsert_entry("atomic-test", bad_entry)
+
+    # Bad entry was not written to entries/, mod_tree/ still intact, and subsequent valid writes succeed
+    assert not (ws_root / "atomic-test" / "entries" / "bad2222222222222.json").exists()
+    assert mod_file.is_file()
+
+    good_entry_2 = PatchEntry(
+        entry_id="good333333333333",
+        tier="object",
+        category="common/buildings",
+        key="b_ok2",
+        rule="LIOS",
+        target_filename="~zz_codex_atomic-test.txt",
+        content="b_ok2 = { cost = 20 }\n",
+    )
+    ws.upsert_entry("atomic-test", good_entry_2)
+    assert "b_ok2" in mod_file.read_text(encoding="utf-8")
+
+
+def test_h3_run_git_disables_gpg_signing_and_hooks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    ws = PatchWorkspace(tmp_path / "codex_patches")
+    recorded_cmds: list[list[str]] = []
+    real_run = subprocess.run
+
+    def _spy_run(cmd, *args, **kwargs):
+        recorded_cmds.append(list(cmd))
+        return real_run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", _spy_run)
+    ws.create_patch(name="Git Isolation", slug="git-iso")
+
+    assert recorded_cmds
+    for cmd in recorded_cmds:
+        assert "-c" in cmd
+        assert "commit.gpgsign=false" in cmd
+        assert "core.hooksPath=" in cmd
+
 

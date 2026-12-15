@@ -406,7 +406,7 @@ export function ManualMergeModal({
               ) : (
                 <Sparkles className="h-3.5 w-3.5" />
               )}
-              Smart Field Merge
+              Smart Merge (Experimental)
             </button>
             <button
               type="button"
@@ -463,7 +463,7 @@ export function ManualMergeModal({
             <div className="flex items-center gap-2">
               <Info className="h-4 w-4 shrink-0 text-amber-400" />
               <span>
-                Smart Field Merge unavailable:{" "}
+                Smart Merge (Experimental) unavailable:{" "}
                 <span className="font-medium">{preview.reason || "Unsupported conflict type."}</span>
               </span>
             </div>

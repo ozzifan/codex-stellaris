@@ -1,6 +1,5 @@
 # Stellaris Codex (Sub-project 2: Multi-Patch Mod Builder & Deployer) Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Build a Git-backed **Multi-Patch Mod Builder & Deployer** (`stellaris_codex/patch/` + FastAPI routes + React UI) that lets users resolve Tier 1 and Tier 2 Stellaris conflicts (1-click winner, side-by-side manual merge, or custom entries) into multiple independent local patch mods with automatic ASCII/UTF-8 filename ordering, `@var` preservation, binary Tier-1 support, Git history/revert/restore, and safe `.codex_managed` deployment.
 
@@ -8,7 +7,7 @@
 
 **Tech Stack:** Python 3.11+, `fastapi>=0.115`, `uvicorn>=0.30`, `httpx>=0.27`, `pytest>=8.0`, `git` CLI; Node 20+, Vite, React, TypeScript, Tailwind CSS.
 
-**Spec:** `docs/superpowers/specs/2026-12-14-stellaris-codex-patch-builder-design.md`
+**Spec:** `docs/specs/2026-12-14-stellaris-codex-patch-builder-design.md`
 
 ## Global Constraints
 

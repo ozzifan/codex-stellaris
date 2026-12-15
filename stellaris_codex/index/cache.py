@@ -190,6 +190,8 @@ def build_or_load_layer_manifest(
     root_path: Path | None,
     archive_path: Path | None,
     force_rebuild: bool = False,
+    *,
+    write_cache: bool = True,
 ) -> tuple[LayerManifest, list[str]]:
     """Build or incrementally load a `LayerManifest` for a loose folder or `.zip` archive."""
     cache_file = cache_dir / _safe_cache_filename(layer_key)
@@ -248,7 +250,8 @@ def build_or_load_layer_manifest(
             archive_mtime_ns=st.st_mtime_ns,
             files=files,
         )
-        _save_manifest(cache_file, manifest)
+        if write_cache:
+            _save_manifest(cache_file, manifest)
         return manifest, warnings
 
     if root_path is None or not root_path.is_dir():
@@ -307,6 +310,6 @@ def build_or_load_layer_manifest(
         cache_version=CACHE_VERSION,
         files=files,
     )
-    if dirty or len(files) != len(cached_files):
+    if write_cache and (dirty or len(files) != len(cached_files)):
         _save_manifest(cache_file, manifest)
     return manifest, warnings

@@ -200,7 +200,7 @@ class PlaysetStore:
                             playset=pre_burst,
                             reason="auto_edit",
                             label=snaps[0].label,
-                            now=now,
+                            now=_parse_utc(snaps[0].created_at),
                         )
                     else:
                         self.create_snapshot(playset.slug, reason="auto_edit", playset=existing)

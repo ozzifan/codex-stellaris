@@ -122,7 +122,7 @@ export function TopBar({
             <div>
               <div className="flex items-center gap-2">
                 <h1 className="text-sm font-semibold tracking-wide text-slate-100">
-                  Stellaris Codex
+                  codex; Stellaris
                 </h1>
                 {status?.game_version && (
                   <div className="relative">

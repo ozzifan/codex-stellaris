@@ -369,6 +369,7 @@ def scan_candidates(
     acf_installed_times: dict[str, int] | None = None,
     acf_latest_times: dict[str, int] | None = None,
     manifests: dict[str, LayerManifest] | None = None,
+    write_cache: bool = True,
 ) -> CandidatesReport:
     """Build/load cached manifests for candidate mods and score them against `WorldIndex`."""
     compat_version = game_version.mods_compatibility_version if game_version else None
@@ -386,6 +387,7 @@ def scan_candidates(
             layer_key=desc.registry_id,
             root_path=desc.path,
             archive_path=desc.archive,
+            write_cache=write_cache,
         )
         candidate_manifests[desc.registry_id] = manifest
 

@@ -84,19 +84,23 @@ class CodexState:
         defer_index: bool = False,
         index_pause_event: threading.Event | None = None,
         target_game_version: str | None = None,
+        read_only: bool = False,
     ) -> None:
         self.paths: StellarisPaths = paths if paths is not None else discover_paths()
         self.data_root: Path = Path(data_root) if data_root is not None else Path.cwd()
+        self.read_only: bool = read_only
         self.playsets_dir: Path = self.data_root / "playsets"
         self.cache_dir: Path = self.data_root / ".stellariscodex_cache"
         self.state_file: Path = self.cache_dir / "active_playset.json"
+        self._readonly_playset: Playset | None = None
 
-        self._sweep_stale_tmp_files()
+        if not self.read_only:
+            self._sweep_stale_tmp_files()
 
         self.store = PlaysetStore(self.playsets_dir)
         self.workspace = PatchWorkspace(self.data_root / "codex_patches")
         self.steam_client = SteamWorkshopClient(self.cache_dir / "steam_meta.json")
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._progress_lock = threading.Lock()
 
         self.progress = IndexingProgress()
@@ -313,6 +317,8 @@ class CodexState:
             return {}
 
     def _save_ui_state(self) -> None:
+        if self.read_only:
+            return
         _atomic_write_json(
             self.state_file,
             {
@@ -347,8 +353,12 @@ class CodexState:
                     imported = None
 
             if imported is not None:
-                self.store.save_playset(imported)
-                self._save_active_slug(imported.slug)
+                if self.read_only:
+                    self._readonly_playset = imported
+                    self.active_slug = imported.slug
+                else:
+                    self.store.save_playset(imported)
+                    self._save_active_slug(imported.slug)
                 return
 
         saved_slug = self._load_saved_active_slug()
@@ -356,13 +366,18 @@ class CodexState:
         if saved_slug and saved_slug in slugs:
             self.active_slug = saved_slug
         elif existing:
-            self._save_active_slug(existing[0].slug)
+            if self.read_only:
+                self.active_slug = existing[0].slug
+            else:
+                self._save_active_slug(existing[0].slug)
         else:
             self.active_slug = None
 
     def get_active_playset(self) -> Playset | None:
         if self.active_slug is None:
             return None
+        if self.read_only and self._readonly_playset is not None and self.active_slug == self._readonly_playset.slug:
+            return self._readonly_playset
         try:
             return self.store.get_playset(self.active_slug)
         except (FileNotFoundError, ValueError):
@@ -471,6 +486,7 @@ class CodexState:
                     root_path=self.paths.game_dir,
                     archive_path=None,
                     force_rebuild=full,
+                    **({"write_cache": False} if self.read_only else {}),
                 )
                 self.vanilla_manifest = manifest
                 self.manifest_warnings.extend(warns)
@@ -516,104 +532,108 @@ class CodexState:
         report_progress: bool = False,
         log_stderr: bool = False,
     ) -> WorldIndex:
-        self.invalidate_candidates()
-        self.invalidate_script_impact()
-        self.invalidate_catalog()
-        if self.vanilla_manifest is None:
-            if self.paths.game_dir is not None and self.paths.game_dir.is_dir():
-                manifest, warns = build_or_load_layer_manifest(
-                    self.cache_dir,
-                    layer_key="vanilla",
+        with self._lock:
+            if self.vanilla_manifest is None:
+                if self.paths.game_dir is not None and self.paths.game_dir.is_dir():
+                    manifest, warns = build_or_load_layer_manifest(
+                        self.cache_dir,
+                        layer_key="vanilla",
+                        root_path=self.paths.game_dir,
+                        archive_path=None,
+                        force_rebuild=force_rebuild,
+                        **({"write_cache": False} if self.read_only else {}),
+                    )
+                    self.vanilla_manifest = manifest
+                    self.manifest_warnings.extend(warns)
+                else:
+                    self.vanilla_manifest = LayerManifest(layer_key="vanilla", source_kind="dir")
+
+            layers: list[VfsLayerInput] = [
+                VfsLayerInput(
+                    layer_index=0,
+                    registry_id="vanilla",
+                    mod_name="Vanilla",
                     root_path=self.paths.game_dir,
                     archive_path=None,
-                    force_rebuild=force_rebuild,
+                    replace_paths=(),
+                    manifest=self.vanilla_manifest,
                 )
-                self.vanilla_manifest = manifest
-                self.manifest_warnings.extend(warns)
-            else:
-                self.vanilla_manifest = LayerManifest(layer_key="vanilla", source_kind="dir")
+            ]
 
-        layers: list[VfsLayerInput] = [
-            VfsLayerInput(
-                layer_index=0,
-                registry_id="vanilla",
-                mod_name="Vanilla",
-                root_path=self.paths.game_dir,
-                archive_path=None,
-                replace_paths=(),
-                manifest=self.vanilla_manifest,
-            )
-        ]
+            active_ps = self.get_active_playset()
+            resolve_warnings: list[str] = []
+            enabled_descs: list[ModDescriptor] = []
+            if active_ps is not None:
+                for item in active_ps.items:
+                    if item.type != "mod" or not item.enabled or not item.registry_id:
+                        continue
+                    desc = self.descriptor_map.get(item.registry_id)
+                    if desc is None:
+                        resolve_warnings.append(f"Missing descriptor for enabled mod: {item.registry_id}")
+                        continue
+                    enabled_descs.append(desc)
 
-        active_ps = self.get_active_playset()
-        resolve_warnings: list[str] = []
-        enabled_descs: list[ModDescriptor] = []
-        if active_ps is not None:
-            for item in active_ps.items:
-                if item.type != "mod" or not item.enabled or not item.registry_id:
-                    continue
-                desc = self.descriptor_map.get(item.registry_id)
-                if desc is None:
-                    resolve_warnings.append(f"Missing descriptor for enabled mod: {item.registry_id}")
-                    continue
-                enabled_descs.append(desc)
+            needed_mods = [
+                desc
+                for desc in enabled_descs
+                if force_rebuild or desc.registry_id not in self.mod_manifests
+            ]
+            if report_progress:
+                with self._progress_lock:
+                    self.progress.phase = "mods"
+                    self.progress.completed_layers = 0
+                    self.progress.total_layers = len(needed_mods)
+                    self.progress.current_layer_name = needed_mods[0].name if needed_mods else ""
+                if log_stderr and needed_mods:
+                    print(f"[codex] Indexing {len(needed_mods)} mod(s)...", file=sys.stderr)
 
-        needed_mods = [
-            desc
-            for desc in enabled_descs
-            if force_rebuild or desc.registry_id not in self.mod_manifests
-        ]
-        if report_progress:
-            with self._progress_lock:
-                self.progress.phase = "mods"
-                self.progress.completed_layers = 0
-                self.progress.total_layers = len(needed_mods)
-                self.progress.current_layer_name = needed_mods[0].name if needed_mods else ""
-            if log_stderr and needed_mods:
-                print(f"[codex] Indexing {len(needed_mods)} mod(s)...", file=sys.stderr)
+            for layer_idx, desc in enumerate(enabled_descs, start=1):
+                if force_rebuild or desc.registry_id not in self.mod_manifests:
+                    if report_progress:
+                        with self._progress_lock:
+                            self.progress.current_layer_name = desc.name
+                    manifest, warns = build_or_load_layer_manifest(
+                        self.cache_dir,
+                        layer_key=desc.registry_id,
+                        root_path=desc.path,
+                        archive_path=desc.archive,
+                        force_rebuild=force_rebuild,
+                        **({"write_cache": False} if self.read_only else {}),
+                    )
+                    self.mod_manifests[desc.registry_id] = manifest
+                    resolve_warnings.extend(warns)
+                    if report_progress:
+                        with self._progress_lock:
+                            self.progress.completed_layers += 1
+                else:
+                    manifest = self.mod_manifests[desc.registry_id]
 
-        for layer_idx, desc in enumerate(enabled_descs, start=1):
-            if force_rebuild or desc.registry_id not in self.mod_manifests:
-                if report_progress:
-                    with self._progress_lock:
-                        self.progress.current_layer_name = desc.name
-                manifest, warns = build_or_load_layer_manifest(
-                    self.cache_dir,
-                    layer_key=desc.registry_id,
-                    root_path=desc.path,
-                    archive_path=desc.archive,
-                    force_rebuild=force_rebuild,
+                layers.append(
+                    VfsLayerInput(
+                        layer_index=layer_idx,
+                        registry_id=desc.registry_id,
+                        mod_name=desc.name,
+                        root_path=desc.path,
+                        archive_path=desc.archive,
+                        replace_paths=tuple(desc.replace_path),
+                        manifest=manifest,
+                    )
                 )
-                self.mod_manifests[desc.registry_id] = manifest
-                resolve_warnings.extend(warns)
-                if report_progress:
-                    with self._progress_lock:
-                        self.progress.completed_layers += 1
-            else:
-                manifest = self.mod_manifests[desc.registry_id]
 
-            layers.append(
-                VfsLayerInput(
-                    layer_index=layer_idx,
-                    registry_id=desc.registry_id,
-                    mod_name=desc.name,
-                    root_path=desc.path,
-                    archive_path=desc.archive,
-                    replace_paths=tuple(desc.replace_path),
-                    manifest=manifest,
-                )
-            )
+            if report_progress:
+                with self._progress_lock:
+                    self.progress.phase = "resolving"
+                    self.progress.current_layer_name = "Resolving VFS & object conflicts"
+                if log_stderr:
+                    print("[codex] Resolving VFS & object conflicts...", file=sys.stderr)
 
-        if report_progress:
-            with self._progress_lock:
-                self.progress.phase = "resolving"
-                self.progress.current_layer_name = "Resolving VFS & object conflicts"
-            if log_stderr:
-                print("[codex] Resolving VFS & object conflicts...", file=sys.stderr)
-
-        self.world_index = resolve_world_index(layers, compat_version=self._compat_version())
-        self.world_index.parse_warnings.extend(resolve_warnings)
-        return self.world_index
+            new_index = resolve_world_index(layers, compat_version=self._compat_version())
+            new_index.parse_warnings.extend(resolve_warnings)
+            self.world_index = new_index
+            self.invalidate_candidates()
+            self.invalidate_script_impact()
+            self.invalidate_catalog()
+            return self.world_index
 
     def status_payload(self) -> dict[str, Any]:
         active_ps = self.get_active_playset()

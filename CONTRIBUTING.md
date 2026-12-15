@@ -1,0 +1,51 @@
+# Contributing to codex; Stellaris
+
+Contributions, bug reports, and real-game override rule verifications are very welcome!
+
+## Development Setup
+
+```bash
+git clone https://github.com/ozzifan/codex-stellaris.git
+cd codex-stellaris
+pip install -e ".[dev]"
+```
+
+For frontend changes (`web/`), you will also need Node.js 20+:
+
+```bash
+cd web
+npm ci
+```
+
+## Running Checks
+
+Before opening a pull request, run:
+
+```bash
+ruff check stellaris_codex tests
+pytest -v
+```
+
+If you modified anything under `web/`, you **must** run the frontend tests, type-check, and rebuild the committed static bundle in `stellaris_codex/static/`:
+
+```bash
+cd web
+npm test
+npx tsc --noEmit
+npm run build
+```
+
+CI verifies that `stellaris_codex/static/` matches a fresh `npm run build` (`git diff --exit-code stellaris_codex/static`).
+
+## Real-Game Testing & Override Rules
+
+If you have *Stellaris* installed and want to help verify engine edge cases (such as `replace_path` recursion, case-sensitivity on Windows/Linux/macOS, `localisation/<lang>/replace` precedence, or `launcher-v2.sqlite` schema updates), see the `Override Rule Check` issue template or run:
+
+```bash
+codex-stellaris --check
+codex-stellaris --validate
+```
+
+## AI-Assisted Pull Requests
+
+AI-assisted contributions are welcome provided you have reviewed, understood, and tested the changes yourself, and every check above passes.

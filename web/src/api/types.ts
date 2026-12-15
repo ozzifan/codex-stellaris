@@ -110,14 +110,12 @@ export interface ExportPlaysetResponse {
 }
 
 export interface ApplyPlaysetResponse {
-  enabled_count?: number;
-  applied_mods?: number;
-  disabled_mods?: number;
-  backups?: string[];
-  sqlite_updated?: boolean;
-  playset_id?: string | null;
-  skipped_unregistered_mods?: string[];
-  [key: string]: unknown;
+  applied: boolean;
+  enabled_count: number;
+  playset_id: string | null;
+  sqlite_updated: boolean;
+  backups: string[];
+  skipped_unregistered_mods: string[];
 }
 
 export interface SteamMetaDto {

@@ -8,6 +8,7 @@ from pathlib import Path
 from fastapi import APIRouter, FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from stellaris_codex.api.routers import catalog, conflicts, patches, playsets, system, validate
 from stellaris_codex.api.state import CodexState, IndexingProgress
@@ -36,8 +37,9 @@ def create_app(
     defer_index: bool = False,
     index_pause_event: threading.Event | None = None,
     target_game_version: str | None = None,
+    allowed_hosts: list[str] | None = None,
 ) -> FastAPI:
-    """Create and configure the Stellaris Codex FastAPI application."""
+    """Create and configure the codex; Stellaris FastAPI application."""
     state = CodexState(
         paths=paths,
         data_root=data_root,
@@ -46,7 +48,9 @@ def create_app(
         index_pause_event=index_pause_event,
         target_game_version=target_game_version,
     )
-    app = FastAPI(title="Stellaris Codex", version="0.1.0")
+    app = FastAPI(title="codex; Stellaris", version="0.1.0")
+    effective_hosts = list(allowed_hosts) if allowed_hosts is not None else ["127.0.0.1", "localhost", "[::1]"]
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=effective_hosts)
     app.state.codex = state
     app.state._paradox_cache_lock = threading.Lock()
     app.state._paradox_cache_ts = 0.0

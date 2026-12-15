@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
 
-from stellaris_codex.patch.materializer import PatchEntry, materialize_patch_tree
+from stellaris_codex.patch.materializer import PatchEntry, materialize_patch_tree, validate_patch_entry
 from stellaris_codex.playsets.store import validate_slug
 
 _ENTRY_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*\Z")
@@ -142,7 +142,7 @@ class PatchWorkspace:
     ) -> subprocess.CompletedProcess[str]:
         git_exe = self._require_git()
         proc = subprocess.run(
-            [git_exe, *args],
+            [git_exe, "-c", "commit.gpgsign=false", "-c", "core.hooksPath=", *args],
             cwd=self.root,
             capture_output=True,
             text=True,
@@ -163,8 +163,11 @@ class PatchWorkspace:
         gitignore_path = self.root / ".gitignore"
 
         if not git_dir.exists():
-            self._run_git(["init", "-b", "main"])
-            self._run_git(["config", "user.name", "Stellaris Codex"])
+            init_proc = self._run_git(["init", "-b", "main"], check=False)
+            if init_proc.returncode != 0:
+                self._run_git(["init"])
+                self._run_git(["symbolic-ref", "HEAD", "refs/heads/main"])
+            self._run_git(["config", "user.name", "codex; Stellaris"])
             self._run_git(["config", "user.email", "codex@local"])
             gitignore_path.write_text(".deploy_state.json\n", encoding="utf-8")
             self._run_git(["add", ".gitignore"])
@@ -449,6 +452,7 @@ class PatchWorkspace:
         self._ensure_repo()
         slug = validate_slug(slug)
         validate_entry_id(entry.entry_id)
+        validate_patch_entry(entry, slug)
         patch_dir = self._patch_dir(slug)
         meta = self._load_meta(slug)
 
@@ -476,6 +480,7 @@ class PatchWorkspace:
             return []
         for entry in entries:
             validate_entry_id(entry.entry_id)
+            validate_patch_entry(entry, slug)
 
         self._ensure_repo()
         patch_dir = self._patch_dir(slug)

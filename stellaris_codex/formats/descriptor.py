@@ -35,11 +35,10 @@ def _tokenize_descriptor(text: str) -> tuple[list[tuple[str, str]], list[str]]:
                 c = text[i]
                 if c == "\\" and i + 1 < n:
                     nxt = text[i + 1]
-                    if nxt == "n":
-                        buf.append("\n")
-                    elif nxt == "t":
-                        buf.append("\t")
+                    if nxt in ('"', "\\"):
+                        buf.append(nxt)
                     else:
+                        buf.append("\\")
                         buf.append(nxt)
                     i += 2
                 elif c == '"':

@@ -88,7 +88,7 @@ function ReadinessGate({ children }: ReadinessGateProps) {
       } catch (err) {
         if (cancelled) return;
         setFetchError(
-          err instanceof ApiError ? err.detail : "Failed to connect to Stellaris Codex.",
+          err instanceof ApiError ? err.detail : "Failed to connect to codex; Stellaris.",
         );
         setReindexing(false);
       }
@@ -359,7 +359,7 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
       const res = await api.applyPlayset(slug);
       await refreshAll();
       const skipped = res.skipped_unregistered_mods ?? [];
-      const baseMsg = `Applied ${res.enabled_count ?? res.applied_mods ?? 0} enabled mod(s) to Paradox Launcher.`;
+      const baseMsg = `Applied ${res.enabled_count ?? 0} enabled mod(s) to Paradox Launcher.`;
       const skippedNote =
         skipped.length > 0
           ? ` Unregistered local patch(es) skipped from launcher SQLite (${skipped.join(", ")}): open Paradox Launcher once to register, close it, then click Apply again.`

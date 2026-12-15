@@ -1,6 +1,5 @@
 # Phase 8 Implementation Plan: Load-Order Safety & Productivity
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development to implement this plan task-by-task. Work inside a dedicated worktree `.worktrees/phase8-load-order-tools` on branch `feat/phase8-load-order-tools`.
 
 **Goal:** Add lightweight JSON playset snapshots with Undo/Restore, Playset/Snapshot comparison (`playsets/diff.py`), and a fixpoint minimal-movement Dependency Auto-Fixer (`playsets/sorter.py`) with What-If preview, exposed via REST API and focused Load Order modals.
 
