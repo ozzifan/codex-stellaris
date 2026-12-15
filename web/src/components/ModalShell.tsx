@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
 interface ModalShellProps {
   ariaLabel: string;
@@ -11,7 +11,27 @@ interface ModalShellProps {
 }
 
 const FOCUSABLE_SELECTOR =
-  'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
+  'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+/** True when the element (and every ancestor up to the panel) is rendered and not hidden. */
+function isVisibleWithin(el: HTMLElement, panel: HTMLElement): boolean {
+  let node: HTMLElement | null = el;
+  while (node && node !== panel.parentElement) {
+    if (node.hidden || node.getAttribute("aria-hidden") === "true" || node.hasAttribute("inert")) {
+      return false;
+    }
+    const style = window.getComputedStyle(node);
+    if (style.display === "none" || style.visibility === "hidden") return false;
+    node = node.parentElement;
+  }
+  return true;
+}
+
+function focusableElements(panel: HTMLElement): HTMLElement[] {
+  return Array.from(panel.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter((el) =>
+    isVisibleWithin(el, panel),
+  );
+}
 
 export function ModalShell({
   ariaLabel,
@@ -26,6 +46,13 @@ export function ModalShell({
   const mouseDownOnBackdropRef = useRef(false);
   const onCloseRef = useRef(onClose);
   const closeDisabledRef = useRef(closeDisabled);
+  // Captured during the first render, before children's autoFocus moves focus into the dialog,
+  // so focus can return to the control that opened it.
+  const [previouslyFocused] = useState<HTMLElement | null>(() =>
+    typeof document !== "undefined" && document.activeElement instanceof HTMLElement
+      ? document.activeElement
+      : null,
+  );
 
   useEffect(() => {
     onCloseRef.current = onClose;
@@ -33,11 +60,9 @@ export function ModalShell({
   }, [onClose, closeDisabled]);
 
   useEffect(() => {
-    const previouslyFocused =
-      document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const panel = panelRef.current;
     if (panel && !panel.contains(document.activeElement)) {
-      const firstFocusable = panel.querySelector<HTMLElement>(FOCUSABLE_SELECTOR);
+      const firstFocusable = focusableElements(panel)[0];
       (firstFocusable ?? panel).focus();
     }
 
@@ -49,6 +74,7 @@ export function ModalShell({
     const onKeyDown = (e: KeyboardEvent) => {
       if (!isTopmostModal()) return;
       if (e.key === "Escape") {
+        if (e.isComposing) return;
         if (!closeDisabledRef.current) {
           e.stopPropagation();
           onCloseRef.current();
@@ -56,9 +82,7 @@ export function ModalShell({
         return;
       }
       if (e.key === "Tab" && panelRef.current) {
-        const focusables = Array.from(
-          panelRef.current.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
-        );
+        const focusables = focusableElements(panelRef.current);
         if (focusables.length === 0) {
           e.preventDefault();
           panelRef.current.focus();
@@ -86,7 +110,7 @@ export function ModalShell({
         previouslyFocused.focus();
       }
     };
-  }, []);
+  }, [previouslyFocused]);
 
   const defaultBackdrop =
     variant === "drawer"
