@@ -3,16 +3,37 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import tempfile
-from dataclasses import asdict
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
+from uuid import uuid4
 
 from stellaris_codex.model.types import ModDescriptor, Playset, PlaysetItem
 
 _SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*\Z")
+_SNAPSHOT_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*\Z")
 _UGC_RE = re.compile(r"ugc_(\d+)\.mod$", re.IGNORECASE)
+
+MAX_SNAPSHOTS_PER_PLAYSET = 25
+AUTO_EDIT_COALESCE_SECONDS = 10.0
+
+SnapshotReason = Literal["auto_edit", "manual", "pre_restore", "pre_fix_deps"]
+
+
+@dataclass
+class PlaysetSnapshot:
+    snapshot_id: str
+    slug: str
+    name: str
+    created_at: str
+    reason: str
+    label: str = ""
+    mod_count: int = 0
+    enabled_count: int = 0
+    items: list[PlaysetItem] = field(default_factory=list)
 
 
 def validate_slug(slug: str) -> str:
@@ -20,6 +41,13 @@ def validate_slug(slug: str) -> str:
     if not isinstance(slug, str) or not _SLUG_RE.match(slug):
         raise ValueError(f"Invalid playset slug: {slug!r}")
     return slug
+
+
+def validate_snapshot_id(snapshot_id: str) -> str:
+    """Validate that a snapshot ID matches ^[a-z0-9][a-z0-9_-]*$ to prevent path traversal."""
+    if not isinstance(snapshot_id, str) or not _SNAPSHOT_ID_RE.match(snapshot_id):
+        raise ValueError(f"Invalid snapshot id: {snapshot_id!r}")
+    return snapshot_id
 
 
 def _slugify_name(name: str, fallback: str = "imported-playset") -> str:
@@ -76,11 +104,46 @@ def _playset_from_dict(raw: dict[str, Any]) -> Playset:
     )
 
 
+def _snapshot_from_dict(raw: dict[str, Any]) -> PlaysetSnapshot:
+    slug = validate_slug(str(raw["slug"]))
+    snapshot_id = validate_snapshot_id(str(raw["snapshot_id"]))
+    items = [_item_from_dict(item) for item in raw.get("items", [])]
+    mod_count = sum(1 for item in items if item.type == "mod")
+    enabled_count = sum(1 for item in items if item.type == "mod" and item.enabled)
+    return PlaysetSnapshot(
+        snapshot_id=snapshot_id,
+        slug=slug,
+        name=str(raw.get("name", slug)),
+        created_at=str(raw.get("created_at", "")),
+        reason=str(raw.get("reason", "manual")),
+        label=str(raw.get("label", "")),
+        mod_count=int(raw.get("mod_count", mod_count)),
+        enabled_count=int(raw.get("enabled_count", enabled_count)),
+        items=items,
+    )
+
+
+def _parse_utc(ts: str) -> datetime:
+    if ts.endswith("Z"):
+        ts = ts[:-1] + "+00:00"
+    dt = datetime.fromisoformat(ts)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt
+
+
+def _items_equal(a: list[PlaysetItem], b: list[PlaysetItem]) -> bool:
+    return [asdict(item) for item in a] == [asdict(item) for item in b]
+
+
 class PlaysetStore:
     """JSON-backed storage for Codex playsets."""
 
     def __init__(self, root: Path) -> None:
         self.root = Path(root)
+
+    def _snapshots_dir(self, slug: str) -> Path:
+        return self.root / ".snapshots" / validate_slug(slug)
 
     def list_playsets(self) -> list[Playset]:
         if not self.root.exists():
@@ -104,9 +167,38 @@ class PlaysetStore:
         data = json.loads(path.read_text(encoding="utf-8"))
         return _playset_from_dict(data)
 
-    def save_playset(self, playset: Playset) -> Path:
+    def save_playset(self, playset: Playset, create_auto_snapshot: bool = True) -> Path:
         validate_slug(playset.slug)
         path = self.root / f"{playset.slug}.json"
+        if create_auto_snapshot and path.is_file():
+            try:
+                existing = _playset_from_dict(json.loads(path.read_text(encoding="utf-8")))
+            except (OSError, ValueError, KeyError, TypeError):
+                existing = None
+            if existing is not None and (
+                existing.name != playset.name or not _items_equal(existing.items, playset.items)
+            ):
+                now = datetime.now(timezone.utc)
+                snaps = self.list_snapshots(playset.slug)
+                if snaps and snaps[0].reason == "auto_edit":
+                    try:
+                        age = (now - _parse_utc(snaps[0].created_at)).total_seconds()
+                    except ValueError:
+                        age = AUTO_EDIT_COALESCE_SECONDS + 1.0
+                    if age <= AUTO_EDIT_COALESCE_SECONDS:
+                        self._write_snapshot(
+                            snapshot_id=snaps[0].snapshot_id,
+                            slug=playset.slug,
+                            playset=existing,
+                            reason="auto_edit",
+                            label=snaps[0].label,
+                            now=now,
+                        )
+                    else:
+                        self.create_snapshot(playset.slug, reason="auto_edit", playset=existing)
+                else:
+                    self.create_snapshot(playset.slug, reason="auto_edit", playset=existing)
+
         payload = asdict(playset)
         _atomic_write_json(path, payload)
         return path
@@ -114,10 +206,124 @@ class PlaysetStore:
     def delete_playset(self, slug: str) -> bool:
         slug = validate_slug(slug)
         path = self.root / f"{slug}.json"
+        snap_dir = self._snapshots_dir(slug)
+        if snap_dir.exists():
+            shutil.rmtree(snap_dir, ignore_errors=True)
         if path.is_file():
             path.unlink()
             return True
         return False
+
+    def _write_snapshot(
+        self,
+        snapshot_id: str,
+        slug: str,
+        playset: Playset,
+        reason: str,
+        label: str,
+        now: datetime,
+    ) -> PlaysetSnapshot:
+        mod_count = sum(1 for item in playset.items if item.type == "mod")
+        enabled_count = sum(1 for item in playset.items if item.type == "mod" and item.enabled)
+        snap = PlaysetSnapshot(
+            snapshot_id=snapshot_id,
+            slug=slug,
+            name=playset.name,
+            created_at=now.strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+            reason=reason,
+            label=label,
+            mod_count=mod_count,
+            enabled_count=enabled_count,
+            items=[PlaysetItem(**asdict(item)) for item in playset.items],
+        )
+        snap_path = self._snapshots_dir(slug) / f"{snapshot_id}.json"
+        _atomic_write_json(snap_path, asdict(snap))
+        return snap
+
+    def _prune_snapshots(self, slug: str) -> None:
+        snaps = list(reversed(self.list_snapshots(slug)))  # oldest first
+        snap_dir = self._snapshots_dir(slug)
+        while len(snaps) > MAX_SNAPSHOTS_PER_PLAYSET:
+            non_manual_idx = next((i for i, s in enumerate(snaps) if s.reason != "manual"), None)
+            victim_idx = non_manual_idx if non_manual_idx is not None else 0
+            victim = snaps.pop(victim_idx)
+            (snap_dir / f"{victim.snapshot_id}.json").unlink(missing_ok=True)
+
+    def list_snapshots(self, slug: str) -> list[PlaysetSnapshot]:
+        snap_dir = self._snapshots_dir(slug)
+        if not snap_dir.is_dir():
+            return []
+        snaps: list[PlaysetSnapshot] = []
+        for path in snap_dir.glob("*.json"):
+            if not path.is_file():
+                continue
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+                snaps.append(_snapshot_from_dict(data))
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+
+        def _sort_key(s: PlaysetSnapshot) -> tuple[datetime, str]:
+            try:
+                dt = _parse_utc(s.created_at)
+            except ValueError:
+                dt = datetime.min.replace(tzinfo=timezone.utc)
+            return (dt, s.snapshot_id)
+
+        snaps.sort(key=_sort_key, reverse=True)
+        return snaps
+
+    def get_snapshot(self, slug: str, snapshot_id: str) -> PlaysetSnapshot:
+        slug = validate_slug(slug)
+        snapshot_id = validate_snapshot_id(snapshot_id)
+        path = self._snapshots_dir(slug) / f"{snapshot_id}.json"
+        if not path.is_file():
+            raise FileNotFoundError(f"Snapshot not found: {slug}/{snapshot_id}")
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return _snapshot_from_dict(data)
+
+    def create_snapshot(
+        self,
+        slug: str,
+        reason: str = "manual",
+        label: str = "",
+        playset: Playset | None = None,
+    ) -> PlaysetSnapshot:
+        slug = validate_slug(slug)
+        target_playset = playset if playset is not None else self.get_playset(slug)
+        now = datetime.now(timezone.utc)
+        snapshot_id = f"{now:%Y%m%d-%H%M%S-%f}-{uuid4().hex[:6]}"
+        snap = self._write_snapshot(
+            snapshot_id=snapshot_id,
+            slug=slug,
+            playset=target_playset,
+            reason=reason,
+            label=label,
+            now=now,
+        )
+        self._prune_snapshots(slug)
+        return snap
+
+    def restore_snapshot(self, slug: str, snapshot_id: str) -> Playset:
+        slug = validate_slug(slug)
+        snapshot_id = validate_snapshot_id(snapshot_id)
+        target = self.get_snapshot(slug, snapshot_id)
+        current = self.get_playset(slug)
+        self.create_snapshot(
+            slug,
+            reason="pre_restore",
+            label=f"Before restoring {snapshot_id}",
+            playset=current,
+        )
+        restored = Playset(
+            slug=slug,
+            name=target.name,
+            source=current.source,
+            updated_at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            items=[PlaysetItem(**asdict(item)) for item in target.items],
+        )
+        self.save_playset(restored, create_auto_snapshot=False)
+        return restored
 
     def export_paradox_json(
         self,
