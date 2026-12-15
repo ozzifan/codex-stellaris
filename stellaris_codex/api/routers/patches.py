@@ -351,10 +351,9 @@ def delete_patch_entry(
 ) -> dict[str, Any]:
     valid = _validate_slug_or_400(slug)
     with _patch_http_errors(), state._lock:
-        valid_eid = validate_entry_id(entry_id)
-        state.workspace.delete_entry(valid, valid_eid)
+        deleted = state.workspace.delete_entry(valid, entry_id)
         patch_detail = state.workspace.get_patch(valid)
-        return {"deleted": valid_eid, "slug": valid, "patch": patch_detail}
+        return {"deleted": deleted, "slug": valid, "patch": patch_detail}
 
 
 @router.post("/api/patches/{slug}/deploy")

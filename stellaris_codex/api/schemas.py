@@ -216,6 +216,7 @@ class PatchSummaryDto(BaseModel):
     deployed: bool = False
     needs_deploy: bool = False
     registry_id: str = ""
+    corrupt_entries: list[str] = Field(default_factory=list)
 
 
 class PatchesListResponse(BaseModel):
