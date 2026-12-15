@@ -1,4 +1,4 @@
-"""FastAPI REST API factory for Stellaris Codex."""
+"""FastAPI REST API factory for codex; Stellaris."""
 
 from __future__ import annotations
 

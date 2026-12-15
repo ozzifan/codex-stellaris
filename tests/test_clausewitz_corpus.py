@@ -148,3 +148,37 @@ def test_m13_dropped_producer_suppressed_when_flag_still_set_elsewhere(tmp_path:
         f.kind == "dropped_producer" and f.symbol == "flag_kept"
         for f in report.findings
     )
+
+
+def test_n4_unterminated_inline_math_recovers_and_zip_cache_reemits_warnings(tmp_path: Path) -> None:
+    import zipfile
+
+    # Case 1: unclosed @[ followed by newline inside common/buildings preserves b and c
+    bldg_text = (
+        "building_a = {\n"
+        "\tcost = @[ 10 + 20\n"
+        "}\n"
+        "building_b = { cost = 50 }\n"
+        "building_c = { cost = @[ 2 * 3 } # unclosed before }\n"
+        "building_d = { cost = 99 }\n"
+    )
+    objs, warns = extract_clausewitz_objects(bldg_text, "common/buildings/00_typo.txt")
+    assert [o.object_id for o in objs] == ["building_a", "building_b", "building_c", "building_d"]
+    assert sum("Unterminated inline math '@['" in w for w in warns) == 2
+
+    # Case 2: unclosed @[ inside common/scripted_variables preserves following variables
+    sv_text = "@bad = @[ 10 * 2\n@good = 50\n"
+    sv_objs, sv_warns = extract_clausewitz_objects(sv_text, "common/scripted_variables/00_vars.txt")
+    assert [o.object_id for o in sv_objs] == ["@bad", "@good"]
+    assert any("Unterminated inline math '@['" in w for w in sv_warns)
+
+    # Case 3: warm zip cache hit re-emits stored parse warnings (M5-zip)
+    zip_path = tmp_path / "mod.zip"
+    with zipfile.ZipFile(zip_path, "w") as zf:
+        zf.writestr("common/buildings/00_typo.txt", bldg_text)
+    cache_dir = tmp_path / "cache"
+    _, cold_warns = build_or_load_layer_manifest(cache_dir, "mod/z.mod", None, zip_path)
+    _, warm_warns = build_or_load_layer_manifest(cache_dir, "mod/z.mod", None, zip_path)
+    assert any("Unterminated inline math '@['" in w for w in cold_warns)
+    assert warm_warns == cold_warns
+

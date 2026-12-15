@@ -1,4 +1,4 @@
-"""Application state, indexing progress tracking, and catalog caches for Stellaris Codex."""
+"""Application state, indexing progress tracking, and catalog caches for codex; Stellaris."""
 
 from __future__ import annotations
 

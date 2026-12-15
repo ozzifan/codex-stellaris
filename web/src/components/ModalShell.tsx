@@ -1,4 +1,4 @@
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 
 interface ModalShellProps {
   ariaLabel: string;
@@ -10,6 +10,9 @@ interface ModalShellProps {
   children: ReactNode;
 }
 
+const FOCUSABLE_SELECTOR =
+  'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
 export function ModalShell({
   ariaLabel,
   variant = "modal",
@@ -19,15 +22,71 @@ export function ModalShell({
   panelClassName,
   children,
 }: ModalShellProps) {
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  const mouseDownOnBackdropRef = useRef(false);
+  const onCloseRef = useRef(onClose);
+  const closeDisabledRef = useRef(closeDisabled);
+
   useEffect(() => {
+    onCloseRef.current = onClose;
+    closeDisabledRef.current = closeDisabled;
+  }, [onClose, closeDisabled]);
+
+  useEffect(() => {
+    const previouslyFocused =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const panel = panelRef.current;
+    if (panel && !panel.contains(document.activeElement)) {
+      const firstFocusable = panel.querySelector<HTMLElement>(FOCUSABLE_SELECTOR);
+      (firstFocusable ?? panel).focus();
+    }
+
+    const isTopmostModal = () => {
+      const dialogs = document.querySelectorAll('[role="dialog"][aria-modal="true"]');
+      return dialogs.length === 0 || dialogs[dialogs.length - 1] === panelRef.current;
+    };
+
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !closeDisabled) {
-        onClose();
+      if (!isTopmostModal()) return;
+      if (e.key === "Escape") {
+        if (!closeDisabledRef.current) {
+          e.stopPropagation();
+          onCloseRef.current();
+        }
+        return;
+      }
+      if (e.key === "Tab" && panelRef.current) {
+        const focusables = Array.from(
+          panelRef.current.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
+        );
+        if (focusables.length === 0) {
+          e.preventDefault();
+          panelRef.current.focus();
+          return;
+        }
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        const active = document.activeElement;
+        if (e.shiftKey) {
+          if (active === first || !panelRef.current.contains(active)) {
+            e.preventDefault();
+            last.focus();
+          }
+        } else if (active === last || !panelRef.current.contains(active)) {
+          e.preventDefault();
+          first.focus();
+        }
       }
     };
+
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onClose, closeDisabled]);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      if (previouslyFocused && previouslyFocused.isConnected) {
+        previouslyFocused.focus();
+      }
+    };
+  }, []);
 
   const defaultBackdrop =
     variant === "drawer"
@@ -37,13 +96,20 @@ export function ModalShell({
   return (
     <div
       className={backdropClassName ?? defaultBackdrop}
+      onMouseDown={(e) => {
+        mouseDownOnBackdropRef.current = e.target === e.currentTarget;
+      }}
       onClick={(e) => {
-        if (e.target === e.currentTarget && !closeDisabled) {
+        const startedOnBackdrop = mouseDownOnBackdropRef.current;
+        mouseDownOnBackdropRef.current = false;
+        if (startedOnBackdrop && e.target === e.currentTarget && !closeDisabled) {
           onClose();
         }
       }}
     >
       <div
+        ref={panelRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-label={ariaLabel}

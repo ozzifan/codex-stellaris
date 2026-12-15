@@ -1,4 +1,4 @@
-"""Git-backed workspace for managing local Stellaris Codex patch mods."""
+"""Git-backed workspace for managing local codex; Stellaris patch mods."""
 
 from __future__ import annotations
 
@@ -190,7 +190,7 @@ class PatchWorkspace:
         data = json.loads(meta_path.read_text(encoding="utf-8"))
         return _meta_from_dict(data)
 
-    def _load_entries(self, slug: str) -> list[PatchEntry]:
+    def _load_entries(self, slug: str, *, strict: bool = False) -> list[PatchEntry]:
         entries_dir = self._patch_dir(slug) / "entries"
         if not entries_dir.is_dir():
             return []
@@ -201,7 +201,11 @@ class PatchWorkspace:
             try:
                 data = json.loads(path.read_text(encoding="utf-8"))
                 entries.append(_entry_from_dict(data))
-            except (OSError, ValueError, KeyError, TypeError):
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                if strict:
+                    raise ValueError(
+                        f"Corrupt patch entry '{path.name}' in patch '{slug}'; fix or delete it before rebuilding."
+                    ) from exc
                 continue
         return entries
 
@@ -464,7 +468,7 @@ class PatchWorkspace:
             meta.updated_at = now
             _atomic_write_json(patch_dir / "patch.json", asdict(meta))
 
-            entries = self._load_entries(slug)
+            entries = self._load_entries(slug, strict=True)
             materialize_patch_tree(patch_dir, slug, entries)
         except Exception:
             self._restore_snapshot(snap)
@@ -505,7 +509,7 @@ class PatchWorkspace:
             meta.updated_at = now
             _atomic_write_json(patch_dir / "patch.json", asdict(meta))
 
-            all_entries = self._load_entries(slug)
+            all_entries = self._load_entries(slug, strict=True)
             materialize_patch_tree(patch_dir, slug, all_entries)
         except Exception:
             self._restore_snapshot(snap)
@@ -526,16 +530,21 @@ class PatchWorkspace:
         if not entry_path.is_file():
             raise FileNotFoundError(f"Entry '{entry_id}' not found in patch '{slug}'.")
 
-        entry_path.unlink()
         blob_file = patch_dir / "blobs" / f"{entry_id}.bin"
-        if blob_file.exists():
-            blob_file.unlink()
+        snap = self._snapshot_files([entry_path, blob_file, patch_dir / "patch.json"])
+        try:
+            entry_path.unlink()
+            if blob_file.exists():
+                blob_file.unlink()
 
-        meta.updated_at = _utc_now_iso()
-        _atomic_write_json(patch_dir / "patch.json", asdict(meta))
+            meta.updated_at = _utc_now_iso()
+            _atomic_write_json(patch_dir / "patch.json", asdict(meta))
 
-        entries = self._load_entries(slug)
-        materialize_patch_tree(patch_dir, slug, entries)
+            entries = self._load_entries(slug, strict=True)
+            materialize_patch_tree(patch_dir, slug, entries)
+        except Exception:
+            self._restore_snapshot(snap)
+            raise
 
         self._run_git(["add", "-A", "--", f"{slug}/"])
         self._commit_if_staged(f"patch({slug}): delete entry {entry_id}")

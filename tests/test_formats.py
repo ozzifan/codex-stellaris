@@ -136,3 +136,19 @@ def test_m1_descriptor_preserves_windows_backslashes(tmp_path: Path):
     assert parsed.path == Path("C:/new/mods/test")
     assert parsed.replace_path == ["common/buildings"]
 
+    # N11: UNC paths, trailing backslash before closing quote (with comment), and escaped quotes inside name
+    unc_desc = mod_dir / "unc_trailing.mod"
+    unc_desc.write_text(
+        'name="Mod \\"Alpha\\""\n'
+        + r'path="\\server\share\mod"' + "\n"
+        + r'archive="C:\mods\trailing\" # trailing slash comment' + "\n"
+        + 'version="1.2.3"\n',
+        encoding="utf-8",
+    )
+    parsed_unc = parse_descriptor_file(unc_desc, user_dir=tmp_path)
+    assert parsed_unc.name == 'Mod "Alpha"'
+    assert str(parsed_unc.path).replace("/", "\\").startswith("\\\\server\\share\\mod")
+    assert parsed_unc.archive == Path("C:/mods/trailing")
+    assert parsed_unc.version == "1.2.3"
+    assert not any("unterminated" in w.lower() for w in parsed_unc.parse_warnings)
+

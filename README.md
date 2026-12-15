@@ -6,8 +6,8 @@
 > **Safety Notes Before Writing to Game Files**
 > - **Close Stellaris and Paradox Launcher** before clicking **Apply to Paradox** or deploying/undeploying patch mods. The process guard blocks writes when running processes are detected and fails closed if process inspection fails.
 > - **Back up your Paradox user folder** (`dlc_load.json` and `launcher-v2.sqlite`) before first use. On every apply, **codex; Stellaris** preserves a never-overwritten `.codex.orig.bak` alongside up to 10 rolling timestamped backups (using SQLite's backup API for WAL safety).
-> - **Do not expose `--host 0.0.0.0` on untrusted networks.** By default the server binds to `127.0.0.1` and enforces a loopback `Host` allowlist; binding to `0.0.0.0` exposes unauthenticated write endpoints to your local network.
-> - **Smart Merge:** Automatically groups `if`/`else_if`/`else` chains and preserves `#` comments; you can switch to the **Raw Clausewitz Editor** tab at any time for full manual edits.
+> - **Do not expose `--host 0.0.0.0` on untrusted networks.** By default the server binds to `127.0.0.1` and enforces a loopback `Host` allowlist. Binding to `0.0.0.0` exposes unauthenticated write endpoints to your local network (DNS-rebinding `Host` protection stays active for loopback, your machine hostname, local interface IPs, and any `--allow-host` names).
+> - **Smart Merge (Experimental):** Always review the merged text before saving. Smart Merge groups contiguous `if`/`else_if`/`else` chains, preserves `#` comments, and falls back to the **Raw Clausewitz Editor** whenever non-contiguous repeated keys would change statement order.
 
 ---
 
@@ -35,7 +35,7 @@
 codex; Stellaris lets you resolve Tier 1 and Tier 2 conflicts into one or more local patch mods without ever modifying third-party Workshop mods:
 
 - **1-Click & Side-by-Side Manual Merge:** From any conflict's diff drawer, pick a target patch (or create one inline) and click **Take Left** / **Take Right** to copy the winning layer, or open **Manual Merge / Edit** to combine both layers side-by-side with an optional `target_filename` override. (Object-level new-file patching is guarded on `MERGE`/`DUPL`/`REPLACE_PATH` folders where creating a new file would cause duplicate execution.)
-- **Field-Level 3-Way Smart Merge:** Opening **Manual Merge / Edit** on supported Tier 2 (`LIOS` / `FIOS`) object conflicts runs a 3-way (when a Vanilla base layer exists) or 2-way depth-1 Clausewitz field merge via `GET /api/conflicts/{conflict_id}/merge-preview`—auto-merging non-conflicting changes (`auto_left`, `auto_right`, and `auto_both` union for repeatable keys), keeping `if`/`else_if`/`else` chains intact and preserving `#` comments, highlighting modify-vs-modify conflicts, locking `required` keys (such as `id` in `events/`), surfacing local `@var` collisions, and preserving `@var` definitions from both mods via `extra_source_layers`. `MERGE`, `DUPL`, `REPLACE_PATH`, `common/defines`, `common/scripted_variables`, `localisation/*`, or Tier 1 file conflicts fall back cleanly to the **Raw Clausewitz Editor** with a reason banner.
+- **Field-Level 3-Way Smart Merge (Experimental — always review the merged text before saving):** Opening **Manual Merge / Edit** on supported Tier 2 (`LIOS` / `FIOS`) object conflicts runs a 3-way (when a Vanilla base layer exists) or 2-way depth-1 Clausewitz field merge via `GET /api/conflicts/{conflict_id}/merge-preview`—auto-merging non-conflicting changes (`auto_left`, `auto_right`, and `auto_both` union for contiguous repeatable keys), keeping `if`/`else_if`/`else` chains intact and preserving `#` comments, highlighting modify-vs-modify conflicts, locking `required` keys (such as `id` in `events/`), surfacing local `@var` collisions, and preserving `@var` definitions from both mods via `extra_source_layers`. Blocks with non-contiguous repeated keys around other statements, as well as `MERGE`, `DUPL`, `REPLACE_PATH`, `common/defines`, `common/scripted_variables`, `localisation/*`, or Tier 1 file conflicts, fall back cleanly to the **Raw Clausewitz Editor** with a reason banner.
 - **Deterministic Stellaris Materialization:**
   - **`LIOS` / `FIOS` Filename Ordering:** Automatically generates ASCII-winning filenames (`~zz_codex_<slug><ext>` for `LIOS`, `!00_codex_<slug><ext>` for `FIOS`), escalating `~` or `!` prefixes against competing mods. If a `LIOS` conflict involves a non-ASCII leading filename, Codex surfaces the blocking relative path (`HTTP 409`) so you can resolve via a Tier 1 full-file override.
   - **Syntax Wrappers:** Groups `common/defines/` keys into `NGroup = { ... }`, emits per-namespace `namespace = <ns>` headers in `events/`, and writes UTF-8 BOM + `l_english:` files under `localisation/replace/`.
@@ -98,9 +98,9 @@ When two mods use **different filenames** inside the same folder (for example, `
 ## Requirements & Installation
 
 - **Python:** 3.11 or newer
-- **Runtime dependencies** (declared in `pyproject.toml`): `fastapi>=0.115`, `uvicorn>=0.30`, `httpx>=0.27`
-- **Dev dependencies** (`[dev]`): `pytest>=8.0`
-- **Optional (UI development only):** Node.js 18+ and npm (only needed if you modify `web/`)
+- **Runtime dependencies** (declared in `pyproject.toml`): `fastapi>=0.115`, `uvicorn>=0.30`, `httpx>=0.27`, `psutil>=5.9`
+- **Dev dependencies** (`[dev]`): `pytest>=8.0`, `ruff>=0.4`
+- **Optional (UI development only):** Node.js 20+ and npm (only needed if you modify `web/`)
 
 Install in editable mode from the repository root:
 
@@ -127,11 +127,11 @@ npm run build
 
 ## Usage
 
-Start Stellaris Codex and open the web UI in your default browser:
+Start **codex; Stellaris** and open the web UI in your default browser:
 
 ```bash
-stellaris-codex
-# or directly from the repo root:
+codex-stellaris
+# (alias: stellaris-codex) or directly from the repo root:
 python run.py
 ```
 
@@ -151,15 +151,17 @@ python -m stellaris_codex
 | `--rebuild` | `false` | Force rebuild of the incremental layer manifest cache |
 | `--no-open` | `false` | Start the server without opening the web UI in the default browser |
 | `--host` | `127.0.0.1` | Bind host address |
+| `--allow-host` | loopback/local | Additional `Host` header(s) allowed on LAN/wildcard binds (repeatable; `*` disables `Host` checking) |
 | `--port` | `8765` | Bind port (auto-picks the next available port in a 50-port range if busy) |
 | `--game-dir` | auto | Override the Stellaris game installation directory |
 | `--user-dir` | auto | Override the Paradox Interactive Stellaris user data directory |
 | `--workshop-dir` | auto | Override the Steam Workshop `281990` content directory |
 | `--data-root` | cwd | Directory where Codex stores `playsets/` and `.stellariscodex_cache/` |
+| `--target-version` | `auto` | Override target Stellaris compatibility version (e.g. `4.6` or `auto`) |
 
 ### Configuration & Path Discovery Precedence
 
-Stellaris Codex resolves `game_dir`, `user_dir`, and `workshop_dir` in the following order (highest priority first):
+**codex; Stellaris** resolves `game_dir`, `user_dir`, and `workshop_dir` in the following order (highest priority first):
 
 1. **CLI flags:** `--game-dir`, `--user-dir`, `--workshop-dir`
 2. **Environment variables:** `STELLARIS_GAME`, `STELLARIS_USER`, `STELLARIS_WORKSHOP`

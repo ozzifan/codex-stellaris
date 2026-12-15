@@ -216,8 +216,9 @@ def test_3way_auto_both_union_rule_and_ordering() -> None:
 
 def test_comments_and_whitespace_treated_as_agreed() -> None:
     left_text = """my_civic = {
+    # Left comment
     modifier = {
-        pop_happiness = 0.05
+        pop_happiness = 0.05 # inline comment
     }
 }"""
     right_text = """my_civic = {
@@ -239,6 +240,8 @@ def test_comments_and_whitespace_treated_as_agreed() -> None:
     assert preview.mode == "2way"
     assert len(preview.fields) == 1
     assert preview.fields[0].status == "agreed"
+    assert "# Left comment" in preview.default_merged_text
+    assert "# inline comment" in preview.default_merged_text
 
 
 def test_required_id_in_events_disallows_omit() -> None:
@@ -498,4 +501,84 @@ def test_c1_smart_merge_preserves_if_else_order_and_comments() -> None:
         < p_3way.default_merged_text.index("else_if = {")
         < p_3way.default_merged_text.index("else = {")
     )
+
+
+def test_n2_refuses_interleaved_repeated_keys_and_n8_preserves_right_and_trailing_comments() -> None:
+    # N2: interleaved effect sequence (set_country_flag ... if ... remove_country_flag ... set_country_flag)
+    effect_block = (
+        "on_event_effect = {\n"
+        "    set_country_flag = a\n"
+        "    if = { limit = { has_country_flag = a } log = \"ok\" }\n"
+        "    remove_country_flag = a\n"
+        "    set_country_flag = b\n"
+        "}"
+    )
+    p_interleaved = build_merge_preview(
+        conflict_id="c-n2-effects",
+        tier="object",
+        rule="LIOS",
+        category="common/scripted_effects",
+        object_id="on_event_effect",
+        left_layer=1,
+        left_text=effect_block,
+        right_layer=2,
+        right_text=effect_block,
+    )
+    assert p_interleaved.supported is False
+    assert p_interleaved.reason is not None
+    assert "set_country_flag" in p_interleaved.reason
+
+    # N2 variation: interleaved triggered_planet_modifier separated by potential
+    interleaved_tpm = (
+        "building_x = {\n"
+        "    triggered_planet_modifier = { potential = { always = yes } planet_amenities_add = 2 }\n"
+        "    potential = { exists = owner }\n"
+        "    triggered_planet_modifier = { potential = { always = yes } planet_stability_add = 5 }\n"
+        "}"
+    )
+    p_tpm = build_merge_preview(
+        conflict_id="c-n2-tpm",
+        tier="object",
+        rule="LIOS",
+        category="common/buildings",
+        object_id="building_x",
+        left_layer=1,
+        left_text="building_x = { potential = { exists = owner } }",
+        right_layer=2,
+        right_text=interleaved_tpm,
+    )
+    assert p_tpm.supported is False
+    assert "triggered_planet_modifier" in (p_tpm.reason or "")
+
+    # N8: right-only comment on agreed field + trailing standalone comments before closing '}'
+    left_n8 = (
+        "b_n8 = {\n"
+        "    cost = 100\n"
+        "    # left footer note\n"
+        "}"
+    )
+    right_n8 = (
+        "b_n8 = {\n"
+        "    # right leading note\n"
+        "    cost = 100 # right inline note\n"
+        "    # right footer note\n"
+        "}"
+    )
+    p_n8 = build_merge_preview(
+        conflict_id="c-n8",
+        tier="object",
+        rule="LIOS",
+        category="common/buildings",
+        object_id="b_n8",
+        left_layer=1,
+        left_text=left_n8,
+        right_layer=2,
+        right_text=right_n8,
+    )
+    assert p_n8.supported is True
+    assert "# right leading note" in p_n8.default_merged_text
+    assert "# right inline note" in p_n8.default_merged_text
+    assert "# left footer note" in p_n8.default_merged_text
+    assert "# right footer note" in p_n8.default_merged_text
+
 

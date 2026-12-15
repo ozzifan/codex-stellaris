@@ -264,7 +264,64 @@ def _extract_block_statements(text: str) -> tuple[str, str, str, list[_Statement
 
         raise ValueError("Unexpected token in Clausewitz block.")
 
+    trailing_gap = text[prev_end : tokens[outer_rbrace_idx].start]
+    trailing_comments = [
+        ln.strip()
+        for ln in trailing_gap.splitlines()
+        if ln.strip().startswith("#")
+    ]
+    if trailing_comments:
+        footer = "\n".join([*(f"    {ln}" for ln in trailing_comments), "}"])
+
     return header_key, header, footer, _coalesce_control_flow_chains(statements)
+
+
+def _has_unquoted_comment(raw: str | None) -> bool:
+    if not raw:
+        return False
+    in_quote = False
+    escaped = False
+    for ch in raw:
+        if escaped:
+            escaped = False
+            continue
+        if ch == "\\" and in_quote:
+            escaped = True
+        elif ch == '"':
+            in_quote = not in_quote
+        elif ch == "#" and not in_quote:
+            return True
+    return False
+
+
+def _find_interleaved_repeated_key(statements: list[_Statement]) -> str | None:
+    """Return the first key that reappears after a different key, or None if all repeats are contiguous."""
+    closed_keys: set[str] = set()
+    prev_key: str | None = None
+    for stmt in statements:
+        k = stmt.key.lower()
+        if k != prev_key:
+            if k in closed_keys:
+                return stmt.key
+            if prev_key is not None:
+                closed_keys.add(prev_key)
+            prev_key = k
+    return None
+
+
+def _merge_footers(left_footer: str, right_footer: str) -> str:
+    if left_footer == "}" and right_footer == "}":
+        return "}"
+    if left_footer == "}":
+        return right_footer
+    if right_footer == "}" or left_footer == right_footer:
+        return left_footer
+    combined: list[str] = []
+    for src in (left_footer, right_footer):
+        for ln in src.splitlines():
+            if ln.strip() != "}" and ln not in combined:
+                combined.append(ln)
+    return "\n".join([*combined, "}"])
 
 
 def _group_by_key(statements: list[_Statement]) -> dict[str, list[_Statement]]:
@@ -495,7 +552,11 @@ def _classify_merge_field(
             both_raw = _build_union_both_raw(b_occs, l_occs, r_occs)
         elif l_hash == r_hash:
             status = "agreed"
-            default_choice = "left"
+            default_choice = (
+                "right"
+                if _has_unquoted_comment(r_raw) and not _has_unquoted_comment(l_raw)
+                else "left"
+            )
         elif l_hash == b_hash and r_hash != b_hash:
             if r_hash is None:
                 status = "removed_right"
@@ -521,7 +582,11 @@ def _classify_merge_field(
     else:
         if l_hash == r_hash:
             status = "agreed"
-            default_choice = "left"
+            default_choice = (
+                "right"
+                if _has_unquoted_comment(r_raw) and not _has_unquoted_comment(l_raw)
+                else "left"
+            )
         elif r_hash is None:
             status = "only_left"
             default_choice = "left"
@@ -589,7 +654,7 @@ def build_merge_preview(
 
     try:
         left_hkey, left_header, left_footer, left_stmts = _extract_block_statements(left_text)
-        _, _, _, right_stmts = _extract_block_statements(right_text)
+        _, _, right_footer, right_stmts = _extract_block_statements(right_text)
         base_stmts: list[_Statement] = []
         if is_3way and base_text is not None:
             _, _, _, base_stmts = _extract_block_statements(base_text)
@@ -603,6 +668,24 @@ def build_merge_preview(
             left_layer=left_layer,
             right_layer=right_layer,
         )
+
+    for side_label, side_stmts in (("Base", base_stmts), ("Left", left_stmts), ("Right", right_stmts)):
+        interleaved_key = _find_interleaved_repeated_key(side_stmts)
+        if interleaved_key is not None:
+            return MergePreview(
+                conflict_id=conflict_id,
+                supported=False,
+                reason=(
+                    f"{side_label} repeats '{interleaved_key}' around other statements; "
+                    "Smart Merge refuses to reorder non-contiguous statements. Use Raw Text Edit."
+                ),
+                mode=mode,
+                base_layer=effective_base_layer,
+                left_layer=left_layer,
+                right_layer=right_layer,
+            )
+
+    merged_footer = _merge_footers(left_footer, right_footer)
 
     base_grouped = _group_by_key(base_stmts)
     left_grouped = _group_by_key(left_stmts)
@@ -653,7 +736,7 @@ def build_merge_preview(
         left_layer=left_layer,
         right_layer=right_layer,
         header=left_header,
-        footer=left_footer,
+        footer=merged_footer,
         fields=fields,
         summary=summary,
         default_merged_text="",

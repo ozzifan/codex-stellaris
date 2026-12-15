@@ -259,12 +259,57 @@ def test_c4_orig_backup_never_overwritten_and_wal_sqlite_backed_up(tmp_path: Pat
 
 
 def test_h2_process_guard_detects_proton_and_fails_closed(monkeypatch):
+    import os
     from types import SimpleNamespace
     from stellaris_codex.playsets.paradox_sync import get_paradox_process_status
 
-    # Proton / Wine cmdline detection
+    # N3: folder args ending in 'Stellaris' and our own PID must NOT trigger false positives
+    benign_procs = [
+        SimpleNamespace(
+            pid=os.getpid(),
+            info={"pid": os.getpid(), "name": "stellaris", "cmdline": ["stellaris"]},
+        ),
+        SimpleNamespace(
+            pid=99991,
+            info={
+                "pid": 99991,
+                "name": "python.exe",
+                "cmdline": [
+                    "C:\\Python313\\python.exe",
+                    "-m",
+                    "stellaris_codex",
+                    "--user-dir",
+                    "C:\\Users\\me\\Documents\\Paradox Interactive\\Stellaris",
+                    "--game-dir",
+                    "D:\\Steam\\steamapps\\common\\Stellaris",
+                ],
+            },
+        ),
+        SimpleNamespace(
+            pid=99992,
+            info={
+                "pid": 99992,
+                "name": "reaper",
+                "cmdline": [
+                    "/home/deck/.local/share/Steam/ubuntu12_32/reaper",
+                    "--",
+                    "/home/deck/.local/share/Paradox Interactive/Stellaris",
+                ],
+            },
+        ),
+    ]
+    monkeypatch.setattr("stellaris_codex.playsets.paradox_sync.psutil.process_iter", lambda attrs: iter(benign_procs))
+    st_benign = get_paradox_process_status()
+    assert st_benign["stellaris_running"] is False
+    assert st_benign["launcher_running"] is False
+    assert st_benign["blocked_apply"] is False
+
+    # Proton / Wine cmdline detection (.exe under wine64-preloader)
     fake_procs = [
-        SimpleNamespace(info={"name": "wine64-preloader", "cmdline": ["Z:\\games\\Stellaris\\stellaris.exe", "-gdpr"]}),
+        SimpleNamespace(
+            pid=99993,
+            info={"pid": 99993, "name": "wine64-preloader", "cmdline": ["wine64-preloader", "Z:\\games\\Stellaris\\stellaris.exe", "-gdpr"]},
+        ),
     ]
     monkeypatch.setattr("stellaris_codex.playsets.paradox_sync.psutil.process_iter", lambda attrs: iter(fake_procs))
     st = get_paradox_process_status()

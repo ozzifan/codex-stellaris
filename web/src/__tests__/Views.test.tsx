@@ -14,6 +14,7 @@ import type {
 } from "../api/types";
 import { FixDependenciesModal } from "../components/FixDependenciesModal";
 import { ManualMergeModal } from "../components/ManualMergeModal";
+import { ModalShell } from "../components/ModalShell";
 import { PlaysetCompareModal } from "../components/PlaysetCompareModal";
 import { PlaysetHistoryModal } from "../components/PlaysetHistoryModal";
 import { ScriptImpactPanel } from "../components/ScriptImpactPanel";
@@ -1177,5 +1178,109 @@ describe("Views smoke tests", () => {
       expect(screen.getByText("Fresh Building")).toBeInTheDocument();
       expect(screen.queryByText("Stale Tech")).not.toBeInTheDocument();
     });
+  });
+
+  it("ModalShell guards drag-release on backdrop, traps Tab focus, restores focus, and ManualMergeModal confirms dirty close (N5)", async () => {
+    const trigger = document.createElement("button");
+    trigger.textContent = "Open Dialog";
+    document.body.appendChild(trigger);
+    trigger.focus();
+
+    const onCloseShell = vi.fn();
+    const { unmount } = render(
+      <ModalShell ariaLabel="Focus Test" onClose={onCloseShell} panelClassName="p-4">
+        <button type="button">First Action</button>
+        <button type="button">Last Action</button>
+      </ModalShell>,
+    );
+
+    const dialog = screen.getByRole("dialog", { name: "Focus Test" });
+    const backdrop = dialog.parentElement as HTMLElement;
+    const firstBtn = screen.getByRole("button", { name: "First Action" });
+    const lastBtn = screen.getByRole("button", { name: "Last Action" });
+
+    // Initial focus moved inside dialog; Tab wraps last -> first and Shift+Tab wraps first -> last
+    expect(document.activeElement).toBe(firstBtn);
+    lastBtn.focus();
+    fireEvent.keyDown(window, { key: "Tab" });
+    expect(document.activeElement).toBe(firstBtn);
+    fireEvent.keyDown(window, { key: "Tab", shiftKey: true });
+    expect(document.activeElement).toBe(lastBtn);
+
+    // Drag starting inside dialog and ending as click on backdrop must NOT close
+    fireEvent.mouseDown(firstBtn);
+    fireEvent.click(backdrop);
+    expect(onCloseShell).not.toHaveBeenCalled();
+
+    // True backdrop press + click closes
+    fireEvent.mouseDown(backdrop);
+    fireEvent.click(backdrop);
+    expect(onCloseShell).toHaveBeenCalledTimes(1);
+
+    // Unmount restores focus to trigger
+    unmount();
+    expect(document.activeElement).toBe(trigger);
+    trigger.remove();
+
+    // Dirty ManualMergeModal prompts before discarding edits on Escape
+    const conflict: ConflictRecordDto = {
+      conflict_id: "c_dirty",
+      tier: "file",
+      scope: "mod_conflict",
+      category: "common/defines",
+      key: "common/defines/00_d.txt",
+      rule: "LOAD_ORDER",
+      resolution_reason: "Load order",
+      identical: false,
+      winner_layer: 2,
+      losing_layers: [1],
+      timeline: [],
+    };
+    vi.mocked(api.getConflictMergePreview).mockResolvedValue({
+      conflict_id: "c_dirty",
+      supported: false,
+      reason: "Unsupported",
+      mode: "2way",
+      base_layer: null,
+      left_layer: 1,
+      right_layer: 2,
+      header: "",
+      footer: "",
+      fields: [],
+      summary: {},
+      default_merged_text: "",
+      var_warnings: [],
+    });
+
+    const onCloseMerge = vi.fn();
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+
+    render(
+      <ManualMergeModal
+        open={true}
+        conflict={conflict}
+        patchSlug="p1"
+        patchName="Patch 1"
+        leftLabel="Mod A"
+        rightLabel="Mod B"
+        leftLayer={1}
+        rightLayer={2}
+        leftText="a = 1"
+        rightText="a = 2"
+        onClose={onCloseMerge}
+        onSaved={vi.fn()}
+      />,
+    );
+
+    const editor = (await screen.findByDisplayValue("a = 2")) as HTMLTextAreaElement;
+    fireEvent.change(editor, { target: { value: "a = 999" } });
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(confirmSpy).toHaveBeenCalledWith("Discard unsaved merge edits?");
+    expect(onCloseMerge).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onCloseMerge).toHaveBeenCalledTimes(1);
+    confirmSpy.mockRestore();
   });
 });

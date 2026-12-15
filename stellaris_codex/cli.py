@@ -1,4 +1,4 @@
-"""CLI entrypoint for Stellaris Codex."""
+"""CLI entrypoint for codex; Stellaris."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from pathlib import Path
 import uvicorn
 
 from stellaris_codex.api.app import CodexState, create_app
+from stellaris_codex.api.state_helpers import normalize_target_game_version
 from stellaris_codex.env import discover_paths
 from stellaris_codex.validate.baseline import audit_baseline
 from stellaris_codex.validate.candidates import scan_candidates
@@ -20,12 +21,12 @@ from stellaris_codex.validate.candidates import scan_candidates
 def _find_available_port(host: str, start_port: int, max_attempts: int = 50) -> int:
     family = socket.AF_INET6 if ":" in host else socket.AF_INET
     for port in range(start_port, start_port + max_attempts):
-        with socket.socket(family, socket.SOCK_STREAM) as sock:
-            try:
+        try:
+            with socket.socket(family, socket.SOCK_STREAM) as sock:
                 sock.bind((host, port))
                 return port
-            except OSError:
-                continue
+        except OSError:
+            continue
     raise RuntimeError(f"No available port found in range {start_port}..{start_port + max_attempts - 1}")
 
 
@@ -59,6 +60,39 @@ def _open_browser_when_ready(host: str, port: int, url: str, timeout: float = 5.
     return False
 
 
+def _local_host_allowlist() -> list[str]:
+    """Collect loopback, local hostname, and interface IPs for wildcard binds."""
+    import psutil
+
+    hosts: list[str] = ["127.0.0.1", "localhost", "[::1]"]
+    seen = {h.strip("[]").lower() for h in hosts}
+
+    def _add(val: str) -> None:
+        cleaned = val.strip().split("%", 1)[0].strip("[]")
+        if cleaned and cleaned.lower() not in seen:
+            seen.add(cleaned.lower())
+            hosts.append(f"[{cleaned}]" if ":" in cleaned else cleaned)
+
+    for fn in (socket.gethostname, socket.getfqdn):
+        try:
+            name = fn()
+        except OSError:
+            name = ""
+        if name:
+            _add(name)
+            if "." not in name:
+                _add(f"{name}.local")
+
+    try:
+        for addrs in psutil.net_if_addrs().values():
+            for snic in addrs:
+                if snic.family in (socket.AF_INET, socket.AF_INET6) and snic.address:
+                    _add(snic.address)
+    except Exception:
+        pass
+    return hosts
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="codex-stellaris",
@@ -70,6 +104,12 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--rebuild", action="store_true", help="Force rebuild of incremental layer manifest cache")
     parser.add_argument("--no-open", action="store_true", help="Do not open the web UI in the default browser")
     parser.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1)")
+    parser.add_argument(
+        "--allow-host",
+        action="append",
+        default=None,
+        help="Additional Host header(s) allowed when binding to a LAN/wildcard address",
+    )
     parser.add_argument("--port", type=int, default=8765, help="Bind port (default: 8765)")
     parser.add_argument("--game-dir", type=Path, default=None, help="Override Stellaris game directory")
     parser.add_argument("--user-dir", type=Path, default=None, help="Override Paradox Stellaris user directory")
@@ -92,10 +132,12 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     try:
-        return _run_cli(args, paths)
+        normalize_target_game_version(args.target_version)
     except ValueError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 2
+
+    return _run_cli(args, paths)
 
 
 def _run_cli(args: argparse.Namespace, paths) -> int:
@@ -202,16 +244,30 @@ def _run_cli(args: argparse.Namespace, paths) -> int:
             return 2
         return 0
 
+    base_hosts = ["127.0.0.1", "localhost", "[::1]"]
+    extra_allow = [h.strip() for h in (args.allow_host or []) if h and h.strip()]
     if args.host in ("0.0.0.0", "::", ""):
-        allowed_hosts = ["*"]
-        print(
-            "[codex] WARNING: Binding to a wildcard host exposes unauthenticated write endpoints on your network.",
-            file=sys.stderr,
-        )
-    elif args.host not in ("127.0.0.1", "localhost", "::1", "[::1]"):
-        allowed_hosts = ["127.0.0.1", "localhost", "[::1]", args.host]
+        if "*" in extra_allow:
+            allowed_hosts = ["*"]
+            print(
+                "[codex] WARNING: '--allow-host *' disables Host-header (DNS-rebinding) protection while bound to "
+                f"{args.host or '0.0.0.0'}, and exposes unauthenticated write endpoints on your network.",
+                file=sys.stderr,
+            )
+        else:
+            allowed_hosts = [*_local_host_allowlist(), *extra_allow]
+            print(
+                f"[codex] WARNING: Binding to {args.host or '0.0.0.0'} exposes unauthenticated write endpoints on your "
+                "network. DNS-rebinding Host protection remains active for loopback, local hostname, and local "
+                "interface IPs (use --allow-host <host> to add custom names, or --allow-host '*' to disable).",
+                file=sys.stderr,
+            )
     else:
-        allowed_hosts = None
+        extra = [args.host] if args.host not in ("127.0.0.1", "localhost", "::1", "[::1]") else []
+        if extra or extra_allow:
+            allowed_hosts = ["*"] if "*" in extra_allow else [*base_hosts, *extra, *extra_allow]
+        else:
+            allowed_hosts = None
 
     app = create_app(
         paths=paths,

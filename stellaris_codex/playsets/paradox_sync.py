@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import ntpath
+import os
 import shutil
 import sqlite3
 import time
@@ -38,26 +39,44 @@ _LAUNCHER_EXE_NAMES = frozenset(
 _MAX_ROLLING_BACKUPS = 10
 
 
+_WINE_WRAPPER_TOKENS = ("wine", "proton", "reaper", "pressure-vessel", "steam-launch-wrapper")
+
+
 def get_paradox_process_status() -> dict[str, bool]:
     """Detect whether Stellaris or Paradox Launcher is currently running (fails closed on error)."""
     stellaris_running = False
     launcher_running = False
+    self_pid = os.getpid()
 
     try:
-        for proc in psutil.process_iter(["name", "cmdline"]):
+        for proc in psutil.process_iter(["pid", "name", "cmdline"]):
             try:
                 info = proc.info
-                candidates: list[str] = []
+                if info.get("pid") == self_pid or getattr(proc, "pid", None) == self_pid:
+                    continue
+                proc_name = ""
                 raw_name = info.get("name")
                 if isinstance(raw_name, str) and raw_name.strip():
-                    candidates.append(raw_name.strip().lower())
+                    proc_name = raw_name.strip().lower()
+
+                cmd0_base = ""
                 raw_cmdline = info.get("cmdline")
-                if isinstance(raw_cmdline, list):
-                    for arg in raw_cmdline:
+                if isinstance(raw_cmdline, list) and raw_cmdline:
+                    first_arg = raw_cmdline[0]
+                    if isinstance(first_arg, str) and first_arg.strip():
+                        cmd0_base = ntpath.basename(first_arg.strip().replace("\\", "/")).lower()
+
+                candidates = [c for c in (proc_name, cmd0_base) if c]
+                is_wrapper = any(
+                    tok in c for c in candidates for tok in _WINE_WRAPPER_TOKENS
+                )
+                if is_wrapper and isinstance(raw_cmdline, list):
+                    for arg in raw_cmdline[1:]:
                         if isinstance(arg, str) and arg.strip():
                             base = ntpath.basename(arg.strip().replace("\\", "/")).lower()
-                            if base:
+                            if base.endswith(".exe"):
                                 candidates.append(base)
+
                 for cand in candidates:
                     if cand in _STELLARIS_EXE_NAMES:
                         stellaris_running = True
