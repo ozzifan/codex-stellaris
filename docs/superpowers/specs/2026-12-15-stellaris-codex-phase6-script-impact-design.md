@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-15
 **Status:** Finalized after Pass 2 empirical review by GLM
-**Parent Project:** Stellaris Codex (`E:\Projects\Stellaris Codex`)
+**Parent Project:** Stellaris Codex (local repository)
 **Roadmap Context:** Phase 6 of the Phases 5–8 roadmap
 
 ---

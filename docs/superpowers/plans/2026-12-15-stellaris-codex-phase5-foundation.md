@@ -145,6 +145,6 @@
 5. Run full verification:
    - `cd web && npm test && npx tsc --noEmit && npm run build`
    - `pytest -v`
-   - `python run.py --check --data-root "E:\Projects\Stellaris Codex"`
+   - `python run.py --check`
    - Check `git status --short` is clean (remove `web/tsconfig.tsbuildinfo` if created).
 6. Commit (`test(web): add Vitest smoke suite and wire into CI`).

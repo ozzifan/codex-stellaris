@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-15
 **Status:** Revised after external review by GLM (awaiting user approval)
-**Parent Project:** Stellaris Codex (`E:\Projects\Stellaris Codex`)
+**Parent Project:** Stellaris Codex (local repository)
 **Roadmap Context:** Phases 5–8 (Phase 5: Foundation & First-Run UX → Phase 6: Script Breakage & Reference Impact Analyzer → Phase 7: Field-Level 3-Way Smart Merge → Phase 8: Load-Order Safety & Productivity)
 
 ---
