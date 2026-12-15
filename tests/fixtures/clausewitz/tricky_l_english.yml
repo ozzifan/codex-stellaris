@@ -1,0 +1,3 @@
+l_english:
+ inner_quote_key:0 "He said "hi" to the fleet" # trailing comment
+ plain_key:0 "Simple text"

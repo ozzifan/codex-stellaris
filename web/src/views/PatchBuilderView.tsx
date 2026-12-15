@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   Binary,
@@ -91,6 +91,9 @@ export function PatchBuilderView({
   const [selectedEntryId, setSelectedEntryId] = useState<string | null>(null);
   const [editorContent, setEditorContent] = useState("");
   const [editorTargetFilename, setEditorTargetFilename] = useState("");
+  const [editorDirty, setEditorDirty] = useState(false);
+  const detailReqIdRef = useRef(0);
+  const loadedEntryKeyRef = useRef<string | null>(null);
   const [showAddEntryForm, setShowAddEntryForm] = useState(false);
   const [customTier, setCustomTier] = useState<"object" | "file">("object");
   const [customCategory, setCustomCategory] = useState("common/buildings");
@@ -123,9 +126,11 @@ export function PatchBuilderView({
 
   const loadPatchDetail = useCallback(
     async (slug: string) => {
+      const reqId = ++detailReqIdRef.current;
       setLoadingDetail(true);
       try {
         const detail = await api.getPatch(slug);
+        if (reqId !== detailReqIdRef.current) return;
         setPatchDetail(detail);
         if (detail.entries.length === 0) {
           setSelectedEntryId(null);
@@ -133,10 +138,13 @@ export function PatchBuilderView({
           setSelectedEntryId(detail.entries[0].entry_id);
         }
       } catch (err) {
+        if (reqId !== detailReqIdRef.current) return;
         onToast("err", err instanceof ApiError ? err.detail : "Failed to load patch details.");
         setPatchDetail(null);
       } finally {
-        setLoadingDetail(false);
+        if (reqId === detailReqIdRef.current) {
+          setLoadingDetail(false);
+        }
       }
     },
     [onToast, selectedEntryId],
@@ -155,13 +163,25 @@ export function PatchBuilderView({
 
   useEffect(() => {
     if (!selectedEntry) {
+      loadedEntryKeyRef.current = null;
       setEditorContent("");
       setEditorTargetFilename("");
+      setEditorDirty(false);
       return;
     }
+    const entryKey = `${selectedEntry.entry_id}:${selectedEntry.updated_at}`;
+    const sameEntryId = loadedEntryKeyRef.current?.startsWith(`${selectedEntry.entry_id}:`) ?? false;
+    if (sameEntryId && editorDirty) {
+      return;
+    }
+    if (loadedEntryKeyRef.current === entryKey) {
+      return;
+    }
+    loadedEntryKeyRef.current = entryKey;
     setEditorContent(selectedEntry.content);
     setEditorTargetFilename(selectedEntry.target_filename);
-  }, [selectedEntry]);
+    setEditorDirty(false);
+  }, [selectedEntry, editorDirty]);
 
   const loadHistory = useCallback(async () => {
     setLoadingHistory(true);
@@ -310,6 +330,8 @@ export function PatchBuilderView({
         content: selectedEntry.content_kind === "binary" ? undefined : editorContent,
         target_filename: editorTargetFilename.trim() || undefined,
       });
+      setEditorDirty(false);
+      loadedEntryKeyRef.current = null;
       await onRefresh();
       await loadPatchDetail(selectedSlug);
       onToast("ok", `Saved & committed "${selectedEntry.key}".`);
@@ -884,7 +906,10 @@ export function PatchBuilderView({
                             <input
                               type="text"
                               value={editorTargetFilename}
-                              onChange={(e) => setEditorTargetFilename(e.target.value)}
+                              onChange={(e) => {
+                                setEditorTargetFilename(e.target.value);
+                                setEditorDirty(true);
+                              }}
                               className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 font-mono text-xs text-slate-100 focus:border-cyan-500 focus:outline-none"
                             />
                           </label>
@@ -917,7 +942,10 @@ export function PatchBuilderView({
                         ) : (
                           <textarea
                             value={editorContent}
-                            onChange={(e) => setEditorContent(e.target.value)}
+                            onChange={(e) => {
+                              setEditorContent(e.target.value);
+                              setEditorDirty(true);
+                            }}
                             spellCheck={false}
                             rows={16}
                             className="min-h-[360px] flex-1 resize-y bg-slate-950 p-3 font-mono text-xs leading-5 text-slate-100 focus:outline-none"

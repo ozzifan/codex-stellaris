@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 import json
-import os
 import shutil
-import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -18,6 +16,7 @@ from stellaris_codex.playsets.paradox_sync import (
     get_paradox_process_status,
 )
 from stellaris_codex.playsets.store import PlaysetStore, validate_slug
+from stellaris_codex.utils import atomic_write_text as _atomic_write_text
 
 
 class UnmanagedModError(RuntimeError):
@@ -49,22 +48,6 @@ def _format_descriptor_text(
             lines.append(f'\t"{_escape_clausewitz_str(tag)}"')
         lines.append("}")
     return "\n".join(lines) + "\n"
-
-
-def _atomic_write_text(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
-    tmp_path = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
-            fh.write(text)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(tmp_path, path)
-    except Exception:
-        if tmp_path.exists():
-            tmp_path.unlink(missing_ok=True)
-        raise
 
 
 def _verify_managed_target(target_dir: Path, slug: str) -> bool:

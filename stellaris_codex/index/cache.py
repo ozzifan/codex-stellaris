@@ -15,7 +15,8 @@ from stellaris_codex.formats.clausewitz import extract_clausewitz_objects
 from stellaris_codex.formats.localisation import parse_localisation_yml
 from stellaris_codex.model.types import FileEntry, ObjectDef
 
-CACHE_VERSION = 1
+# Bump CACHE_VERSION whenever parser output, warning collection, or object hashing changes.
+CACHE_VERSION = 2
 
 _CLAUSEWITZ_ROOTS = (
     "common/",
@@ -50,6 +51,7 @@ class LayerManifest:
                     "size": fe.size,
                     "mtime_ns": fe.mtime_ns,
                     "sha256": fe.sha256,
+                    "warnings": list(fe.warnings),
                     "objects": [
                         {
                             "object_id": o.object_id,
@@ -86,6 +88,7 @@ class LayerManifest:
                 mtime_ns=int(item["mtime_ns"]),
                 sha256=item["sha256"],
                 objects=objs,
+                warnings=tuple(str(w) for w in item.get("warnings", ())),
             )
         return cls(
             layer_key=data["layer_key"],
@@ -230,6 +233,7 @@ def build_or_load_layer_manifest(
                     else:
                         sha256 = ""
                         objs = ()
+                        file_warns = []
                     files[relpath] = FileEntry(
                         relpath=relpath,
                         display_path=display_path,
@@ -237,6 +241,7 @@ def build_or_load_layer_manifest(
                         mtime_ns=st.st_mtime_ns,
                         sha256=sha256,
                         objects=objs,
+                        warnings=tuple(file_warns),
                     )
         except (OSError, zipfile.BadZipFile) as exc:
             warnings.append(f"Failed to read archive {archive_path}: {exc}")
@@ -277,8 +282,14 @@ def build_or_load_layer_manifest(
             continue
 
         prev = cached_files.get(relpath)
-        if prev is not None and prev.size == st.st_size and prev.mtime_ns == st.st_mtime_ns:
+        if (
+            prev is not None
+            and prev.display_path == display_path
+            and prev.size == st.st_size
+            and prev.mtime_ns == st.st_mtime_ns
+        ):
             files[relpath] = prev
+            warnings.extend(prev.warnings)
             continue
 
         dirty = True
@@ -294,6 +305,7 @@ def build_or_load_layer_manifest(
         else:
             sha256 = ""
             objs = ()
+            file_warns = []
 
         files[relpath] = FileEntry(
             relpath=relpath,
@@ -302,6 +314,7 @@ def build_or_load_layer_manifest(
             mtime_ns=st.st_mtime_ns,
             sha256=sha256,
             objects=objs,
+            warnings=tuple(file_warns),
         )
 
     manifest = LayerManifest(

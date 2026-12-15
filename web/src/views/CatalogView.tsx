@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   BookOpen,
@@ -83,7 +83,10 @@ export function CatalogView({
     };
   }, [refreshToken]);
 
+  const entriesReqIdRef = useRef(0);
+
   const fetchEntries = useCallback(async () => {
+    const reqId = ++entriesReqIdRef.current;
     setLoadingEntries(true);
     setError(null);
     try {
@@ -96,12 +99,16 @@ export function CatalogView({
         limit: PAGE_SIZE,
         offset,
       });
+      if (reqId !== entriesReqIdRef.current) return;
       setItems(res.items);
       setTotal(res.total);
     } catch (err) {
+      if (reqId !== entriesReqIdRef.current) return;
       setError(err instanceof ApiError ? err.detail : "Failed to load catalog entries.");
     } finally {
-      setLoadingEntries(false);
+      if (reqId === entriesReqIdRef.current) {
+        setLoadingEntries(false);
+      }
     }
   }, [selectedCategoryId, selectedIsCurated, modFilter, searchQuery, overriddenOnly, offset]);
 

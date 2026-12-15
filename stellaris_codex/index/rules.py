@@ -257,6 +257,9 @@ for _p in _DUPL_FOLDERS:
 _BASE_RULES["localisation/replace"] = RuleSpec(
     "LOCA_REPLACE", "Overrides ordinary localisation using LIOS."
 )
+_BASE_RULES["localisation/english/replace"] = RuleSpec(
+    "LOCA_REPLACE", "Overrides ordinary localisation using LIOS."
+)
 _BASE_RULES["localisation/english"] = RuleSpec(
     "LOCA_ORDINARY",
     "Ordinary localisation collisions do not follow reliable filename LIOS (smallest UTF-8 byte sequence wins).",

@@ -1,0 +1,41 @@
+"""Shared filesystem and naming utilities for codex; Stellaris."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import tempfile
+from pathlib import Path
+from typing import Any
+
+CODEX_PATCH_PREFIX = "codex_patch_"
+
+
+def slugify_name(name: str, fallback: str = "codex-item") -> str:
+    """Convert an arbitrary display name into a safe lowercase slug."""
+    cleaned = re.sub(r"[^a-z0-9_-]+", "-", name.strip().lower()).strip("-_")
+    cleaned = re.sub(r"^[^a-z0-9]+", "", cleaned)
+    return cleaned or fallback
+
+
+def atomic_write_text(path: Path, text: str) -> None:
+    """Atomically write UTF-8 text to `path` via a temp file and `os.replace`."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, path)
+    except Exception:
+        if tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def atomic_write_json(path: Path, data: Any) -> None:
+    """Atomically write JSON-serialized `data` to `path`."""
+    atomic_write_text(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")

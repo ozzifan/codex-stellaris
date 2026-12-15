@@ -1,10 +1,8 @@
 from __future__ import annotations
 
 import json
-import os
 import re
 import shutil
-import tempfile
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -12,6 +10,8 @@ from typing import Any, Literal
 from uuid import uuid4
 
 from stellaris_codex.model.types import ModDescriptor, Playset, PlaysetItem
+from stellaris_codex.utils import atomic_write_json as _atomic_write_json
+from stellaris_codex.utils import slugify_name as _base_slugify_name
 
 _SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*\Z")
 _SNAPSHOT_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*\Z")
@@ -51,27 +51,7 @@ def validate_snapshot_id(snapshot_id: str) -> str:
 
 
 def _slugify_name(name: str, fallback: str = "imported-playset") -> str:
-    cleaned = re.sub(r"[^a-z0-9_-]+", "-", name.strip().lower()).strip("-_")
-    if not cleaned or not cleaned[0].isalnum():
-        cleaned = re.sub(r"^[^a-z0-9]+", "", cleaned)
-    return cleaned or fallback
-
-
-def _atomic_write_json(path: Path, data: Any) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
-    tmp_path = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(data, fh, indent=2, ensure_ascii=False)
-            fh.write("\n")
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(tmp_path, path)
-    except Exception:
-        if tmp_path.exists():
-            tmp_path.unlink(missing_ok=True)
-        raise
+    return _base_slugify_name(name, fallback=fallback)
 
 
 def _item_from_dict(raw: dict[str, Any]) -> PlaysetItem:

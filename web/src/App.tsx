@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   AlertCircle,
   BookOpen,
@@ -409,16 +409,25 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
     }
   };
 
-  const handleUpdateItems = async (items: PlaysetItemDto[]) => {
-    if (!activePlayset) return;
+  const updateSeqRef = useRef(0);
+
+  const handleUpdateItems = async (items: PlaysetItemDto[]): Promise<boolean> => {
+    if (!activePlayset) return false;
+    const seq = ++updateSeqRef.current;
     // Optimistically update local order for snappy drag/toggle
     setActivePlayset({ ...activePlayset, items });
     try {
       await api.updatePlayset(activePlayset.slug, { items });
-      await refreshAll();
+      if (seq === updateSeqRef.current) {
+        await refreshAll();
+      }
+      return true;
     } catch (err) {
       showToast("err", err instanceof ApiError ? err.detail : "Failed to save load order.");
-      await refreshAll();
+      if (seq === updateSeqRef.current) {
+        await refreshAll();
+      }
+      return false;
     }
   };
 
@@ -469,11 +478,13 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
       simCursor += 1;
     }
 
-    await handleUpdateItems(nextItems);
-    showToast(
-      "ok",
-      `Applied simulated load order (${simulatedEnabledOrder.length} enabled mods) to "${activePlayset.name}".`,
-    );
+    const ok = await handleUpdateItems(nextItems);
+    if (ok) {
+      showToast(
+        "ok",
+        `Applied simulated load order (${simulatedEnabledOrder.length} enabled mods) to "${activePlayset.name}".`,
+      );
+    }
   };
 
   const handleRefreshSteam = async () => {
@@ -507,6 +518,7 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
     <div className="min-h-screen bg-slate-950 text-slate-100">
       <TopBar
         status={status}
+        paradoxStatus={paradoxStatus ?? undefined}
         playsets={playsets}
         activeSlug={status?.active_playset_slug ?? null}
         busyAction={busyAction}
@@ -661,7 +673,9 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
             mods={mods}
             busyAction={busyAction}
             playsets={playsets}
-            onUpdateItems={handleUpdateItems}
+            onUpdateItems={async (items) => {
+              await handleUpdateItems(items);
+            }}
             onOpenImport={(mode) => {
               setImportMode(mode);
               setImportOpen(true);

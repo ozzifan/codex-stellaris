@@ -15,6 +15,7 @@ import type { ParadoxStatus, PlaysetSummary, StatusResponse } from "../api/types
 
 interface TopBarProps {
   status: StatusResponse | null;
+  paradoxStatus?: ParadoxStatus;
   playsets: PlaysetSummary[];
   activeSlug: string | null;
   busyAction: string | null;
@@ -30,6 +31,7 @@ interface TopBarProps {
 
 export function TopBar({
   status,
+  paradoxStatus: paradoxStatusProp,
   playsets,
   activeSlug,
   busyAction,
@@ -42,11 +44,12 @@ export function TopBar({
   onLaunch,
   onSetTargetVersion,
 }: TopBarProps) {
-  const [paradoxStatus, setParadoxStatus] = useState<ParadoxStatus>({
+  const [internalParadoxStatus, setInternalParadoxStatus] = useState<ParadoxStatus>({
     stellaris_running: false,
     launcher_running: false,
     blocked_apply: false,
   });
+  const paradoxStatus = paradoxStatusProp ?? internalParadoxStatus;
   const [showCreateDialog, setShowCreateDialog] = useState(false);
   const [createMode, setCreateMode] = useState<"new" | "clone">("new");
   const [newPlaysetName, setNewPlaysetName] = useState("");
@@ -55,6 +58,7 @@ export function TopBar({
   const [customVersionInput, setCustomVersionInput] = useState("");
 
   useEffect(() => {
+    if (paradoxStatusProp !== undefined) return;
     let cancelled = false;
 
     const poll = async () => {
@@ -62,7 +66,7 @@ export function TopBar({
       try {
         const res = await api.getParadoxStatus();
         if (!cancelled) {
-          setParadoxStatus(res);
+          setInternalParadoxStatus(res);
         }
       } catch {
         // Ignore transient polling errors
@@ -86,7 +90,7 @@ export function TopBar({
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, []);
+  }, [paradoxStatusProp]);
 
   const handleOpenCreate = (mode: "new" | "clone") => {
     setCreateMode(mode);
