@@ -14,25 +14,34 @@ import {
   FileJson,
   FolderInput,
   FolderSymlink,
+  GitCompare,
   Globe,
   GripVertical,
   Hash,
+  History,
   Layers,
   Pencil,
   Plus,
   RefreshCw,
+  RotateCcw,
   Search,
+  Sparkles,
   Tag,
   Trash2,
   X,
 } from "lucide-react";
+import { api, ApiError } from "../api/client";
 import type {
   ModSummary,
   PlaysetDetail,
   PlaysetItemDto,
+  PlaysetSummary,
   VersionStatus,
 } from "../api/types";
+import { FixDependenciesModal } from "../components/FixDependenciesModal";
 import type { ImportMode } from "../components/ImportModal";
+import { PlaysetCompareModal } from "../components/PlaysetCompareModal";
+import { PlaysetHistoryModal } from "../components/PlaysetHistoryModal";
 
 type QuickFilter = "all" | "enabled" | "disabled" | "conflicts" | "outdated";
 
@@ -40,10 +49,12 @@ interface LoadOrderViewProps {
   playset: PlaysetDetail | null;
   mods: ModSummary[];
   busyAction: string | null;
+  playsets?: PlaysetSummary[];
   onUpdateItems: (items: PlaysetItemDto[]) => Promise<void>;
   onOpenImport: (mode: ImportMode) => void;
   onRefreshSteam: () => Promise<void>;
   onInspectMod: (registryId: string) => void;
+  onPlaysetChanged?: (message?: string) => Promise<void> | void;
 }
 
 const SEPARATOR_COLORS: Record<
@@ -161,10 +172,12 @@ export function LoadOrderView({
   playset,
   mods,
   busyAction,
+  playsets = [],
   onUpdateItems,
   onOpenImport,
   onRefreshSteam,
   onInspectMod,
+  onPlaysetChanged,
 }: LoadOrderViewProps) {
   const [search, setSearch] = useState("");
   const [quickFilter, setQuickFilter] = useState<QuickFilter>("all");
@@ -184,6 +197,15 @@ export function LoadOrderView({
 
   const [movingPosIndex, setMovingPosIndex] = useState<number | null>(null);
   const [movingPosValue, setMovingPosValue] = useState("");
+
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [compareOpen, setCompareOpen] = useState(false);
+  const [fixDepsOpen, setFixDepsOpen] = useState(false);
+  const [compareLeftSlug, setCompareLeftSlug] = useState<string | undefined>(undefined);
+  const [compareRightSlug, setCompareRightSlug] = useState<string | undefined>(undefined);
+  const [compareLeftSnapshot, setCompareLeftSnapshot] = useState<string | undefined>(undefined);
+  const [undoing, setUndoing] = useState(false);
+  const [toolError, setToolError] = useState<string | null>(null);
 
   const modsById = useMemo(() => {
     const map = new Map<string, ModSummary>();
@@ -410,6 +432,26 @@ export function LoadOrderView({
     void onUpdateItems([sep, ...items]);
   };
 
+  const handleUndoLast = async () => {
+    if (!playset || undoing) return;
+    setUndoing(true);
+    setToolError(null);
+    try {
+      const res = await api.listPlaysetSnapshots(playset.slug);
+      if (res.snapshots.length === 0) {
+        setToolError("No snapshots available to undo.");
+        return;
+      }
+      const latest = res.snapshots[0];
+      await api.restorePlaysetSnapshot(playset.slug, latest.snapshot_id);
+      await onPlaysetChanged?.(`Reverted ${playset.name} to snapshot "${latest.label || latest.snapshot_id}".`);
+    } catch (err) {
+      setToolError(err instanceof ApiError ? err.detail : "Failed to undo last change.");
+    } finally {
+      setUndoing(false);
+    }
+  };
+
   const filterButtons: Array<{ id: QuickFilter; label: string }> = [
     { id: "all", label: "All" },
     { id: "enabled", label: "Enabled" },
@@ -497,6 +539,59 @@ export function LoadOrderView({
         <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
+            disabled={!playset || busyAction !== null || undoing}
+            onClick={() => void handleUndoLast()}
+            title="Restore the most recent snapshot (reversible toggle)"
+            className="inline-flex h-8 items-center gap-1.5 rounded-md border border-slate-700 bg-slate-800 px-2.5 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-50"
+          >
+            <RotateCcw className={`h-3.5 w-3.5 text-amber-400 ${undoing ? "animate-spin" : ""}`} />
+            {undoing ? "Undoing..." : "Undo / Toggle Last"}
+          </button>
+
+          <button
+            type="button"
+            disabled={!playset || busyAction !== null}
+            onClick={() => {
+              setToolError(null);
+              setHistoryOpen(true);
+            }}
+            className="inline-flex h-8 items-center gap-1.5 rounded-md border border-slate-700 bg-slate-800 px-2.5 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-50"
+          >
+            <History className="h-3.5 w-3.5 text-cyan-400" />
+            History
+          </button>
+
+          <button
+            type="button"
+            disabled={!playset || busyAction !== null}
+            onClick={() => {
+              setToolError(null);
+              setCompareLeftSlug(undefined);
+              setCompareRightSlug(undefined);
+              setCompareLeftSnapshot(undefined);
+              setCompareOpen(true);
+            }}
+            className="inline-flex h-8 items-center gap-1.5 rounded-md border border-slate-700 bg-slate-800 px-2.5 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-50"
+          >
+            <GitCompare className="h-3.5 w-3.5 text-cyan-400" />
+            Compare
+          </button>
+
+          <button
+            type="button"
+            disabled={!playset || busyAction !== null}
+            onClick={() => {
+              setToolError(null);
+              setFixDepsOpen(true);
+            }}
+            className="inline-flex h-8 items-center gap-1.5 rounded-md border border-cyan-500/40 bg-cyan-500/15 px-2.5 text-xs font-semibold text-cyan-200 hover:bg-cyan-500/25 disabled:opacity-50"
+          >
+            <Sparkles className="h-3.5 w-3.5 text-cyan-300" />
+            Fix Late Deps
+          </button>
+
+          <button
+            type="button"
             disabled={!playset || busyAction !== null}
             onClick={() => setAddingSeparator((prev) => !prev)}
             className="inline-flex h-8 items-center gap-1.5 rounded-md border border-slate-700 bg-slate-800 px-2.5 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-50"
@@ -547,6 +642,19 @@ export function LoadOrderView({
       </div>
 
       {/* Inline Add Separator Bar */}
+      {toolError && (
+        <div className="flex items-center justify-between gap-2 rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
+          <span>{toolError}</span>
+          <button
+            type="button"
+            onClick={() => setToolError(null)}
+            className="rounded p-0.5 text-rose-300 hover:bg-rose-500/20"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
       {addingSeparator && (
         <form
           onSubmit={handleAddSeparator}
@@ -1119,6 +1227,44 @@ export function LoadOrderView({
           </div>
         </div>
       )}
+
+      <PlaysetHistoryModal
+        open={historyOpen}
+        playsetSlug={playset?.slug ?? null}
+        playsetName={playset?.name ?? ""}
+        onClose={() => setHistoryOpen(false)}
+        onRestored={async (msg) => {
+          await onPlaysetChanged?.(msg);
+        }}
+        onCompareSnapshot={(snapshotId) => {
+          if (!playset) return;
+          setHistoryOpen(false);
+          setCompareLeftSlug(playset.slug);
+          setCompareRightSlug(playset.slug);
+          setCompareLeftSnapshot(snapshotId);
+          setCompareOpen(true);
+        }}
+      />
+
+      <PlaysetCompareModal
+        open={compareOpen}
+        currentSlug={playset?.slug ?? null}
+        playsets={playsets}
+        initialLeftSlug={compareLeftSlug}
+        initialRightSlug={compareRightSlug}
+        initialLeftSnapshot={compareLeftSnapshot}
+        onClose={() => setCompareOpen(false)}
+      />
+
+      <FixDependenciesModal
+        open={fixDepsOpen}
+        playsetSlug={playset?.slug ?? null}
+        playsetName={playset?.name ?? ""}
+        onClose={() => setFixDepsOpen(false)}
+        onApplied={async (msg) => {
+          await onPlaysetChanged?.(msg);
+        }}
+      />
     </div>
   );
 }

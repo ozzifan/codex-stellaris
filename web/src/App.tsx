@@ -637,6 +637,7 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
             playset={activePlayset}
             mods={mods}
             busyAction={busyAction}
+            playsets={playsets}
             onUpdateItems={handleUpdateItems}
             onOpenImport={(mode) => {
               setImportMode(mode);
@@ -644,6 +645,10 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
             }}
             onRefreshSteam={handleRefreshSteam}
             onInspectMod={(regId) => setInspectedModId(regId)}
+            onPlaysetChanged={async (message) => {
+              await refreshAll();
+              if (message) showToast("ok", message);
+            }}
           />
         ) : activeTab === "conflicts" ? (
           <ConflictsView

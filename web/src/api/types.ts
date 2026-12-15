@@ -684,3 +684,124 @@ export interface ScriptImpactReportDto {
   override_groups: OverrideImpactGroupDto[];
   findings: ScriptImpactFindingDto[];
 }
+
+export type SnapshotReason = "auto_edit" | "manual" | "pre_restore" | "pre_fix_deps";
+
+export interface PlaysetSnapshotDto {
+  snapshot_id: string;
+  slug: string;
+  name: string;
+  created_at: string;
+  reason: SnapshotReason | string;
+  label: string;
+  mod_count: number;
+  enabled_count: number;
+  items: PlaysetItemDto[];
+}
+
+export interface PlaysetSnapshotsResponse {
+  slug: string;
+  snapshots: PlaysetSnapshotDto[];
+}
+
+export interface RestorePlaysetSnapshotResponse {
+  restored_snapshot_id: string;
+  playset: PlaysetDetail;
+}
+
+export interface PlaysetDiffAddedItem {
+  registry_id: string;
+  mod_name: string;
+  right_pos: number;
+  enabled: boolean;
+}
+
+export interface PlaysetDiffRemovedItem {
+  registry_id: string;
+  mod_name: string;
+  left_pos: number;
+  enabled: boolean;
+}
+
+export interface PlaysetDiffToggledItem {
+  registry_id: string;
+  mod_name: string;
+  left_enabled: boolean;
+  right_enabled: boolean;
+  left_pos: number;
+  right_pos: number;
+}
+
+export interface PlaysetDiffMovedItem {
+  registry_id: string;
+  mod_name: string;
+  left_pos: number;
+  right_pos: number;
+  delta: number;
+}
+
+export interface PlaysetDiffSummary {
+  added: number;
+  removed: number;
+  toggled: number;
+  moved: number;
+  unchanged: number;
+}
+
+export interface PlaysetDiffResponse {
+  left_label: string;
+  right_label: string;
+  added: PlaysetDiffAddedItem[];
+  removed: PlaysetDiffRemovedItem[];
+  toggled: PlaysetDiffToggledItem[];
+  moved: PlaysetDiffMovedItem[];
+  unchanged_count: number;
+  summary: PlaysetDiffSummary;
+}
+
+export type DependencyFixStrategy =
+  | "minimal"
+  | "move_requirements_up"
+  | "move_dependents_down";
+
+export type DependencyMatchKind = "exact" | "normalized" | "jaccard";
+
+export interface DependencyMoveDto {
+  registry_id: string;
+  mod_name: string;
+  from_pos: number;
+  to_pos: number;
+  direction: "up" | "down";
+  anchor_registry_id: string;
+  anchor_mod_name: string;
+  match_kind: DependencyMatchKind;
+  dependencies: string[];
+}
+
+export interface DependencyFixPlanDto {
+  strategy_requested: DependencyFixStrategy;
+  strategy_used: "move_requirements_up" | "move_dependents_down";
+  moves: DependencyMoveDto[];
+  reordered_items: PlaysetItemDto[];
+  baseline_enabled_order: string[];
+  plan_enabled_order: string[];
+  initial_late_count: number;
+  remaining_late_count: number;
+  cycles: string[][];
+}
+
+export interface DependencyFixPreviewResponse extends DependencyFixPlanDto {
+  whatif_summary: {
+    new_conflicts_count: number;
+    resolved_conflicts_count: number;
+    winner_changed_count: number;
+    [key: string]: number;
+  } | null;
+  simulated_enabled_order: string[] | null;
+}
+
+export interface DependencyFixApplyResponse {
+  applied: boolean;
+  plan: DependencyFixPlanDto;
+  playset: PlaysetDetail;
+}
