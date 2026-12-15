@@ -11,6 +11,7 @@ import type {
   DeployPatchResponse,
   ExportPlaysetResponse,
   ImportCollectionResponse,
+  MergePreviewResponse,
   ModDetail,
   ModSummary,
   ParadoxPlaysetsResponse,
@@ -267,6 +268,20 @@ export const api = {
     });
     return requestJson<ConflictDiffResponse>(
       `/api/conflicts/${encodeURIComponent(conflictId)}/diff?${qs.toString()}`,
+    );
+  },
+
+  getConflictMergePreview(
+    conflictId: string,
+    leftLayer: number,
+    rightLayer: number,
+  ): Promise<MergePreviewResponse> {
+    const qs = new URLSearchParams({
+      left_layer: String(leftLayer),
+      right_layer: String(rightLayer),
+    });
+    return requestJson<MergePreviewResponse>(
+      `/api/conflicts/${encodeURIComponent(conflictId)}/merge-preview?${qs.toString()}`,
     );
   },
 

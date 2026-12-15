@@ -63,6 +63,46 @@ class ResolveConflictRequest(BaseModel):
     custom_content: str | None = None
     target_filename: str | None = None
     tier_override: Literal["file"] | None = None
+    extra_source_layers: list[int] = Field(default_factory=list)
+
+
+class MergeFieldDto(BaseModel):
+    key: str
+    repeatable: bool
+    required: bool = False
+    status: Literal[
+        "agreed",
+        "auto_left",
+        "auto_right",
+        "auto_both",
+        "only_left",
+        "only_right",
+        "removed_left",
+        "removed_right",
+        "conflict",
+    ]
+    default_choice: Literal["left", "right", "both", "base", "omit"]
+    base_raw: str | None = None
+    left_raw: str | None = None
+    right_raw: str | None = None
+    both_raw: str | None = None
+    both_warning: str | None = None
+
+
+class MergePreviewResponse(BaseModel):
+    conflict_id: str
+    supported: bool
+    reason: str | None = None
+    mode: Literal["3way", "2way"]
+    base_layer: int | None = None
+    left_layer: int
+    right_layer: int
+    header: str = ""
+    footer: str = ""
+    fields: list[MergeFieldDto] = Field(default_factory=list)
+    summary: dict[str, int] = Field(default_factory=dict)
+    default_merged_text: str = ""
+    var_warnings: list[str] = Field(default_factory=list)
 
 
 class CreatePatchEntryRequest(BaseModel):

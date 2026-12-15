@@ -1060,6 +1060,7 @@ def test_api_route_table_order_and_operation_ids(tmp_path: Path):
         ("POST", "/api/steam/refresh"),
         ("GET", "/api/conflicts"),
         ("GET", "/api/conflicts/{conflict_id}/diff"),
+        ("GET", "/api/conflicts/{conflict_id}/merge-preview"),
         ("GET", "/api/patches"),
         ("POST", "/api/patches"),
         ("GET", "/api/patches/history"),
@@ -1089,7 +1090,7 @@ def test_api_route_table_order_and_operation_ids(tmp_path: Path):
         ("POST", "/api/validate/script-impact/scan"),
     ]
 
-    assert len(api_routes) == 48
+    assert len(api_routes) == 49
     assert api_routes == expected_api_routes
 
     # Route-order invariants
@@ -1097,7 +1098,7 @@ def test_api_route_table_order_and_operation_ids(tmp_path: Path):
     assert api_routes.index(("GET", "/api/patches/history")) < api_routes.index(("GET", "/api/patches/{slug}"))
     assert all_routes[-1] == ("GET", "/{full_path:path}")
 
-    # OpenAPI operationIds present and unique for all 48 /api/* operations
+    # OpenAPI operationIds present and unique for all 49 /api/* operations
     schema = app.openapi()
     operation_ids: list[str] = []
     for method, path in expected_api_routes:
@@ -1105,7 +1106,7 @@ def test_api_route_table_order_and_operation_ids(tmp_path: Path):
         op_id = op.get("operationId")
         assert isinstance(op_id, str) and op_id
         operation_ids.append(op_id)
-    assert len(set(operation_ids)) == 48
+    assert len(set(operation_ids)) == 49
 
 
 def test_patch_entry_crud_and_sync_reindex(tmp_path: Path):
@@ -1396,6 +1397,171 @@ def test_readiness_gate_failed_initial_index_and_background_recovery(tmp_path: P
     assert client.get("/api/status").json()["indexing"]["state"] == "ready"
     assert client.get("/api/mods").status_code == 200
     assert client.get("/api/catalog/categories").status_code == 200
+
+
+def test_conflict_merge_preview_and_dual_layer_var_resolution(tmp_path: Path):
+    game, user, data = _setup_fixture_env(tmp_path)
+
+    # Vanilla base for 3-way conflict (b_1)
+    (game / "common" / "buildings" / "00_b.txt").write_text(
+        (
+            "b_1 = {\n"
+            "    cost = 100\n"
+            "    upkeep = 5\n"
+            "    modifier = { planet_jobs_alloys_produces_mult = 0.05 }\n"
+            "}\n"
+        ),
+        encoding="utf-8",
+    )
+
+    # Mod 2 (layer 1 = Left): modifies upkeep, adds modifier, defines @shared_var=20 & @right_only=30
+    mod2_b = tmp_path / "ws" / "999999999" / "common" / "buildings" / "mm_b.txt"
+    mod2_b.write_text(
+        (
+            "@shared_var = 20\n"
+            "@right_only = 30\n"
+            "b_1 = {\n"
+            "    cost = 100\n"
+            "    upkeep = @right_only\n"
+            "    modifier = { planet_jobs_alloys_produces_mult = 0.05 }\n"
+            "    modifier = { planet_jobs_physics_research_produces_mult = 0.15 }\n"
+            "    icon = icon_right\n"
+            "    special = @shared_var\n"
+            "}\n"
+            "b_two_way = {\n"
+            "    cost = 200\n"
+            "    extra_right = yes\n"
+            "}\n"
+        ),
+        encoding="utf-8",
+    )
+
+    # Mod 1 (layer 2 = Right): modifies cost, adds modifier, defines @shared_var=10 & @left_only=25
+    mod1_b = tmp_path / "ws" / "683230077" / "common" / "buildings" / "zz_b.txt"
+    mod1_b.write_text(
+        (
+            "@shared_var = 10\n"
+            "@left_only = 25\n"
+            "b_1 = {\n"
+            "    cost = @left_only\n"
+            "    upkeep = 5\n"
+            "    modifier = { planet_jobs_alloys_produces_mult = 0.05 }\n"
+            "    modifier = { planet_jobs_unity_produces_mult = 0.10 }\n"
+            "    icon = icon_left\n"
+            "    special = @shared_var\n"
+            "}\n"
+            "b_two_way = {\n"
+            "    cost = 200\n"
+            "    extra_left = yes\n"
+            "}\n"
+        ),
+        encoding="utf-8",
+    )
+
+    # Ineligible conflict in common/defines (same filename -> Tier-1 file conflict)
+    (tmp_path / "ws" / "999999999" / "common" / "defines").mkdir(parents=True)
+    (tmp_path / "ws" / "999999999" / "common" / "defines" / "00_test_defines.txt").write_text(
+        "NGameplay = { BASE_SURVEY_TIME = 1.0 }\n", encoding="utf-8"
+    )
+    (tmp_path / "ws" / "683230077" / "common" / "defines").mkdir(parents=True)
+    (tmp_path / "ws" / "683230077" / "common" / "defines" / "00_test_defines.txt").write_text(
+        "NGameplay = { BASE_SURVEY_TIME = 2.0 }\n", encoding="utf-8"
+    )
+
+    app = create_app(paths=discover_paths(game_dir=game, user_dir=user), data_root=data)
+    client = TestClient(app, headers={"X-Codex-Request": "1"})
+
+    # Activate playset with Mod 2 (layer 1) then Mod 1 (layer 2)
+    client.post("/api/playsets", json={"name": "Smart Merge Pack", "slug": "smart-merge-pack"})
+    client.put(
+        "/api/playsets/smart-merge-pack",
+        json={
+            "items": [
+                {"type": "mod", "registry_id": "mod/ugc_999999999.mod", "enabled": True},
+                {"type": "mod", "registry_id": "mod/ugc_683230077.mod", "enabled": True},
+            ]
+        },
+    )
+    client.post("/api/playsets/smart-merge-pack/activate")
+
+    conflicts = client.get("/api/conflicts").json()["items"]
+    c_b1 = next(c for c in conflicts if c["key"] == "b_1")
+    c_two = next(c for c in conflicts if c["key"] == "b_two_way")
+    c_def = next(c for c in conflicts if c["category"] == "common/defines")
+
+    # 1. 3-way preview (left=2 Mod1, right=1 Mod2, base=0 Vanilla)
+    res_3way = client.get(
+        f"/api/conflicts/{c_b1['conflict_id']}/merge-preview",
+        params={"left_layer": 2, "right_layer": 1},
+    )
+    assert res_3way.status_code == 200
+    p3 = res_3way.json()
+    assert p3["supported"] is True
+    assert p3["mode"] == "3way"
+    assert p3["base_layer"] == 0
+    by_key = {f["key"]: f for f in p3["fields"]}
+    assert by_key["cost"]["status"] == "auto_left"
+    assert by_key["upkeep"]["status"] == "auto_right"
+    assert by_key["modifier"]["status"] == "auto_both"
+    assert by_key["icon"]["status"] == "conflict"
+    assert any("@shared_var" in w for w in p3["var_warnings"])
+
+    # 2. 2-way preview (no Vanilla in timeline)
+    res_2way = client.get(
+        f"/api/conflicts/{c_two['conflict_id']}/merge-preview",
+        params={"left_layer": 2, "right_layer": 1},
+    )
+    assert res_2way.status_code == 200
+    p2 = res_2way.json()
+    assert p2["supported"] is True
+    assert p2["mode"] == "2way"
+    assert p2["base_layer"] is None
+    by_key2 = {f["key"]: f for f in p2["fields"]}
+    assert by_key2["cost"]["status"] == "agreed"
+    assert by_key2["extra_left"]["status"] == "only_left"
+    assert by_key2["extra_right"]["status"] == "only_right"
+
+    # 3. common/defines returns supported=False cleanly
+    res_def = client.get(
+        f"/api/conflicts/{c_def['conflict_id']}/merge-preview",
+        params={"left_layer": 2, "right_layer": 1},
+    )
+    assert res_def.status_code == 200
+    assert res_def.json()["supported"] is False
+    assert res_def.json()["reason"]
+
+    # 4. Invalid layer returns 400
+    bad_layer = client.get(
+        f"/api/conflicts/{c_b1['conflict_id']}/merge-preview",
+        params={"left_layer": 2, "right_layer": 99},
+    )
+    assert bad_layer.status_code == 400
+
+    # 5. Dual-layer @var resolution via extra_source_layers (source_layer wins on collision)
+    client.post("/api/patches", json={"name": "Merged Patch", "slug": "merged-patch"})
+    merged_content = (
+        "b_1 = {\n"
+        "    cost = @left_only\n"
+        "    upkeep = @right_only\n"
+        "    special = @shared_var\n"
+        "}\n"
+    )
+    resolved = client.post(
+        "/api/patches/merged-patch/resolve-conflict",
+        json={
+            "conflict_id": c_b1["conflict_id"],
+            "source_layer": 2,
+            "extra_source_layers": [1],
+            "custom_content": merged_content,
+        },
+    )
+    assert resolved.status_code == 200
+    local_vars = resolved.json()["entry"]["local_vars"]
+    assert local_vars == {
+        "@left_only": "25",
+        "@right_only": "30",
+        "@shared_var": "10",
+    }
 
 
 

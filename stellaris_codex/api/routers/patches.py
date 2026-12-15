@@ -230,8 +230,29 @@ def resolve_conflict_to_patch(
                 and not cat_lower.startswith("common/scripted_variables")
                 and not cat_lower.startswith("localisation")
             ):
+                if req.custom_content is not None and req.extra_source_layers:
+                    entry_by_layer = {e.layer_index: e for e in conflict.timeline}
+                    layer_by_idx = {l.layer_index: l for l in state.world_index.layers}
+                    for extra_layer in req.extra_source_layers:
+                        if extra_layer not in entry_by_layer:
+                            raise HTTPException(
+                                status_code=400,
+                                detail=f"Extra source layer {extra_layer} does not participate in conflict {req.conflict_id}.",
+                            )
+                    for extra_layer in req.extra_source_layers:
+                        if extra_layer == req.source_layer:
+                            continue
+                        extra_prov = entry_by_layer[extra_layer]
+                        extra_layer_input = layer_by_idx.get(extra_layer)
+                        if extra_layer_input is None:
+                            raise HTTPException(status_code=404, detail=f"Layer not found: {extra_layer}")
+                        extra_text = read_layer_bytes(extra_layer_input, extra_prov.relpath).decode(
+                            "utf-8-sig", errors="replace"
+                        )
+                        local_vars.update(extract_referenced_local_vars(extra_text, content))
+
                 full_file_text = raw_bytes.decode("utf-8-sig", errors="replace")
-                local_vars = extract_referenced_local_vars(full_file_text, content)
+                local_vars.update(extract_referenced_local_vars(full_file_text, content))
 
         entry_id = validate_entry_id(conflict.conflict_id)
         entry = PatchEntry(

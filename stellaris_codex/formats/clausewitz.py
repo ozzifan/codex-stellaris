@@ -13,6 +13,8 @@ class _Token:
     kind: str  # "ATOM", "QSTR", "OP", "LBRACE", "RBRACE"
     value: str
     line: int
+    start: int = 0
+    end: int = 0
 
 
 _TWO_CHAR_OPS = (">=", "<=", "!=", "?=")
@@ -44,27 +46,28 @@ def _tokenize_clausewitz(text: str) -> tuple[list[_Token], list[str]]:
             continue
 
         if ch == "{":
-            tokens.append(_Token("LBRACE", "{", line))
+            tokens.append(_Token("LBRACE", "{", line, i, i + 1))
             i += 1
             continue
 
         if ch == "}":
-            tokens.append(_Token("RBRACE", "}", line))
+            tokens.append(_Token("RBRACE", "}", line, i, i + 1))
             i += 1
             continue
 
         if i + 1 < n and text[i : i + 2] in _TWO_CHAR_OPS:
-            tokens.append(_Token("OP", text[i : i + 2], line))
+            tokens.append(_Token("OP", text[i : i + 2], line, i, i + 2))
             i += 2
             continue
 
         if ch in _ONE_CHAR_OPS:
-            tokens.append(_Token("OP", ch, line))
+            tokens.append(_Token("OP", ch, line, i, i + 1))
             i += 1
             continue
 
         if ch == '"':
             start_line = line
+            str_start = i
             i += 1
             buf: list[str] = []
             closed = False
@@ -94,7 +97,7 @@ def _tokenize_clausewitz(text: str) -> tuple[list[_Token], list[str]]:
                     i += 1
             if not closed:
                 warnings.append(f"Line {start_line}: Unterminated quoted string")
-            tokens.append(_Token("QSTR", "".join(buf), start_line))
+            tokens.append(_Token("QSTR", "".join(buf), start_line, str_start, i))
             continue
 
         start = i
@@ -105,7 +108,7 @@ def _tokenize_clausewitz(text: str) -> tuple[list[_Token], list[str]]:
             and not (i + 1 < n and text[i : i + 2] in _TWO_CHAR_OPS)
         ):
             i += 1
-        tokens.append(_Token("ATOM", text[start:i], line))
+        tokens.append(_Token("ATOM", text[start:i], line, start, i))
 
     return tokens, warnings
 

@@ -26,6 +26,7 @@
 Stellaris Codex lets you resolve Tier 1 and Tier 2 conflicts into one or more local patch mods without ever modifying third-party Workshop mods:
 
 - **1-Click & Side-by-Side Manual Merge:** From any conflict's diff drawer, pick a target patch (or create one inline) and click **Take Left** / **Take Right** to copy the winning layer, or open **Manual Merge / Edit** to combine both layers side-by-side with an optional `target_filename` override. (Object-level new-file patching is guarded on `MERGE`/`DUPL`/`REPLACE_PATH` folders where creating a new file would cause duplicate execution.)
+- **Field-Level 3-Way Smart Merge:** Opening **Manual Merge / Edit** on supported Tier 2 (`LIOS` / `FIOS`) object conflicts automatically runs a 3-way (when a Vanilla base layer exists) or 2-way depth-1 Clausewitz field merge via `GET /api/conflicts/{conflict_id}/merge-preview`—auto-merging non-conflicting changes (`auto_left`, `auto_right`, and `auto_both` union for repeatable keys), highlighting modify-vs-modify conflicts, locking `required` keys (such as `id` in `events/`), surfacing local `@var` collisions, and preserving `@var` definitions from both mods via `extra_source_layers`. Unsupported conflicts (`MERGE`, `DUPL`, `REPLACE_PATH`, `common/defines`, `common/scripted_variables`, `localisation/*`, or Tier 1 file conflicts) fall back cleanly to the **Raw Clausewitz Editor** with a reason banner.
 - **Deterministic Stellaris Materialization:**
   - **`LIOS` / `FIOS` Filename Ordering:** Automatically generates ASCII-winning filenames (`~zz_codex_<slug><ext>` for `LIOS`, `!00_codex_<slug><ext>` for `FIOS`), escalating `~` or `!` prefixes against competing mods. If a `LIOS` conflict involves a non-ASCII leading filename, Codex surfaces the blocking relative path (`HTTP 409`) so you can resolve via a Tier 1 full-file override.
   - **Syntax Wrappers:** Groups `common/defines/` keys into `NGroup = { ... }`, emits per-namespace `namespace = <ns>` headers in `events/`, and writes UTF-8 BOM + `l_english:` files under `localisation/replace/`.
@@ -179,7 +180,7 @@ run.py / stellaris_codex/__main__.py
   ├── playsets/              # store.py, paradox_sync.py, steam_api.py
   ├── index/                 # rules.py, vfs.py, cache.py, resolver.py (Tier 1 & Tier 2 engine)
   ├── catalog/               # loca.py, categories.py, parser.py, tech_tree.py (Encyclopedia & Tech Whiteboard)
-  ├── patch/                 # materializer.py, workspace.py, deploy.py (Git-backed Patch Builder)
+  ├── patch/                 # materializer.py, smart_merge.py, workspace.py, deploy.py (Git-backed Patch Builder & Smart Merge)
   ├── validate/              # rules.py, baseline.py, candidates.py, whatif.py, script_impact.py (Audit, What-If & Script Impact)
   ├── api/app.py             # FastAPI REST endpoints & SPA static serving
   └── static/                # Pre-built Vite/React/Tailwind production bundle

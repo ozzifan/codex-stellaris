@@ -8,9 +8,11 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from stellaris_codex.api.deps import _serialize_conflict, get_codex_state
+from stellaris_codex.api.schemas import MergeFieldDto, MergePreviewResponse
 from stellaris_codex.api.state import CodexState
-from stellaris_codex.index.resolver import read_layer_lines
+from stellaris_codex.index.resolver import read_layer_bytes, read_layer_lines
 from stellaris_codex.model.types import ConflictRecord
+from stellaris_codex.patch.smart_merge import build_merge_preview
 
 router = APIRouter()
 
@@ -117,3 +119,111 @@ def get_conflict_diff(
         "right_text": right_text,
         "timeline": [asdict(e) for e in conflict.timeline],
     }
+
+
+@router.get("/api/conflicts/{conflict_id}/merge-preview", response_model=MergePreviewResponse)
+def get_conflict_merge_preview(
+    conflict_id: str,
+    left_layer: int = Query(...),
+    right_layer: int = Query(...),
+    state: CodexState = Depends(get_codex_state),
+) -> MergePreviewResponse:
+    conflict = next((c for c in state.world_index.conflicts if c.conflict_id == conflict_id), None)
+    if conflict is None:
+        raise HTTPException(status_code=404, detail=f"Conflict not found: {conflict_id}")
+
+    entry_by_layer = {e.layer_index: e for e in conflict.timeline}
+    if left_layer not in entry_by_layer or right_layer not in entry_by_layer:
+        raise HTTPException(
+            status_code=400,
+            detail="Requested left_layer or right_layer does not participate in this conflict.",
+        )
+
+    layer_by_idx = {l.layer_index: l for l in state.world_index.layers}
+    left_entry = entry_by_layer[left_layer]
+    right_entry = entry_by_layer[right_layer]
+
+    base_layer: int | None = None
+    base_text: str | None = None
+    if 0 in entry_by_layer and 0 not in {left_layer, right_layer}:
+        base_layer = 0
+
+    try:
+        left_text = read_layer_lines(
+            layer_by_idx[left_layer],
+            left_entry.relpath,
+            left_entry.start_line,
+            left_entry.end_line,
+        )
+        right_text = read_layer_lines(
+            layer_by_idx[right_layer],
+            right_entry.relpath,
+            right_entry.start_line,
+            right_entry.end_line,
+        )
+        if base_layer is not None:
+            base_entry = entry_by_layer[base_layer]
+            base_text = read_layer_lines(
+                layer_by_idx[base_layer],
+                base_entry.relpath,
+                base_entry.start_line,
+                base_entry.end_line,
+            )
+
+        left_file_text: str | None = None
+        right_file_text: str | None = None
+        if conflict.tier == "object":
+            left_file_text = read_layer_bytes(layer_by_idx[left_layer], left_entry.relpath).decode(
+                "utf-8-sig", errors="replace"
+            )
+            right_file_text = read_layer_bytes(layer_by_idx[right_layer], right_entry.relpath).decode(
+                "utf-8-sig", errors="replace"
+            )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    preview = build_merge_preview(
+        conflict_id=conflict_id,
+        tier=conflict.tier,
+        rule=conflict.rule,
+        category=conflict.category,
+        object_id=conflict.key,
+        left_layer=left_layer,
+        right_layer=right_layer,
+        left_text=left_text,
+        right_text=right_text,
+        base_layer=base_layer,
+        base_text=base_text,
+        left_file_text=left_file_text,
+        right_file_text=right_file_text,
+    )
+
+    return MergePreviewResponse(
+        conflict_id=preview.conflict_id,
+        supported=preview.supported,
+        reason=preview.reason,
+        mode=preview.mode,
+        base_layer=preview.base_layer,
+        left_layer=preview.left_layer,
+        right_layer=preview.right_layer,
+        header=preview.header,
+        footer=preview.footer,
+        fields=[
+            MergeFieldDto(
+                key=f.key,
+                repeatable=f.repeatable,
+                required=f.required,
+                status=f.status,
+                default_choice=f.default_choice,
+                base_raw=f.base_raw,
+                left_raw=f.left_raw,
+                right_raw=f.right_raw,
+                both_raw=f.both_raw,
+                both_warning=f.both_warning,
+            )
+            for f in preview.fields
+        ],
+        summary=preview.summary,
+        default_merged_text=preview.default_merged_text,
+        var_warnings=preview.var_warnings,
+    )
