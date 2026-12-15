@@ -35,6 +35,7 @@ def create_app(
     force_rebuild: bool = False,
     defer_index: bool = False,
     index_pause_event: threading.Event | None = None,
+    target_game_version: str | None = None,
 ) -> FastAPI:
     """Create and configure the Stellaris Codex FastAPI application."""
     state = CodexState(
@@ -43,6 +44,7 @@ def create_app(
         force_rebuild=force_rebuild,
         defer_index=defer_index,
         index_pause_event=index_pause_event,
+        target_game_version=target_game_version,
     )
     app = FastAPI(title="Stellaris Codex", version="0.1.0")
     app.state.codex = state

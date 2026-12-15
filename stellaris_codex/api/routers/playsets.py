@@ -400,7 +400,7 @@ def preview_fix_dependencies(
             descriptors = dict(state.descriptor_map)
             cache_dir = state.cache_dir
             steam_items = state.steam_client._load_cache().get("items", {})
-            game_version = state.paths.game_version
+            game_version = state.effective_game_version()
             user_dir = state.paths.user_dir
             workspace = state.workspace
 

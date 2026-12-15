@@ -38,7 +38,7 @@ def validate_baseline(state: CodexState = Depends(get_codex_state)) -> dict[str,
             world_index=state.world_index,
             descriptors=state.descriptor_map,
             steam_items=steam_items,
-            game_version=state.paths.game_version,
+            game_version=state.effective_game_version(),
             user_dir=state.paths.user_dir,
             patch_workspace=state.workspace,
             include_error_log=True,
@@ -71,7 +71,7 @@ def validate_candidates_scan(state: CodexState = Depends(get_codex_state)) -> di
         active_ps = state.get_active_playset()
         descriptors = dict(state.descriptor_map)
         steam_items = state.steam_client._load_cache().get("items", {})
-        game_version = state.paths.game_version
+        game_version = state.effective_game_version()
         compat_version = state._compat_version()
         acf_installed_times = dict(state.acf_installed_times)
         acf_latest_times = dict(state.acf_latest_times)
@@ -127,7 +127,7 @@ def validate_whatif(
         descriptors = dict(state.descriptor_map)
         cache_dir = state.cache_dir
         steam_items = state.steam_client._load_cache().get("items", {})
-        game_version = state.paths.game_version
+        game_version = state.effective_game_version()
         user_dir = state.paths.user_dir
         workspace = state.workspace
 

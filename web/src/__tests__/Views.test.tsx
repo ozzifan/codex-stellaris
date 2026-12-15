@@ -17,6 +17,7 @@ import { ManualMergeModal } from "../components/ManualMergeModal";
 import { PlaysetCompareModal } from "../components/PlaysetCompareModal";
 import { PlaysetHistoryModal } from "../components/PlaysetHistoryModal";
 import { ScriptImpactPanel } from "../components/ScriptImpactPanel";
+import { TopBar } from "../components/TopBar";
 import { CatalogView } from "../views/CatalogView";
 import { ConflictsView } from "../views/ConflictsView";
 import { LoadOrderView } from "../views/LoadOrderView";
@@ -1033,5 +1034,74 @@ describe("Views smoke tests", () => {
     });
     expect(onApplied).toHaveBeenCalledTimes(1);
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("TopBar lets the user select a target game version or reset to Auto", async () => {
+    const onSetTargetVersion = vi.fn().mockResolvedValue(undefined);
+    const noopAsync = vi.fn().mockResolvedValue(undefined);
+    render(
+      <TopBar
+        status={{
+          paths: {
+            game_dir: null,
+            user_dir: null,
+            workshop_dir: null,
+            appworkshop_acf: null,
+            errors: [],
+          },
+          game_version: {
+            version: "Cygnus v4.5.4 (1b4f)",
+            raw_version: "4.5.4",
+            mods_compatibility_version: "4.5",
+          },
+          installed_game_version: {
+            version: "Cygnus v4.5.4 (1b4f)",
+            raw_version: "4.5.4",
+            mods_compatibility_version: "4.5",
+          },
+          target_game_version: null,
+          available_target_versions: ["4.6", "4.5", "4.4"],
+          active_playset_slug: "default",
+          active_playset_name: "Default",
+          has_unapplied_changes: false,
+          active_mods: 10,
+          total_mods: 12,
+          layer_count: 11,
+          file_count: 100,
+          object_count: 200,
+          mod_conflicts: 0,
+          vanilla_overrides: 0,
+          vanilla_wins: 0,
+          additive_merges: 0,
+          duplicate_ok: 0,
+          parse_warnings: [],
+        }}
+        playsets={[]}
+        activeSlug="default"
+        busyAction={null}
+        onSelectPlayset={vi.fn()}
+        onCreatePlayset={noopAsync}
+        onDeletePlayset={noopAsync}
+        onExportPlayset={noopAsync}
+        onReindex={noopAsync}
+        onApplyToParadox={noopAsync}
+        onLaunch={noopAsync}
+        onSetTargetVersion={onSetTargetVersion}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /vCygnus v4\.5\.4/i }));
+    expect(screen.getByText("Target Game Version")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "4.6" }));
+    await waitFor(() => {
+      expect(onSetTargetVersion).toHaveBeenCalledWith("4.6");
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /vCygnus v4\.5\.4/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Auto \(Installed\)/i }));
+    await waitFor(() => {
+      expect(onSetTargetVersion).toHaveBeenCalledWith(null);
+    });
   });
 });

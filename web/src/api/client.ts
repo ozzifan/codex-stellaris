@@ -116,6 +116,13 @@ export const api = {
     );
   },
 
+  setTargetGameVersion(targetVersion: string | null): Promise<StatusResponse> {
+    return requestJson<StatusResponse>("/api/system/target-version", {
+      method: "PUT",
+      body: JSON.stringify({ target_version: targetVersion }),
+    });
+  },
+
   launchStellaris(mode: "steam" | "direct"): Promise<{ status: string; mode: string }> {
     return requestJson<{ status: string; mode: string }>("/api/launch", {
       method: "POST",

@@ -25,6 +25,9 @@ export interface IndexingProgressDto {
 export interface StatusResponse {
   paths: PathsInfo;
   game_version: GameVersionInfo | null;
+  installed_game_version?: GameVersionInfo | null;
+  target_game_version?: string | null;
+  available_target_versions?: string[];
   active_playset_slug: string | null;
   active_playset_name: string | null;
   has_unapplied_changes: boolean;

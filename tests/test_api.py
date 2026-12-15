@@ -1043,6 +1043,7 @@ def test_api_route_table_order_and_operation_ids(tmp_path: Path):
         ("GET", "/api/system/paradox-status"),
         ("POST", "/api/reindex"),
         ("POST", "/api/launch"),
+        ("PUT", "/api/system/target-version"),
         ("GET", "/api/playsets"),
         ("POST", "/api/playsets"),
         ("GET", "/api/playsets/paradox"),
@@ -1096,7 +1097,7 @@ def test_api_route_table_order_and_operation_ids(tmp_path: Path):
         ("POST", "/api/validate/script-impact/scan"),
     ]
 
-    assert len(api_routes) == 55
+    assert len(api_routes) == 56
     assert api_routes == expected_api_routes
 
     # Route-order invariants
@@ -1105,7 +1106,7 @@ def test_api_route_table_order_and_operation_ids(tmp_path: Path):
     assert api_routes.index(("GET", "/api/patches/history")) < api_routes.index(("GET", "/api/patches/{slug}"))
     assert all_routes[-1] == ("GET", "/{full_path:path}")
 
-    # OpenAPI operationIds present and unique for all 55 /api/* operations
+    # OpenAPI operationIds present and unique for all 56 /api/* operations
     schema = app.openapi()
     operation_ids: list[str] = []
     for method, path in expected_api_routes:
@@ -1113,7 +1114,7 @@ def test_api_route_table_order_and_operation_ids(tmp_path: Path):
         op_id = op.get("operationId")
         assert isinstance(op_id, str) and op_id
         operation_ids.append(op_id)
-    assert len(set(operation_ids)) == 55
+    assert len(set(operation_ids)) == 56
 
 
 def test_patch_entry_crud_and_sync_reindex(tmp_path: Path):
@@ -1711,6 +1712,79 @@ def test_playset_snapshots_compare_and_fix_dependencies(tmp_path: Path):
     assert preview_after.status_code == 200
     assert preview_after.json()["initial_late_count"] == 0
     assert preview_after.json()["moves"] == []
+
+
+def test_target_game_version_override_reclassifies_mods_and_persists(tmp_path: Path):
+    game, user, data = _setup_fixture_env(tmp_path)
+    # Add common/traits conflict to verify version-gated FIOS (<4.6) -> LIOS (>=4.6) switch
+    mod_a_dir = tmp_path / "ws" / "683230077"
+    (mod_a_dir / "common" / "traits").mkdir(parents=True, exist_ok=True)
+    (mod_a_dir / "common" / "traits" / "00_a.txt").write_text("trait_test = { cost = 1 }\n", encoding="utf-8")
+
+    mod_b_dir = tmp_path / "ws" / "999999999"
+    (mod_b_dir / "common" / "traits").mkdir(parents=True, exist_ok=True)
+    (mod_b_dir / "common" / "traits" / "zz_b.txt").write_text("trait_test = { cost = 2 }\n", encoding="utf-8")
+    (user / "mod" / "ugc_999999999.mod").write_text(
+        f'name="Mod B"\npath="{mod_b_dir.as_posix()}"\nremote_file_id="999999999"\nsupported_version="4.6.*"\n',
+        encoding="utf-8",
+    )
+    (user / "dlc_load.json").write_text(
+        json.dumps({"disabled_dlcs": [], "enabled_mods": ["mod/ugc_683230077.mod", "mod/ugc_999999999.mod"]}),
+        encoding="utf-8",
+    )
+
+    app = create_app(paths=discover_paths(game_dir=game, user_dir=user), data_root=data)
+    client = TestClient(app, headers={"X-Codex-Request": "1"})
+
+    # Installed game is 4.5.4 (compat 4.5): NSC3 (4.5.*) is compatible, Mod B (4.6.*) is newer/outdated, traits is FIOS
+    s0 = client.get("/api/status").json()
+    assert s0["target_game_version"] is None
+    assert s0["installed_game_version"]["mods_compatibility_version"] == "4.5"
+    assert s0["game_version"]["mods_compatibility_version"] == "4.5"
+    assert "4.6" in s0["available_target_versions"]
+
+    mods0 = {m["registry_id"]: m for m in client.get("/api/mods").json()["mods"]}
+    assert mods0["mod/ugc_683230077.mod"]["version_status"] == "compatible"
+    trait_conflicts0 = client.get("/api/conflicts", params={"category": "common/traits"}).json()["items"]
+    assert trait_conflicts0[0]["rule"] == "FIOS"
+
+    # Reject invalid version format
+    bad = client.put("/api/system/target-version", json={"target_version": "not-a-version"})
+    assert bad.status_code == 400
+
+    # Aim for Stellaris 4.6
+    res = client.put("/api/system/target-version", json={"target_version": "v4.6.*"})
+    assert res.status_code == 200
+    s1 = res.json()
+    assert s1["target_game_version"] == "4.6"
+    assert s1["game_version"]["mods_compatibility_version"] == "4.6"
+    assert s1["installed_game_version"]["mods_compatibility_version"] == "4.5"
+
+    mods1 = {m["registry_id"]: m for m in client.get("/api/mods").json()["mods"]}
+    assert mods1["mod/ugc_683230077.mod"]["version_status"] == "older"
+    assert mods1["mod/ugc_999999999.mod"]["version_status"] == "compatible"
+
+    trait_conflicts1 = client.get("/api/conflicts", params={"category": "common/traits"}).json()["items"]
+    assert trait_conflicts1[0]["rule"] == "LIOS"
+
+    baseline1 = client.get("/api/validate/baseline").json()
+    assert any(
+        f["code"] == "minor_version_older" and "mod/ugc_683230077.mod" in f.get("registry_ids", [])
+        for f in baseline1["findings"]
+    )
+
+    # Target version persists across a fresh CodexState/app instance
+    app2 = create_app(paths=discover_paths(game_dir=game, user_dir=user), data_root=data)
+    client2 = TestClient(app2, headers={"X-Codex-Request": "1"})
+    s2 = client2.get("/api/status").json()
+    assert s2["target_game_version"] == "4.6"
+    assert s2["game_version"]["mods_compatibility_version"] == "4.6"
+
+    # Reset back to Auto (installed)
+    reset = client2.put("/api/system/target-version", json={"target_version": None})
+    assert reset.status_code == 200
+    assert reset.json()["target_game_version"] is None
+    assert reset.json()["game_version"]["mods_compatibility_version"] == "4.5"
 
 
 

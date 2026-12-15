@@ -375,6 +375,28 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
     }
   };
 
+  const handleSetTargetVersion = async (targetVersion: string | null) => {
+    setBusyAction("target-version");
+    try {
+      const updated = await api.setTargetGameVersion(targetVersion);
+      setStatus(updated);
+      await refreshAll();
+      showToast(
+        "ok",
+        updated.target_game_version
+          ? `Aiming compatibility checks at Stellaris v${updated.target_game_version}.`
+          : `Reset target version to installed Stellaris (${updated.game_version?.mods_compatibility_version ?? "auto"}).`,
+      );
+    } catch (err) {
+      showToast(
+        "err",
+        err instanceof ApiError ? err.detail : "Failed to update target game version.",
+      );
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
   const handleLaunch = async (mode: "steam" | "direct") => {
     setBusyAction("launch");
     try {
@@ -495,6 +517,7 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
         onReindex={handleReindex}
         onApplyToParadox={handleApplyToParadox}
         onLaunch={handleLaunch}
+        onSetTargetVersion={handleSetTargetVersion}
       />
 
       <main className="mx-auto max-w-[1600px] space-y-4 px-4 py-4">

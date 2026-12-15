@@ -163,3 +163,7 @@ class CreateSnapshotRequest(BaseModel):
 
 class FixDependenciesRequest(BaseModel):
     strategy: Literal["minimal", "move_requirements_up", "move_dependents_down"] = "minimal"
+
+
+class TargetGameVersionRequest(BaseModel):
+    target_version: str | None = None
