@@ -230,3 +230,27 @@ def test_cli_check_and_validate_stay_synchronous(tmp_path: Path, monkeypatch):
     assert len(state_calls) == 2
     for call in state_calls:
         assert call.get("defer_index", False) is False
+        assert call.get("read_only", False) is True
+
+
+def test_m10_check_and_validate_are_truly_read_only(tmp_path: Path, monkeypatch):
+    import json
+
+    game = tmp_path / "game"
+    user = tmp_path / "user"
+    data = tmp_path / "data"
+    (game / "common" / "buildings").mkdir(parents=True)
+    (game / "common" / "buildings" / "00_b.txt").write_text("b_1 = { cost = 100 }\n", encoding="utf-8")
+    (user / "mod").mkdir(parents=True)
+    (user / "dlc_load.json").write_text(json.dumps({"disabled_dlcs": [], "enabled_mods": []}), encoding="utf-8")
+    data.mkdir(parents=True)
+
+    paths = StellarisPaths(game_dir=game, user_dir=user, workshop_dir=tmp_path / "ws")
+    monkeypatch.setattr(cli, "discover_paths", lambda **kwargs: paths)
+
+    assert cli_main(["--check", "--data-root", str(data)]) == 0
+    assert list(data.iterdir()) == []
+
+    assert cli_main(["--validate", "--data-root", str(data)]) == 0
+    assert list(data.iterdir()) == []
+

@@ -3,7 +3,6 @@ from __future__ import annotations
 import zipfile
 from pathlib import Path
 
-import pytest
 
 from stellaris_codex.index.cache import build_or_load_layer_manifest
 from stellaris_codex.index.resolver import VfsLayerInput, resolve_world_index

@@ -1,6 +1,5 @@
 # Phase 6 Implementation Plan: Script Breakage & Reference Impact Analyzer
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development to implement this plan task-by-task. Work inside a dedicated worktree `.worktrees/phase6-script-impact` on branch `feat/phase6-script-impact`.
 
 **Goal:** Build an on-demand, epoch-cached static script breakage and reference impact analyzer (`stellaris_codex/validate/script_impact.py`), expose it via `/api/validate/script-impact*`, and surface it in a **Script Impact** sub-tab under **Validate**.
 

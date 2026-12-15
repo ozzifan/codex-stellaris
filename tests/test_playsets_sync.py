@@ -108,8 +108,10 @@ def test_apply_to_paradox_sqlite_epoch_ms_and_schema_guard(tmp_path: Path, monke
     apply_playset_to_paradox(ps, user_dir)
 
     assert has_unapplied_changes(ps, user_dir) is False
-    assert (user_dir / "dlc_load.json.codex.bak").exists()
-    assert (user_dir / "launcher-v2.sqlite.codex.bak").exists()
+    assert (user_dir / "dlc_load.json.codex.orig.bak").exists()
+    assert (user_dir / "launcher-v2.sqlite.codex.orig.bak").exists()
+    assert any(p.name != "dlc_load.json.codex.orig.bak" for p in user_dir.glob("dlc_load.json.codex.*.bak"))
+    assert any(p.name != "launcher-v2.sqlite.codex.orig.bak" for p in user_dir.glob("launcher-v2.sqlite.codex.*.bak"))
     dlc = json.loads((user_dir / "dlc_load.json").read_text(encoding="utf-8"))
     assert dlc["enabled_mods"] == ["mod/ugc_200.mod"]
     assert dlc["disabled_dlcs"] == ["dlc/x.dlc"]
@@ -192,3 +194,125 @@ def test_apply_preserves_existing_created_on_and_reports_unregistered_mods(tmp_p
     row = con.execute("SELECT isActive, loadOrder, createdOn FROM playsets WHERE name='Old'").fetchone()
     con.close()
     assert row == (1, "custom", 1700000000000)
+
+
+def test_c3_sqlite_failure_does_not_modify_dlc_load(tmp_path: Path, monkeypatch):
+    user_dir = tmp_path / "user"
+    user_dir.mkdir()
+    orig_dlc = {"disabled_dlcs": [], "enabled_mods": ["mod/ugc_100.mod"]}
+    (user_dir / "dlc_load.json").write_text(json.dumps(orig_dlc), encoding="utf-8")
+
+    con = sqlite3.connect(user_dir / "launcher-v2.sqlite")
+    con.executescript(
+        """
+        CREATE TABLE playsets (id CHAR(36) PRIMARY KEY, name TEXT, isActive BOOLEAN, loadOrder TEXT, createdOn INTEGER NOT NULL, requiredExtra TEXT NOT NULL);
+        CREATE TABLE mods (id CHAR(36) PRIMARY KEY, gameRegistryId TEXT, displayName TEXT);
+        CREATE TABLE playsets_mods (playsetId CHAR(36), modId CHAR(36), enabled BOOLEAN, position INTEGER);
+        """
+    )
+    con.commit()
+    con.close()
+
+    monkeypatch.setattr(
+        "stellaris_codex.playsets.paradox_sync.get_paradox_process_status",
+        lambda: {"stellaris_running": False, "launcher_running": False, "blocked_apply": False},
+    )
+    ps = Playset("new-ps", "New Pack", "manual", "2026-12-15T00:00:00Z", [PlaysetItem(type="mod", registry_id="mod/ugc_200.mod", enabled=True)])
+    with pytest.raises(sqlite3.IntegrityError):
+        apply_playset_to_paradox(ps, user_dir)
+
+    # dlc_load.json must remain untouched on SQLite failure
+    assert json.loads((user_dir / "dlc_load.json").read_text(encoding="utf-8")) == orig_dlc
+
+
+def test_c4_orig_backup_never_overwritten_and_wal_sqlite_backed_up(tmp_path: Path, monkeypatch):
+    user_dir = tmp_path / "user"
+    user_dir.mkdir()
+    orig_dlc = {"disabled_dlcs": [], "enabled_mods": ["mod/orig.mod"]}
+    (user_dir / "dlc_load.json").write_text(json.dumps(orig_dlc), encoding="utf-8")
+    _init_mock_sqlite(user_dir / "launcher-v2.sqlite")
+
+    # Enable WAL and insert uncommitted-checkpoint row so WAL file has data
+    con = sqlite3.connect(user_dir / "launcher-v2.sqlite")
+    con.execute("PRAGMA journal_mode=WAL")
+    con.execute("INSERT INTO mods VALUES ('m3', 'mod/ugc_300.mod', 'Mod Three')")
+    con.commit()
+    con.close()
+
+    monkeypatch.setattr(
+        "stellaris_codex.playsets.paradox_sync.get_paradox_process_status",
+        lambda: {"stellaris_running": False, "launcher_running": False, "blocked_apply": False},
+    )
+
+    ps1 = Playset("p1", "Pack 1", "manual", "2026-12-15T00:00:00Z", [PlaysetItem(type="mod", registry_id="mod/ugc_100.mod", enabled=True)])
+    ps2 = Playset("p2", "Pack 2", "manual", "2026-12-15T00:00:00Z", [PlaysetItem(type="mod", registry_id="mod/ugc_200.mod", enabled=True)])
+    apply_playset_to_paradox(ps1, user_dir)
+    apply_playset_to_paradox(ps2, user_dir)
+
+    # .codex.orig.bak must still hold the original pre-apply state
+    assert json.loads((user_dir / "dlc_load.json.codex.orig.bak").read_text(encoding="utf-8")) == orig_dlc
+    # SQLite backup must include m3 from WAL
+    bak_con = sqlite3.connect(user_dir / "launcher-v2.sqlite.codex.orig.bak")
+    m3 = bak_con.execute("SELECT gameRegistryId FROM mods WHERE id='m3'").fetchone()
+    bak_con.close()
+    assert m3 == ("mod/ugc_300.mod",)
+
+
+def test_h2_process_guard_detects_proton_and_fails_closed(monkeypatch):
+    from types import SimpleNamespace
+    from stellaris_codex.playsets.paradox_sync import get_paradox_process_status
+
+    # Proton / Wine cmdline detection
+    fake_procs = [
+        SimpleNamespace(info={"name": "wine64-preloader", "cmdline": ["Z:\\games\\Stellaris\\stellaris.exe", "-gdpr"]}),
+    ]
+    monkeypatch.setattr("stellaris_codex.playsets.paradox_sync.psutil.process_iter", lambda attrs: iter(fake_procs))
+    st = get_paradox_process_status()
+    assert st["stellaris_running"] is True
+    assert st["blocked_apply"] is True
+
+    # Fail closed on process_iter error
+    def _boom(attrs):
+        raise RuntimeError("procfs unavailable")
+
+    monkeypatch.setattr("stellaris_codex.playsets.paradox_sync.psutil.process_iter", _boom)
+    st_err = get_paradox_process_status()
+    assert st_err["blocked_apply"] is True
+    assert st_err.get("check_failed") is True
+
+
+def test_m14_snapshot_coalescing_uses_fixed_burst_window(tmp_path: Path, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from stellaris_codex.playsets import store as store_mod
+
+    store = PlaysetStore(tmp_path / "playsets")
+    base_time = datetime(2026, 12, 15, 0, 0, 0, tzinfo=timezone.utc)
+
+    class _FakeDateTime(datetime):
+        current = base_time
+
+        @classmethod
+        def now(cls, tz=None):
+            return cls.current
+
+    monkeypatch.setattr(store_mod, "datetime", _FakeDateTime)
+
+    ps = Playset("burst", "Burst", "manual", "2026-12-15T00:00:00Z", [PlaysetItem(type="mod", registry_id="mod/a.mod", enabled=True)])
+    store.save_playset(ps)
+
+    # First edit at +0s creates snapshot #1
+    ps.items[0].enabled = False
+    store.save_playset(ps)
+    # Second edit at +6s coalesces into snapshot #1 (preserving original created_at at +0s)
+    _FakeDateTime.current = base_time + timedelta(seconds=6)
+    ps.items[0].enabled = True
+    store.save_playset(ps)
+    assert len(store.list_snapshots("burst")) == 1
+
+    # Third edit at +12s (> 10s from burst start +0s, even though 6s after previous edit) creates snapshot #2
+    _FakeDateTime.current = base_time + timedelta(seconds=12)
+    ps.items[0].enabled = False
+    store.save_playset(ps)
+    assert len(store.list_snapshots("burst")) == 2
+
+

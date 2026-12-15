@@ -1,17 +1,16 @@
 from __future__ import annotations
 
-import csv
-import io
 import json
+import ntpath
 import shutil
 import sqlite3
-import subprocess
-import sys
 import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+import psutil
 
 from stellaris_codex.model.types import Playset, PlaysetItem
 from stellaris_codex.playsets.store import _atomic_write_json, _slugify_name, validate_slug
@@ -32,53 +31,96 @@ _REQUIRED_SQLITE_SCHEMA: dict[str, set[str]] = {
 }
 
 
+_STELLARIS_EXE_NAMES = frozenset({"stellaris", "stellaris.exe"})
+_LAUNCHER_EXE_NAMES = frozenset(
+    {"paradox launcher", "paradox launcher.exe", "paradox launche", "dowser", "dowser.exe"}
+)
+_MAX_ROLLING_BACKUPS = 10
+
+
 def get_paradox_process_status() -> dict[str, bool]:
-    """Detect whether Stellaris or Paradox Launcher is currently running."""
+    """Detect whether Stellaris or Paradox Launcher is currently running (fails closed on error)."""
     stellaris_running = False
     launcher_running = False
 
     try:
-        if sys.platform == "win32":
-            proc = subprocess.run(
-                ["tasklist", "/FO", "CSV", "/NH"],
-                capture_output=True,
-                text=True,
-                timeout=5,
-                check=False,
-            )
-            if proc.returncode == 0:
-                reader = csv.reader(io.StringIO(proc.stdout))
-                for row in reader:
-                    if not row:
-                        continue
-                    exe = row[0].strip().lower()
-                    if exe == "stellaris.exe":
+        for proc in psutil.process_iter(["name", "cmdline"]):
+            try:
+                info = proc.info
+                candidates: list[str] = []
+                raw_name = info.get("name")
+                if isinstance(raw_name, str) and raw_name.strip():
+                    candidates.append(raw_name.strip().lower())
+                raw_cmdline = info.get("cmdline")
+                if isinstance(raw_cmdline, list):
+                    for arg in raw_cmdline:
+                        if isinstance(arg, str) and arg.strip():
+                            base = ntpath.basename(arg.strip().replace("\\", "/")).lower()
+                            if base:
+                                candidates.append(base)
+                for cand in candidates:
+                    if cand in _STELLARIS_EXE_NAMES:
                         stellaris_running = True
-                    elif exe in {"paradox launcher.exe", "dowser.exe"}:
+                    elif cand in _LAUNCHER_EXE_NAMES:
                         launcher_running = True
-        else:
-            proc = subprocess.run(
-                ["ps", "-eo", "comm="],
-                capture_output=True,
-                text=True,
-                timeout=5,
-                check=False,
-            )
-            if proc.returncode == 0:
-                for line in proc.stdout.splitlines():
-                    comm = Path(line.strip()).name.lower()
-                    if comm == "stellaris":
-                        stellaris_running = True
-                    elif comm in {"dowser", "paradox launcher"}:
-                        launcher_running = True
-    except (OSError, subprocess.SubprocessError):
-        pass
+            except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+                continue
+    except Exception:
+        return {
+            "stellaris_running": False,
+            "launcher_running": False,
+            "check_failed": True,
+            "blocked_apply": True,
+        }
 
     return {
         "stellaris_running": stellaris_running,
         "launcher_running": launcher_running,
         "blocked_apply": stellaris_running or launcher_running,
     }
+
+
+def _backup_sqlite_file(src_db: Path, dst_db: Path) -> None:
+    """Safely copy an SQLite database including WAL journal state via sqlite3.Connection.backup."""
+    src_con = sqlite3.connect(src_db)
+    dst_con = sqlite3.connect(dst_db)
+    try:
+        src_con.backup(dst_con)
+    finally:
+        dst_con.close()
+        src_con.close()
+
+
+def _create_file_backups(src_path: Path, backups: list[str], *, is_sqlite: bool = False) -> None:
+    """Create a one-time .codex.orig.bak and rolling timestamped backups (keeping newest 10)."""
+    orig_bak = src_path.with_name(f"{src_path.name}.codex.orig.bak")
+    if not orig_bak.exists():
+        if is_sqlite:
+            _backup_sqlite_file(src_path, orig_bak)
+        else:
+            shutil.copy2(src_path, orig_bak)
+        backups.append(str(orig_bak))
+
+    ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    ts_bak = src_path.with_name(f"{src_path.name}.codex.{ts}.bak")
+    if is_sqlite:
+        _backup_sqlite_file(src_path, ts_bak)
+    else:
+        shutil.copy2(src_path, ts_bak)
+    backups.append(str(ts_bak))
+
+    prefix = f"{src_path.name}.codex."
+    ts_files = sorted(
+        p
+        for p in src_path.parent.glob(f"{prefix}*.bak")
+        if p.name != orig_bak.name
+    )
+    if len(ts_files) > _MAX_ROLLING_BACKUPS:
+        for old_bak in ts_files[: len(ts_files) - _MAX_ROLLING_BACKUPS]:
+            try:
+                old_bak.unlink()
+            except OSError:
+                pass
 
 
 def _check_sqlite_schema(con: sqlite3.Connection) -> None:
@@ -259,13 +301,9 @@ def apply_playset_to_paradox(
 
     backups: list[str] = []
     if dlc_path.is_file():
-        dlc_bak = user_dir / "dlc_load.json.codex.bak"
-        shutil.copy2(dlc_path, dlc_bak)
-        backups.append(str(dlc_bak))
+        _create_file_backups(dlc_path, backups, is_sqlite=False)
     if db_path.is_file():
-        db_bak = user_dir / "launcher-v2.sqlite.codex.bak"
-        shutil.copy2(db_path, db_bak)
-        backups.append(str(db_bak))
+        _create_file_backups(db_path, backups, is_sqlite=True)
 
     enabled_mods, disabled_mods = _extract_ordered_mods(playset)
 
@@ -277,13 +315,12 @@ def apply_playset_to_paradox(
         except (OSError, ValueError, TypeError):
             disabled_dlcs = []
 
-    _atomic_write_json(
-        dlc_path,
-        {
-            "disabled_dlcs": disabled_dlcs,
-            "enabled_mods": enabled_mods,
-        },
-    )
+    if force_check_processes:
+        status = get_paradox_process_status()
+        if status.get("blocked_apply"):
+            raise ParadoxRunningError(
+                "Cannot apply playset while Stellaris or Paradox Launcher is running."
+            )
 
     playset_id: str | None = None
     sqlite_updated = False
@@ -362,6 +399,14 @@ def apply_playset_to_paradox(
             raise
         finally:
             con.close()
+
+    _atomic_write_json(
+        dlc_path,
+        {
+            "disabled_dlcs": disabled_dlcs,
+            "enabled_mods": enabled_mods,
+        },
+    )
 
     return {
         "applied": True,

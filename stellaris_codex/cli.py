@@ -60,8 +60,8 @@ def _open_browser_when_ready(host: str, port: int, url: str, timeout: float = 5.
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="stellaris-codex",
-        description="Stellaris Mod Codex - load-order manager and Clausewitz conflict inspector",
+        prog="codex-stellaris",
+        description="codex; Stellaris - load-order manager and Clausewitz conflict inspector",
     )
     parser.add_argument("--check", action="store_true", help="Verify paths, descriptors, and conflicts without starting the server")
     parser.add_argument("--validate", action="store_true", help="Run read-only baseline health audit and disabled-mod triage")
@@ -94,6 +94,7 @@ def main(argv: list[str] | None = None) -> int:
             data_root=args.data_root,
             force_rebuild=args.rebuild,
             target_game_version=args.target_version,
+            read_only=True,
         )
         status = state.status_payload()
         gv = status["game_version"]
@@ -134,6 +135,7 @@ def main(argv: list[str] | None = None) -> int:
             data_root=args.data_root,
             force_rebuild=args.rebuild,
             target_game_version=args.target_version,
+            read_only=True,
         )
         active_ps = state.get_active_playset()
         steam_items = state.steam_client._load_cache().get("items", {})
@@ -163,6 +165,7 @@ def main(argv: list[str] | None = None) -> int:
             user_dir=state.paths.user_dir,
             acf_installed_times=state.acf_installed_times,
             acf_latest_times=state.acf_latest_times,
+            write_cache=False,
         )
 
         s = report.summary
@@ -186,12 +189,26 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         return 0
 
+    import sys
+
+    if args.host in ("0.0.0.0", "::", ""):
+        allowed_hosts = ["*"]
+        print(
+            "[codex] WARNING: Binding to a wildcard host exposes unauthenticated write endpoints on your network.",
+            file=sys.stderr,
+        )
+    elif args.host not in ("127.0.0.1", "localhost", "::1", "[::1]"):
+        allowed_hosts = ["127.0.0.1", "localhost", "[::1]", args.host]
+    else:
+        allowed_hosts = None
+
     app = create_app(
         paths=paths,
         data_root=args.data_root,
         force_rebuild=args.rebuild,
         defer_index=True,
         target_game_version=args.target_version,
+        allowed_hosts=allowed_hosts,
     )
     port = _find_available_port(args.host, args.port)
     url = _browser_url(args.host, port)

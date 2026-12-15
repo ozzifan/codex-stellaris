@@ -1,7 +1,7 @@
 # Stellaris Codex — Sub-project 4: Stellaris Encyclopedia / Catalog & Interactive Tech Whiteboard
 
 **Date:** 2026-12-14
-**Status:** Draft for review
+**Status:** Implemented (v0.1)
 **License Target:** MIT (open-source public release after testing)
 **Credits:** Authored by Gemini; external review by GLM.
 

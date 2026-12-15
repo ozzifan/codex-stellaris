@@ -216,9 +216,8 @@ def test_3way_auto_both_union_rule_and_ordering() -> None:
 
 def test_comments_and_whitespace_treated_as_agreed() -> None:
     left_text = """my_civic = {
-    # Left comment
     modifier = {
-        pop_happiness = 0.05   # inline comment
+        pop_happiness = 0.05
     }
 }"""
     right_text = """my_civic = {
@@ -398,3 +397,36 @@ def test_assemble_preserves_multiline_quoted_string_literals() -> None:
     assembled = assemble_merged_block(preview, {"cost": "left"}, category="common/buildings", object_id="b_str")
     assert 'desc = "line one\nline two"' in assembled
     assert '    line two"' not in assembled
+
+
+def test_c1_smart_merge_refuses_else_chains_and_inline_comments() -> None:
+    if_else_block = "b_cond = {\n    if = { limit = { a = 1 } x = 1 }\n    else = { x = 2 }\n}"
+    p_else = build_merge_preview(
+        conflict_id="c-else",
+        tier="object",
+        rule="LIOS",
+        category="common/buildings",
+        object_id="b_cond",
+        left_layer=1,
+        left_text=if_else_block,
+        right_layer=2,
+        right_text=if_else_block,
+    )
+    assert p_else.supported is False
+    assert p_else.reason and "else" in p_else.reason.lower()
+
+    comment_block = "b_cmt = {\n    cost = 5 # important note\n}"
+    p_cmt = build_merge_preview(
+        conflict_id="c-cmt",
+        tier="object",
+        rule="LIOS",
+        category="common/buildings",
+        object_id="b_cmt",
+        left_layer=1,
+        left_text=comment_block,
+        right_layer=2,
+        right_text="b_cmt = {\n    cost = 10\n}",
+    )
+    assert p_cmt.supported is False
+    assert p_cmt.reason and "comment" in p_cmt.reason.lower()
+

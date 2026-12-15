@@ -55,14 +55,22 @@ class FilenameSelectionError(Exception):
         self.blocking_relpath = blocking_relpath
 
 
+_MAX_PREFIX_ESCALATION = 16
+_WINDOWS_RESERVED_NAMES = frozenset(
+    {"CON", "PRN", "AUX", "NUL"}
+    | {f"COM{i}" for i in range(1, 10)}
+    | {f"LPT{i}" for i in range(1, 10)}
+)
+
+
 def _validate_safe_relpath(raw: str) -> str:
-    """Validate and normalize a relative path, rejecting traversal and absolute/drive paths."""
+    """Validate and normalize a relative path, rejecting traversal, drive/ADS, and Windows-unsafe names."""
     if "\x00" in raw:
         raise FilenameSelectionError(
             status_code=400,
             reason=f"Invalid relative path {raw!r}: null byte is not allowed.",
         )
-    norm = raw.strip().replace("\\", "/")
+    norm = raw.strip("\r\n").replace("\\", "/")
     if not norm:
         raise FilenameSelectionError(
             status_code=400,
@@ -74,18 +82,29 @@ def _validate_safe_relpath(raw: str) -> str:
             reason=f"Invalid relative path {raw!r}: leading '/' is not allowed.",
         )
     drive, _ = ntpath.splitdrive(norm)
-    first_seg = norm.split("/", 1)[0]
-    if drive or ":" in first_seg:
+    segments = norm.split("/")
+    if drive or any(":" in seg for seg in segments):
         raise FilenameSelectionError(
             status_code=400,
-            reason=f"Invalid relative path {raw!r}: drive prefix is not allowed.",
+            reason=f"Invalid relative path {raw!r}: drive prefix or ':' is not allowed.",
         )
-    segments = norm.split("/")
     if any(seg in ("", ".", "..") for seg in segments):
         raise FilenameSelectionError(
             status_code=400,
             reason=f"Invalid relative path {raw!r}: '.' or '..' or empty segments are not allowed.",
         )
+    for seg in segments:
+        if seg.endswith(".") or seg.endswith(" "):
+            raise FilenameSelectionError(
+                status_code=400,
+                reason=f"Invalid relative path {raw!r}: segment {seg!r} must not end with '.' or space.",
+            )
+        stem = seg.split(".", 1)[0].upper()
+        if stem in _WINDOWS_RESERVED_NAMES:
+            raise FilenameSelectionError(
+                status_code=400,
+                reason=f"Invalid relative path {raw!r}: reserved Windows device name {seg!r} is not allowed.",
+            )
     return "/".join(segments)
 
 
@@ -115,9 +134,25 @@ def _select_lios_filename(
 
     max_tildes = max((len(b) - len(b.lstrip("~")) for b in existing_basenames), default=0)
     tilde_count = max(2, max_tildes + 1)
+    if tilde_count > _MAX_PREFIX_ESCALATION:
+        raise FilenameSelectionError(
+            status_code=409,
+            reason=(
+                f"Cannot outrank existing filename via LIOS ASCII prefix within {_MAX_PREFIX_ESCALATION} '~' characters; "
+                "resolve via a Tier 1 full-file override instead."
+            ),
+        )
     candidate = make_escalated(tilde_count)
     while candidate.encode("utf-8") <= max_existing:
         tilde_count += 1
+        if tilde_count > _MAX_PREFIX_ESCALATION:
+            raise FilenameSelectionError(
+                status_code=409,
+                reason=(
+                    f"Cannot outrank existing filename via LIOS ASCII prefix within {_MAX_PREFIX_ESCALATION} '~' characters; "
+                    "resolve via a Tier 1 full-file override instead."
+                ),
+            )
         candidate = make_escalated(tilde_count)
     return candidate
 
@@ -185,9 +220,25 @@ def choose_target_filename(
 
         max_bangs = max((len(b) - len(b.lstrip("!")) for b in cleaned_existing), default=0)
         bang_count = max(2, max_bangs + 1)
+        if bang_count > _MAX_PREFIX_ESCALATION:
+            raise FilenameSelectionError(
+                status_code=409,
+                reason=(
+                    f"Cannot sort before existing filename via FIOS ASCII prefix within {_MAX_PREFIX_ESCALATION} '!' characters; "
+                    "resolve via a Tier 1 full-file override instead."
+                ),
+            )
         candidate = f"{'!' * bang_count}00_codex_{slug}{ext}"
         while candidate.encode("utf-8") >= min_existing:
             bang_count += 1
+            if bang_count > _MAX_PREFIX_ESCALATION:
+                raise FilenameSelectionError(
+                    status_code=409,
+                    reason=(
+                        f"Cannot sort before existing filename via FIOS ASCII prefix within {_MAX_PREFIX_ESCALATION} '!' characters; "
+                        "resolve via a Tier 1 full-file override instead."
+                    ),
+                )
             candidate = f"{'!' * bang_count}00_codex_{slug}{ext}"
         return candidate
 
@@ -377,89 +428,119 @@ def _render_generic_text(entries: list[PatchEntry], local_vars: dict[str, str]) 
     return "\n\n".join(sections).rstrip() + "\n"
 
 
+def validate_patch_entry(entry: PatchEntry, slug: str) -> str:
+    """Validate an entry's target path (and blob path if binary) before persisting to disk."""
+    relpath = _resolve_entry_relpath(entry, slug)
+    if entry.content_kind == "binary" and entry.blob_path:
+        _validate_safe_relpath(entry.blob_path)
+    return relpath
+
+
 def materialize_patch_tree(
     patch_dir: Path,
     slug: str,
     entries: list[PatchEntry],
 ) -> list[str]:
-    """Deterministically rebuild `patch_dir/mod_tree/` from `entries` and `blobs/`."""
+    """Deterministically rebuild `patch_dir/mod_tree/` atomically from `entries` and `blobs/`."""
     mod_tree = patch_dir / "mod_tree"
-    if mod_tree.exists():
-        shutil.rmtree(mod_tree)
-    mod_tree.mkdir(parents=True, exist_ok=True)
+    staging = patch_dir / ".mod_tree.tmp"
+    if staging.exists():
+        shutil.rmtree(staging)
+    staging.mkdir(parents=True, exist_ok=True)
 
     patch_dir_resolved = patch_dir.resolve()
-    mod_tree_resolved = mod_tree.resolve()
+    staging_resolved = staging.resolve()
 
     generated: set[str] = set()
+    generated_lower: dict[str, str] = {}
     text_groups: dict[str, list[PatchEntry]] = {}
 
-    for entry in entries:
-        relpath = _resolve_entry_relpath(entry, slug)
-        if entry.content_kind == "binary":
-            if not entry.blob_path:
-                raise ValueError(f"Binary entry '{entry.entry_id}' is missing blob_path")
-            blob_rel = _validate_safe_relpath(entry.blob_path)
-            src_blob = patch_dir / blob_rel
-            if not src_blob.resolve().is_relative_to(patch_dir_resolved):
-                raise ValueError(f"Blob path escapes patch_dir: {entry.blob_path!r}")
-            dst = mod_tree / relpath
-            if not dst.resolve().is_relative_to(mod_tree_resolved):
+    def _register_relpath(relpath: str) -> None:
+        key = relpath.lower()
+        prev = generated_lower.get(key)
+        if prev is not None and prev != relpath:
+            raise FilenameSelectionError(
+                status_code=409,
+                reason=f"Case-insensitive filename collision between '{prev}' and '{relpath}'.",
+                blocking_relpath=relpath,
+            )
+        generated_lower[key] = relpath
+        generated.add(relpath)
+
+    try:
+        for entry in entries:
+            relpath = _resolve_entry_relpath(entry, slug)
+            if entry.content_kind == "binary":
+                if not entry.blob_path:
+                    raise ValueError(f"Binary entry '{entry.entry_id}' is missing blob_path")
+                blob_rel = _validate_safe_relpath(entry.blob_path)
+                src_blob = patch_dir / blob_rel
+                if not src_blob.resolve().is_relative_to(patch_dir_resolved):
+                    raise ValueError(f"Blob path escapes patch_dir: {entry.blob_path!r}")
+                _register_relpath(relpath)
+                dst = staging / relpath
+                if not dst.resolve().is_relative_to(staging_resolved):
+                    raise ValueError(f"Target path escapes mod_tree: {relpath!r}")
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                dst.write_bytes(src_blob.read_bytes())
+            else:
+                text_groups.setdefault(relpath, []).append(entry)
+
+        final_groups: dict[str, tuple[list[PatchEntry], dict[str, str]]] = {}
+
+        for relpath, group_entries in text_groups.items():
+            is_txt = relpath.lower().endswith(".txt")
+            if not is_txt:
+                merged_vars: dict[str, str] = {}
+                for e in group_entries:
+                    merged_vars.update(e.local_vars)
+                final_groups[relpath] = (group_entries, merged_vars)
+                continue
+
+            accepted_vars: dict[str, str] = {}
+            main_entries: list[PatchEntry] = []
+
+            for e in group_entries:
+                has_conflict = any(
+                    var_name in accepted_vars and accepted_vars[var_name] != var_val
+                    for var_name, var_val in e.local_vars.items()
+                )
+                if has_conflict:
+                    p = PurePosixPath(relpath)
+                    split_rel = _validate_safe_relpath(
+                        str(p.with_name(f"{p.stem}_{e.entry_id}{p.suffix}"))
+                    )
+                    final_groups[split_rel] = ([e], dict(e.local_vars))
+                else:
+                    main_entries.append(e)
+                    accepted_vars.update(e.local_vars)
+
+            if main_entries:
+                final_groups[relpath] = (main_entries, accepted_vars)
+
+        for relpath, (group_entries, local_vars) in final_groups.items():
+            _register_relpath(relpath)
+            norm_lower = relpath.lower()
+            if norm_lower.startswith("common/defines/"):
+                rendered = _render_defines(group_entries, local_vars)
+            elif norm_lower.startswith("events/"):
+                rendered = _render_events(group_entries, local_vars)
+            elif norm_lower.startswith("localisation/") or norm_lower.endswith(".yml"):
+                rendered = _render_localisation(group_entries)
+            else:
+                rendered = _render_generic_text(group_entries, local_vars)
+
+            dst = staging / relpath
+            if not dst.resolve().is_relative_to(staging_resolved):
                 raise ValueError(f"Target path escapes mod_tree: {relpath!r}")
             dst.parent.mkdir(parents=True, exist_ok=True)
-            dst.write_bytes(src_blob.read_bytes())
-            generated.add(relpath)
-        else:
-            text_groups.setdefault(relpath, []).append(entry)
+            dst.write_text(rendered, encoding="utf-8")
 
-    final_groups: dict[str, tuple[list[PatchEntry], dict[str, str]]] = {}
-
-    for relpath, group_entries in text_groups.items():
-        is_txt = relpath.lower().endswith(".txt")
-        if not is_txt:
-            merged_vars: dict[str, str] = {}
-            for e in group_entries:
-                merged_vars.update(e.local_vars)
-            final_groups[relpath] = (group_entries, merged_vars)
-            continue
-
-        accepted_vars: dict[str, str] = {}
-        main_entries: list[PatchEntry] = []
-
-        for e in group_entries:
-            has_conflict = any(
-                var_name in accepted_vars and accepted_vars[var_name] != var_val
-                for var_name, var_val in e.local_vars.items()
-            )
-            if has_conflict:
-                p = PurePosixPath(relpath)
-                split_rel = _validate_safe_relpath(
-                    str(p.with_name(f"{p.stem}_{e.entry_id}{p.suffix}"))
-                )
-                final_groups[split_rel] = ([e], dict(e.local_vars))
-            else:
-                main_entries.append(e)
-                accepted_vars.update(e.local_vars)
-
-        if main_entries:
-            final_groups[relpath] = (main_entries, accepted_vars)
-
-    for relpath, (group_entries, local_vars) in final_groups.items():
-        norm_lower = relpath.lower()
-        if norm_lower.startswith("common/defines/"):
-            rendered = _render_defines(group_entries, local_vars)
-        elif norm_lower.startswith("events/"):
-            rendered = _render_events(group_entries, local_vars)
-        elif norm_lower.startswith("localisation/") or norm_lower.endswith(".yml"):
-            rendered = _render_localisation(group_entries)
-        else:
-            rendered = _render_generic_text(group_entries, local_vars)
-
-        dst = mod_tree / relpath
-        if not dst.resolve().is_relative_to(mod_tree_resolved):
-            raise ValueError(f"Target path escapes mod_tree: {relpath!r}")
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        dst.write_text(rendered, encoding="utf-8")
-        generated.add(relpath)
+        if mod_tree.exists():
+            shutil.rmtree(mod_tree)
+        staging.rename(mod_tree)
+    finally:
+        if staging.exists():
+            shutil.rmtree(staging, ignore_errors=True)
 
     return sorted(generated)

@@ -8,9 +8,10 @@ on:
 
 jobs:
   python:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     strategy:
       matrix:
+        os: [ubuntu-latest, windows-latest]
         python-version: ["3.11", "3.13"]
     steps:
       - uses: actions/checkout@v4
@@ -19,6 +20,8 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - name: Install package and test dependencies
         run: pip install -e ".[dev]"
+      - name: Run ruff
+        run: ruff check stellaris_codex tests
       - name: Run pytest
         run: pytest -v
 
@@ -38,3 +41,5 @@ jobs:
           npm test
           npx tsc --noEmit
           npm run build
+      - name: Verify committed static bundle is up to date
+        run: git diff --exit-code stellaris_codex/static

@@ -324,3 +324,78 @@ def test_path_traversal_rejected_in_target_filename_and_blob(tmp_path: Path) -> 
     assert not (patch_dir / "outside.txt").exists()
     assert not (patch_dir / "outside.yml").exists()
     assert not (patch_dir / "mod_tree" / "gfx/interface/secret.bin").exists()
+
+
+def test_c2_filename_escalation_cap_prevents_infinite_loop() -> None:
+    # '~ü.txt' has second byte > 'z', so adding '~' never outranks it
+    with pytest.raises(FilenameSelectionError) as lios_exc:
+        choose_target_filename(
+            rule="LIOS",
+            category="common/buildings",
+            slug="balance",
+            existing_basenames=["~ü.txt"],
+            source_relpath="common/buildings/00_buildings.txt",
+        )
+    assert lios_exc.value.status_code == 409
+
+    # '! foo.txt' has second byte 0x20 < '0', so adding '!' never sorts before it
+    with pytest.raises(FilenameSelectionError) as fios_exc:
+        choose_target_filename(
+            rule="FIOS",
+            category="events",
+            slug="balance",
+            existing_basenames=["! foo.txt"],
+            source_relpath="events/00_events.txt",
+        )
+    assert fios_exc.value.status_code == 409
+
+
+def test_m15_windows_unsafe_relpaths_and_case_collisions_rejected(tmp_path: Path) -> None:
+    patch_dir = tmp_path / "win-patch"
+    patch_dir.mkdir()
+
+    unsafe_names = [
+        "common/buildings/a:b.txt",
+        "common/buildings/CON.txt",
+        "common/buildings/lpt1.txt",
+        "common/buildings/bad.txt ",
+        "common/buildings/bad.txt.",
+        "common/buildings/bad_dir./ok.txt",
+    ]
+    for idx, bad_name in enumerate(unsafe_names):
+        entry = PatchEntry(
+            entry_id=f"u{idx}",
+            tier="file",
+            category="common/buildings",
+            key=bad_name,
+            rule="LOAD_ORDER",
+            target_filename=bad_name,
+            content="a = 1",
+        )
+        with pytest.raises(FilenameSelectionError) as exc:
+            materialize_patch_tree(patch_dir, "win-patch", [entry])
+        assert exc.value.status_code == 400
+
+    # Case-insensitive collision (Events/a.txt vs events/a.txt) must fail without leaving partial mod_tree
+    e_upper = PatchEntry(
+        entry_id="c1",
+        tier="file",
+        category="events",
+        key="Events/a.txt",
+        rule="LOAD_ORDER",
+        target_filename="Events/a.txt",
+        content="a = 1",
+    )
+    e_lower = PatchEntry(
+        entry_id="c2",
+        tier="file",
+        category="events",
+        key="events/a.txt",
+        rule="LOAD_ORDER",
+        target_filename="events/a.txt",
+        content="a = 2",
+    )
+    with pytest.raises(FilenameSelectionError) as col_exc:
+        materialize_patch_tree(patch_dir, "win-patch", [e_upper, e_lower])
+    assert col_exc.value.status_code == 409
+

@@ -351,6 +351,34 @@ def assemble_merged_block(
     return assembled
 
 
+def _has_control_flow_chain(stmts: list[_Statement]) -> bool:
+    """Return True if any top-level statement in the block is an else/else_if chain."""
+    return any(s.key.lower() in {"else", "else_if"} for s in stmts)
+
+
+def _has_inline_comments(block_text: str) -> bool:
+    """Return True if block_text contains a '#' comment outside double-quoted strings."""
+    in_string = False
+    i = 0
+    n = len(block_text)
+    while i < n:
+        ch = block_text[i]
+        if in_string:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == '"':
+                in_string = False
+            i += 1
+            continue
+        if ch == '"':
+            in_string = True
+        elif ch == "#":
+            return True
+        i += 1
+    return False
+
+
 def build_merge_preview(
     conflict_id: str = "",
     tier: str = "object",
@@ -394,6 +422,36 @@ def build_merge_preview(
             conflict_id=conflict_id,
             supported=False,
             reason=str(exc),
+            mode=mode,
+            base_layer=effective_base_layer,
+            left_layer=left_layer,
+            right_layer=right_layer,
+        )
+
+    if (
+        _has_control_flow_chain(left_stmts)
+        or _has_control_flow_chain(right_stmts)
+        or _has_control_flow_chain(base_stmts)
+    ):
+        return MergePreview(
+            conflict_id=conflict_id,
+            supported=False,
+            reason="Experimental Smart Merge does not support blocks with 'else' / 'else_if' chains (key grouping can reorder control flow). Use Manual Merge instead.",
+            mode=mode,
+            base_layer=effective_base_layer,
+            left_layer=left_layer,
+            right_layer=right_layer,
+        )
+
+    if (
+        _has_inline_comments(left_text)
+        or _has_inline_comments(right_text)
+        or (is_3way and base_text is not None and _has_inline_comments(base_text))
+    ):
+        return MergePreview(
+            conflict_id=conflict_id,
+            supported=False,
+            reason="Experimental Smart Merge does not preserve inline '#' comments. Use Manual Merge instead.",
             mode=mode,
             base_layer=effective_base_layer,
             left_layer=left_layer,

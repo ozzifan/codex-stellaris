@@ -1,6 +1,5 @@
 # Stellaris Codex (Sub-project 3: Validator, Health Audit & What-If Sandbox) Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Build a strictly read-only **Baseline Health Audit**, on-demand cached **Disabled-Mod Triage Scorecard**, **What-If Simulator** (using the real `resolve_world_index` engine), `--validate [--strict]` CLI mode, and **ValidateView** React UI.
 
@@ -8,7 +7,7 @@
 
 **Tech Stack:** Python 3.11+, `fastapi>=0.115`, `uvicorn>=0.30`, `httpx>=0.27`, `pytest>=8.0`; Node 20+, Vite, React, TypeScript, Tailwind CSS.
 
-**Spec:** `docs/superpowers/specs/2026-12-14-stellaris-codex-validator-whatif-design.md`
+**Spec:** `docs/specs/2026-12-14-stellaris-codex-validator-whatif-design.md`
 
 ## Global Constraints
 

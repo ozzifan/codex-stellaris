@@ -164,6 +164,9 @@ def deploy_patch(
         {"slug": slug, "managed_by": "stellaris-codex"},
     )
 
+    # Re-check process guard right before touching user_dir/mod/.
+    _require_paradox_not_running()
+
     # Windows-safe 3-step directory swap.
     try:
         if had_target:

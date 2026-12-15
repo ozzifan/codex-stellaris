@@ -1,6 +1,5 @@
 # Phase 5 Implementation Plan: Foundation & First-Run UX
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development to implement this plan task-by-task. Work inside a dedicated worktree `.worktrees/phase5-foundation` on branch `feat/phase5-foundation`.
 
 **Goal:** Split `stellaris_codex/api/app.py` into clean FastAPI modules, make server startup non-blocking (`defer_index=True`) with live `/api/status` indexing progress polling, and add a Vitest frontend smoke test suite wired into CI.
 

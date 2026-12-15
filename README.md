@@ -1,6 +1,13 @@
-# Stellaris Codex
+# codex; Stellaris
 
-**Stellaris Codex** is a local, load-order-aware mod manager and Clausewitz conflict inspector for *Stellaris*. It lets you organize mods into named playsets with Mod Organizer 2–style collapsible section separators, sync your active load order safely to the Paradox Launcher, import Steam Workshop collections, and inspect exact file-level and object-level conflicts across your entire load order.
+**codex; Stellaris** is a local, load-order-aware mod manager and Clausewitz conflict inspector for *Stellaris*. It lets you organize mods into named playsets with Mod Organizer 2–style collapsible section separators, sync your active load order safely to the Paradox Launcher, import Steam Workshop collections, and inspect exact file-level and object-level conflicts across your entire load order.
+
+> [!IMPORTANT]
+> **Safety Notes Before Writing to Game Files**
+> - **Close Stellaris and Paradox Launcher** before clicking **Apply to Paradox** or deploying/undeploying patch mods. The process guard blocks writes when running processes are detected and fails closed if process inspection fails.
+> - **Back up your Paradox user folder** (`dlc_load.json` and `launcher-v2.sqlite`) before first use. On every apply, **codex; Stellaris** preserves a never-overwritten `.codex.orig.bak` alongside up to 10 rolling timestamped backups (using SQLite's backup API for WAL safety).
+> - **Do not expose `--host 0.0.0.0` on untrusted networks.** By default the server binds to `127.0.0.1` and enforces a loopback `Host` allowlist; binding to `0.0.0.0` exposes unauthenticated write endpoints to your local network.
+> - **Smart Merge is Experimental:** blocks containing `else`/`else_if` chains or inline `#` comments are refused and routed to the **Raw Clausewitz Editor**.
 
 ---
 
@@ -10,8 +17,8 @@
 - **Playset Snapshots, Undo & Compare:** Automatic ring-buffer JSON snapshots (`playsets/.snapshots/<slug>/`, up to 25 per playset with 10-second `auto_edit` coalescing and named manual checkpoints), 1-click **Undo** / **Restore**, and side-by-side **Compare** (`Moved`, `Added`, `Removed`, `Toggled`) between any two playsets or snapshots.
 - **One-Click Dependency Auto-Fixer:** Fixpoint minimal-movement topological sorter (`Minimal (Auto)`, `Move Requirements Up`, `Move Dependents Down`) that resolves late `.mod` dependencies (including normalized and token-Jaccard matches), preserves separators and deployed Codex patches, previews What-If conflict deltas before applying, and saves a `pre_fix_deps` snapshot automatically.
 - **Safe Paradox Launcher Sync:** Import from and apply directly to `dlc_load.json` and `launcher-v2.sqlite` with:
-  - Automatic `.codex.bak` backups before any write.
-  - A **running-process safety guard** that blocks writes (`409 Conflict`) while `stellaris.exe`, `Paradox Launcher.exe`, or `dowser.exe` (or their macOS/Linux equivalents) are running.
+  - Automatic `.codex.orig.bak` (never overwritten) plus rolling timestamped backups before any write (using `sqlite3.Connection.backup()` for WAL safety).
+  - A **running-process safety guard** (via `psutil`, failing closed on error) that blocks writes (`409 Conflict`) while `stellaris.exe`, `Paradox Launcher.exe`, `dowser.exe`, or Proton/Wine equivalents are running.
   - A `PRAGMA table_info` **schema guard** that verifies expected `launcher-v2.sqlite` tables and columns before touching the database.
 - **Steam Workshop Metadata & Collection Import:** Cached Steam Workshop HTTP metadata lookup, Steam Workshop collection import by URL or ID, and `appworkshop_281990.acf` staleness detection (`Stale Download` badges).
 - **Paradox & Irony JSON Import/Export:** Import existing Paradox Launcher playsets or Irony Mod Manager JSON exports, and export playsets for sharing.
@@ -25,10 +32,10 @@
 
 ## Multi-Patch Mod Builder & Deployer
 
-Stellaris Codex lets you resolve Tier 1 and Tier 2 conflicts into one or more local patch mods without ever modifying third-party Workshop mods:
+codex; Stellaris lets you resolve Tier 1 and Tier 2 conflicts into one or more local patch mods without ever modifying third-party Workshop mods:
 
 - **1-Click & Side-by-Side Manual Merge:** From any conflict's diff drawer, pick a target patch (or create one inline) and click **Take Left** / **Take Right** to copy the winning layer, or open **Manual Merge / Edit** to combine both layers side-by-side with an optional `target_filename` override. (Object-level new-file patching is guarded on `MERGE`/`DUPL`/`REPLACE_PATH` folders where creating a new file would cause duplicate execution.)
-- **Field-Level 3-Way Smart Merge:** Opening **Manual Merge / Edit** on supported Tier 2 (`LIOS` / `FIOS`) object conflicts automatically runs a 3-way (when a Vanilla base layer exists) or 2-way depth-1 Clausewitz field merge via `GET /api/conflicts/{conflict_id}/merge-preview`—auto-merging non-conflicting changes (`auto_left`, `auto_right`, and `auto_both` union for repeatable keys), highlighting modify-vs-modify conflicts, locking `required` keys (such as `id` in `events/`), surfacing local `@var` collisions, and preserving `@var` definitions from both mods via `extra_source_layers`. Unsupported conflicts (`MERGE`, `DUPL`, `REPLACE_PATH`, `common/defines`, `common/scripted_variables`, `localisation/*`, or Tier 1 file conflicts) fall back cleanly to the **Raw Clausewitz Editor** with a reason banner.
+- **Field-Level 3-Way Smart Merge (Experimental):** Opening **Manual Merge / Edit** on supported Tier 2 (`LIOS` / `FIOS`) object conflicts runs a 3-way (when a Vanilla base layer exists) or 2-way depth-1 Clausewitz field merge via `GET /api/conflicts/{conflict_id}/merge-preview`—auto-merging non-conflicting changes (`auto_left`, `auto_right`, and `auto_both` union for repeatable keys), highlighting modify-vs-modify conflicts, locking `required` keys (such as `id` in `events/`), surfacing local `@var` collisions, and preserving `@var` definitions from both mods via `extra_source_layers`. Blocks with `else`/`else_if` chains or inline `#` comments, as well as `MERGE`, `DUPL`, `REPLACE_PATH`, `common/defines`, `common/scripted_variables`, `localisation/*`, or Tier 1 file conflicts, fall back cleanly to the **Raw Clausewitz Editor** with a reason banner.
 - **Deterministic Stellaris Materialization:**
   - **`LIOS` / `FIOS` Filename Ordering:** Automatically generates ASCII-winning filenames (`~zz_codex_<slug><ext>` for `LIOS`, `!00_codex_<slug><ext>` for `FIOS`), escalating `~` or `!` prefixes against competing mods. If a `LIOS` conflict involves a non-ASCII leading filename, Codex surfaces the blocking relative path (`HTTP 409`) so you can resolve via a Tier 1 full-file override.
   - **Syntax Wrappers:** Groups `common/defines/` keys into `NGroup = { ... }`, emits per-namespace `namespace = <ns>` headers in `events/`, and writes UTF-8 BOM + `l_english:` files under `localisation/replace/`.
@@ -226,7 +233,8 @@ python run.py --check
 
 ## License & Acknowledgements
 
+- **Architecture:** See [ARCHITECTURE.md](ARCHITECTURE.md) for the full module layout, data flow, and threading model.
 - **License:** Released under the [MIT License](LICENSE).
-- **Trademarks & Affiliation:** See [NOTICE.md](NOTICE.md). *Stellaris* and the *Clausewitz* engine are trademarks and copyright of Paradox Interactive AB. Stellaris Codex is an unofficial, non-affiliated fan tool.
+- **Trademarks & Affiliation:** See [NOTICE.md](NOTICE.md). *Stellaris* and the *Clausewitz* engine are trademarks and copyright of Paradox Interactive AB. **codex; Stellaris** is an unofficial, non-affiliated fan tool.
 - **Prior Art:** Inspired by **Irony Mod Manager** and the **Stellaris Wiki (Modding)** community documentation on FIOS, LIOS, Additive Merge, and `replace_path` semantics.
-- **Authorship & Review:** Authored by **Gemini** with external design and code review by **GLM**.
+- **Authorship & Review:** Project direction, design decisions, and review by **ozzifan**. Authored by **Gemini 4**. External design and code review by **GLM 5.4**. Public-release readiness review by **Claude Opus 5.5**.

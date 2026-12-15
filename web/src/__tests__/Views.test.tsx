@@ -721,9 +721,9 @@ describe("Views smoke tests", () => {
     expect(
       await screen.findByText("File-level Tier 1 conflicts cannot be field-merged."),
     ).toBeInTheDocument();
-    expect(screen.getByText(/Smart Field Merge unavailable:/i)).toBeInTheDocument();
+    expect(screen.getByText(/Smart Merge \(Experimental\) unavailable:/i)).toBeInTheDocument();
 
-    const smartTab = screen.getByRole("tab", { name: /Smart Field Merge/i });
+    const smartTab = screen.getByRole("tab", { name: /Smart Merge \(Experimental\)/i });
     const rawTab = screen.getByRole("tab", { name: /Raw Clausewitz Editor/i });
     expect(smartTab).toBeDisabled();
     expect(rawTab).toHaveAttribute("aria-selected", "true");

@@ -74,23 +74,37 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   if (!res.ok) {
     let detail = `HTTP ${res.status}`;
     let blockingRelpath: string | null = null;
-    try {
-      const data = (await res.json()) as {
-        detail?: string | { reason?: string; blocking_relpath?: string | null };
-      };
-      if (typeof data?.detail === "string") {
-        detail = data.detail;
-      } else if (data?.detail && typeof data.detail === "object") {
-        if (typeof data.detail.reason === "string" && data.detail.reason) {
-          detail = data.detail.reason;
+    const rawText = await res.text().catch(() => "");
+    if (rawText) {
+      try {
+        const data = JSON.parse(rawText) as {
+          detail?:
+            | string
+            | { reason?: string; blocking_relpath?: string | null }
+            | Array<{ loc?: unknown[]; msg?: string }>;
+        };
+        if (typeof data?.detail === "string" && data.detail) {
+          detail = data.detail;
+        } else if (Array.isArray(data?.detail)) {
+          const msgs = data.detail
+            .map((item) => {
+              const loc = Array.isArray(item?.loc) ? item.loc.join(".") : "";
+              const msg = typeof item?.msg === "string" ? item.msg : "";
+              return loc && msg ? `${loc}: ${msg}` : msg || loc;
+            })
+            .filter(Boolean);
+          if (msgs.length > 0) detail = msgs.join("; ");
+        } else if (data?.detail && typeof data.detail === "object") {
+          if (typeof data.detail.reason === "string" && data.detail.reason) {
+            detail = data.detail.reason;
+          }
+          if (typeof data.detail.blocking_relpath === "string") {
+            blockingRelpath = data.detail.blocking_relpath;
+          }
         }
-        if (typeof data.detail.blocking_relpath === "string") {
-          blockingRelpath = data.detail.blocking_relpath;
-        }
+      } catch {
+        detail = rawText;
       }
-    } catch {
-      const text = await res.text().catch(() => "");
-      if (text) detail = text;
     }
     throw new ApiError(res.status, detail, blockingRelpath);
   }

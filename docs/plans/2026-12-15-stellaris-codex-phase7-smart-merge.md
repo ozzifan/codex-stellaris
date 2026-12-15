@@ -1,6 +1,5 @@
 # Phase 7 Implementation Plan: Field-Level 3-Way Smart Merge
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development to implement this plan task-by-task. Work inside a dedicated worktree `.worktrees/phase7-smart-merge` on branch `feat/phase7-smart-merge`.
 
 **Goal:** Implement backend 3-way/2-way Clausewitz depth-1 field merging (`stellaris_codex/patch/smart_merge.py`), expose `GET /api/conflicts/{conflict_id}/merge-preview` and dual-mod `extra_source_layers` `@var` preservation, and upgrade `ManualMergeModal.tsx` with a **Smart Field Merge** tab + **Raw Clausewitz Editor** fallback.
 
