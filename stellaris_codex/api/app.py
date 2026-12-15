@@ -10,6 +10,7 @@ from fastapi import APIRouter, FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from stellaris_codex import __version__
 from stellaris_codex.api.routers import catalog, conflicts, patches, playsets, system, validate
 from stellaris_codex.api.state import CodexState, IndexingProgress
 from stellaris_codex.model.types import StellarisPaths
@@ -48,7 +49,7 @@ def create_app(
         index_pause_event=index_pause_event,
         target_game_version=target_game_version,
     )
-    app = FastAPI(title="codex; Stellaris", version="0.1.0")
+    app = FastAPI(title="codex; Stellaris", version=__version__)
     effective_hosts = list(allowed_hosts) if allowed_hosts is not None else ["127.0.0.1", "localhost", "[::1]"]
     allowed_host_set = {
         h.strip().strip("[]").lower()
