@@ -1,4 +1,4 @@
-"""CLI entrypoint for codex; Stellaris."""
+"""CLI entrypoint for Codex: Stellaris."""
 
 from __future__ import annotations
 
@@ -121,7 +121,7 @@ def _normalize_allow_host(value: str) -> str:
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="codex-stellaris",
-        description="codex; Stellaris - load-order manager and Clausewitz conflict inspector",
+        description="Codex: Stellaris - load-order manager and Clausewitz conflict inspector",
     )
     parser.add_argument("--check", action="store_true", help="Verify paths, descriptors, and conflicts without starting the server")
     parser.add_argument("--validate", action="store_true", help="Run read-only baseline health audit and disabled-mod triage")

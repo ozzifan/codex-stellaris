@@ -7,7 +7,7 @@
 
 ## 1. Overview & Phased Roadmap
 
-**codex; Stellaris** (originally drafted as *Stellaris Codex*) is a local, load-order-aware mod manager and Clausewitz conflict inspector for *Stellaris*. It owns playset and load-order management directly, models Stellaris's file-level and FIOS/LIOS object-level override rules accurately, and prepares the foundation for out-of-order conflict patching.
+**Codex: Stellaris** (originally drafted as *Stellaris Codex*) is a local, load-order-aware mod manager and Clausewitz conflict inspector for *Stellaris*. It owns playset and load-order management directly, models Stellaris's file-level and FIOS/LIOS object-level override rules accurately, and prepares the foundation for out-of-order conflict patching.
 
 The full project is decomposed into four incremental sub-projects:
 

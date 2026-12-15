@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to **codex; Stellaris** will be documented in this file.
+All notable changes to **Codex: Stellaris** will be documented in this file.
 
 ## [0.1.0-beta.1] - 2026-12-15
 

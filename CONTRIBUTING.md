@@ -1,4 +1,4 @@
-# Contributing to codex; Stellaris
+# Contributing to Codex: Stellaris
 
 Contributions, bug reports, and real-game override rule verifications are very welcome!
 

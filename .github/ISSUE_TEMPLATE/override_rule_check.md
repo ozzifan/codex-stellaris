@@ -11,4 +11,4 @@ labels: enhancement
 
 **Test setup & observed in-game outcome:**
 
-**What `codex; Stellaris` reported:**
+**What `Codex: Stellaris` reported:**

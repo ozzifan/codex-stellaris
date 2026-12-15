@@ -1,6 +1,6 @@
 # Architecture
 
-**codex; Stellaris** is a local FastAPI + React/TypeScript application that models *Stellaris* mod overrides in two tiers without modifying third-party Workshop mods.
+**Codex: Stellaris** is a local FastAPI + React/TypeScript application that models *Stellaris* mod overrides in two tiers without modifying third-party Workshop mods.
 
 ## High-Level Data Flow
 

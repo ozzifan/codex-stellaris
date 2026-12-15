@@ -1,6 +1,6 @@
 # Third-Party Notices
 
-**codex; Stellaris** incorporates or depends on the following open-source packages.
+**Codex: Stellaris** incorporates or depends on the following open-source packages.
 
 ## Bundled Frontend Packages (`stellaris_codex/static/`)
 
