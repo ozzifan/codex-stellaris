@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ModalShell } from "./ModalShell";
 import {
   AlertCircle,
@@ -169,7 +169,12 @@ export function ManualMergeModal({
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [choices, setChoices] = useState<Record<string, MergeChoice>>({});
   const [fieldFilter, setFieldFilter] = useState<FieldFilter>("all");
-  const [rawDirty, setRawDirty] = useState(false);
+  // The text the app last placed in the editor (seed side or Smart Merge output). The raw editor
+  // counts as "edited" only when its content differs from this, so reproducible text never
+  // triggers an unsaved-changes prompt.
+  const [rawBaseline, setRawBaseline] = useState<string>("");
+  // Set when the user types while the preview is still loading, so the preview won't overwrite it.
+  const typedBeforePreviewRef = useRef(false);
   const [showRawSwitchPrompt, setShowRawSwitchPrompt] = useState(false);
 
   useEffect(() => {
@@ -187,7 +192,8 @@ export function ManualMergeModal({
     setPreviewError(null);
     setChoices({});
     setFieldFilter("all");
-    setRawDirty(false);
+    setRawBaseline(fallbackText);
+    typedBeforePreviewRef.current = false;
     setShowRawSwitchPrompt(false);
     setActiveTab("raw");
     setPreviewLoading(true);
@@ -199,9 +205,16 @@ export function ManualMergeModal({
         setPreview(data);
         if (data.supported) {
           const defaults = buildDefaultChoices(data.fields);
+          const mergedText = data.default_merged_text || assembleMergedBlock(data, defaults);
           setChoices(defaults);
-          setContent(data.default_merged_text || assembleMergedBlock(data, defaults));
-          setActiveTab("smart");
+          setRawBaseline(mergedText);
+          if (typedBeforePreviewRef.current) {
+            // Keep what the user typed; it now counts as a raw edit against the merged text.
+            setActiveTab("raw");
+          } else {
+            setContent(mergedText);
+            setActiveTab("smart");
+          }
         } else {
           setActiveTab("raw");
         }
@@ -257,6 +270,8 @@ export function ManualMergeModal({
 
   if (!open) return null;
 
+  const rawDirty = content !== rawBaseline;
+
   const referenceLabel = seedSide === "left" ? rightLabel : leftLabel;
   const referenceText = seedSide === "left" ? rightText : leftText;
   const activeSourceLabel = seedSide === "left" ? leftLabel : rightLabel;
@@ -266,8 +281,9 @@ export function ManualMergeModal({
   const updateChoicesAndContent = (nextChoices: Record<string, MergeChoice>) => {
     setChoices(nextChoices);
     if (preview?.supported) {
-      setContent(assembleMergedBlock(preview, nextChoices));
-      setRawDirty(false);
+      const mergedText = assembleMergedBlock(preview, nextChoices);
+      setContent(mergedText);
+      setRawBaseline(mergedText);
     }
   };
 
@@ -304,6 +320,10 @@ export function ManualMergeModal({
         setShowRawSwitchPrompt(true);
         return;
       }
+      // The raw text is reproducible (e.g. a seed side), so rebuild the merged text silently.
+      const mergedText = assembleMergedBlock(preview, choices);
+      setContent(mergedText);
+      setRawBaseline(mergedText);
       setActiveTab("smart");
       return;
     }
@@ -313,18 +333,25 @@ export function ManualMergeModal({
 
   const handleDiscardRawAndSwitchToSmart = () => {
     if (!preview?.supported) return;
-    setContent(assembleMergedBlock(preview, choices));
-    setRawDirty(false);
+    const mergedText = assembleMergedBlock(preview, choices);
+    setContent(mergedText);
+    setRawBaseline(mergedText);
     setShowRawSwitchPrompt(false);
     setActiveTab("smart");
   };
 
   const handleSeedFrom = (side: "left" | "right") => {
-    setSeedSide(side);
-    setContent(side === "left" ? leftText : rightText);
-    if (preview?.supported) {
-      setRawDirty(true);
+    const nextText = side === "left" ? leftText : rightText;
+    if (
+      rawDirty &&
+      content !== nextText &&
+      !window.confirm("Replace your edits in the raw editor with the original file text?")
+    ) {
+      return;
     }
+    setSeedSide(side);
+    setContent(nextText);
+    setRawBaseline(nextText);
   };
 
   const handleSave = async () => {
@@ -358,9 +385,7 @@ export function ManualMergeModal({
     }
   };
 
-  const baselineRawSeed = seedSide === "left" ? leftText : rightText;
-  const hasRawEdits =
-    rawDirty || (!previewLoading && !preview?.supported && content !== baselineRawSeed);
+  const hasRawEdits = rawDirty;
   const hasChoiceEdits =
     Boolean(preview?.supported) &&
     (preview?.fields.some((f) => (choices[f.key] ?? f.default_choice) !== f.default_choice) ?? false);
@@ -866,8 +891,8 @@ export function ManualMergeModal({
                   value={content}
                   onChange={(e) => {
                     setContent(e.target.value);
-                    if (preview?.supported) {
-                      setRawDirty(true);
+                    if (previewLoading) {
+                      typedBeforePreviewRef.current = true;
                     }
                   }}
                   spellCheck={false}

@@ -555,3 +555,67 @@ def test_n6_corrupt_entry_blocks_rebuild_without_dropping_existing_mod_tree(tmp_
 
 
 
+
+
+def _file_entry(entry_id: str, name: str) -> PatchEntry:
+    return PatchEntry(
+        entry_id=entry_id,
+        tier="file",
+        category="common/buildings",
+        key=f"common/buildings/{name}",
+        rule="LOAD_ORDER",
+        target_filename=f"common/buildings/{name}",
+        content=f"{entry_id} = 1\n",
+    )
+
+
+def test_r2_two_corrupt_entries_can_each_be_deleted(tmp_path: Path) -> None:
+    """R2: two corrupt entries must not block each other's deletion (previously a deadlock)."""
+    ws_root = tmp_path / "codex_patches"
+    ws = PatchWorkspace(ws_root)
+    ws.create_patch(name="Two", slug="two")
+    for eid in ("e1", "e2", "e3"):
+        ws.upsert_entry("two", _file_entry(eid, f"{eid}.txt"))
+    entries_dir = ws_root / "two" / "entries"
+    (entries_dir / "e1.json").write_text("{bad", encoding="utf-8")
+    (entries_dir / "e2.json").write_text("[]", encoding="utf-8")
+
+    # Listing reports both corrupt files instead of hiding them
+    listed = ws.list_patches()[0]
+    assert listed["entry_count"] == 1
+    assert listed["corrupt_entries"] == ["e1.json", "e2.json"]
+    assert ws.get_patch("two")["corrupt_entries"] == ["e1.json", "e2.json"]
+
+    # Deleting the first succeeds even though e2 is still corrupt; mod_tree is left untouched meanwhile
+    assert ws.delete_entry("two", "e1") == "e1"
+    assert not (entries_dir / "e1.json").exists()
+    assert (ws_root / "two" / "mod_tree" / "common/buildings/e1.txt").is_file()
+
+    # Deleting the last corrupt entry triggers a normal strict rebuild
+    ws.delete_entry("two", "e2")
+    assert ws.get_patch("two")["corrupt_entries"] == []
+    assert ws.get_patch("two")["files"] == ["common/buildings/e3.txt"]
+    assert _git_status(ws_root) == ""
+
+
+def test_r2_corrupt_entry_with_non_id_filename_can_be_deleted(tmp_path: Path) -> None:
+    """R2: a corrupt file like 'Copy of e1.json' is deletable by its stem, but only if it is corrupt."""
+    ws_root = tmp_path / "codex_patches"
+    ws = PatchWorkspace(ws_root)
+    ws.create_patch(name="Odd", slug="odd")
+    ws.upsert_entry("odd", _file_entry("e1", "a.txt"))
+    odd = ws_root / "odd" / "entries" / "Copy of e1.json"
+    odd.write_text("{}", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="Copy of e1.json"):
+        ws.upsert_entry("odd", _file_entry("e2", "b.txt"))
+
+    assert ws.delete_entry("odd", "Copy of e1") == "Copy of e1"
+    assert not odd.exists()
+    ws.upsert_entry("odd", _file_entry("e2", "b.txt"))
+    assert ws.get_patch("odd")["files"] == ["common/buildings/a.txt", "common/buildings/b.txt"]
+
+    # Non-ID names that are not corrupt entry files, or that try to escape the folder, stay rejected
+    for bad in ("../patch", "..\\patch", ".hidden", "Not There", ""):
+        with pytest.raises(ValueError, match="Invalid entry_id"):
+            ws.delete_entry("odd", bad)

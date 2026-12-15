@@ -390,17 +390,17 @@ def _build_conflict_both_raw(
 
 def _check_eligibility(tier: str, rule: str, category: str) -> str | None:
     if tier != "object":
-        return "Smart Field Merge is only supported for object-level conflicts."
+        return "Smart Merge is only supported for object-level conflicts."
     norm_rule = rule.strip().upper()
     if norm_rule in _BLOCKED_RULES:
-        return f"Rule '{norm_rule}' is not eligible for Smart Field Merge."
+        return f"Rule '{norm_rule}' is not eligible for Smart Merge."
     norm_cat = category.replace("\\", "/").strip("/").lower()
     if norm_cat == "localisation" or norm_cat.startswith("localisation/"):
-        return "Localisation files are not supported by Smart Field Merge."
+        return "Localisation files are not supported by Smart Merge."
     if norm_cat == "common/defines" or norm_cat.startswith("common/defines/"):
-        return "Defines files are not supported by Smart Field Merge."
+        return "Defines files are not supported by Smart Merge."
     if norm_cat == "common/scripted_variables" or norm_cat.startswith("common/scripted_variables/"):
-        return "Scripted variables files are not supported by Smart Field Merge."
+        return "Scripted variables files are not supported by Smart Merge."
     return None
 
 
