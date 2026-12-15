@@ -72,7 +72,7 @@ def test_workspace_auto_init_crud_and_validation(tmp_path: Path, monkeypatch: py
         text=True,
         check=True,
     ).stdout.strip()
-    assert user_name == "codex; Stellaris"
+    assert user_name == "Codex: Stellaris"
 
     # Invalid entry_id rejected
     with pytest.raises(ValueError):

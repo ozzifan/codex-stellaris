@@ -1,4 +1,4 @@
-"""FastAPI REST API factory for codex; Stellaris."""
+"""FastAPI REST API factory for Codex: Stellaris."""
 
 from __future__ import annotations
 
@@ -40,7 +40,7 @@ def create_app(
     target_game_version: str | None = None,
     allowed_hosts: list[str] | None = None,
 ) -> FastAPI:
-    """Create and configure the codex; Stellaris FastAPI application."""
+    """Create and configure the Codex: Stellaris FastAPI application."""
     state = CodexState(
         paths=paths,
         data_root=data_root,
@@ -49,7 +49,7 @@ def create_app(
         index_pause_event=index_pause_event,
         target_game_version=target_game_version,
     )
-    app = FastAPI(title="codex; Stellaris", version=__version__)
+    app = FastAPI(title="Codex: Stellaris", version=__version__)
     effective_hosts = list(allowed_hosts) if allowed_hosts is not None else ["127.0.0.1", "localhost", "[::1]"]
     allowed_host_set = {
         h.strip().strip("[]").lower()

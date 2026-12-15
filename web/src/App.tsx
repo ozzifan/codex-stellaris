@@ -89,7 +89,7 @@ function ReadinessGate({ children }: ReadinessGateProps) {
       } catch (err) {
         if (cancelled) return;
         setFetchError(
-          err instanceof ApiError ? err.detail : "Failed to connect to codex; Stellaris.",
+          err instanceof ApiError ? err.detail : "Failed to connect to Codex: Stellaris.",
         );
         setReindexing(false);
       }

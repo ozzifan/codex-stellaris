@@ -1,11 +1,11 @@
-# codex; Stellaris
+# Codex: Stellaris
 
-**codex; Stellaris** is a local, load-order-aware mod manager and Clausewitz conflict inspector for *Stellaris*. It lets you organize mods into named playsets with Mod Organizer 2–style collapsible section separators, sync your active load order safely to the Paradox Launcher, import Steam Workshop collections, and inspect exact file-level and object-level conflicts across your entire load order.
+**Codex: Stellaris** is a local, load-order-aware mod manager and Clausewitz conflict inspector for *Stellaris*. It lets you organize mods into named playsets with Mod Organizer 2–style collapsible section separators, sync your active load order safely to the Paradox Launcher, import Steam Workshop collections, and inspect exact file-level and object-level conflicts across your entire load order.
 
 > [!IMPORTANT]
 > **Safety Notes Before Writing to Game Files**
 > - **Close Stellaris and Paradox Launcher** before clicking **Apply to Paradox** or deploying/undeploying patch mods. The process guard blocks writes when running processes are detected and fails closed if process inspection fails.
-> - **Back up your Paradox user folder** (`dlc_load.json` and `launcher-v2.sqlite`) before first use. On every apply, **codex; Stellaris** preserves a never-overwritten `.codex.orig.bak` alongside up to 10 rolling timestamped backups (using SQLite's backup API for WAL safety).
+> - **Back up your Paradox user folder** (`dlc_load.json` and `launcher-v2.sqlite`) before first use. On every apply, **Codex: Stellaris** preserves a never-overwritten `.codex.orig.bak` alongside up to 10 rolling timestamped backups (using SQLite's backup API for WAL safety).
 > - **Do not expose `--host 0.0.0.0` on untrusted networks.** By default the server binds to `127.0.0.1` and enforces a loopback `Host` allowlist. Binding to `0.0.0.0` exposes unauthenticated write endpoints to your local network (DNS-rebinding `Host` protection stays active for loopback, your machine hostname, local interface IPs, and any `--allow-host` names).
 > - **Smart Merge (Experimental):** Always review the merged text before saving. Smart Merge groups contiguous `if`/`else_if`/`else` chains, preserves `#` comments, and falls back to the **Raw Clausewitz Editor** whenever non-contiguous repeated keys would change statement order.
 
@@ -32,7 +32,7 @@
 
 ## Multi-Patch Mod Builder & Deployer
 
-codex; Stellaris lets you resolve Tier 1 and Tier 2 conflicts into one or more local patch mods without ever modifying third-party Workshop mods:
+Codex: Stellaris lets you resolve Tier 1 and Tier 2 conflicts into one or more local patch mods without ever modifying third-party Workshop mods:
 
 - **1-Click & Side-by-Side Manual Merge:** From any conflict's diff drawer, pick a target patch (or create one inline) and click **Take Left** / **Take Right** to copy the winning layer, or open **Manual Merge / Edit** to combine both layers side-by-side with an optional `target_filename` override. (Object-level new-file patching is guarded on `MERGE`/`DUPL`/`REPLACE_PATH` folders where creating a new file would cause duplicate execution.)
 - **Field-Level 3-Way Smart Merge (Experimental — always review the merged text before saving):** Opening **Manual Merge / Edit** on supported Tier 2 (`LIOS` / `FIOS`) object conflicts runs a 3-way (when a Vanilla base layer exists) or 2-way depth-1 Clausewitz field merge via `GET /api/conflicts/{conflict_id}/merge-preview`—auto-merging non-conflicting changes (`auto_left`, `auto_right`, and `auto_both` union for contiguous repeatable keys), keeping `if`/`else_if`/`else` chains intact and preserving `#` comments, highlighting modify-vs-modify conflicts, locking `required` keys (such as `id` in `events/`), surfacing local `@var` collisions, and preserving `@var` definitions from both mods via `extra_source_layers`. Blocks with non-contiguous repeated keys around other statements, as well as `MERGE`, `DUPL`, `REPLACE_PATH`, `common/defines`, `common/scripted_variables`, `localisation/*`, or Tier 1 file conflicts, fall back cleanly to the **Raw Clausewitz Editor** with a reason banner.
@@ -127,7 +127,7 @@ npm run build
 
 ## Usage
 
-Start **codex; Stellaris** and open the web UI in your default browser:
+Start **Codex: Stellaris** and open the web UI in your default browser:
 
 ```bash
 codex-stellaris
@@ -161,7 +161,7 @@ python -m stellaris_codex
 
 ### Configuration & Path Discovery Precedence
 
-**codex; Stellaris** resolves `game_dir`, `user_dir`, and `workshop_dir` in the following order (highest priority first):
+**Codex: Stellaris** resolves `game_dir`, `user_dir`, and `workshop_dir` in the following order (highest priority first):
 
 1. **CLI flags:** `--game-dir`, `--user-dir`, `--workshop-dir`
 2. **Environment variables:** `STELLARIS_GAME`, `STELLARIS_USER`, `STELLARIS_WORKSHOP`
@@ -237,6 +237,6 @@ python run.py --check
 
 - **Architecture:** See [ARCHITECTURE.md](ARCHITECTURE.md) for the full module layout, data flow, and threading model.
 - **License:** Released under the [MIT License](LICENSE).
-- **Trademarks & Affiliation:** See [NOTICE.md](NOTICE.md). *Stellaris* and the *Clausewitz* engine are trademarks and copyright of Paradox Interactive AB. **codex; Stellaris** is an unofficial, non-affiliated fan tool.
+- **Trademarks & Affiliation:** See [NOTICE.md](NOTICE.md). *Stellaris* and the *Clausewitz* engine are trademarks and copyright of Paradox Interactive AB. **Codex: Stellaris** is an unofficial, non-affiliated fan tool.
 - **Prior Art:** Inspired by **Irony Mod Manager** and the **Stellaris Wiki (Modding)** community documentation on FIOS, LIOS, Additive Merge, and `replace_path` semantics.
 - **Authorship & Review:** Project direction, design decisions, and review by **ozzifan**. Authored by **Gemini 4 Neon**. External design and code review by **GLM 5.4**. Public-release readiness review and fixes by **Claude Opus 5.5**.

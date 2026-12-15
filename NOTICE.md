@@ -2,7 +2,7 @@
 
 ## Trademarks & Affiliation
 - *Stellaris* and the *Clausewitz* engine are trademarks and copyright of Paradox Interactive AB.
-- **codex; Stellaris** is an unofficial, non-affiliated, open-source fan tool and is not endorsed by or affiliated with Paradox Interactive AB.
+- **Codex: Stellaris** is an unofficial, non-affiliated, open-source fan tool and is not endorsed by or affiliated with Paradox Interactive AB.
 
 ## Prior Art & Documentation Acknowledgements
 - **Irony Mod Manager** — prior art for Stellaris mod conflict inspection and per-folder override modeling.

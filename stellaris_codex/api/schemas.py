@@ -1,4 +1,4 @@
-"""Pydantic request and payload schemas for the codex; Stellaris API."""
+"""Pydantic request and payload schemas for the Codex: Stellaris API."""
 
 from __future__ import annotations
 

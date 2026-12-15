@@ -1,4 +1,4 @@
-"""Shared filesystem and naming utilities for codex; Stellaris."""
+"""Shared filesystem and naming utilities for Codex: Stellaris."""
 
 from __future__ import annotations
 
