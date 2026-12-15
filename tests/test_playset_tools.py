@@ -87,7 +87,7 @@ def test_playset_store_auto_snapshot_dedup_coalesce_and_restore(
     assert snaps[0].mod_count == 1
     first_snap_id = snaps[0].snapshot_id
 
-    # Edit within 10s coalesces in place (still 1 snapshot)
+    # Edit within 10s coalesces in place AND preserves original pre-burst state (ps0: 1 mod)
     now_box[0] = t0 + timedelta(seconds=5)
     ps2 = _playset(
         "alpha",
@@ -101,6 +101,9 @@ def test_playset_store_auto_snapshot_dedup_coalesce_and_restore(
     snaps = store.list_snapshots("alpha")
     assert len(snaps) == 1
     assert snaps[0].snapshot_id == first_snap_id
+    assert snaps[0].name == "Alpha"
+    assert snaps[0].mod_count == 1
+    assert [i.registry_id for i in snaps[0].items] == ["mod/a.mod"]
 
     # Edit after >10s creates a new auto_edit snapshot
     now_box[0] = t0 + timedelta(seconds=20)

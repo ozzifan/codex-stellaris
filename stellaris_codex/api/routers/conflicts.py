@@ -11,10 +11,20 @@ from stellaris_codex.api.deps import _serialize_conflict, get_codex_state
 from stellaris_codex.api.schemas import MergeFieldDto, MergePreviewResponse
 from stellaris_codex.api.state import CodexState
 from stellaris_codex.index.resolver import read_layer_bytes, read_layer_lines
-from stellaris_codex.model.types import ConflictRecord
+from stellaris_codex.model.types import ConflictRecord, ProvenanceEntry
 from stellaris_codex.patch.smart_merge import build_merge_preview
 
 router = APIRouter()
+
+
+def _entry_by_layer(conflict: ConflictRecord) -> dict[int, ProvenanceEntry]:
+    """Map layer_index -> representative ProvenanceEntry, preferring the winning entry."""
+    by_layer: dict[int, ProvenanceEntry] = {}
+    for e in conflict.timeline:
+        prev = by_layer.get(e.layer_index)
+        if prev is None or (e.status == "winner" and prev.status != "winner"):
+            by_layer[e.layer_index] = e
+    return by_layer
 
 
 @router.get("/api/conflicts")
@@ -84,7 +94,7 @@ def get_conflict_diff(
     if conflict is None:
         raise HTTPException(status_code=404, detail=f"Conflict not found: {conflict_id}")
 
-    entry_by_layer = {e.layer_index: e for e in conflict.timeline}
+    entry_by_layer = _entry_by_layer(conflict)
     if left_layer not in entry_by_layer or right_layer not in entry_by_layer:
         raise HTTPException(
             status_code=400,
@@ -132,7 +142,7 @@ def get_conflict_merge_preview(
     if conflict is None:
         raise HTTPException(status_code=404, detail=f"Conflict not found: {conflict_id}")
 
-    entry_by_layer = {e.layer_index: e for e in conflict.timeline}
+    entry_by_layer = _entry_by_layer(conflict)
     if left_layer not in entry_by_layer or right_layer not in entry_by_layer:
         raise HTTPException(
             status_code=400,

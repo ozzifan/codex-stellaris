@@ -378,3 +378,23 @@ def test_detect_var_collisions() -> None:
     assert "@cost" in warnings[0]
     assert "100" in warnings[0]
     assert "250" in warnings[0]
+
+
+def test_assemble_preserves_multiline_quoted_string_literals() -> None:
+    left = 'b_str = {\n    cost = 100\n    desc = "line one\nline two"\n}'
+    right = 'b_str = {\n    cost = 200\n    desc = "line one\nline two"\n}'
+    preview = build_merge_preview(
+        conflict_id="c-str",
+        tier="object",
+        rule="LIOS",
+        category="common/buildings",
+        object_id="b_str",
+        left_layer=1,
+        left_text=left,
+        right_layer=2,
+        right_text=right,
+    )
+    assert preview.supported is True
+    assembled = assemble_merged_block(preview, {"cost": "left"}, category="common/buildings", object_id="b_str")
+    assert 'desc = "line one\nline two"' in assembled
+    assert '    line two"' not in assembled

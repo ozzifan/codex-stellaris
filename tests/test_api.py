@@ -1787,6 +1787,33 @@ def test_target_game_version_override_reclassifies_mods_and_persists(tmp_path: P
     assert reset.json()["game_version"]["mods_compatibility_version"] == "4.5"
 
 
+def test_merge_preview_and_diff_prefer_winner_entry_when_mod_has_multiple_files(tmp_path: Path):
+    game, user, data = _setup_fixture_env(tmp_path)
+    mod2_dir = tmp_path / "ws" / "999999999"
+    (mod2_dir / "common" / "buildings").mkdir(parents=True, exist_ok=True)
+    # In LIOS, zz_win.txt beats mm_b.txt even though zz_win.txt isn't necessarily last in timeline iteration
+    # if another file in the same layer sorts later or is ordered differently; put 00_lose.txt and zz_win.txt in mod2
+    (mod2_dir / "common" / "buildings" / "00_lose.txt").write_text("b_1 = { cost = 111 }\n", encoding="utf-8")
+    (mod2_dir / "common" / "buildings" / "zz_win.txt").write_text("b_1 = { cost = 999 }\n", encoding="utf-8")
+    (user / "dlc_load.json").write_text(
+        json.dumps({"disabled_dlcs": [], "enabled_mods": ["mod/ugc_683230077.mod", "mod/ugc_999999999.mod"]}),
+        encoding="utf-8",
+    )
+
+    app = create_app(paths=discover_paths(game_dir=game, user_dir=user), data_root=data)
+    client = TestClient(app, headers={"X-Codex-Request": "1"})
+
+    conflicts = client.get("/api/conflicts", params={"category": "common/buildings"}).json()["items"]
+    b1 = next(c for c in conflicts if c["key"] == "b_1")
+    diff = client.get(f"/api/conflicts/{b1['conflict_id']}/diff", params={"left_layer": 1, "right_layer": 2}).json()
+    assert "999" in diff["right_text"]
+    preview = client.get(
+        f"/api/conflicts/{b1['conflict_id']}/merge-preview",
+        params={"left_layer": 1, "right_layer": 2},
+    ).json()
+    assert "999" in preview["default_merged_text"]
+
+
 
 
 

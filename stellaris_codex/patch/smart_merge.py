@@ -303,11 +303,27 @@ def assemble_merged_block(
         if not selected_raw:
             continue
 
+        in_quote = False
         for line in selected_raw.splitlines():
-            if line.strip():
+            if in_quote:
+                # Preserve exact indentation/content inside multi-line quoted string literals
+                body_lines.append(line)
+            elif line.strip():
                 body_lines.append(f"    {line}")
             else:
                 body_lines.append("")
+
+            escaped = False
+            for ch in line:
+                if escaped:
+                    escaped = False
+                    continue
+                if ch == "\\" and in_quote:
+                    escaped = True
+                elif ch == '"':
+                    in_quote = not in_quote
+                elif ch == "#" and not in_quote:
+                    break
 
     if body_lines:
         assembled = f"{preview.header}\n" + "\n".join(body_lines) + f"\n{preview.footer}"

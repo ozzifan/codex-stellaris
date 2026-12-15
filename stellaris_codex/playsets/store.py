@@ -186,10 +186,18 @@ class PlaysetStore:
                     except ValueError:
                         age = AUTO_EDIT_COALESCE_SECONDS + 1.0
                     if age <= AUTO_EDIT_COALESCE_SECONDS:
+                        # Keep the original pre-burst name/items so Undo reverts the whole burst.
+                        pre_burst = Playset(
+                            slug=playset.slug,
+                            name=snaps[0].name,
+                            source="snapshot",
+                            updated_at=snaps[0].created_at,
+                            items=list(snaps[0].items),
+                        )
                         self._write_snapshot(
                             snapshot_id=snaps[0].snapshot_id,
                             slug=playset.slug,
-                            playset=existing,
+                            playset=pre_burst,
                             reason="auto_edit",
                             label=snaps[0].label,
                             now=now,
