@@ -7,7 +7,7 @@
 
 ## 1. Overview & Phased Roadmap
 
-**Stellaris Codex** is a local, load-order-aware mod manager and Clausewitz conflict inspector for *Stellaris*, designed as a sibling project to *BG3 Mod Codex*. Unlike BG3 Mod Codex (which sits beside Mod Organizer 2), Stellaris Codex owns playset and load-order management directly, models Stellaris's file-level and FIOS/LIOS object-level override rules accurately, and prepares the foundation for out-of-order conflict patching.
+**codex; Stellaris** (originally drafted as *Stellaris Codex*) is a local, load-order-aware mod manager and Clausewitz conflict inspector for *Stellaris*. It owns playset and load-order management directly, models Stellaris's file-level and FIOS/LIOS object-level override rules accurately, and prepares the foundation for out-of-order conflict patching.
 
 The full project is decomposed into four incremental sub-projects:
 

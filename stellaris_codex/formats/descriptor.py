@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 from stellaris_codex.env import classify_supported_version
 from stellaris_codex.model.types import ModDescriptor
@@ -35,6 +35,18 @@ def _tokenize_descriptor(text: str) -> tuple[list[tuple[str, str]], list[str]]:
                 c = text[i]
                 if c == "\\" and i + 1 < n:
                     nxt = text[i + 1]
+                    if len(buf) == 0 and nxt == "\\" and (i + 2 >= n or text[i + 2] != "\\"):
+                        buf.append("\\\\")
+                        i += 2
+                        continue
+                    if nxt == '"':
+                        k = i + 2
+                        while k < n and text[k] in (" ", "\t"):
+                            k += 1
+                        if k >= n or text[k] in ("\r", "\n", "#"):
+                            buf.append("\\")
+                            i += 1
+                            continue
                     if nxt in ('"', "\\"):
                         buf.append(nxt)
                     else:
@@ -66,8 +78,13 @@ def _normalize_replace_path(raw: str) -> str:
 
 
 def _resolve_mod_target(raw: str, user_dir: Path | None) -> Path:
-    p = Path(raw)
-    if not p.is_absolute() and user_dir is not None:
+    is_unc = raw.startswith("\\\\")
+    win_abs = PureWindowsPath(raw).is_absolute() or is_unc
+    norm = raw if is_unc else raw.replace("\\", "/")
+    p = Path(norm)
+    if p.is_absolute() or win_abs:
+        return p
+    if user_dir is not None:
         return user_dir / p
     return p
 

@@ -1,4 +1,4 @@
-"""Stellaris Codex Catalog & Tech Whiteboard package."""
+"""codex; Stellaris Catalog & Tech Whiteboard package."""
 
 from stellaris_codex.catalog.categories import (
     CURATED_CATEGORIES,

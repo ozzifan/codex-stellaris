@@ -505,5 +505,53 @@ def test_p2_3_case_collision_rolls_back_entry_write_and_allows_next_edit(tmp_pat
     assert {e["entry_id"] for e in ws.get_patch("rollback")["entries"]} == {"e_lower", "e_other"}
 
 
+def test_n6_corrupt_entry_blocks_rebuild_without_dropping_existing_mod_tree(tmp_path: Path) -> None:
+    ws_root = tmp_path / "codex_patches"
+    ws = PatchWorkspace(ws_root)
+    ws.create_patch(name="Strict", slug="strict")
+
+    ws.upsert_entry(
+        "strict",
+        PatchEntry(
+            entry_id="e1",
+            tier="file",
+            category="common/buildings",
+            key="common/buildings/a.txt",
+            rule="LOAD_ORDER",
+            target_filename="common/buildings/a.txt",
+            content="a = 1\n",
+        ),
+    )
+    sha_before = ws.get_patch_latest_sha("strict")
+    e1_json = ws_root / "strict" / "entries" / "e1.json"
+    e1_json.write_text("{corrupt json", encoding="utf-8")
+
+    # Read-only listing stays resilient, but mutating rebuilds refuse and roll back
+    assert ws.list_patches()[0]["slug"] == "strict"
+    with pytest.raises(ValueError, match="e1.json"):
+        ws.upsert_entry(
+            "strict",
+            PatchEntry(
+                entry_id="e2",
+                tier="file",
+                category="common/buildings",
+                key="common/buildings/b.txt",
+                rule="LOAD_ORDER",
+                target_filename="common/buildings/b.txt",
+                content="b = 2\n",
+            ),
+        )
+
+    assert not (ws_root / "strict" / "entries" / "e2.json").exists()
+    assert (ws_root / "strict" / "mod_tree" / "common/buildings/a.txt").is_file()
+    assert ws.get_patch_latest_sha("strict") == sha_before
+
+    # Deleting the corrupt entry itself succeeds and cleans up cleanly
+    ws.delete_entry("strict", "e1")
+    assert not e1_json.exists()
+    assert ws.get_patch("strict")["files"] == []
+
+
+
 
 

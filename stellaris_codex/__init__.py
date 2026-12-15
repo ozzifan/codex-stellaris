@@ -1,3 +1,3 @@
-"""Stellaris Codex: load-order manager and Clausewitz conflict inspector."""
+"""codex; Stellaris: load-order manager and Clausewitz conflict inspector."""
 
 __version__ = "0.1.0"

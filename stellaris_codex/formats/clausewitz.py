@@ -103,21 +103,25 @@ def _tokenize_clausewitz(text: str) -> tuple[list[_Token], list[str]]:
         if ch == "@" and i + 1 < n and text[i + 1] == "[":
             start = i
             start_line = line
-            depth = 0
-            i += 1
-            while i < n:
-                c = text[i]
+            depth = 1
+            j = i + 2
+            closed = False
+            while j < n:
+                c = text[j]
+                if c in ("\r", "\n", "{", "}"):
+                    break
                 if c == "[":
                     depth += 1
                 elif c == "]":
                     depth -= 1
-                    i += 1
                     if depth == 0:
+                        j += 1
+                        closed = True
                         break
-                    continue
-                elif c == "\n":
-                    line += 1
-                i += 1
+                j += 1
+            if not closed:
+                warnings.append(f"Line {start_line}: Unterminated inline math '@['")
+            i = j
             tokens.append(_Token("ATOM", text[start:i], start_line, start, i))
             continue
 

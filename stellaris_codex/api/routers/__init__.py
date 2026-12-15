@@ -1,4 +1,4 @@
-"""FastAPI APIRouter modules for Stellaris Codex."""
+"""FastAPI APIRouter modules for codex; Stellaris."""
 
 from stellaris_codex.api.routers import catalog, conflicts, patches, playsets, system, validate
 

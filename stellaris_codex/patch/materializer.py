@@ -493,6 +493,7 @@ def materialize_patch_tree(
                 text_groups.setdefault(relpath, []).append(entry)
 
         final_groups: dict[str, tuple[list[PatchEntry], dict[str, str]]] = {}
+        reserved_lower: set[str] = set(generated_lower.keys()) | {rp.lower() for rp in text_groups}
 
         for relpath, group_entries in text_groups.items():
             is_txt = relpath.lower().endswith(".txt")
@@ -513,9 +514,17 @@ def materialize_patch_tree(
                 )
                 if has_conflict:
                     p = PurePosixPath(relpath)
+                    base_candidate = f"{p.stem}_{e.entry_id}"
                     split_rel = _validate_safe_relpath(
-                        str(p.with_name(f"{p.stem}_{e.entry_id}{p.suffix}"))
+                        str(p.with_name(f"{base_candidate}{p.suffix}"))
                     )
+                    suffix_idx = 2
+                    while split_rel.lower() in reserved_lower:
+                        split_rel = _validate_safe_relpath(
+                            str(p.with_name(f"{base_candidate}_{suffix_idx}{p.suffix}"))
+                        )
+                        suffix_idx += 1
+                    reserved_lower.add(split_rel.lower())
                     final_groups[split_rel] = ([e], dict(e.local_vars))
                 else:
                     main_entries.append(e)

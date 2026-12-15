@@ -26,6 +26,8 @@ ruff check stellaris_codex tests
 pytest -v
 ```
 
+> **Note for API tests:** Because the server enforces a `Host` header allowlist against DNS rebinding, construct FastAPI `TestClient` instances with `TestClient(app, base_url="http://127.0.0.1:8765")` rather than Starlette's default `http://testserver`.
+
 If you modified anything under `web/`, you **must** run the frontend tests, type-check, and rebuild the committed static bundle in `stellaris_codex/static/`:
 
 ```bash

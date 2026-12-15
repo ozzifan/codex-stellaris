@@ -2,35 +2,21 @@
 
 All notable changes to **codex; Stellaris** will be documented in this file.
 
-## [Unreleased]
-
-### Improved
-- Low-severity polish: clean CLI exit (`2`) on invalid `--target-version`, IPv6 `AF_INET6` port auto-pick, resilient skipping of corrupt patch entry JSONs, reporting of pinned Codex patch moves in dependency sorter, and `THIRD_PARTY_NOTICES.md`.
-- Frontend accessibility & state preservation: shared `ModalShell` (`role="dialog"`, `aria-modal`, Escape-to-close) across all 9 modals/drawers, `role="tablist"`/`role="tab"` on main tabs, `aria-live="polite"` on toasts, and re-index overlay that preserves active tabs/filters.
-- Added ESLint (`eslint-plugin-react-hooks`) to `web/` and `.github/workflows/ci.yml`.
-- Added Pydantic `response_model` schemas on core `/api/*` endpoints, `tools/agent/export_openapi.py`, and OpenAPI schema drift tests.
-- Extracted `stellaris_codex/api/state_helpers.py`, `BaselineAuditPanel.tsx` from `ValidateView.tsx`, and decomposed helpers in `smart_merge.py` and `baseline.py`.
-- Hardened Clausewitz & localisation parsers: preserved Windows backslashes in `.mod` files, ignored top-level `inline_script` in `common/*`, fingerprinted `@[ ... ]` inline math and `rgb`/`hsv`/`hsv360` colors, supported `localisation/<lang>/replace/` and inner quotes in `.yml` values, and persisted parser warnings + case-rename invalidation in `CACHE_VERSION = 2`.
-- Fixed `resolver.py` intra-mod duplicate scope (`duplicate_ok` instead of `vanilla_override`) and deterministic tie-breaking by `start_line`.
-- Suppressed false-positive `dropped_producer` flags/variables when still set by another surviving script in the same mod.
-- Redesigned Smart Merge to coalesce `if`/`else_if`/`else` chains atomically and preserve leading/inline `#` comments without changing semantic hashes.
-- Hardened frontend state against out-of-order responses (`CatalogView`, `PatchBuilderView`, `App.tsx`), prevented overwriting unsaved Patch Builder edits, and deduplicated Paradox status polling.
-- Extracted shared atomic write / slugify utilities to `stellaris_codex/utils.py` and documented core dataclasses in `stellaris_codex/model/types.py`.
-
 ## [0.1.0] - 2026-12-15
 
 ### Added
-- VFS load-order manager, Clausewitz object-level & file-level conflict inspector, and Paradox Launcher sync (`dlc_load.json` + `launcher-v2.sqlite`).
-- Git-backed multi-patch mod builder (`codex_patches/`), deterministic FIOS/LIOS filename selector, and safe `.codex_managed` deployer.
-- Health audit validator, non-mutating What-If candidate scanner, Script Impact analyzer, Catalog & Pop-Out Tech Whiteboard, and Experimental Smart Merge.
-- Playset snapshot ring-buffer, playset comparison, dependency auto-sorter, and selectable target game version.
-- `codex-stellaris` (and `stellaris-codex`) CLI entry points with read-only `--check` and `--validate` modes.
+- **Playsets & Paradox Launcher Sync:** Named playsets (`playsets/<slug>.json`) with Mod Organizer 2–style collapsible section separators, ring-buffer snapshots with undo/restore, side-by-side playset comparison, fixpoint dependency auto-sorter, Steam Workshop metadata & collection import, Irony JSON import/export, and Paradox Launcher sync (`dlc_load.json` + `launcher-v2.sqlite`).
+- **Two-Tier Conflict Inspector:** Tier 1 VFS file-path / `replace_path` resolution and Tier 2 Clausewitz object-level resolution (`FIOS`, `LIOS`, `MERGE`, `DUPL`, `LOCA_REPLACE`, `LOCA_ORDINARY`) with ordered provenance timelines, unified/side-by-side diffs, and selectable target game version (`4.6` traits `LIOS` vs. pre-`4.6` `FIOS`).
+- **Multi-Patch Mod Builder & Deployer:** Git-backed multi-patch workspace (`codex_patches/`), deterministic `LIOS`/`FIOS` filename selection with collision-proof `@var` file splitting, Experimental 3-way/2-way Smart Merge with `if`/`else_if`/`else` chain coalescing and `#` comment preservation (falling back to the Raw Clausewitz Editor when non-contiguous repeated keys would reorder statements), and `.codex_managed` 3-step mod deployment.
+- **Validate, What-If & Script Impact:** Baseline health audit (`0–100` score + `error.log` attribution), disabled-mod risk triage, non-mutating What-If simulation sandbox, and on-demand Script Impact static breakage analyzer.
+- **Catalog & Pop-Out Tech Whiteboard:** Searchable English encyclopedia across 10 curated categories plus generic folders, on-demand entity inspector, and interactive pop-out Tech Whiteboard (`/?view=tech-whiteboard`).
+- **CLI & Tooling:** `codex-stellaris` (and `stellaris-codex` alias) console entry points with strictly read-only `--check` and `--validate` (`--strict`) modes, `--allow-host` LAN host allowlisting, Pydantic OpenAPI response schemas (`tools/agent/export_openapi.py`), ruff + ESLint + Vitest + pytest CI across Linux and Windows, and pre-built `stellaris_codex/static/` bundle.
 
 ### Security & Hardening
-- Added `TrustedHostMiddleware` host allowlist to block DNS rebinding attacks.
-- Capped LIOS/FIOS filename escalation loops to prevent infinite-loop hangs.
-- Reordered launcher sync to commit SQLite before updating `dlc_load.json`, added never-overwritten `.codex.orig.bak` plus rolling timestamped backups, and used `sqlite3.Connection.backup()` for WAL safety.
-- Switched Paradox/Stellaris running-process guard to `psutil` with Proton/Wine detection and fail-closed error handling.
-- Isolated `PatchWorkspace` git commits (`commit.gpgsign=false`, empty `core.hooksPath`) and made entry validation + `mod_tree` materialization atomic.
-- Guarded `CodexState.resolve_active()` with `RLock` and swapped `world_index` before invalidating report epochs.
-- Gated Experimental Smart Merge to reject `else`/`else_if` chains and inline `#` comments.
+- Enforced an IPv4/IPv6-safe `Host` header allowlist to block DNS-rebinding attacks (keeping loopback, local hostname, and local interface IPs protected even on `--host 0.0.0.0` unless explicitly opted out) alongside `Origin`, `Sec-Fetch-Site`, and `X-Codex-Request` CSRF checks.
+- Reordered Paradox Launcher sync to commit `launcher-v2.sqlite` before writing `dlc_load.json`, added never-overwritten `.codex.orig.bak` plus rolling timestamped backups via `sqlite3.Connection.backup()`, and hardened the `psutil` running-process guard (Proton/Wine `.exe` detection, self-PID exclusion, fail-closed error handling).
+- Isolated `PatchWorkspace` git operations (`commit.gpgsign=false`, empty `core.hooksPath`), refused mutating rebuilds when any patch entry JSON is corrupt, and added snapshot rollback on failed entry writes/deletes.
+- Capped `LIOS`/`FIOS` filename escalation at 16 prefix characters and rejected Windows-unsafe path segments (`<>:"/\|?*`, reserved device names, trailing dots/spaces).
+- Guarded `CodexState.resolve_active()` with `RLock` and swapped `world_index` before invalidating cached report epochs.
+- Hardened Clausewitz & `.mod` parsers for cross-platform Windows/UNC/trailing-backslash paths, unterminated `@[` inline-math recovery, `rgb`/`hsv`/`hsv360` fingerprinting, inner quotes and apostrophe keys in localisation `.yml`, and persistent parser warnings across directory and `.zip` manifest caches (`CACHE_VERSION = 4`).
+- Shared accessible `ModalShell` (`role="dialog"`, `aria-modal`, backdrop press-origin guard, focus trap & focus return, stacked Escape scoping) across all modals/drawers with unsaved-edit confirmation in `ManualMergeModal`.

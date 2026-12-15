@@ -138,6 +138,27 @@ def test_local_vars_extraction_and_conflicting_var_split(tmp_path: Path) -> None
     assert "@base = 200" in text_2
     assert "building_b" in text_2
 
+    # N7: if an explicit entry already targets the default split name (~zz_codex_test_e2.txt),
+    # the split picks a unique suffix (~zz_codex_test_e2_2.txt) instead of overwriting it.
+    entry_explicit = PatchEntry(
+        entry_id="e3",
+        tier="object",
+        category="common/buildings",
+        key="building_c",
+        rule="LIOS",
+        target_filename="~zz_codex_test_e2.txt",
+        local_vars={"@base": "300"},
+        content="building_c = {\n\tcost = @base\n}",
+    )
+    files_n7 = materialize_patch_tree(patch_dir, "test-patch", [entry_1, entry_2, entry_explicit])
+    assert files_n7 == [
+        "common/buildings/~zz_codex_test.txt",
+        "common/buildings/~zz_codex_test_e2.txt",
+        "common/buildings/~zz_codex_test_e2_2.txt",
+    ]
+    assert "building_c" in (patch_dir / "mod_tree" / "common/buildings/~zz_codex_test_e2.txt").read_text(encoding="utf-8")
+    assert "building_b" in (patch_dir / "mod_tree" / "common/buildings/~zz_codex_test_e2_2.txt").read_text(encoding="utf-8")
+
 
 def test_defines_events_loca_and_stale_cleanup(tmp_path: Path) -> None:
     patch_dir = tmp_path / "test-patch"

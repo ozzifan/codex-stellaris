@@ -110,7 +110,7 @@ def deploy_patch(
 
     # Load patch metadata & entries before touching disk.
     meta = workspace._load_meta(slug)
-    entries = workspace._load_entries(slug)
+    entries = workspace._load_entries(slug, strict=True)
     patch_dir = workspace._patch_dir(slug)
 
     mod_root.mkdir(parents=True, exist_ok=True)

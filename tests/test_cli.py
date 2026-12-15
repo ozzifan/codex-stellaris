@@ -271,8 +271,42 @@ def test_cli_invalid_target_version_and_ipv6_port_pick(tmp_path: Path, monkeypat
         return real_socket(family, type, *args, **kwargs)
 
     monkeypatch.setattr(cli.socket, "socket", _spy_socket)
-    port = cli._find_available_port("::1", 0, max_attempts=1)
-    assert isinstance(port, int)
-    assert seen_families and seen_families[0] == cli.socket.AF_INET6
+    try:
+        with real_socket(cli.socket.AF_INET6, cli.socket.SOCK_STREAM) as probe:
+            probe.bind(("::1", 0))
+        ipv6_supported = True
+    except OSError:
+        ipv6_supported = False
+
+    if ipv6_supported:
+        port = cli._find_available_port("::1", 0, max_attempts=1)
+        assert isinstance(port, int)
+        assert seen_families and seen_families[0] == cli.socket.AF_INET6
+
+
+def test_n12_wildcard_host_warning_and_allow_host_keeps_dns_rebinding_protection(tmp_path: Path, monkeypatch, capsys):
+    paths = _dummy_paths(tmp_path)
+    monkeypatch.setattr(cli, "discover_paths", lambda **kwargs: paths)
+    create_calls: list[dict] = []
+    monkeypatch.setattr(cli, "create_app", lambda **kw: create_calls.append(kw) or object())
+    monkeypatch.setattr(cli, "_find_available_port", lambda host, port: 8765)
+    monkeypatch.setattr(cli.uvicorn, "run", lambda *a, **kw: None)
+
+    assert cli_main(["--host", "0.0.0.0", "--no-open"]) == 0
+    err1 = capsys.readouterr().err
+    assert "DNS-rebinding" in err1
+    hosts_default = create_calls[-1]["allowed_hosts"]
+    assert "*" not in hosts_default
+    assert "127.0.0.1" in hosts_default
+    assert "localhost" in hosts_default
+
+    assert cli_main(["--host", "0.0.0.0", "--allow-host", "mybox.tailnet", "--no-open"]) == 0
+    assert "mybox.tailnet" in create_calls[-1]["allowed_hosts"]
+    assert "*" not in create_calls[-1]["allowed_hosts"]
+
+    assert cli_main(["--host", "0.0.0.0", "--allow-host", "*", "--no-open"]) == 0
+    err_star = capsys.readouterr().err
+    assert "disables Host-header (DNS-rebinding) protection" in err_star
+    assert create_calls[-1]["allowed_hosts"] == ["*"]
 
 

@@ -209,7 +209,7 @@ export function ManualMergeModal({
       .catch((err) => {
         if (cancelled) return;
         setPreviewError(
-          err instanceof ApiError ? err.detail : "Failed to load Smart Field Merge preview.",
+          err instanceof ApiError ? err.detail : "Failed to load Smart Merge (Experimental) preview.",
         );
         setActiveTab("raw");
       })
@@ -358,6 +358,22 @@ export function ManualMergeModal({
     }
   };
 
+  const baselineRawSeed = seedSide === "left" ? leftText : rightText;
+  const hasRawEdits =
+    rawDirty || (!previewLoading && !preview?.supported && content !== baselineRawSeed);
+  const hasChoiceEdits =
+    Boolean(preview?.supported) &&
+    (preview?.fields.some((f) => (choices[f.key] ?? f.default_choice) !== f.default_choice) ?? false);
+  const hasUnsavedChanges = hasRawEdits || hasChoiceEdits || targetFilename.trim() !== "";
+
+  const handleRequestClose = () => {
+    if (saving) return;
+    if (hasUnsavedChanges && !window.confirm("Discard unsaved merge edits?")) {
+      return;
+    }
+    onClose();
+  };
+
   const summaryConflicts = preview?.summary?.conflicts ?? filterCounts.conflicts;
   const summaryAutoMerged =
     preview?.summary?.auto_merged ??
@@ -374,7 +390,7 @@ export function ManualMergeModal({
   return (
     <ModalShell
       ariaLabel="Manual Merge and Edit"
-      onClose={onClose}
+      onClose={handleRequestClose}
       closeDisabled={saving}
       backdropClassName="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-xs"
       panelClassName="flex h-[88vh] w-full max-w-6xl flex-col rounded-xl border border-slate-700 bg-slate-900 shadow-2xl"
@@ -400,7 +416,7 @@ export function ManualMergeModal({
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleRequestClose}
             disabled={saving}
             className="rounded-md p-1.5 text-slate-400 hover:bg-slate-800 hover:text-slate-100 disabled:opacity-50"
             title="Close manual merge"
@@ -507,8 +523,8 @@ export function ManualMergeModal({
             <div className="flex items-center gap-2">
               <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400" />
               <span>
-                You edited the raw Clausewitz block. Switching to Smart Field Merge will replace raw
-                edits with your field choices.
+                You edited the raw Clausewitz block. Switching to Smart Merge (Experimental) will
+                replace raw edits with your field choices.
               </span>
             </div>
             <div className="flex items-center gap-2">
@@ -547,6 +563,9 @@ export function ManualMergeModal({
                 </span>
                 <span className="rounded border border-slate-700 bg-slate-800 px-2 py-0.5 text-slate-300">
                   Agreed: {summaryAgreed}
+                </span>
+                <span className="text-[11px] text-amber-300/90">
+                  Experimental — review merged text before saving
                 </span>
                 {nonVanillaLayerCount > 2 && (
                   <span className="inline-flex items-center gap-1 text-[11px] text-slate-400">
@@ -883,7 +902,7 @@ export function ManualMergeModal({
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={onClose}
+              onClick={handleRequestClose}
               disabled={saving}
               className="rounded-md border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-50"
             >

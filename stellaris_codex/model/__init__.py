@@ -1,1 +1,1 @@
-"""Core data models for Stellaris Codex."""
+"""Core data models for codex; Stellaris."""
