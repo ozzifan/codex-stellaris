@@ -232,9 +232,9 @@ class StatusResponse(BaseModel):
     available_target_versions: list[str] = Field(default_factory=list)
     active_playset_slug: str | None = None
     active_playset_name: str | None = None
-    unapplied_changes: bool = False
+    has_unapplied_changes: bool = False
     total_mods: int = 0
-    enabled_mods: int = 0
+    active_mods: int = 0
     layer_count: int = 0
     file_count: int = 0
     object_count: int = 0

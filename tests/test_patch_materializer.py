@@ -361,6 +361,12 @@ def test_m15_windows_unsafe_relpaths_and_case_collisions_rejected(tmp_path: Path
         "common/buildings/bad.txt ",
         "common/buildings/bad.txt.",
         "common/buildings/bad_dir./ok.txt",
+        "common/buildings/foo*.txt",
+        "common/buildings/foo?.txt",
+        'common/buildings/foo"bar.txt',
+        "common/buildings/foo|bar.txt",
+        "common/buildings/foo<bar>.txt",
+        "common/buildings/CONIN$.txt",
     ]
     for idx, bad_name in enumerate(unsafe_names):
         entry = PatchEntry(

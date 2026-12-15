@@ -47,7 +47,7 @@ Stellaris Codex is structured from day one for clean MIT open-source release:
 
 ## 3. Repository Layout & Tech Stack
 
-Mirrors `BG3mod Codex` directly for consistent tooling and developer workflow:
+Repository layout:
 
 ```text
 run.py                       # CLI launcher wrapper (default: serve + open browser)

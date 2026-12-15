@@ -57,10 +57,11 @@ class FilenameSelectionError(Exception):
 
 _MAX_PREFIX_ESCALATION = 16
 _WINDOWS_RESERVED_NAMES = frozenset(
-    {"CON", "PRN", "AUX", "NUL"}
+    {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$", "CLOCK$"}
     | {f"COM{i}" for i in range(1, 10)}
     | {f"LPT{i}" for i in range(1, 10)}
 )
+_WINDOWS_ILLEGAL_CHARS = frozenset('<>"|?*')
 
 
 def _validate_safe_relpath(raw: str) -> str:
@@ -94,6 +95,11 @@ def _validate_safe_relpath(raw: str) -> str:
             reason=f"Invalid relative path {raw!r}: '.' or '..' or empty segments are not allowed.",
         )
     for seg in segments:
+        if any(ch in _WINDOWS_ILLEGAL_CHARS or ord(ch) < 32 for ch in seg):
+            raise FilenameSelectionError(
+                status_code=400,
+                reason=f"Invalid relative path {raw!r}: illegal Windows character in segment {seg!r}.",
+            )
         if seg.endswith(".") or seg.endswith(" "):
             raise FilenameSelectionError(
                 status_code=400,

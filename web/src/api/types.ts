@@ -49,6 +49,7 @@ export interface ParadoxStatus {
   stellaris_running: boolean;
   launcher_running: boolean;
   blocked_apply: boolean;
+  check_failed?: boolean;
 }
 
 export interface PlaysetSummary {

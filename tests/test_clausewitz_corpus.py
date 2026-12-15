@@ -93,6 +93,17 @@ def test_m11_m12_localisation_replace_and_inner_quotes() -> None:
     b_objs, _ = parse_localisation_yml('l_english:\n k:0 "He said "bye""\n', "localisation/english/b.yml")
     assert a_objs[0].normalized_hash != b_objs[0].normalized_hash
 
+    # P2-1 + P3: no-space after version, apostrophe in key, and quoted trailing comment
+    edge_yml = (
+        "l_english:\n"
+        ' key:0"no space"\n'
+        ' NAME_Jackson\'s_Planet:0 "Jackson\'s Planet"\n'
+        ' quoted_cmt:0 "Value" # a "quoted" note\n'
+    )
+    edge_objs, edge_warns = parse_localisation_yml(edge_yml, "localisation/english/edge_l_english.yml")
+    assert edge_warns == []
+    assert [o.object_id for o in edge_objs] == ["key", "NAME_Jackson's_Planet", "quoted_cmt"]
+
 
 def test_m13_dropped_producer_suppressed_when_flag_still_set_elsewhere(tmp_path: Path) -> None:
     mod_a = tmp_path / "mod_a"
