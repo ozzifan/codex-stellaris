@@ -5,17 +5,25 @@ from __future__ import annotations
 from dataclasses import asdict
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Body, Depends, HTTPException, Query
 
-from stellaris_codex.api.deps import _utc_now_iso, _validate_slug_or_400, get_codex_state
+from stellaris_codex.api.deps import (
+    _utc_now_iso,
+    _validate_slug_or_400,
+    _validate_snapshot_id_or_400,
+    get_codex_state,
+)
 from stellaris_codex.api.schemas import (
     CreatePlaysetRequest,
+    CreateSnapshotRequest,
+    FixDependenciesRequest,
     ImportCollectionRequest,
     ImportParadoxRequest,
     UpdatePlaysetRequest,
 )
 from stellaris_codex.api.state import CodexState
 from stellaris_codex.model.types import Playset, PlaysetItem
+from stellaris_codex.playsets.diff import diff_playsets
 from stellaris_codex.playsets.paradox_sync import (
     ParadoxRunningError,
     SchemaMismatchError,
@@ -24,8 +32,10 @@ from stellaris_codex.playsets.paradox_sync import (
     import_from_sqlite,
     list_sqlite_playsets,
 )
+from stellaris_codex.playsets.sorter import build_whatif_reorders, plan_dependency_fix
 from stellaris_codex.playsets.steam_api import extract_collection_id
 from stellaris_codex.playsets.store import _item_from_dict
+from stellaris_codex.validate.whatif import WhatIfRequest, simulate_whatif
 
 router = APIRouter()
 
@@ -93,6 +103,45 @@ def get_paradox_playsets(state: CodexState = Depends(get_codex_state)) -> dict[s
         sqlite_ps = []
     dlc_available = (state.paths.user_dir / "dlc_load.json").is_file()
     return {"sqlite_playsets": sqlite_ps, "dlc_load_available": dlc_available}
+
+
+@router.get("/api/playsets/compare")
+def compare_playsets(
+    left: str = Query(...),
+    right: str = Query(...),
+    left_snapshot: str | None = Query(default=None),
+    right_snapshot: str | None = Query(default=None),
+    state: CodexState = Depends(get_codex_state),
+) -> dict[str, Any]:
+    left_slug = _validate_slug_or_400(left)
+    right_slug = _validate_slug_or_400(right)
+    left_snap_id = _validate_snapshot_id_or_400(left_snapshot) if left_snapshot is not None else None
+    right_snap_id = _validate_snapshot_id_or_400(right_snapshot) if right_snapshot is not None else None
+
+    try:
+        if left_snap_id is not None:
+            left_obj = state.store.get_snapshot(left_slug, left_snap_id)
+            left_label = f"{left_obj.name} ({left_snap_id})"
+        else:
+            left_obj = state.store.get_playset(left_slug)
+            left_label = left_obj.name
+
+        if right_snap_id is not None:
+            right_obj = state.store.get_snapshot(right_slug, right_snap_id)
+            right_label = f"{right_obj.name} ({right_snap_id})"
+        else:
+            right_obj = state.store.get_playset(right_slug)
+            right_label = right_obj.name
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    return diff_playsets(
+        left_obj,
+        right_obj,
+        descriptors=state.descriptor_map,
+        left_label=left_label,
+        right_label=right_label,
+    )
 
 
 @router.post("/api/playsets/import/paradox")
@@ -280,6 +329,131 @@ def apply_playset(slug: str, state: CodexState = Depends(get_codex_state)) -> di
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.get("/api/playsets/{slug}/snapshots")
+def list_playset_snapshots(
+    slug: str,
+    state: CodexState = Depends(get_codex_state),
+) -> dict[str, Any]:
+    valid = _validate_slug_or_400(slug)
+    try:
+        state.store.get_playset(valid)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {
+        "slug": valid,
+        "snapshots": [asdict(s) for s in state.store.list_snapshots(valid)],
+    }
+
+
+@router.post("/api/playsets/{slug}/snapshots")
+def create_playset_snapshot(
+    slug: str,
+    req: CreateSnapshotRequest = Body(default_factory=CreateSnapshotRequest),
+    state: CodexState = Depends(get_codex_state),
+) -> dict[str, Any]:
+    valid = _validate_slug_or_400(slug)
+    try:
+        snap = state.store.create_snapshot(valid, reason="manual", label=req.label.strip())
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return asdict(snap)
+
+
+@router.post("/api/playsets/{slug}/snapshots/{snapshot_id}/restore")
+def restore_playset_snapshot(
+    slug: str,
+    snapshot_id: str,
+    state: CodexState = Depends(get_codex_state),
+) -> dict[str, Any]:
+    valid = _validate_slug_or_400(slug)
+    valid_snap = _validate_snapshot_id_or_400(snapshot_id)
+    try:
+        restored = state.store.restore_snapshot(valid, valid_snap)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    if valid == state.active_slug:
+        state.resolve_active()
+    return {"restored_snapshot_id": valid_snap, "playset": asdict(restored)}
+
+
+@router.post("/api/playsets/{slug}/fix-dependencies/preview")
+def preview_fix_dependencies(
+    slug: str,
+    req: FixDependenciesRequest = Body(default_factory=FixDependenciesRequest),
+    state: CodexState = Depends(get_codex_state),
+) -> dict[str, Any]:
+    valid = _validate_slug_or_400(slug)
+    try:
+        ps = state.store.get_playset(valid)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    plan = plan_dependency_fix(ps, state.descriptor_map, strategy=req.strategy)
+    whatif_summary: dict[str, int] | None = None
+    simulated_enabled_order: list[str] | None = None
+
+    if valid == state.active_slug and plan.moves:
+        with state._lock:
+            world_index = state.world_index
+            descriptors = dict(state.descriptor_map)
+            cache_dir = state.cache_dir
+            steam_items = state.steam_client._load_cache().get("items", {})
+            game_version = state.paths.game_version
+            user_dir = state.paths.user_dir
+            workspace = state.workspace
+
+        reorders = build_whatif_reorders(plan.baseline_enabled_order, plan.plan_enabled_order)
+        report = simulate_whatif(
+            playset=ps,
+            baseline_world_index=world_index,
+            descriptors=descriptors,
+            request=WhatIfRequest(reorder_moves=reorders),
+            cache_dir=cache_dir,
+            steam_items=steam_items,
+            game_version=game_version,
+            user_dir=user_dir,
+            patch_workspace=workspace,
+        )
+        whatif_summary = dict(report.summary)
+        simulated_enabled_order = list(report.simulated_enabled_order)
+
+    return {
+        **asdict(plan),
+        "whatif_summary": whatif_summary,
+        "simulated_enabled_order": simulated_enabled_order,
+    }
+
+
+@router.post("/api/playsets/{slug}/fix-dependencies/apply")
+def apply_fix_dependencies(
+    slug: str,
+    req: FixDependenciesRequest = Body(default_factory=FixDependenciesRequest),
+    state: CodexState = Depends(get_codex_state),
+) -> dict[str, Any]:
+    valid = _validate_slug_or_400(slug)
+    try:
+        ps = state.store.get_playset(valid)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    plan = plan_dependency_fix(ps, state.descriptor_map, strategy=req.strategy)
+    if not plan.moves:
+        return {"applied": False, "plan": asdict(plan), "playset": asdict(ps)}
+
+    state.store.create_snapshot(
+        valid,
+        reason="pre_fix_deps",
+        label=f"Before fix dependencies ({plan.strategy_used})",
+        playset=ps,
+    )
+    ps.items = plan.reordered_items
+    ps.updated_at = _utc_now_iso()
+    state.store.save_playset(ps, create_auto_snapshot=False)
+    if valid == state.active_slug:
+        state.resolve_active()
+    return {"applied": True, "plan": asdict(plan), "playset": asdict(ps)}
 
 
 @router.get("/api/mods")

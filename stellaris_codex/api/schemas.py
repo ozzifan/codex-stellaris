@@ -155,3 +155,11 @@ class TechLayoutEditItem(BaseModel):
 
 class TechLayoutRequest(BaseModel):
     edits: list[TechLayoutEditItem] = Field(default_factory=list)
+
+
+class CreateSnapshotRequest(BaseModel):
+    label: str = ""
+
+
+class FixDependenciesRequest(BaseModel):
+    strategy: Literal["minimal", "move_requirements_up", "move_dependents_down"] = "minimal"
