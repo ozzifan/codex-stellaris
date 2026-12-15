@@ -188,7 +188,18 @@ def _run_strategy(
     patches = [rid for rid in order if _is_codex_patch(rid)]
     if patches:
         non_patches = [rid for rid in order if not _is_codex_patch(rid)]
-        order = non_patches + patches
+        new_order = non_patches + patches
+        if new_order != order:
+            anchor = non_patches[-1] if non_patches else patches[0]
+            old_idx = {rid: idx for idx, rid in enumerate(order)}
+            for idx, rid in enumerate(new_order):
+                if rid in patches and old_idx[rid] != idx:
+                    meta_by_reg[rid] = _MoveMeta(
+                        anchor_id=anchor,
+                        match_kind="exact",
+                        dependencies=["Pinned Codex patch mod to bottom"],
+                    )
+        order = new_order
 
     for _ in range(max_passes):
         pos = {rid: idx for idx, rid in enumerate(order)}

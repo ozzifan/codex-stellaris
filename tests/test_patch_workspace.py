@@ -425,3 +425,31 @@ def test_h3_run_git_disables_gpg_signing_and_hooks(tmp_path: Path, monkeypatch: 
         assert "core.hooksPath=" in cmd
 
 
+def test_corrupt_entry_json_skipped_in_list_and_get_patch(tmp_path: Path) -> None:
+    ws_root = tmp_path / "codex_patches"
+    ws = PatchWorkspace(ws_root)
+    ws.create_patch(name="Resilient", slug="resilient")
+    ws.upsert_entry(
+        "resilient",
+        PatchEntry(
+            entry_id="valid11111111111",
+            tier="object",
+            category="common/buildings",
+            key="b_valid",
+            rule="LIOS",
+            target_filename="~zz_codex_resilient.txt",
+            content="b_valid = { cost = 10 }\n",
+        ),
+    )
+    # Write a corrupt entry JSON file alongside the valid one
+    (ws_root / "resilient" / "entries" / "corrupt.json").write_text("{broken json", encoding="utf-8")
+
+    listed = ws.list_patches()
+    assert len(listed) == 1
+    assert listed[0]["entry_count"] == 1
+    detail = ws.get_patch("resilient")
+    assert len(detail["entries"]) == 1
+    assert detail["entries"][0]["entry_id"] == "valid11111111111"
+
+
+

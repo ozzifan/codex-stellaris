@@ -1,0 +1,253 @@
+import { Info, Loader2, RefreshCw, Search, ShieldCheck, Swords, Wrench } from "lucide-react";
+import type { AuditFinding, BaselineReport, ModSummary } from "../../api/types";
+
+const SEVERITY_OPTIONS = [
+  { value: "all", label: "All Severities" },
+  { value: "error", label: "Errors" },
+  { value: "warning", label: "Warnings" },
+  { value: "info", label: "Info" },
+] as const;
+
+const CATEGORY_OPTIONS = [
+  { value: "all", label: "All Categories" },
+  { value: "dependencies", label: "Dependencies" },
+  { value: "files", label: "Files" },
+  { value: "conflicts", label: "Conflicts" },
+  { value: "compatibility", label: "Compatibility" },
+  { value: "logs", label: "Error Log" },
+  { value: "patches", label: "Patches" },
+  { value: "launcher", label: "Launcher" },
+] as const;
+
+function severityBadge(severity: AuditFinding["severity"]): { label: string; cls: string } {
+  if (severity === "error") {
+    return { label: "Error", cls: "border-rose-500/40 bg-rose-500/15 text-rose-300" };
+  }
+  if (severity === "warning") {
+    return { label: "Warning", cls: "border-amber-500/40 bg-amber-500/15 text-amber-300" };
+  }
+  return { label: "Info", cls: "border-sky-500/40 bg-sky-500/15 text-sky-300" };
+}
+
+interface BaselineAuditPanelProps {
+  baselineReport: BaselineReport | null;
+  baselineLoading: boolean;
+  healthColor: string;
+  severityFilter: string;
+  onSeverityFilterChange: (val: string) => void;
+  categoryFilter: string;
+  onCategoryFilterChange: (val: string) => void;
+  baselineSearch: string;
+  onBaselineSearchChange: (val: string) => void;
+  filteredFindings: AuditFinding[];
+  modNameMap: Map<string, ModSummary>;
+  onRefreshBaseline: () => void;
+  onInspectMod: (registryId: string) => void;
+  onJumpToConflicts: (registryId?: string) => void;
+  onJumpToPatchBuilder: () => void;
+}
+
+export function BaselineAuditPanel({
+  baselineReport,
+  baselineLoading,
+  healthColor,
+  severityFilter,
+  onSeverityFilterChange,
+  categoryFilter,
+  onCategoryFilterChange,
+  baselineSearch,
+  onBaselineSearchChange,
+  filteredFindings,
+  modNameMap,
+  onRefreshBaseline,
+  onInspectMod,
+  onJumpToConflicts,
+  onJumpToPatchBuilder,
+}: BaselineAuditPanelProps) {
+  return (
+    <div className="space-y-4">
+      {/* KPI Strip */}
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+        <div className="rounded-lg border border-slate-800 bg-slate-900/70 p-3">
+          <div className="text-[11px] uppercase tracking-wider text-slate-400">Health Score</div>
+          <div className={`mt-1 font-mono text-2xl font-bold ${healthColor}`}>
+            {baselineReport ? `${baselineReport.summary.health_score}/100` : "—"}
+          </div>
+        </div>
+        <div className="rounded-lg border border-slate-800 bg-slate-900/70 p-3">
+          <div className="text-[11px] uppercase tracking-wider text-slate-400">Errors</div>
+          <div className="mt-1 font-mono text-2xl font-bold text-rose-300">
+            {baselineReport?.summary.errors ?? 0}
+          </div>
+        </div>
+        <div className="rounded-lg border border-slate-800 bg-slate-900/70 p-3">
+          <div className="text-[11px] uppercase tracking-wider text-slate-400">Warnings</div>
+          <div className="mt-1 font-mono text-2xl font-bold text-amber-300">
+            {baselineReport?.summary.warnings ?? 0}
+          </div>
+        </div>
+        <div className="rounded-lg border border-slate-800 bg-slate-900/70 p-3">
+          <div className="text-[11px] uppercase tracking-wider text-slate-400">Info</div>
+          <div className="mt-1 font-mono text-2xl font-bold text-sky-300">
+            {baselineReport?.summary.infos ?? 0}
+          </div>
+        </div>
+        <div className="flex items-center justify-end rounded-lg border border-slate-800 bg-slate-900/70 p-3">
+          <button
+            type="button"
+            onClick={onRefreshBaseline}
+            disabled={baselineLoading}
+            className="inline-flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-50"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${baselineLoading ? "animate-spin" : ""}`} />
+            Re-Audit
+          </button>
+        </div>
+      </div>
+
+      {/* Filters */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-900/50 p-3">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {SEVERITY_OPTIONS.map((opt) => (
+            <button
+              key={opt.value}
+              type="button"
+              onClick={() => onSeverityFilterChange(opt.value)}
+              className={`rounded-md px-2.5 py-1 text-xs font-medium transition ${
+                severityFilter === opt.value
+                  ? "bg-cyan-500/20 text-cyan-200 ring-1 ring-cyan-500/40"
+                  : "bg-slate-800/70 text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            value={categoryFilter}
+            onChange={(e) => onCategoryFilterChange(e.target.value)}
+            className="rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs text-slate-200 focus:border-cyan-500 focus:outline-none"
+          >
+            {CATEGORY_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
+            <input
+              type="text"
+              value={baselineSearch}
+              onChange={(e) => onBaselineSearchChange(e.target.value)}
+              placeholder="Filter findings..."
+              className="w-52 rounded-md border border-slate-700 bg-slate-950 py-1 pl-8 pr-2.5 text-xs text-slate-200 placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none"
+            />
+          </div>
+        </div>
+      </div>
+
+      {/* Findings List */}
+      {baselineLoading && !baselineReport ? (
+        <div className="flex items-center justify-center gap-2 rounded-lg border border-slate-800 bg-slate-900/40 py-12 text-xs text-slate-400">
+          <Loader2 className="h-4 w-4 animate-spin text-cyan-400" />
+          Running baseline health audit...
+        </div>
+      ) : filteredFindings.length === 0 ? (
+        <div className="flex flex-col items-center justify-center gap-2 rounded-lg border border-slate-800 bg-slate-900/40 py-12 text-center">
+          <ShieldCheck className="h-8 w-8 text-emerald-400" />
+          <div className="text-sm font-semibold text-slate-200">No matching findings</div>
+          <div className="text-xs text-slate-400">
+            {baselineReport?.summary.total_findings === 0
+              ? "Your active playset passed all baseline health checks."
+              : "Try clearing your severity, category, or search filters."}
+          </div>
+        </div>
+      ) : (
+        <div className="space-y-2">
+          {filteredFindings.map((finding) => {
+            const sev = severityBadge(finding.severity);
+            const showConflictsLink =
+              finding.category === "conflicts" || finding.category === "files";
+            const showPatchLink = finding.category === "patches";
+
+            return (
+              <div
+                key={finding.finding_id}
+                className="rounded-lg border border-slate-800 bg-slate-900/60 p-3.5 transition hover:border-slate-700"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span
+                      className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold uppercase ${sev.cls}`}
+                    >
+                      {sev.label}
+                    </span>
+                    <span className="rounded border border-slate-700 bg-slate-800/80 px-1.5 py-0.5 text-[10px] font-medium uppercase text-slate-300">
+                      {finding.category}
+                    </span>
+                    <span className="font-mono text-[11px] text-slate-400">{finding.code}</span>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    {showConflictsLink && (
+                      <button
+                        type="button"
+                        onClick={() => onJumpToConflicts(finding.registry_ids[0])}
+                        className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-800 px-2 py-0.5 text-[11px] text-cyan-300 hover:bg-slate-700"
+                      >
+                        <Swords className="h-3 w-3" />
+                        View Conflicts
+                      </button>
+                    )}
+                    {showPatchLink && (
+                      <button
+                        type="button"
+                        onClick={onJumpToPatchBuilder}
+                        className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-800 px-2 py-0.5 text-[11px] text-cyan-300 hover:bg-slate-700"
+                      >
+                        <Wrench className="h-3 w-3" />
+                        Open Patch Builder
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="mt-2 text-sm font-semibold text-slate-100">{finding.title}</div>
+                <div className="mt-1 text-xs text-slate-300">{finding.detail}</div>
+
+                {finding.suggested_action && (
+                  <div className="mt-2 flex items-start gap-1.5 rounded border border-slate-800 bg-slate-950/60 px-2.5 py-1.5 text-[11px] text-slate-300">
+                    <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-cyan-400" />
+                    <span>{finding.suggested_action}</span>
+                  </div>
+                )}
+
+                {finding.registry_ids.length > 0 && (
+                  <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                    {finding.registry_ids.map((regId) => {
+                      const mod = modNameMap.get(regId);
+                      return (
+                        <button
+                          key={regId}
+                          type="button"
+                          onClick={() => onInspectMod(regId)}
+                          className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-800/80 px-2 py-0.5 text-[11px] text-slate-200 hover:border-cyan-500/50 hover:text-cyan-200"
+                        >
+                          <span>{mod?.name ?? regId}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}

@@ -254,3 +254,25 @@ def test_m10_check_and_validate_are_truly_read_only(tmp_path: Path, monkeypatch)
     assert cli_main(["--validate", "--data-root", str(data)]) == 0
     assert list(data.iterdir()) == []
 
+
+def test_cli_invalid_target_version_and_ipv6_port_pick(tmp_path: Path, monkeypatch, capsys):
+    paths = _dummy_paths(tmp_path)
+    monkeypatch.setattr(cli, "discover_paths", lambda **kwargs: paths)
+
+    rc = cli_main(["--check", "--data-root", str(tmp_path / "data"), "--target-version", "not-a-version"])
+    assert rc == 2
+    assert "Error:" in capsys.readouterr().err
+
+    seen_families: list[int] = []
+    real_socket = cli.socket.socket
+
+    def _spy_socket(family=cli.socket.AF_INET, type=cli.socket.SOCK_STREAM, *args, **kwargs):
+        seen_families.append(family)
+        return real_socket(family, type, *args, **kwargs)
+
+    monkeypatch.setattr(cli.socket, "socket", _spy_socket)
+    port = cli._find_available_port("::1", 0, max_attempts=1)
+    assert isinstance(port, int)
+    assert seen_families and seen_families[0] == cli.socket.AF_INET6
+
+

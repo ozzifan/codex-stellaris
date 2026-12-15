@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { ModalShell } from "./ModalShell";
 import {
   AlertCircle,
   BookOpen,
@@ -159,8 +160,13 @@ export function EntityInspectorDrawer({
     : [];
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-end bg-slate-950/75 backdrop-blur-sm">
-      <div className="flex h-full w-full max-w-3xl flex-col border-l border-slate-800 bg-slate-900 shadow-2xl">
+    <ModalShell
+      ariaLabel={detail?.name ?? target.object_id}
+      variant="drawer"
+      onClose={onClose}
+      backdropClassName="fixed inset-0 z-50 flex justify-end bg-slate-950/75 backdrop-blur-sm"
+      panelClassName="flex h-full w-full max-w-3xl flex-col border-l border-slate-800 bg-slate-900 shadow-2xl"
+    >
         {/* Header */}
         <div className="flex items-start justify-between gap-4 border-b border-slate-800 px-5 py-4">
           <div className="min-w-0 space-y-1">
@@ -462,7 +468,6 @@ export function EntityInspectorDrawer({
             </>
           ) : null}
         </div>
-      </div>
-    </div>
+    </ModalShell>
   );
 }

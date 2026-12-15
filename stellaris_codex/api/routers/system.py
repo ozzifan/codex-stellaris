@@ -14,19 +14,24 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 
 from stellaris_codex.api.deps import get_codex_state, resolve_paradox_status_fn
-from stellaris_codex.api.schemas import LaunchRequest, TargetGameVersionRequest
+from stellaris_codex.api.schemas import (
+    LaunchRequest,
+    ParadoxStatusResponse,
+    StatusResponse,
+    TargetGameVersionRequest,
+)
 from stellaris_codex.api.state import CodexState
 from stellaris_codex.env import STELLARIS_APP_ID
 
 router = APIRouter()
 
 
-@router.get("/api/status")
+@router.get("/api/status", response_model=StatusResponse)
 def get_status(state: CodexState = Depends(get_codex_state)) -> dict[str, Any]:
     return state.status_payload()
 
 
-@router.get("/api/system/paradox-status")
+@router.get("/api/system/paradox-status", response_model=ParadoxStatusResponse)
 def get_system_paradox_status(request: Request) -> dict[str, bool]:
     lock: threading.Lock | None = getattr(request.app.state, "_paradox_cache_lock", None)
     if lock is None:

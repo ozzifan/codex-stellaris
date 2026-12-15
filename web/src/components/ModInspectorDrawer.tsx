@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { ModalShell } from "./ModalShell";
 import {
   AlertTriangle,
   ExternalLink,
@@ -93,8 +94,13 @@ export function ModInspectorDrawer({
   const vBadge = mod ? versionBadgeClasses(mod.version_status) : null;
 
   return (
-    <div className="fixed inset-0 z-40 flex justify-end bg-slate-950/60 backdrop-blur-[1px]">
-      <div className="flex h-full w-full max-w-lg flex-col border-l border-slate-800 bg-slate-900 shadow-2xl">
+    <ModalShell
+      ariaLabel={mod?.name ?? registryId}
+      variant="drawer"
+      onClose={onClose}
+      backdropClassName="fixed inset-0 z-40 flex justify-end bg-slate-950/60 backdrop-blur-[1px]"
+      panelClassName="flex h-full w-full max-w-lg flex-col border-l border-slate-800 bg-slate-900 shadow-2xl"
+    >
         <div className="flex items-start justify-between gap-3 border-b border-slate-800 px-5 py-4">
           <div className="min-w-0">
             <h2 className="truncate text-base font-semibold text-slate-100">
@@ -283,7 +289,6 @@ export function ModInspectorDrawer({
             </>
           )}
         </div>
-      </div>
-    </div>
+    </ModalShell>
   );
 }

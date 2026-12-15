@@ -66,6 +66,7 @@ function ReadinessGate({ children }: ReadinessGateProps) {
   const [fetchError, setFetchError] = useState<string | null>(null);
   const [retrying, setRetrying] = useState(false);
   const [reindexing, setReindexing] = useState(false);
+  const [hasBeenReady, setHasBeenReady] = useState(false);
 
   const indexingState = status?.indexing?.state;
   const shouldPoll =
@@ -152,8 +153,14 @@ function ReadinessGate({ children }: ReadinessGateProps) {
     indexingState !== "indexing" &&
     indexingState !== "error";
 
+  useEffect(() => {
+    if (isReady) {
+      setHasBeenReady(true);
+    }
+  }, [isReady]);
+
   if (!isReady) {
-    return (
+    const progressCard = (
       <IndexingProgressCard
         progress={status?.indexing ?? null}
         errorMessage={fetchError}
@@ -161,6 +168,17 @@ function ReadinessGate({ children }: ReadinessGateProps) {
         onRetry={() => void handleRetry()}
       />
     );
+    if (hasBeenReady) {
+      return (
+        <>
+          {children(handleTriggerReindex)}
+          <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-xs">
+            {progressCard}
+          </div>
+        </>
+      );
+    }
+    return progressCard;
   }
 
   return <>{children(handleTriggerReindex)}</>;
@@ -536,6 +554,8 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
         {/* Toast notification */}
         {toast && (
           <div
+            role="status"
+            aria-live="polite"
             className={`flex items-center justify-between gap-3 rounded-lg border px-4 py-2.5 text-xs ${
               toast.kind === "ok"
                 ? "border-emerald-500/40 bg-emerald-950/50 text-emerald-200"
@@ -562,9 +582,11 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
 
         {/* Navigation Tabs */}
         <div className="flex items-center justify-between border-b border-slate-800">
-          <nav className="flex gap-1">
+          <nav className="flex gap-1" role="tablist" aria-label="Workspace sections">
             <button
               type="button"
+              role="tab"
+              aria-selected={activeTab === "load-order"}
               onClick={() => setActiveTab("load-order")}
               className={`inline-flex items-center gap-2 border-b-2 px-4 py-2.5 text-xs font-semibold transition ${
                 activeTab === "load-order"
@@ -578,6 +600,8 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
 
             <button
               type="button"
+              role="tab"
+              aria-selected={activeTab === "conflicts"}
               onClick={() => setActiveTab("conflicts")}
               className={`inline-flex items-center gap-2 border-b-2 px-4 py-2.5 text-xs font-semibold transition ${
                 activeTab === "conflicts"
@@ -596,6 +620,8 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
 
             <button
               type="button"
+              role="tab"
+              aria-selected={activeTab === "patches"}
               onClick={() => setActiveTab("patches")}
               className={`inline-flex items-center gap-2 border-b-2 px-4 py-2.5 text-xs font-semibold transition ${
                 activeTab === "patches"
@@ -620,6 +646,8 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
 
             <button
               type="button"
+              role="tab"
+              aria-selected={activeTab === "validate"}
               onClick={() => setActiveTab("validate")}
               className={`inline-flex items-center gap-2 border-b-2 px-4 py-2.5 text-xs font-semibold transition ${
                 activeTab === "validate"
@@ -645,6 +673,8 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
 
             <button
               type="button"
+              role="tab"
+              aria-selected={activeTab === "catalog"}
               onClick={() => setActiveTab("catalog")}
               className={`inline-flex items-center gap-2 border-b-2 px-4 py-2.5 text-xs font-semibold transition ${
                 activeTab === "catalog"

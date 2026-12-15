@@ -13,6 +13,7 @@ from stellaris_codex.api.deps import _patch_http_errors, _validate_slug_or_400, 
 from stellaris_codex.api.schemas import (
     CreatePatchEntryRequest,
     CreatePatchRequest,
+    PatchesListResponse,
     ResolveConflictRequest,
     RevertPatchRequest,
     TechLayoutRequest,
@@ -36,7 +37,7 @@ router = APIRouter()
 tech_layout_router = APIRouter()
 
 
-@router.get("/api/patches")
+@router.get("/api/patches", response_model=PatchesListResponse)
 def list_patches(state: CodexState = Depends(get_codex_state)) -> dict[str, Any]:
     with _patch_http_errors():
         return {"patches": state.workspace.list_patches()}

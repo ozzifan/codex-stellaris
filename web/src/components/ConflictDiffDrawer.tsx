@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { ModalShell } from "./ModalShell";
 import {
   AlertCircle,
   Binary,
@@ -379,8 +380,15 @@ export function ConflictDiffDrawer({
   };
 
   return (
-    <div className="fixed inset-0 z-40 flex justify-end bg-slate-950/70 backdrop-blur-[1px]">
-      <div className="flex h-full w-full max-w-6xl flex-col border-l border-slate-800 bg-slate-900 shadow-2xl">
+    <>
+      <ModalShell
+        ariaLabel={`Conflict details for ${conflict.key}`}
+        variant="drawer"
+        onClose={onClose}
+        closeDisabled={manualMergeOpen}
+        backdropClassName="fixed inset-0 z-40 flex justify-end bg-slate-950/70 backdrop-blur-[1px]"
+        panelClassName="flex h-full w-full max-w-6xl flex-col border-l border-slate-800 bg-slate-900 shadow-2xl"
+      >
         {/* Header */}
         <div className="flex items-start justify-between gap-4 border-b border-slate-800 px-5 py-4">
           <div className="min-w-0 space-y-1">
@@ -849,7 +857,7 @@ export function ConflictDiffDrawer({
             ) : null}
           </section>
         </div>
-      </div>
+      </ModalShell>
 
       {selectedPatch && diffData && (
         <ManualMergeModal
@@ -870,6 +878,6 @@ export function ConflictDiffDrawer({
           }}
         />
       )}
-    </div>
+    </>
   );
 }

@@ -12,10 +12,15 @@ from pathlib import Path
 from typing import Any, Literal
 
 from stellaris_codex.api.deps import _validate_slug_or_400
+from stellaris_codex.api.state_helpers import (
+    _COMMON_TARGET_VERSIONS,
+    build_mod_summary_payload,
+    normalize_target_game_version,
+    parse_acf_workshop_times,
+)
 from stellaris_codex.catalog import LocaStore, TechGraph, build_loca_store, build_tech_graph
 from stellaris_codex.env import classify_supported_version, discover_paths
 from stellaris_codex.formats.descriptor import discover_descriptors
-from stellaris_codex.formats.vdf import parse_vdf
 from stellaris_codex.index.cache import LayerManifest, build_or_load_layer_manifest
 from stellaris_codex.index.resolver import VfsLayerInput, WorldIndex, resolve_world_index
 from stellaris_codex.model.types import GameVersionInfo, ModDescriptor, Playset, StellarisPaths
@@ -31,34 +36,6 @@ from stellaris_codex.playsets.store import PlaysetStore, _atomic_write_json, _sl
 from stellaris_codex.validate.baseline import ErrorLogCache
 from stellaris_codex.validate.candidates import CandidatesReport
 from stellaris_codex.validate.script_impact import ScriptImpactReport
-
-
-_TARGET_VERSION_RE = re.compile(r"^(\d+)\.(\d+)(?:\.(\d+))?$")
-_COMMON_TARGET_VERSIONS = ("4.6", "4.5", "4.4", "4.3", "4.2", "4.1", "4.0", "3.14")
-
-
-def normalize_target_game_version(value: str | None) -> str | None:
-    """Normalize a user-chosen target Stellaris version (or None for auto/installed)."""
-    if value is None:
-        return None
-    cleaned = value.strip()
-    if not cleaned or cleaned.lower() == "auto":
-        return None
-    if cleaned[0] in ("v", "V"):
-        cleaned = cleaned[1:].strip()
-    if cleaned.endswith(".*"):
-        cleaned = cleaned[:-2].strip()
-    elif cleaned.endswith("*"):
-        cleaned = cleaned[:-1].rstrip(".").strip()
-    m = _TARGET_VERSION_RE.match(cleaned)
-    if m is None:
-        raise ValueError(
-            f"Invalid Stellaris version {value!r}; expected M.m or M.m.p (e.g. '4.6' or '4.5.4')."
-        )
-    major, minor, patch = int(m.group(1)), int(m.group(2)), m.group(3)
-    if patch is not None:
-        return f"{major}.{minor}.{int(patch)}"
-    return f"{major}.{minor}"
 
 
 @dataclass
@@ -276,36 +253,9 @@ class CodexState:
         self.descriptor_map = {d.registry_id: d for d in self.descriptors}
 
     def _load_acf_times(self) -> None:
-        self.acf_installed_times = {}
-        self.acf_latest_times = {}
-        acf_path = self.paths.appworkshop_acf
-        if acf_path is None or not acf_path.is_file():
-            return
-        try:
-            parsed = parse_vdf(acf_path.read_text(encoding="utf-8-sig"))
-        except (OSError, ValueError):
-            return
-        root = parsed.get("AppWorkshop") or {}
-        if not isinstance(root, dict):
-            return
-        installed = root.get("WorkshopItemsInstalled") or {}
-        if isinstance(installed, dict):
-            for wid, info in installed.items():
-                if isinstance(info, dict) and info.get("timeupdated") is not None:
-                    try:
-                        self.acf_installed_times[str(wid)] = int(info["timeupdated"])
-                    except (TypeError, ValueError):
-                        pass
-        details = root.get("WorkshopItemDetails") or {}
-        if isinstance(details, dict):
-            for wid, info in details.items():
-                if isinstance(info, dict):
-                    raw_ts = info.get("latest_timeupdated") or info.get("timeupdated")
-                    if raw_ts is not None:
-                        try:
-                            self.acf_latest_times[str(wid)] = int(raw_ts)
-                        except (TypeError, ValueError):
-                            pass
+        self.acf_installed_times, self.acf_latest_times = parse_acf_workshop_times(
+            self.paths.appworkshop_acf
+        )
 
     def _load_ui_state(self) -> dict[str, Any]:
         if not self.state_file.is_file():
@@ -717,58 +667,13 @@ class CodexState:
         loss_count: int,
         include_description: bool = False,
     ) -> dict[str, Any]:
-        wid = desc.remote_file_id
-        steam_entry = steam_items.get(wid) if wid else None
-        local_ts = self.acf_installed_times.get(wid) if wid else None
-        if local_ts is None and self.paths.user_dir is not None:
-            mod_file = self.paths.user_dir / desc.registry_id
-            if mod_file.is_file():
-                try:
-                    local_ts = int(mod_file.stat().st_mtime)
-                except OSError:
-                    local_ts = None
-
-        steam_ts = None
-        if steam_entry and steam_entry.get("time_updated") is not None:
-            try:
-                steam_ts = int(steam_entry["time_updated"])
-            except (TypeError, ValueError):
-                steam_ts = None
-        elif wid and wid in self.acf_latest_times:
-            steam_ts = self.acf_latest_times[wid]
-
-        is_outdated = bool(steam_ts is not None and local_ts is not None and steam_ts > local_ts)
-
-        steam_payload: dict[str, Any] | None = None
-        if steam_entry is not None:
-            steam_payload = {
-                "publishedfileid": steam_entry.get("publishedfileid"),
-                "title": steam_entry.get("title", ""),
-                "time_updated": steam_entry.get("time_updated"),
-                "file_size": steam_entry.get("file_size"),
-                "preview_url": steam_entry.get("preview_url", ""),
-                "tags": steam_entry.get("tags", []),
-            }
-            if include_description:
-                steam_payload["description"] = steam_entry.get("description", "")
-
-        return {
-            "registry_id": desc.registry_id,
-            "name": desc.name,
-            "supported_version": desc.supported_version,
-            "version_status": desc.version_status,
-            "remote_file_id": desc.remote_file_id,
-            "tags": desc.tags,
-            "picture": desc.picture,
-            "version": desc.version,
-            "path": str(desc.path) if desc.path else None,
-            "archive": str(desc.archive) if desc.archive else None,
-            "is_archive": desc.archive is not None,
-            "replace_path": desc.replace_path,
-            "dependencies": desc.dependencies,
-            "parse_warnings": desc.parse_warnings,
-            "steam": steam_payload,
-            "is_outdated": is_outdated,
-            "win_count": win_count,
-            "loss_count": loss_count,
-        }
+        return build_mod_summary_payload(
+            desc,
+            user_dir=self.paths.user_dir,
+            acf_installed_times=self.acf_installed_times,
+            acf_latest_times=self.acf_latest_times,
+            steam_items=steam_items,
+            win_count=win_count,
+            loss_count=loss_count,
+            include_description=include_description,
+        )

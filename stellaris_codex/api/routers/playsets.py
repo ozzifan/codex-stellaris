@@ -14,11 +14,13 @@ from stellaris_codex.api.deps import (
     get_codex_state,
 )
 from stellaris_codex.api.schemas import (
+    ApplyPlaysetResponse,
     CreatePlaysetRequest,
     CreateSnapshotRequest,
     FixDependenciesRequest,
     ImportCollectionRequest,
     ImportParadoxRequest,
+    PlaysetsListResponse,
     UpdatePlaysetRequest,
 )
 from stellaris_codex.api.state import CodexState
@@ -40,7 +42,7 @@ from stellaris_codex.validate.whatif import WhatIfRequest, simulate_whatif
 router = APIRouter()
 
 
-@router.get("/api/playsets")
+@router.get("/api/playsets", response_model=PlaysetsListResponse)
 def list_playsets(state: CodexState = Depends(get_codex_state)) -> dict[str, Any]:
     summaries = []
     for ps in state.store.list_playsets():
@@ -311,7 +313,7 @@ def export_json_playset(slug: str, state: CodexState = Depends(get_codex_state))
     return {"export": exported, "warnings": warnings}
 
 
-@router.post("/api/playsets/{slug}/apply")
+@router.post("/api/playsets/{slug}/apply", response_model=ApplyPlaysetResponse)
 def apply_playset(slug: str, state: CodexState = Depends(get_codex_state)) -> dict[str, Any]:
     valid = _validate_slug_or_400(slug)
     if state.paths.user_dir is None:

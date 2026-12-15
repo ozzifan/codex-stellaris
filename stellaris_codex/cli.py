@@ -18,8 +18,9 @@ from stellaris_codex.validate.candidates import scan_candidates
 
 
 def _find_available_port(host: str, start_port: int, max_attempts: int = 50) -> int:
+    family = socket.AF_INET6 if ":" in host else socket.AF_INET
     for port in range(start_port, start_port + max_attempts):
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        with socket.socket(family, socket.SOCK_STREAM) as sock:
             try:
                 sock.bind((host, port))
                 return port
@@ -79,6 +80,8 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    import sys
+
     parser = _build_parser()
     args = parser.parse_args(argv)
 
@@ -87,6 +90,16 @@ def main(argv: list[str] | None = None) -> int:
         user_dir=args.user_dir,
         workshop_dir=args.workshop_dir,
     )
+
+    try:
+        return _run_cli(args, paths)
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
+
+
+def _run_cli(args: argparse.Namespace, paths) -> int:
+    import sys
 
     if args.check:
         state = CodexState(
@@ -188,8 +201,6 @@ def main(argv: list[str] | None = None) -> int:
         if args.strict and s["errors"] > 0:
             return 2
         return 0
-
-    import sys
 
     if args.host in ("0.0.0.0", "::", ""):
         allowed_hosts = ["*"]

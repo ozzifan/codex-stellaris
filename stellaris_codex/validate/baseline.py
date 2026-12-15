@@ -239,6 +239,56 @@ def _check_dependencies(
             )
 
 
+def _audit_error_log_findings(
+    findings: list[AuditFinding],
+    user_dir: Path | None,
+    world_index: WorldIndex,
+    layer_by_idx: dict[int, Any],
+    include_error_log: bool,
+    error_log_cache: ErrorLogCache | None,
+) -> tuple[float | None, ErrorLogCache | None]:
+    """Parse `user_dir/logs/error.log` (cached) and attribute errors to active mod layers."""
+    error_log_mtime: float | None = None
+    out_cache = error_log_cache
+    if not include_error_log or user_dir is None:
+        return error_log_mtime, out_cache
+    error_log_path = user_dir / "logs" / "error.log"
+    if not error_log_path.is_file():
+        return error_log_mtime, out_cache
+
+    relpath_counts, error_log_mtime, out_cache = parse_error_log_cached(
+        error_log_path, cache=error_log_cache
+    )
+    mod_errors: dict[int, dict[str, int]] = defaultdict(dict)
+    for relpath, count in relpath_counts.items():
+        hit = world_index.active_files.get(relpath)
+        if hit is None:
+            continue
+        layer_idx, _fe = hit
+        if layer_idx > 0:
+            mod_errors[layer_idx][relpath] = count
+
+    for layer_idx, path_counts in mod_errors.items():
+        layer = layer_by_idx.get(layer_idx)
+        if layer is None:
+            continue
+        total_hits = sum(path_counts.values())
+        top_paths = ", ".join(
+            f"{p} ({c})"
+            for p, c in sorted(path_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:5]
+        )
+        _add_finding(
+            findings,
+            code="engine_log_errors",
+            severity="info",
+            category="logs",
+            title=f"Engine log errors in {layer.mod_name} ({total_hits})",
+            detail=f"error.log attributed {total_hits} error(s) to {layer.mod_name}: {top_paths}.",
+            registry_ids=(layer.registry_id,),
+        )
+    return error_log_mtime, out_cache
+
+
 def audit_baseline(
     playset: Playset | None,
     world_index: WorldIndex,
@@ -479,41 +529,9 @@ def audit_baseline(
             )
 
     # Error log attribution
-    error_log_mtime: float | None = None
-    out_cache = error_log_cache
-    if include_error_log and user_dir is not None:
-        error_log_path = user_dir / "logs" / "error.log"
-        if error_log_path.is_file():
-            relpath_counts, error_log_mtime, out_cache = parse_error_log_cached(
-                error_log_path, cache=error_log_cache
-            )
-            mod_errors: dict[int, dict[str, int]] = defaultdict(dict)
-            for relpath, count in relpath_counts.items():
-                hit = world_index.active_files.get(relpath)
-                if hit is None:
-                    continue
-                layer_idx, _fe = hit
-                if layer_idx > 0:
-                    mod_errors[layer_idx][relpath] = count
-
-            for layer_idx, path_counts in mod_errors.items():
-                layer = layer_by_idx.get(layer_idx)
-                if layer is None:
-                    continue
-                total_hits = sum(path_counts.values())
-                top_paths = ", ".join(
-                    f"{p} ({c})"
-                    for p, c in sorted(path_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:5]
-                )
-                _add_finding(
-                    findings,
-                    code="engine_log_errors",
-                    severity="info",
-                    category="logs",
-                    title=f"Engine log errors in {layer.mod_name} ({total_hits})",
-                    detail=f"error.log attributed {total_hits} error(s) to {layer.mod_name}: {top_paths}.",
-                    registry_ids=(layer.registry_id,),
-                )
+    error_log_mtime, out_cache = _audit_error_log_findings(
+        findings, user_dir, world_index, layer_by_idx, include_error_log, error_log_cache
+    )
 
     # Codex patch workspace checks
     if patch_workspace is not None:
