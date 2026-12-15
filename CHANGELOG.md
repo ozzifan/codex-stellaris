@@ -12,6 +12,14 @@ All notable changes to **codex; Stellaris** will be documented in this file.
 - **Catalog & Pop-Out Tech Whiteboard:** Searchable English encyclopedia across 10 curated categories plus generic folders, on-demand entity inspector, and interactive pop-out Tech Whiteboard (`/?view=tech-whiteboard`).
 - **CLI & Tooling:** `codex-stellaris` (and `stellaris-codex` alias) console entry points with strictly read-only `--check` and `--validate` (`--strict`) modes, `--allow-host` LAN host allowlisting, Pydantic OpenAPI response schemas (`tools/agent/export_openapi.py`), ruff + ESLint + Vitest + pytest CI across Linux and Windows, and pre-built `stellaris_codex/static/` bundle.
 
+### Fixed
+- `.mod` descriptors: a Windows path with a trailing backslash (`path="C:\mods\x\"`) no longer swallows the rest of the line, text fields keep escaped quotes (`name="Top \"#1\" Edition"`), and doubled separators in UNC paths (`\\nas\\share\\mod`) are collapsed. Path-style fields (`path`, `archive`, `replace_path`) now read backslashes literally; other fields keep `\"` and `\\` escapes.
+- Patch workspace: unreadable entry files are listed (`corrupt_entries` in the API, with a warning panel in Patch Builder) and each can be deleted, even when several are corrupt at once or the file name is not a normal entry ID. Rebuilding resumes once none remain.
+- CLI: `--allow-host` values are normalized (ports, schemes, trailing dots, IPv6 zone IDs) or rejected with a clear message; `--allow-host '*'` always prints a DNS-rebinding warning; "no free port" exits with a message instead of a traceback.
+- Patch Builder: asks before discarding unsaved edits when switching entries or patches, and no longer briefly shows the pre-save text after Save.
+- Pop-up windows: focus returns to the opening control even when the dialog autofocuses a field (e.g. Create / Clone Playset); hidden elements no longer break the Tab focus trap; Escape during IME composition no longer closes a dialog.
+- Manual merge editor: text typed while the Smart Merge preview is loading is kept and counts as unsaved; re-seeding from the current side no longer triggers a false "unsaved changes" prompt; seeding over typed edits asks first.
+
 ### Security & Hardening
 - Enforced an IPv4/IPv6-safe `Host` header allowlist to block DNS-rebinding attacks (keeping loopback, local hostname, and local interface IPs protected even on `--host 0.0.0.0` unless explicitly opted out) alongside `Origin`, `Sec-Fetch-Site`, and `X-Codex-Request` CSRF checks.
 - Reordered Paradox Launcher sync to commit `launcher-v2.sqlite` before writing `dlc_load.json`, added never-overwritten `.codex.orig.bak` plus rolling timestamped backups via `sqlite3.Connection.backup()`, and hardened the `psutil` running-process guard (Proton/Wine `.exe` detection, self-PID exclusion, fail-closed error handling).
