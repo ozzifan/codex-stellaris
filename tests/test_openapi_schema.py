@@ -1,4 +1,4 @@
-"""OpenAPI response schema and TypeScript drift-guard tests."""
+"""OpenAPI response model verification tests."""
 
 from __future__ import annotations
 
@@ -35,3 +35,7 @@ def test_openapi_schema_exposes_typed_response_models(tmp_path: Path) -> None:
     assert "applied" in apply_props
     assert "enabled_count" in apply_props
     assert "applied_mods" not in apply_props
+
+    status_props = schemas["StatusResponse"]["properties"]
+    assert "has_unapplied_changes" in status_props
+    assert "active_mods" in status_props

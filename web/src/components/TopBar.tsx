@@ -437,13 +437,19 @@ export function TopBar({
             <ShieldAlert className="h-4 w-4 shrink-0 text-rose-400" />
             <span>
               <strong>Apply to Paradox is locked:</strong>{" "}
-              {paradoxStatus.stellaris_running && paradoxStatus.launcher_running
-                ? "Stellaris and Paradox Launcher are currently running."
-                : paradoxStatus.stellaris_running
-                  ? "Stellaris (stellaris.exe) is currently running."
-                  : "Paradox Launcher (dowser / Paradox Launcher.exe) is currently running."}{" "}
-              Close them before writing to <code>dlc_load.json</code> or{" "}
-              <code>launcher-v2.sqlite</code>.
+              {paradoxStatus.check_failed || (!paradoxStatus.stellaris_running && !paradoxStatus.launcher_running) ? (
+                "Could not verify whether Stellaris or Paradox Launcher is running — writes are blocked for safety."
+              ) : (
+                <>
+                  {paradoxStatus.stellaris_running && paradoxStatus.launcher_running
+                    ? "Stellaris and Paradox Launcher are currently running."
+                    : paradoxStatus.stellaris_running
+                      ? "Stellaris (stellaris.exe) is currently running."
+                      : "Paradox Launcher (dowser / Paradox Launcher.exe) is currently running."}{" "}
+                  Close them before writing to <code>dlc_load.json</code> or{" "}
+                  <code>launcher-v2.sqlite</code>.
+                </>
+              )}
             </span>
           </div>
         </div>

@@ -1833,6 +1833,13 @@ def test_trusted_host_middleware_blocks_dns_rebinding(tmp_path: Path):
     )
     assert local_client.get("/api/status").status_code == 200
 
+    ipv6_client = TestClient(
+        app,
+        base_url="http://127.0.0.1:8765",
+        headers={"X-Codex-Request": "1", "Host": "[::1]:8765"},
+    )
+    assert ipv6_client.get("/api/status").status_code == 200
+
 
 def test_h4_resolve_active_uses_lock_and_invalidates_epochs_after_swap(tmp_path: Path):
     import threading

@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import threading
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from stellaris_codex.api.routers import catalog, conflicts, patches, playsets, system, validate
 from stellaris_codex.api.state import CodexState, IndexingProgress
@@ -50,7 +50,11 @@ def create_app(
     )
     app = FastAPI(title="codex; Stellaris", version="0.1.0")
     effective_hosts = list(allowed_hosts) if allowed_hosts is not None else ["127.0.0.1", "localhost", "[::1]"]
-    app.add_middleware(TrustedHostMiddleware, allowed_hosts=effective_hosts)
+    allowed_host_set = {
+        h.strip().strip("[]").lower()
+        for h in effective_hosts
+        if h and h.strip()
+    }
     app.state.codex = state
     app.state._paradox_cache_lock = threading.Lock()
     app.state._paradox_cache_ts = 0.0
@@ -89,6 +93,20 @@ def create_app(
                 return JSONResponse({"detail": "Cross-origin mutating requests are forbidden"}, status_code=403)
             if request.headers.get("x-codex-request") != "1":
                 return JSONResponse({"detail": "Missing X-Codex-Request header"}, status_code=403)
+        return await call_next(request)
+
+    @app.middleware("http")
+    async def _host_allowlist(request: Request, call_next):
+        if "*" not in allowed_host_set:
+            raw_host = request.headers.get("host", "").strip()
+            hostname = ""
+            if raw_host:
+                try:
+                    hostname = (urlsplit(f"//{raw_host}").hostname or "").lower()
+                except ValueError:
+                    hostname = ""
+            if not hostname or hostname not in allowed_host_set:
+                return JSONResponse({"detail": "Invalid host header"}, status_code=400)
         return await call_next(request)
 
     _mount_router(app, system.router)

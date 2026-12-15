@@ -428,6 +428,17 @@ class PatchWorkspace:
         entry_path = patch_dir / "entries" / f"{entry.entry_id}.json"
         _atomic_write_json(entry_path, asdict(entry))
 
+    def _snapshot_files(self, paths: list[Path]) -> dict[Path, bytes | None]:
+        return {p: (p.read_bytes() if p.is_file() else None) for p in paths}
+
+    def _restore_snapshot(self, snapshot: dict[Path, bytes | None]) -> None:
+        for path, data in snapshot.items():
+            if data is None:
+                path.unlink(missing_ok=True)
+            else:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(data)
+
     def upsert_entry(
         self,
         slug: str,
@@ -441,14 +452,23 @@ class PatchWorkspace:
         patch_dir = self._patch_dir(slug)
         meta = self._load_meta(slug)
 
+        snap = self._snapshot_files([
+            patch_dir / "entries" / f"{entry.entry_id}.json",
+            patch_dir / "blobs" / f"{entry.entry_id}.bin",
+            patch_dir / "patch.json",
+        ])
         now = _utc_now_iso()
-        self._write_entry_to_disk(patch_dir, entry, now, blob_bytes=blob_bytes)
+        try:
+            self._write_entry_to_disk(patch_dir, entry, now, blob_bytes=blob_bytes)
 
-        meta.updated_at = now
-        _atomic_write_json(patch_dir / "patch.json", asdict(meta))
+            meta.updated_at = now
+            _atomic_write_json(patch_dir / "patch.json", asdict(meta))
 
-        entries = self._load_entries(slug)
-        materialize_patch_tree(patch_dir, slug, entries)
+            entries = self._load_entries(slug)
+            materialize_patch_tree(patch_dir, slug, entries)
+        except Exception:
+            self._restore_snapshot(snap)
+            raise
 
         self._run_git(["add", "-A", "--", f"{slug}/"])
         self._commit_if_staged(f"patch({slug}): upsert entry {entry.entry_id}")
@@ -471,15 +491,25 @@ class PatchWorkspace:
         patch_dir = self._patch_dir(slug)
         meta = self._load_meta(slug)
 
-        now = _utc_now_iso()
+        watched = [patch_dir / "patch.json"]
         for entry in entries:
-            self._write_entry_to_disk(patch_dir, entry, now)
+            watched.append(patch_dir / "entries" / f"{entry.entry_id}.json")
+            watched.append(patch_dir / "blobs" / f"{entry.entry_id}.bin")
+        snap = self._snapshot_files(watched)
 
-        meta.updated_at = now
-        _atomic_write_json(patch_dir / "patch.json", asdict(meta))
+        now = _utc_now_iso()
+        try:
+            for entry in entries:
+                self._write_entry_to_disk(patch_dir, entry, now)
 
-        all_entries = self._load_entries(slug)
-        materialize_patch_tree(patch_dir, slug, all_entries)
+            meta.updated_at = now
+            _atomic_write_json(patch_dir / "patch.json", asdict(meta))
+
+            all_entries = self._load_entries(slug)
+            materialize_patch_tree(patch_dir, slug, all_entries)
+        except Exception:
+            self._restore_snapshot(snap)
+            raise
 
         self._run_git(["add", "-A", "--", f"{slug}/"])
         self._commit_if_staged(commit_message or f"patch({slug}): upsert {len(entries)} entries")

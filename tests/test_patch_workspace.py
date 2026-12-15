@@ -452,4 +452,58 @@ def test_corrupt_entry_json_skipped_in_list_and_get_patch(tmp_path: Path) -> Non
     assert detail["entries"][0]["entry_id"] == "valid11111111111"
 
 
+def test_p2_3_case_collision_rolls_back_entry_write_and_allows_next_edit(tmp_path: Path) -> None:
+    from stellaris_codex.patch.materializer import FilenameSelectionError
+
+    ws_root = tmp_path / "codex_patches"
+    ws = PatchWorkspace(ws_root)
+    ws.create_patch(name="Rollback", slug="rollback")
+
+    ws.upsert_entry(
+        "rollback",
+        PatchEntry(
+            entry_id="e_lower",
+            tier="file",
+            category="common/buildings",
+            key="common/buildings/foo.txt",
+            rule="LOAD_ORDER",
+            target_filename="common/buildings/foo.txt",
+            content="a = 1\n",
+        ),
+    )
+
+    with pytest.raises(FilenameSelectionError):
+        ws.upsert_entry(
+            "rollback",
+            PatchEntry(
+                entry_id="e_upper",
+                tier="file",
+                category="common/buildings",
+                key="common/buildings/FOO.txt",
+                rule="LOAD_ORDER",
+                target_filename="common/buildings/FOO.txt",
+                content="a = 2\n",
+            ),
+        )
+
+    # Failed materialization must roll back e_upper.json so subsequent valid writes succeed
+    assert not (ws_root / "rollback" / "entries" / "e_upper.json").exists()
+    assert [e["entry_id"] for e in ws.get_patch("rollback")["entries"]] == ["e_lower"]
+
+    ws.upsert_entry(
+        "rollback",
+        PatchEntry(
+            entry_id="e_other",
+            tier="file",
+            category="common/buildings",
+            key="common/buildings/bar.txt",
+            rule="LOAD_ORDER",
+            target_filename="common/buildings/bar.txt",
+            content="b = 3\n",
+        ),
+    )
+    assert {e["entry_id"] for e in ws.get_patch("rollback")["entries"]} == {"e_lower", "e_other"}
+
+
+
 

@@ -101,11 +101,28 @@ function assembleMergedBlock(
 
     if (!selectedRaw) continue;
 
+    let inString = false;
     for (const line of selectedRaw.split(/\r?\n/)) {
-      if (line.trim()) {
+      if (inString) {
+        bodyLines.push(line);
+      } else if (line.trim()) {
         bodyLines.push(`    ${line}`);
       } else {
         bodyLines.push("");
+      }
+      for (let idx = 0; idx < line.length; idx += 1) {
+        const ch = line[idx];
+        if (inString) {
+          if (ch === "\\" && idx + 1 < line.length) {
+            idx += 1;
+            continue;
+          }
+          if (ch === '"') inString = false;
+        } else if (ch === '"') {
+          inString = true;
+        } else if (ch === "#") {
+          break;
+        }
       }
     }
   }

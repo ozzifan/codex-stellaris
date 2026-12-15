@@ -7,7 +7,7 @@
 > - **Close Stellaris and Paradox Launcher** before clicking **Apply to Paradox** or deploying/undeploying patch mods. The process guard blocks writes when running processes are detected and fails closed if process inspection fails.
 > - **Back up your Paradox user folder** (`dlc_load.json` and `launcher-v2.sqlite`) before first use. On every apply, **codex; Stellaris** preserves a never-overwritten `.codex.orig.bak` alongside up to 10 rolling timestamped backups (using SQLite's backup API for WAL safety).
 > - **Do not expose `--host 0.0.0.0` on untrusted networks.** By default the server binds to `127.0.0.1` and enforces a loopback `Host` allowlist; binding to `0.0.0.0` exposes unauthenticated write endpoints to your local network.
-> - **Smart Merge is Experimental:** blocks containing `else`/`else_if` chains or inline `#` comments are refused and routed to the **Raw Clausewitz Editor**.
+> - **Smart Merge:** Automatically groups `if`/`else_if`/`else` chains and preserves `#` comments; you can switch to the **Raw Clausewitz Editor** tab at any time for full manual edits.
 
 ---
 

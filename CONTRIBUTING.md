@@ -30,6 +30,7 @@ If you modified anything under `web/`, you **must** run the frontend tests, type
 
 ```bash
 cd web
+npm run lint
 npm test
 npx tsc --noEmit
 npm run build
