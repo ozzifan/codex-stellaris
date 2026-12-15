@@ -18,7 +18,7 @@ from stellaris_codex.patch.deploy import UnmanagedModError
 from stellaris_codex.patch.materializer import FilenameSelectionError
 from stellaris_codex.patch.workspace import GitConflictError, GitUnavailableError
 from stellaris_codex.playsets.paradox_sync import ParadoxRunningError, get_paradox_process_status
-from stellaris_codex.playsets.store import validate_slug
+from stellaris_codex.playsets.store import validate_slug, validate_snapshot_id
 
 
 def _utc_now_iso() -> str:
@@ -28,6 +28,13 @@ def _utc_now_iso() -> str:
 def _validate_slug_or_400(slug: str) -> str:
     try:
         return validate_slug(slug)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+def _validate_snapshot_id_or_400(snapshot_id: str) -> str:
+    try:
+        return validate_snapshot_id(snapshot_id)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

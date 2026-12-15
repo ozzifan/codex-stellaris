@@ -8,6 +8,9 @@ import type {
   ConflictDiffResponse,
   ConflictListResponse,
   CreatePatchEntryRequest,
+  DependencyFixApplyResponse,
+  DependencyFixPreviewResponse,
+  DependencyFixStrategy,
   DeployPatchResponse,
   ExportPlaysetResponse,
   ImportCollectionResponse,
@@ -21,9 +24,13 @@ import type {
   PatchEntryDto,
   PatchSummary,
   PlaysetDetail,
+  PlaysetDiffResponse,
   PlaysetItemDto,
   PlaysetListResponse,
+  PlaysetSnapshotDto,
+  PlaysetSnapshotsResponse,
   ResolveConflictRequest,
+  RestorePlaysetSnapshotResponse,
   RevertPatchResponse,
   ScriptImpactReportDto,
   SendCatalogToPatchRequest,
@@ -538,6 +545,72 @@ export const api = {
       {
         method: "POST",
         body: JSON.stringify(payload),
+      },
+    );
+  },
+
+  listPlaysetSnapshots(slug: string): Promise<PlaysetSnapshotsResponse> {
+    return requestJson<PlaysetSnapshotsResponse>(
+      `/api/playsets/${encodeURIComponent(slug)}/snapshots`,
+    );
+  },
+
+  createPlaysetSnapshot(slug: string, label = ""): Promise<PlaysetSnapshotDto> {
+    return requestJson<PlaysetSnapshotDto>(
+      `/api/playsets/${encodeURIComponent(slug)}/snapshots`,
+      {
+        method: "POST",
+        body: JSON.stringify({ label }),
+      },
+    );
+  },
+
+  restorePlaysetSnapshot(
+    slug: string,
+    snapshotId: string,
+  ): Promise<RestorePlaysetSnapshotResponse> {
+    return requestJson<RestorePlaysetSnapshotResponse>(
+      `/api/playsets/${encodeURIComponent(slug)}/snapshots/${encodeURIComponent(snapshotId)}/restore`,
+      {
+        method: "POST",
+      },
+    );
+  },
+
+  comparePlaysets(
+    left: string,
+    right: string,
+    leftSnapshot?: string,
+    rightSnapshot?: string,
+  ): Promise<PlaysetDiffResponse> {
+    const qs = new URLSearchParams({ left, right });
+    if (leftSnapshot) qs.set("left_snapshot", leftSnapshot);
+    if (rightSnapshot) qs.set("right_snapshot", rightSnapshot);
+    return requestJson<PlaysetDiffResponse>(`/api/playsets/compare?${qs.toString()}`);
+  },
+
+  previewFixDependencies(
+    slug: string,
+    strategy: DependencyFixStrategy = "minimal",
+  ): Promise<DependencyFixPreviewResponse> {
+    return requestJson<DependencyFixPreviewResponse>(
+      `/api/playsets/${encodeURIComponent(slug)}/fix-dependencies/preview`,
+      {
+        method: "POST",
+        body: JSON.stringify({ strategy }),
+      },
+    );
+  },
+
+  applyFixDependencies(
+    slug: string,
+    strategy: DependencyFixStrategy = "minimal",
+  ): Promise<DependencyFixApplyResponse> {
+    return requestJson<DependencyFixApplyResponse>(
+      `/api/playsets/${encodeURIComponent(slug)}/fix-dependencies/apply`,
+      {
+        method: "POST",
+        body: JSON.stringify({ strategy }),
       },
     );
   },

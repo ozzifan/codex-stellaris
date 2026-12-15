@@ -1046,6 +1046,7 @@ def test_api_route_table_order_and_operation_ids(tmp_path: Path):
         ("GET", "/api/playsets"),
         ("POST", "/api/playsets"),
         ("GET", "/api/playsets/paradox"),
+        ("GET", "/api/playsets/compare"),
         ("POST", "/api/playsets/import/paradox"),
         ("POST", "/api/playsets/import/collection"),
         ("POST", "/api/playsets/import/json"),
@@ -1055,6 +1056,11 @@ def test_api_route_table_order_and_operation_ids(tmp_path: Path):
         ("POST", "/api/playsets/{slug}/activate"),
         ("GET", "/api/playsets/{slug}/export/json"),
         ("POST", "/api/playsets/{slug}/apply"),
+        ("GET", "/api/playsets/{slug}/snapshots"),
+        ("POST", "/api/playsets/{slug}/snapshots"),
+        ("POST", "/api/playsets/{slug}/snapshots/{snapshot_id}/restore"),
+        ("POST", "/api/playsets/{slug}/fix-dependencies/preview"),
+        ("POST", "/api/playsets/{slug}/fix-dependencies/apply"),
         ("GET", "/api/mods"),
         ("GET", "/api/mods/detail"),
         ("POST", "/api/steam/refresh"),
@@ -1090,15 +1096,16 @@ def test_api_route_table_order_and_operation_ids(tmp_path: Path):
         ("POST", "/api/validate/script-impact/scan"),
     ]
 
-    assert len(api_routes) == 49
+    assert len(api_routes) == 55
     assert api_routes == expected_api_routes
 
     # Route-order invariants
     assert api_routes.index(("GET", "/api/playsets/paradox")) < api_routes.index(("GET", "/api/playsets/{slug}"))
+    assert api_routes.index(("GET", "/api/playsets/compare")) < api_routes.index(("GET", "/api/playsets/{slug}"))
     assert api_routes.index(("GET", "/api/patches/history")) < api_routes.index(("GET", "/api/patches/{slug}"))
     assert all_routes[-1] == ("GET", "/{full_path:path}")
 
-    # OpenAPI operationIds present and unique for all 49 /api/* operations
+    # OpenAPI operationIds present and unique for all 55 /api/* operations
     schema = app.openapi()
     operation_ids: list[str] = []
     for method, path in expected_api_routes:
@@ -1106,7 +1113,7 @@ def test_api_route_table_order_and_operation_ids(tmp_path: Path):
         op_id = op.get("operationId")
         assert isinstance(op_id, str) and op_id
         operation_ids.append(op_id)
-    assert len(set(operation_ids)) == 49
+    assert len(set(operation_ids)) == 55
 
 
 def test_patch_entry_crud_and_sync_reindex(tmp_path: Path):
@@ -1562,6 +1569,149 @@ def test_conflict_merge_preview_and_dual_layer_var_resolution(tmp_path: Path):
         "@right_only": "30",
         "@shared_var": "10",
     }
+
+
+def test_playset_snapshots_compare_and_fix_dependencies(tmp_path: Path):
+    game, user, data = _setup_fixture_env(tmp_path)
+    # Add dependencies={"NSC3"} to OtherMod (mod/ugc_999999999.mod) so placing it before NSC3 is late
+    mod2_desc = user / "mod" / "ugc_999999999.mod"
+    mod2_desc.write_text(
+        mod2_desc.read_text(encoding="utf-8") + 'dependencies={\n\t"NSC3"\n}\n',
+        encoding="utf-8",
+    )
+
+    app = create_app(paths=discover_paths(game_dir=game, user_dir=user), data_root=data)
+    client = TestClient(app, headers={"X-Codex-Request": "1"})
+
+    # Create primary playset with OtherMod before NSC3 (late dependency) and activate it
+    created = client.post("/api/playsets", json={"name": "Main Playset", "slug": "main-ps"})
+    assert created.status_code == 200
+    initial_items = [
+        {"type": "mod", "registry_id": "mod/ugc_999999999.mod", "enabled": True},
+        {"type": "mod", "registry_id": "mod/ugc_683230077.mod", "enabled": True},
+    ]
+    assert client.put("/api/playsets/main-ps", json={"items": initial_items}).status_code == 200
+    assert client.post("/api/playsets/main-ps/activate").status_code == 200
+
+    # Create a second playset for playset-vs-playset compare
+    other = client.post(
+        "/api/playsets",
+        json={"name": "Other Playset", "slug": "other-ps", "clone_from": "main-ps"},
+    )
+    assert other.status_code == 200
+    assert (
+        client.put(
+            "/api/playsets/other-ps",
+            json={"items": [{"type": "mod", "registry_id": "mod/ugc_683230077.mod", "enabled": True}]},
+        ).status_code
+        == 200
+    )
+
+    # 1. Create manual snapshot & list snapshots
+    snap_res = client.post(
+        "/api/playsets/main-ps/snapshots",
+        json={"label": "Before experiment"},
+    )
+    assert snap_res.status_code == 200
+    snap_data = snap_res.json()
+    assert snap_data["reason"] == "manual"
+    assert snap_data["label"] == "Before experiment"
+    snap_id = snap_data["snapshot_id"]
+
+    snaps_list = client.get("/api/playsets/main-ps/snapshots")
+    assert snaps_list.status_code == 200
+    assert snaps_list.json()["slug"] == "main-ps"
+    assert snaps_list.json()["snapshots"][0]["snapshot_id"] == snap_id
+
+    # Edit name & items so current diverges from snapshot
+    edited = client.put(
+        "/api/playsets/main-ps",
+        json={
+            "name": "Edited Main Playset",
+            "items": [{"type": "mod", "registry_id": "mod/ugc_683230077.mod", "enabled": False}],
+        },
+    )
+    assert edited.status_code == 200
+
+    # 2. Compare playset vs playset, playset vs snapshot, and traversal 400 rejection
+    cmp_ps = client.get(
+        "/api/playsets/compare",
+        params={"left": "main-ps", "right": "other-ps"},
+    )
+    assert cmp_ps.status_code == 200
+    assert cmp_ps.json()["summary"]["toggled"] == 1
+
+    cmp_snap = client.get(
+        "/api/playsets/compare",
+        params={"left": "main-ps", "right": "main-ps", "left_snapshot": snap_id},
+    )
+    assert cmp_snap.status_code == 200
+    assert cmp_snap.json()["summary"]["removed"] == 1
+    assert cmp_snap.json()["summary"]["toggled"] == 1
+
+    for bad_params in (
+        {"left": "../etc", "right": "main-ps"},
+        {"left": "main-ps", "right": "../etc"},
+        {"left": "main-ps", "right": "main-ps", "left_snapshot": "../bad"},
+        {"left": "main-ps", "right": "main-ps", "right_snapshot": "../bad"},
+    ):
+        assert client.get("/api/playsets/compare", params=bad_params).status_code == 400
+
+    # 3. Restore snapshot -> restores name + items, saves pre_restore, re-resolves active
+    restored = client.post(f"/api/playsets/main-ps/snapshots/{snap_id}/restore")
+    assert restored.status_code == 200
+    r_json = restored.json()
+    assert r_json["restored_snapshot_id"] == snap_id
+    assert r_json["playset"]["name"] == "Main Playset"
+    assert [i["registry_id"] for i in r_json["playset"]["items"]] == [
+        "mod/ugc_999999999.mod",
+        "mod/ugc_683230077.mod",
+    ]
+    assert client.get("/api/status").json()["active_mods"] == 2
+
+    snaps_after_restore = client.get("/api/playsets/main-ps/snapshots").json()["snapshots"]
+    assert any(s["reason"] == "pre_restore" for s in snaps_after_restore)
+
+    # 4. Fix-dependencies preview (with What-If summary & exact simulated_enabled_order)
+    preview = client.post(
+        "/api/playsets/main-ps/fix-dependencies/preview",
+        json={"strategy": "minimal"},
+    )
+    assert preview.status_code == 200
+    p_json = preview.json()
+    assert p_json["initial_late_count"] == 1
+    assert p_json["remaining_late_count"] == 0
+    assert len(p_json["moves"]) == 1
+    assert p_json["whatif_summary"] is not None
+    assert "new_conflicts_count" in p_json["whatif_summary"]
+    assert "resolved_conflicts_count" in p_json["whatif_summary"]
+    assert "winner_changed_count" in p_json["whatif_summary"]
+    assert p_json["simulated_enabled_order"] == p_json["plan_enabled_order"]
+
+    # 5. Fix-dependencies apply -> saves pre_fix_deps, reorders items, clears late dependencies
+    applied = client.post(
+        "/api/playsets/main-ps/fix-dependencies/apply",
+        json={"strategy": "minimal"},
+    )
+    assert applied.status_code == 200
+    a_json = applied.json()
+    assert a_json["applied"] is True
+    assert [i["registry_id"] for i in a_json["playset"]["items"]] == [
+        "mod/ugc_683230077.mod",
+        "mod/ugc_999999999.mod",
+    ]
+
+    snaps_after_fix = client.get("/api/playsets/main-ps/snapshots").json()["snapshots"]
+    assert any(s["reason"] == "pre_fix_deps" for s in snaps_after_fix)
+
+    preview_after = client.post(
+        "/api/playsets/main-ps/fix-dependencies/preview",
+        json={"strategy": "minimal"},
+    )
+    assert preview_after.status_code == 200
+    assert preview_after.json()["initial_late_count"] == 0
+    assert preview_after.json()["moves"] == []
+
 
 
 

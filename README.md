@@ -7,6 +7,8 @@
 ## Features
 
 - **Playsets & MO2-Style Separators:** Create, duplicate, reorder, and filter named playsets (`playsets/<slug>.json`) with collapsible, color-coded section separators for organizing large mod lists.
+- **Playset Snapshots, Undo & Compare:** Automatic ring-buffer JSON snapshots (`playsets/.snapshots/<slug>/`, up to 25 per playset with 10-second `auto_edit` coalescing and named manual checkpoints), 1-click **Undo** / **Restore**, and side-by-side **Compare** (`Moved`, `Added`, `Removed`, `Toggled`) between any two playsets or snapshots.
+- **One-Click Dependency Auto-Fixer:** Fixpoint minimal-movement topological sorter (`Minimal (Auto)`, `Move Requirements Up`, `Move Dependents Down`) that resolves late `.mod` dependencies (including normalized and token-Jaccard matches), preserves separators and deployed Codex patches, previews What-If conflict deltas before applying, and saves a `pre_fix_deps` snapshot automatically.
 - **Safe Paradox Launcher Sync:** Import from and apply directly to `dlc_load.json` and `launcher-v2.sqlite` with:
   - Automatic `.codex.bak` backups before any write.
   - A **running-process safety guard** that blocks writes (`409 Conflict`) while `stellaris.exe`, `Paradox Launcher.exe`, or `dowser.exe` (or their macOS/Linux equivalents) are running.
@@ -177,7 +179,7 @@ run.py / stellaris_codex/__main__.py
   ├── env.py                 # Cross-platform path & game version discovery
   ├── model/types.py         # Core dataclasses (ModDescriptor, Playset, ConflictRecord, etc.)
   ├── formats/               # Parsers: descriptor.py, clausewitz.py, localisation.py, vdf.py
-  ├── playsets/              # store.py, paradox_sync.py, steam_api.py
+  ├── playsets/              # store.py, paradox_sync.py, steam_api.py, diff.py, sorter.py
   ├── index/                 # rules.py, vfs.py, cache.py, resolver.py (Tier 1 & Tier 2 engine)
   ├── catalog/               # loca.py, categories.py, parser.py, tech_tree.py (Encyclopedia & Tech Whiteboard)
   ├── patch/                 # materializer.py, smart_merge.py, workspace.py, deploy.py (Git-backed Patch Builder & Smart Merge)
