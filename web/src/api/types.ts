@@ -269,6 +269,8 @@ export interface PatchSummary {
   deployed: boolean;
   needs_deploy: boolean;
   registry_id: string;
+  /** Entry files in entries/ that could not be read; each can be deleted by its file stem. */
+  corrupt_entries?: string[];
 }
 
 export interface PatchMetaDto {
@@ -307,6 +309,8 @@ export interface PatchDetail {
   deployed: boolean;
   needs_deploy: boolean;
   registry_id: string;
+  /** Entry files in entries/ that could not be read; each can be deleted by its file stem. */
+  corrupt_entries?: string[];
 }
 
 export interface PatchCommitDto {

@@ -1117,6 +1117,28 @@ def test_api_route_table_order_and_operation_ids(tmp_path: Path):
     assert len(set(operation_ids)) == 56
 
 
+def test_corrupt_patch_entry_is_listed_and_deletable_over_http(tmp_path: Path):
+    game, user, data = _setup_fixture_env(tmp_path)
+    app = create_app(paths=discover_paths(game_dir=game, user_dir=user), data_root=data)
+    client = TestClient(app, base_url="http://127.0.0.1:8765", headers={"X-Codex-Request": "1"})
+    assert client.post("/api/patches", json={"name": "Broken", "slug": "broken"}).status_code == 200
+
+    entries_dir = next(data.rglob("codex_patches/broken/entries"))
+    (entries_dir / "Copy of e1.json").write_text("{ not json", encoding="utf-8")
+
+    listed = client.get("/api/patches").json()["patches"]
+    assert [p["corrupt_entries"] for p in listed if p["slug"] == "broken"] == [["Copy of e1.json"]]
+    assert client.get("/api/patches/broken").json()["corrupt_entries"] == ["Copy of e1.json"]
+
+    # Path traversal through the entry ID is still refused.
+    assert client.delete("/api/patches/broken/entries/..%5Cbroken").status_code == 400
+
+    deleted = client.delete("/api/patches/broken/entries/Copy%20of%20e1")
+    assert deleted.status_code == 200
+    assert deleted.json()["deleted"] == "Copy of e1"
+    assert deleted.json()["patch"]["corrupt_entries"] == []
+
+
 def test_patch_entry_crud_and_sync_reindex(tmp_path: Path):
     game, user, data = _setup_fixture_env(tmp_path)
     app = create_app(paths=discover_paths(game_dir=game, user_dir=user), data_root=data)

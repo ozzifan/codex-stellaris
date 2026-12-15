@@ -102,7 +102,7 @@ def create_app(
             hostname = ""
             if raw_host:
                 try:
-                    hostname = (urlsplit(f"//{raw_host}").hostname or "").lower()
+                    hostname = (urlsplit(f"//{raw_host}").hostname or "").split("%", 1)[0].lower()
                 except ValueError:
                     hostname = ""
             if not hostname or hostname not in allowed_host_set:

@@ -1,4 +1,4 @@
-"""Git-backed workspace for managing local codex; Stellaris patch mods."""
+"""Git-backed workspace for building and committing local patch mods for codex; Stellaris."""
 
 from __future__ import annotations
 
@@ -190,24 +190,56 @@ class PatchWorkspace:
         data = json.loads(meta_path.read_text(encoding="utf-8"))
         return _meta_from_dict(data)
 
-    def _load_entries(self, slug: str, *, strict: bool = False) -> list[PatchEntry]:
+    def _scan_entries(self, slug: str) -> tuple[list[PatchEntry], list[str]]:
+        """Load every readable entry and list the file names of entries that could not be read."""
         entries_dir = self._patch_dir(slug) / "entries"
         if not entries_dir.is_dir():
-            return []
+            return [], []
         entries: list[PatchEntry] = []
+        corrupt: list[str] = []
         for path in sorted(entries_dir.glob("*.json")):
             if not path.is_file():
                 continue
             try:
                 data = json.loads(path.read_text(encoding="utf-8"))
                 entries.append(_entry_from_dict(data))
-            except (OSError, ValueError, KeyError, TypeError) as exc:
-                if strict:
-                    raise ValueError(
-                        f"Corrupt patch entry '{path.name}' in patch '{slug}'; fix or delete it before rebuilding."
-                    ) from exc
-                continue
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                corrupt.append(path.name)
+        return entries, corrupt
+
+    def _load_entries(self, slug: str, *, strict: bool = False) -> list[PatchEntry]:
+        entries, corrupt = self._scan_entries(slug)
+        if strict and corrupt:
+            raise ValueError(
+                f"Corrupt patch entry '{corrupt[0]}' in patch '{slug}'; fix or delete it before rebuilding."
+            )
         return entries
+
+    def _entry_file_for_delete(self, slug: str, entry_id: str) -> Path:
+        """Find the file to delete for ``entry_id``.
+
+        Valid entry IDs map to ``entries/<id>.json``. A corrupt entry file whose name is not a valid ID
+        (for example ``Copy of e1.json``) may also be deleted by its file stem, so users can always recover,
+        but only if that exact file exists directly inside this patch's ``entries/`` folder.
+        """
+        entries_dir = self._patch_dir(slug) / "entries"
+        try:
+            validate_entry_id(entry_id)
+            return entries_dir / f"{entry_id}.json"
+        except ValueError:
+            pass
+        if (
+            not isinstance(entry_id, str)
+            or not entry_id.strip()
+            or entry_id.startswith(".")
+            or any(sep in entry_id for sep in ("/", "\\", "\x00"))
+        ):
+            raise ValueError(f"Invalid entry_id: {entry_id!r}")
+        candidate = entries_dir / f"{entry_id}.json"
+        _, corrupt = self._scan_entries(slug)
+        if candidate.name not in corrupt or candidate.resolve().parent != entries_dir.resolve():
+            raise ValueError(f"Invalid entry_id: {entry_id!r}")
+        return candidate
 
     def _list_mod_tree_files(self, slug: str) -> list[str]:
         mod_tree = self._patch_dir(slug) / "mod_tree"
@@ -279,7 +311,7 @@ class PatchWorkspace:
                 meta = self._load_meta(child.name)
             except (OSError, ValueError, KeyError, TypeError):
                 continue
-            entries = self._load_entries(meta.slug)
+            entries, corrupt = self._scan_entries(meta.slug)
             latest_sha = self.get_patch_latest_sha(meta.slug)
             dep = deploy_state.get(meta.slug, {})
             last_deployed_sha = dep.get("last_deployed_sha")
@@ -295,6 +327,7 @@ class PatchWorkspace:
                     "supported_version": meta.supported_version,
                     "tags": meta.tags,
                     "entry_count": len(entries),
+                    "corrupt_entries": corrupt,
                     "latest_sha": latest_sha,
                     "last_deployed_sha": last_deployed_sha,
                     "deployed": deployed,
@@ -307,7 +340,7 @@ class PatchWorkspace:
     def get_patch(self, slug: str) -> dict[str, Any]:
         slug = validate_slug(slug)
         meta = self._load_meta(slug)
-        entries = self._load_entries(slug)
+        entries, corrupt = self._scan_entries(slug)
         files = self._list_mod_tree_files(slug)
         latest_sha = self.get_patch_latest_sha(slug)
         deploy_state = self.get_deploy_state()
@@ -319,6 +352,7 @@ class PatchWorkspace:
         return {
             "meta": asdict(meta),
             "entries": [asdict(e) for e in entries],
+            "corrupt_entries": corrupt,
             "files": files,
             "latest_sha": latest_sha,
             "last_deployed_sha": last_deployed_sha,
@@ -519,18 +553,25 @@ class PatchWorkspace:
         self._commit_if_staged(commit_message or f"patch({slug}): upsert {len(entries)} entries")
         return entries
 
-    def delete_entry(self, slug: str, entry_id: str) -> None:
+    def delete_entry(self, slug: str, entry_id: str) -> str:
+        """Delete one entry (or one corrupt entry file) and rebuild the patch tree.
+
+        If other corrupt entries remain after this deletion, the file is still removed and committed, but
+        ``mod_tree`` is left untouched rather than rebuilt without the unreadable entries. Deploys stay blocked
+        until every corrupt file is fixed or deleted; deleting the last one triggers a normal strict rebuild.
+        Returns the deleted file's entry stem.
+        """
         self._ensure_repo()
         slug = validate_slug(slug)
-        validate_entry_id(entry_id)
         patch_dir = self._patch_dir(slug)
         meta = self._load_meta(slug)
 
-        entry_path = patch_dir / "entries" / f"{entry_id}.json"
+        entry_path = self._entry_file_for_delete(slug, entry_id)
         if not entry_path.is_file():
             raise FileNotFoundError(f"Entry '{entry_id}' not found in patch '{slug}'.")
+        stem = entry_path.stem
 
-        blob_file = patch_dir / "blobs" / f"{entry_id}.bin"
+        blob_file = patch_dir / "blobs" / f"{stem}.bin"
         snap = self._snapshot_files([entry_path, blob_file, patch_dir / "patch.json"])
         try:
             entry_path.unlink()
@@ -540,14 +581,16 @@ class PatchWorkspace:
             meta.updated_at = _utc_now_iso()
             _atomic_write_json(patch_dir / "patch.json", asdict(meta))
 
-            entries = self._load_entries(slug, strict=True)
-            materialize_patch_tree(patch_dir, slug, entries)
+            entries, remaining_corrupt = self._scan_entries(slug)
+            if not remaining_corrupt:
+                materialize_patch_tree(patch_dir, slug, entries)
         except Exception:
             self._restore_snapshot(snap)
             raise
 
         self._run_git(["add", "-A", "--", f"{slug}/"])
-        self._commit_if_staged(f"patch({slug}): delete entry {entry_id}")
+        self._commit_if_staged(f"patch({slug}): delete entry {stem}")
+        return stem
 
     def get_history(self, slug: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
         if slug is not None:

@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import socket
 from pathlib import Path
 from types import SimpleNamespace
+
+import pytest
 
 from stellaris_codex import cli
 from stellaris_codex.cli import main as cli_main
@@ -255,7 +258,7 @@ def test_m10_check_and_validate_are_truly_read_only(tmp_path: Path, monkeypatch)
     assert list(data.iterdir()) == []
 
 
-def test_cli_invalid_target_version_and_ipv6_port_pick(tmp_path: Path, monkeypatch, capsys):
+def test_cli_invalid_target_version_exits_cleanly(tmp_path: Path, monkeypatch, capsys):
     paths = _dummy_paths(tmp_path)
     monkeypatch.setattr(cli, "discover_paths", lambda **kwargs: paths)
 
@@ -263,6 +266,18 @@ def test_cli_invalid_target_version_and_ipv6_port_pick(tmp_path: Path, monkeypat
     assert rc == 2
     assert "Error:" in capsys.readouterr().err
 
+
+def _ipv6_available() -> bool:
+    try:
+        with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as probe:
+            probe.bind(("::1", 0))
+        return True
+    except OSError:
+        return False
+
+
+@pytest.mark.skipif(not _ipv6_available(), reason="IPv6 is not available on this machine")
+def test_ipv6_port_pick_uses_inet6(monkeypatch):
     seen_families: list[int] = []
     real_socket = cli.socket.socket
 
@@ -271,17 +286,63 @@ def test_cli_invalid_target_version_and_ipv6_port_pick(tmp_path: Path, monkeypat
         return real_socket(family, type, *args, **kwargs)
 
     monkeypatch.setattr(cli.socket, "socket", _spy_socket)
-    try:
-        with real_socket(cli.socket.AF_INET6, cli.socket.SOCK_STREAM) as probe:
-            probe.bind(("::1", 0))
-        ipv6_supported = True
-    except OSError:
-        ipv6_supported = False
+    port = cli._find_available_port("::1", 0, max_attempts=1)
+    assert isinstance(port, int)
+    assert seen_families and seen_families[0] == cli.socket.AF_INET6
 
-    if ipv6_supported:
-        port = cli._find_available_port("::1", 0, max_attempts=1)
-        assert isinstance(port, int)
-        assert seen_families and seen_families[0] == cli.socket.AF_INET6
+
+def test_no_free_port_prints_error_instead_of_traceback(tmp_path: Path, monkeypatch, capsys):
+    paths = _dummy_paths(tmp_path)
+    monkeypatch.setattr(cli, "discover_paths", lambda **kwargs: paths)
+    monkeypatch.setattr(cli, "create_app", lambda **kwargs: object())
+
+    def _no_port(host, start_port, max_attempts=50):
+        raise RuntimeError("No available port found in range 8765..8814")
+
+    monkeypatch.setattr(cli, "_find_available_port", _no_port)
+    rc = cli_main(["--no-open", "--host", "::", "--data-root", str(tmp_path / "data")])
+    err = capsys.readouterr().err
+    assert rc == 1
+    assert "Error: No available port" in err and "IPv6" in err
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("foo.lan", "foo.lan"),
+        ("FOO.LAN.", "foo.lan"),
+        ("foo.lan:8765", "foo.lan"),
+        ("http://bar.lan:8765/", "bar.lan"),
+        ("192.168.1.5", "192.168.1.5"),
+        ("[fe80::1%eth0]:8765", "[fe80::1]"),
+        ("*", "*"),
+    ],
+)
+def test_allow_host_values_are_normalized(raw, expected):
+    assert cli._normalize_allow_host(raw) == expected
+
+
+def test_allow_host_rejects_unusable_values(tmp_path: Path, monkeypatch, capsys):
+    paths = _dummy_paths(tmp_path)
+    monkeypatch.setattr(cli, "discover_paths", lambda **kwargs: paths)
+    with pytest.raises(ValueError):
+        cli._normalize_allow_host("my laptop")
+    rc = cli_main(["--no-open", "--allow-host", "my laptop", "--data-root", str(tmp_path / "data")])
+    assert rc == 2
+    assert "Invalid --allow-host" in capsys.readouterr().err
+
+
+def test_allow_host_star_warns_even_with_specific_host(tmp_path: Path, monkeypatch, capsys):
+    paths = _dummy_paths(tmp_path)
+    monkeypatch.setattr(cli, "discover_paths", lambda **kwargs: paths)
+    create_calls: list[dict] = []
+    monkeypatch.setattr(cli, "create_app", lambda **kwargs: create_calls.append(kwargs) or object())
+    monkeypatch.setattr(cli, "_find_available_port", lambda host, port, max_attempts=50: port)
+    monkeypatch.setattr(cli.uvicorn, "run", lambda *a, **k: None)
+    rc = cli_main(["--no-open", "--host", "192.168.1.5", "--allow-host", "*", "--data-root", str(tmp_path / "data")])
+    assert rc == 0
+    assert create_calls[0]["allowed_hosts"] == ["*"]
+    assert "disables Host-header" in capsys.readouterr().err
 
 
 def test_n12_wildcard_host_warning_and_allow_host_keeps_dns_rebinding_protection(tmp_path: Path, monkeypatch, capsys):

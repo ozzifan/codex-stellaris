@@ -10,9 +10,9 @@
 
 ## Authorship & Review
 - Project direction, design decisions, and review by **ozzifan**.
-- Authored by **Gemini 4**.
+- Authored by **Gemini 4 Neon**.
 - External design and code review by **GLM 5.4**.
-- Public-release readiness review by **Claude Opus 5.5**.
+- Public-release readiness review and fixes by **Claude Opus 5.5**.
 
 ## Third-Party Packages
 - See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for license notices of bundled frontend and Python runtime dependencies.

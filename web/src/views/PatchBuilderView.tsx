@@ -183,6 +183,20 @@ export function PatchBuilderView({
     setEditorDirty(false);
   }, [selectedEntry, editorDirty]);
 
+  /** Ask before an action would throw away unsaved edits in the entry editor. */
+  const confirmDiscardEdits = () =>
+    !editorDirty || window.confirm("You have unsaved changes to this entry. Discard them?");
+
+  const selectPatch = (slug: string) => {
+    if (slug === selectedSlug || !confirmDiscardEdits()) return;
+    setSelectedSlug(slug);
+  };
+
+  const selectEntry = (entryId: string) => {
+    if (entryId === selectedEntryId || !confirmDiscardEdits()) return;
+    setSelectedEntryId(entryId);
+  };
+
   const loadHistory = useCallback(async () => {
     setLoadingHistory(true);
     try {
@@ -330,13 +344,31 @@ export function PatchBuilderView({
         content: selectedEntry.content_kind === "binary" ? undefined : editorContent,
         target_filename: editorTargetFilename.trim() || undefined,
       });
+      // Keep loadedEntryKeyRef as it is: clearing it would make the editor effect reload the
+      // pre-save text until the refreshed detail arrives. The new updated_at loads the saved copy.
       setEditorDirty(false);
-      loadedEntryKeyRef.current = null;
       await onRefresh();
       await loadPatchDetail(selectedSlug);
       onToast("ok", `Saved & committed "${selectedEntry.key}".`);
     } catch (err) {
       onToast("err", err instanceof ApiError ? err.detail : "Failed to save entry.");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleDeleteCorruptEntry = async (fileName: string) => {
+    if (!selectedSlug) return;
+    if (!window.confirm(`Delete the unreadable entry file "${fileName}" from "${selectedSlug}"?`)) return;
+    const stem = fileName.replace(/\.json$/i, "");
+    setBusyAction(`delete-corrupt:${fileName}`);
+    try {
+      await api.deletePatchEntry(selectedSlug, stem);
+      await onRefresh();
+      await loadPatchDetail(selectedSlug);
+      onToast("ok", `Deleted unreadable entry "${fileName}".`);
+    } catch (err) {
+      onToast("err", err instanceof ApiError ? err.detail : "Failed to delete entry file.");
     } finally {
       setBusyAction(null);
     }
@@ -517,7 +549,7 @@ export function PatchBuilderView({
                 return (
                   <div
                     key={p.slug}
-                    onClick={() => setSelectedSlug(p.slug)}
+                    onClick={() => selectPatch(p.slug)}
                     className={`cursor-pointer rounded-lg border p-3 transition ${
                       isSelected
                         ? "border-cyan-500/60 bg-cyan-950/20"
@@ -806,6 +838,38 @@ export function PatchBuilderView({
                   </form>
                 )}
 
+                {(patchDetail.corrupt_entries?.length ?? 0) > 0 && (
+                  <div
+                    role="alert"
+                    className="rounded-lg border border-amber-500/40 bg-amber-950/20 p-3 text-xs text-amber-200"
+                  >
+                    <div className="mb-2 flex items-start gap-2">
+                      <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
+                      <span>
+                        Some entry files in this patch could not be read. Deploying and rebuilding
+                        are blocked until each one is fixed by hand or deleted.
+                      </span>
+                    </div>
+                    <ul className="space-y-1">
+                      {patchDetail.corrupt_entries?.map((name) => (
+                        <li key={name} className="flex items-center justify-between gap-2">
+                          <span className="truncate font-mono">entries/{name}</span>
+                          <button
+                            type="button"
+                            disabled={busyAction !== null}
+                            aria-label={`Delete entries/${name}`}
+                            onClick={() => void handleDeleteCorruptEntry(name)}
+                            className="inline-flex items-center gap-1 rounded border border-red-500/40 px-2 py-0.5 text-red-300 hover:bg-red-500/10 disabled:opacity-50"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                            Delete
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
                 {/* Entry List + Editor Split */}
                 <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
                   {/* Entries List */}
@@ -823,7 +887,7 @@ export function PatchBuilderView({
                           <button
                             key={entry.entry_id}
                             type="button"
-                            onClick={() => setSelectedEntryId(entry.entry_id)}
+                            onClick={() => selectEntry(entry.entry_id)}
                             className={`w-full rounded-md border p-2.5 text-left transition ${
                               active
                                 ? "border-cyan-500/60 bg-cyan-950/25"

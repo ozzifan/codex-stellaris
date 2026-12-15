@@ -2,17 +2,59 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path, PureWindowsPath
 
 from stellaris_codex.env import classify_supported_version
 from stellaris_codex.model.types import ModDescriptor
 
 
+# Keys whose quoted values are filesystem paths. Their backslashes are kept literally
+# (Windows paths such as C:\mods\x\ or UNC \\server\share), and the value ends at
+# the first double quote, because a path can never contain one.
+_LITERAL_PATH_KEYS = frozenset({"path", "archive", "replace_path"})
+
+
+def _read_literal_string(text: str, i: int) -> tuple[str, int, bool]:
+    """Read a path value starting just after its opening quote; backslashes are literal."""
+    end = text.find('"', i)
+    if end == -1:
+        return text[i:], len(text), False
+    return text[i:end], end + 1, True
+
+
+def _read_escaped_string(text: str, i: int) -> tuple[str, int, bool]:
+    """Read a text value starting just after its opening quote.
+
+    ``\\"`` becomes ``"`` and ``\\\\`` becomes ``\\``; any other backslash is kept as written.
+    """
+    n = len(text)
+    buf: list[str] = []
+    while i < n:
+        c = text[i]
+        if c == "\\" and i + 1 < n and text[i + 1] in ('"', "\\"):
+            buf.append(text[i + 1])
+            i += 2
+        elif c == '"':
+            return "".join(buf), i + 1, True
+        else:
+            buf.append(c)
+            i += 1
+    return "".join(buf), n, False
+
+
 def _tokenize_descriptor(text: str) -> tuple[list[tuple[str, str]], list[str]]:
     tokens: list[tuple[str, str]] = []
     warnings: list[str] = []
+    # Key that owns each open ``{`` block, so ``replace_path = { "a\\b" }`` is read as a path too.
+    block_keys: list[str | None] = []
     i = 0
     n = len(text)
+
+    def _assigned_key() -> str | None:
+        if len(tokens) >= 2 and tokens[-1][0] == "=" and tokens[-2][0] in ("ATOM", "STR"):
+            return tokens[-2][1].lower()
+        return None
 
     while i < n:
         ch = text[i]
@@ -23,46 +65,30 @@ def _tokenize_descriptor(text: str) -> tuple[list[tuple[str, str]], list[str]]:
             while i < n and text[i] != "\n":
                 i += 1
             continue
-        if ch in ("{", "}", "="):
+        if ch == "{":
+            block_keys.append(_assigned_key())
+            tokens.append((ch, ch))
+            i += 1
+            continue
+        if ch == "}":
+            if block_keys:
+                block_keys.pop()
+            tokens.append((ch, ch))
+            i += 1
+            continue
+        if ch == "=":
             tokens.append((ch, ch))
             i += 1
             continue
         if ch == '"':
-            i += 1
-            buf: list[str] = []
-            closed = False
-            while i < n:
-                c = text[i]
-                if c == "\\" and i + 1 < n:
-                    nxt = text[i + 1]
-                    if len(buf) == 0 and nxt == "\\" and (i + 2 >= n or text[i + 2] != "\\"):
-                        buf.append("\\\\")
-                        i += 2
-                        continue
-                    if nxt == '"':
-                        k = i + 2
-                        while k < n and text[k] in (" ", "\t"):
-                            k += 1
-                        if k >= n or text[k] in ("\r", "\n", "#"):
-                            buf.append("\\")
-                            i += 1
-                            continue
-                    if nxt in ('"', "\\"):
-                        buf.append(nxt)
-                    else:
-                        buf.append("\\")
-                        buf.append(nxt)
-                    i += 2
-                elif c == '"':
-                    closed = True
-                    i += 1
-                    break
-                else:
-                    buf.append(c)
-                    i += 1
+            key = _assigned_key()
+            if key is None and block_keys:
+                key = block_keys[-1]
+            reader = _read_literal_string if key in _LITERAL_PATH_KEYS else _read_escaped_string
+            value, i, closed = reader(text, i + 1)
             if not closed:
                 warnings.append("Unterminated quoted string in .mod descriptor")
-            tokens.append(("STR", "".join(buf)))
+            tokens.append(("STR", value))
             continue
 
         start = i
@@ -78,11 +104,18 @@ def _normalize_replace_path(raw: str) -> str:
 
 
 def _resolve_mod_target(raw: str, user_dir: Path | None) -> Path:
-    is_unc = raw.startswith("\\\\")
-    win_abs = PureWindowsPath(raw).is_absolute() or is_unc
-    norm = raw if is_unc else raw.replace("\\", "/")
+    """Turn a descriptor ``path``/``archive`` value into a Path.
+
+    Windows absolute paths (``C:\\...``) and UNC paths (``\\\\server\\share``) are recognised on every OS,
+    so they are never joined onto ``user_dir``. Relative values are resolved against ``user_dir``.
+    """
+    raw = raw.strip()
+    if raw.startswith("\\\\"):
+        # UNC: keep the leading double backslash, collapse any doubled separators after it.
+        return Path("\\\\" + re.sub(r"[\\/]+", r"\\", raw[2:]))
+    norm = raw.replace("\\", "/")
     p = Path(norm)
-    if p.is_absolute() or win_abs:
+    if p.is_absolute() or PureWindowsPath(raw).is_absolute():
         return p
     if user_dir is not None:
         return user_dir / p

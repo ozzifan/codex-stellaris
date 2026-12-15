@@ -8,6 +8,7 @@ import threading
 import time
 import webbrowser
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import uvicorn
 
@@ -91,6 +92,30 @@ def _local_host_allowlist() -> list[str]:
     except Exception:
         pass
     return hosts
+
+
+def _normalize_allow_host(value: str) -> str:
+    """Reduce an ``--allow-host`` value to the bare host name the server compares against.
+
+    Accepts forms people naturally paste, such as ``http://foo.lan:8765/`` or ``[fe80::1%eth0]:8765``,
+    and returns ``foo.lan`` / ``fe80::1``. ``*`` is returned unchanged. Raises ValueError for values
+    that can never match a Host header (empty, or containing spaces).
+    """
+    raw = value.strip()
+    if raw == "*":
+        return raw
+    if not raw or any(ch.isspace() for ch in raw):
+        raise ValueError(f"Invalid --allow-host value {value!r}: expected a host name or IP address.")
+    if "://" not in raw:
+        raw = f"//{raw}"
+    try:
+        host = urlsplit(raw).hostname or ""
+    except ValueError as exc:
+        raise ValueError(f"Invalid --allow-host value {value!r}: {exc}") from exc
+    host = host.split("%", 1)[0].rstrip(".").lower()
+    if not host:
+        raise ValueError(f"Invalid --allow-host value {value!r}: expected a host name or IP address.")
+    return f"[{host}]" if ":" in host else host
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -245,29 +270,37 @@ def _run_cli(args: argparse.Namespace, paths) -> int:
         return 0
 
     base_hosts = ["127.0.0.1", "localhost", "[::1]"]
-    extra_allow = [h.strip() for h in (args.allow_host or []) if h and h.strip()]
-    if args.host in ("0.0.0.0", "::", ""):
-        if "*" in extra_allow:
-            allowed_hosts = ["*"]
-            print(
-                "[codex] WARNING: '--allow-host *' disables Host-header (DNS-rebinding) protection while bound to "
-                f"{args.host or '0.0.0.0'}, and exposes unauthenticated write endpoints on your network.",
-                file=sys.stderr,
-            )
-        else:
-            allowed_hosts = [*_local_host_allowlist(), *extra_allow]
-            print(
-                f"[codex] WARNING: Binding to {args.host or '0.0.0.0'} exposes unauthenticated write endpoints on your "
-                "network. DNS-rebinding Host protection remains active for loopback, local hostname, and local "
-                "interface IPs (use --allow-host <host> to add custom names, or --allow-host '*' to disable).",
-                file=sys.stderr,
-            )
+    extra_allow: list[str] = []
+    for raw_allow in args.allow_host or []:
+        if not raw_allow or not raw_allow.strip():
+            continue
+        try:
+            normalized = _normalize_allow_host(raw_allow)
+        except ValueError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 2
+        if normalized != raw_allow.strip():
+            print(f"[codex] Note: --allow-host {raw_allow!r} will match Host '{normalized}'.", file=sys.stderr)
+        extra_allow.append(normalized)
+    bind_label = args.host or "0.0.0.0"
+    if "*" in extra_allow:
+        allowed_hosts = ["*"]
+        print(
+            "[codex] WARNING: '--allow-host *' disables Host-header (DNS-rebinding) protection: any website you "
+            f"visit could send requests to this server (bound to {bind_label}).",
+            file=sys.stderr,
+        )
+    elif args.host in ("0.0.0.0", "::", ""):
+        allowed_hosts = [*_local_host_allowlist(), *extra_allow]
+        print(
+            f"[codex] WARNING: Binding to {bind_label} exposes unauthenticated write endpoints on your "
+            "network. DNS-rebinding Host protection remains active for loopback, local hostname, and local "
+            "interface IPs (use --allow-host <host> to add custom names, or --allow-host '*' to disable).",
+            file=sys.stderr,
+        )
     else:
         extra = [args.host] if args.host not in ("127.0.0.1", "localhost", "::1", "[::1]") else []
-        if extra or extra_allow:
-            allowed_hosts = ["*"] if "*" in extra_allow else [*base_hosts, *extra, *extra_allow]
-        else:
-            allowed_hosts = None
+        allowed_hosts = [*base_hosts, *extra, *extra_allow] if (extra or extra_allow) else None
 
     app = create_app(
         paths=paths,
@@ -277,7 +310,12 @@ def _run_cli(args: argparse.Namespace, paths) -> int:
         target_game_version=args.target_version,
         allowed_hosts=allowed_hosts,
     )
-    port = _find_available_port(args.host, args.port)
+    try:
+        port = _find_available_port(args.host, args.port)
+    except RuntimeError as exc:
+        hint = " (this machine may not support IPv6; try --host 127.0.0.1)" if ":" in args.host else ""
+        print(f"Error: {exc} on host {args.host!r}{hint}.", file=sys.stderr)
+        return 1
     url = _browser_url(args.host, port)
 
     if not args.no_open:

@@ -239,4 +239,4 @@ python run.py --check
 - **License:** Released under the [MIT License](LICENSE).
 - **Trademarks & Affiliation:** See [NOTICE.md](NOTICE.md). *Stellaris* and the *Clausewitz* engine are trademarks and copyright of Paradox Interactive AB. **codex; Stellaris** is an unofficial, non-affiliated fan tool.
 - **Prior Art:** Inspired by **Irony Mod Manager** and the **Stellaris Wiki (Modding)** community documentation on FIOS, LIOS, Additive Merge, and `replace_path` semantics.
-- **Authorship & Review:** Project direction, design decisions, and review by **ozzifan**. Authored by **Gemini 4**. External design and code review by **GLM 5.4**. Public-release readiness review by **Claude Opus 5.5**.
+- **Authorship & Review:** Project direction, design decisions, and review by **ozzifan**. Authored by **Gemini 4 Neon**. External design and code review by **GLM 5.4**. Public-release readiness review and fixes by **Claude Opus 5.5**.
