@@ -1104,4 +1104,78 @@ describe("Views smoke tests", () => {
       expect(onSetTargetVersion).toHaveBeenCalledWith(null);
     });
   });
+
+  it("CatalogView ignores stale out-of-order getCatalogEntries responses (M8)", async () => {
+    vi.mocked(api.getCatalogCategories).mockResolvedValue({
+      categories: [
+        { id: "technology", name: "Technology", folders: ["common/technology"], count: 1, curated: true },
+        { id: "buildings", name: "Buildings", folders: ["common/buildings"], count: 1, curated: true },
+      ],
+    });
+
+    type CatResp = Awaited<ReturnType<typeof api.getCatalogEntries>>;
+    let resolveFirst!: (val: CatResp) => void;
+    const firstPromise = new Promise<CatResp>((resolve) => {
+      resolveFirst = resolve;
+    });
+    const secondResult: CatResp = {
+      total: 1,
+      limit: 50,
+      offset: 0,
+      items: [
+        {
+          category: "common/buildings",
+          category_id: "buildings",
+          object_id: "building_fresh",
+          name: "Fresh Building",
+          description: "",
+          kind: "entry",
+          winner_layer: 1,
+          winner_mod: "Alpha Mod",
+          winner_registry_id: "mod_1",
+          relpath: "common/buildings/00_b.txt",
+          conflict_id: null,
+          layer_count: 1,
+        },
+      ],
+    };
+
+    vi.mocked(api.getCatalogEntries)
+      .mockReturnValueOnce(firstPromise)
+      .mockResolvedValueOnce(secondResult);
+
+    render(<CatalogView mods={SAMPLE_MODS} refreshToken={0} onInspectEntity={vi.fn()} />);
+
+    // Click second category before first request resolves
+    fireEvent.click(await screen.findByRole("button", { name: /Buildings/i }));
+    expect(await screen.findByText("Fresh Building")).toBeInTheDocument();
+
+    // Now resolve stale first request; it must NOT overwrite Fresh Building
+    resolveFirst({
+      total: 1,
+      limit: 50,
+      offset: 0,
+      items: [
+        {
+          category: "common/technology",
+          category_id: "technology",
+          object_id: "tech_stale",
+          name: "Stale Tech",
+          description: "",
+          kind: "entry",
+          winner_layer: 1,
+          winner_mod: "Alpha Mod",
+          winner_registry_id: "mod_1",
+          relpath: "common/technology/00_t.txt",
+          conflict_id: null,
+          layer_count: 1,
+        },
+      ],
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText("Fresh Building")).toBeInTheDocument();
+      expect(screen.queryByText("Stale Tech")).not.toBeInTheDocument();
+    });
+  });
 });

@@ -2,6 +2,16 @@
 
 All notable changes to **codex; Stellaris** will be documented in this file.
 
+## [Unreleased]
+
+### Improved
+- Hardened Clausewitz & localisation parsers: preserved Windows backslashes in `.mod` files, ignored top-level `inline_script` in `common/*`, fingerprinted `@[ ... ]` inline math and `rgb`/`hsv`/`hsv360` colors, supported `localisation/<lang>/replace/` and inner quotes in `.yml` values, and persisted parser warnings + case-rename invalidation in `CACHE_VERSION = 2`.
+- Fixed `resolver.py` intra-mod duplicate scope (`duplicate_ok` instead of `vanilla_override`) and deterministic tie-breaking by `start_line`.
+- Suppressed false-positive `dropped_producer` flags/variables when still set by another surviving script in the same mod.
+- Redesigned Smart Merge to coalesce `if`/`else_if`/`else` chains atomically and preserve leading/inline `#` comments without changing semantic hashes.
+- Hardened frontend state against out-of-order responses (`CatalogView`, `PatchBuilderView`, `App.tsx`), prevented overwriting unsaved Patch Builder edits, and deduplicated Paradox status polling.
+- Extracted shared atomic write / slugify utilities to `stellaris_codex/utils.py` and documented core dataclasses in `stellaris_codex/model/types.py`.
+
 ## [0.1.0] - 2026-12-15
 
 ### Added

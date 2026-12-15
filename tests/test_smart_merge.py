@@ -399,8 +399,15 @@ def test_assemble_preserves_multiline_quoted_string_literals() -> None:
     assert '    line two"' not in assembled
 
 
-def test_c1_smart_merge_refuses_else_chains_and_inline_comments() -> None:
-    if_else_block = "b_cond = {\n    if = { limit = { a = 1 } x = 1 }\n    else = { x = 2 }\n}"
+def test_c1_smart_merge_preserves_if_else_order_and_comments() -> None:
+    if_else_block = (
+        "b_cond = {\n"
+        "    if = { limit = { a = 1 } x = 1 }\n"
+        "    else = { x = 2 }\n"
+        "    if = { limit = { b = 1 } y = 1 }\n"
+        "    else = { y = 2 }\n"
+        "}"
+    )
     p_else = build_merge_preview(
         conflict_id="c-else",
         tier="object",
@@ -412,10 +419,22 @@ def test_c1_smart_merge_refuses_else_chains_and_inline_comments() -> None:
         right_layer=2,
         right_text=if_else_block,
     )
-    assert p_else.supported is False
-    assert p_else.reason and "else" in p_else.reason.lower()
+    assert p_else.supported is True
+    assert p_else.summary["conflicts"] == 0
+    merged_else = p_else.default_merged_text
+    assert (
+        merged_else.index("a = 1")
+        < merged_else.index("x = 2")
+        < merged_else.index("b = 1")
+        < merged_else.index("y = 2")
+    )
 
-    comment_block = "b_cmt = {\n    cost = 5 # important note\n}"
+    comment_block = (
+        "b_cmt = {\n"
+        "    # leading note\n"
+        "    cost = 5 # important note\n"
+        "}"
+    )
     p_cmt = build_merge_preview(
         conflict_id="c-cmt",
         tier="object",
@@ -425,8 +444,58 @@ def test_c1_smart_merge_refuses_else_chains_and_inline_comments() -> None:
         left_layer=1,
         left_text=comment_block,
         right_layer=2,
-        right_text="b_cmt = {\n    cost = 10\n}",
+        right_text="b_cmt = {\n    cost = 5\n}",
     )
-    assert p_cmt.supported is False
-    assert p_cmt.reason and "comment" in p_cmt.reason.lower()
+    assert p_cmt.supported is True
+    assert p_cmt.summary["conflicts"] == 0
+    assert "# leading note" in p_cmt.default_merged_text
+    assert "# important note" in p_cmt.default_merged_text
+
+    # 3-way merge where right edits an if/else_if/else chain while left edits cost
+    base_3way = (
+        "b_3way = {\n"
+        "    cost = 100\n"
+        "    if = { limit = { a = 1 } x = 1 }\n"
+        "    else_if = { limit = { a = 2 } x = 2 }\n"
+        "    else = { x = 3 }\n"
+        "}"
+    )
+    left_3way = (
+        "b_3way = {\n"
+        "    cost = 200\n"
+        "    if = { limit = { a = 1 } x = 1 }\n"
+        "    else_if = { limit = { a = 2 } x = 2 }\n"
+        "    else = { x = 3 }\n"
+        "}"
+    )
+    right_3way = (
+        "b_3way = {\n"
+        "    cost = 100\n"
+        "    if = { limit = { a = 1 } x = 1 }\n"
+        "    else_if = { limit = { a = 2 } x = 99 }\n"
+        "    else = { x = 3 }\n"
+        "}"
+    )
+    p_3way = build_merge_preview(
+        conflict_id="c-3way-else",
+        tier="object",
+        rule="LIOS",
+        category="common/buildings",
+        object_id="b_3way",
+        base_layer=0,
+        base_text=base_3way,
+        left_layer=1,
+        left_text=left_3way,
+        right_layer=2,
+        right_text=right_3way,
+    )
+    assert p_3way.supported is True
+    assert p_3way.summary["conflicts"] == 0
+    assert "cost = 200" in p_3way.default_merged_text
+    assert "x = 99" in p_3way.default_merged_text
+    assert (
+        p_3way.default_merged_text.index("if = {")
+        < p_3way.default_merged_text.index("else_if = {")
+        < p_3way.default_merged_text.index("else = {")
+    )
 

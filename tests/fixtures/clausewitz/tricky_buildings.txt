@@ -1,0 +1,16 @@
+# Tricky Clausewitz fixture for M2, M3, M4
+inline_script = {
+	script = shared/ignored_top_level
+}
+
+building_alpha = {
+	cost = @[ 100 + 25 ]
+	color = hsv { 0.5 0.8 0.9 }
+}
+
+building_alpha = {
+	cost = @[ 200 * 2 ]
+	color = rgb { 10 20 30 }
+}
+
+top_color = hsv { 0.1 0.2 0.3 }

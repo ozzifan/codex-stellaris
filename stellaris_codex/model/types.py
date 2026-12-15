@@ -24,6 +24,8 @@ class StellarisPaths:
 
 @dataclass
 class ModDescriptor:
+    """Parsed `.mod` descriptor metadata, resolved target path/archive, and compatibility status."""
+
     registry_id: str
     name: str
     supported_version: str = ""
@@ -41,6 +43,8 @@ class ModDescriptor:
 
 @dataclass
 class PlaysetItem:
+    """Single entry in a playset load order: either a mod reference or a UI section separator."""
+
     type: Literal["mod", "separator"]
     registry_id: str | None = None
     enabled: bool = True
@@ -53,6 +57,8 @@ class PlaysetItem:
 
 @dataclass
 class Playset:
+    """Named load order persisted under `playsets/<slug>.json`."""
+
     slug: str
     name: str
     source: str
@@ -62,6 +68,8 @@ class Playset:
 
 @dataclass(frozen=True)
 class ObjectDef:
+    """Top-level Clausewitz or localisation object extracted from a layer file."""
+
     object_id: str
     kind: str
     start_line: int
@@ -71,16 +79,24 @@ class ObjectDef:
 
 @dataclass(frozen=True)
 class FileEntry:
+    """Cached metadata and parsed objects for one file in a layer.
+
+    `sha256 == ""` indicates an unparsed binary asset whose digest is computed lazily on collision.
+    """
+
     relpath: str       # normalized lowercase POSIX relative path
     display_path: str  # original-case POSIX relative path
     size: int
     mtime_ns: int
     sha256: str
     objects: tuple[ObjectDef, ...] = ()
+    warnings: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
 class ProvenanceEntry:
+    """One layer's participation in a file-level or object-level conflict timeline."""
+
     layer_index: int
     mod_name: str
     registry_id: str
@@ -93,6 +109,16 @@ class ProvenanceEntry:
 
 @dataclass(frozen=True)
 class ConflictRecord:
+    """Resolved Tier 1 (`file`) or Tier 2 (`object`) collision across layers.
+
+    `scope` classifies the collision:
+    - `mod_conflict`: two or more active mods collide.
+    - `vanilla_override`: one mod overrides Vanilla.
+    - `vanilla_wins`: Vanilla outranks a mod (typically FIOS).
+    - `additive_merge`: folder uses `MERGE` additive combination.
+    - `duplicate_ok`: `DUPL` folder or intra-mod duplicate with no cross-layer conflict.
+    """
+
     conflict_id: str
     tier: Literal["file", "object"]
     scope: Literal["mod_conflict", "vanilla_override", "vanilla_wins", "additive_merge", "duplicate_ok"]

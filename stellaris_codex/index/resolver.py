@@ -106,14 +106,14 @@ def resolve_world_index(
         if "LOCA_REPLACE" in rules_present:
             effective_rule = "LOCA_REPLACE"
             replace_entries = [e for e in entries if e[3].rule == "LOCA_REPLACE"]
-            winner = max(replace_entries, key=lambda e: (_basename_bytes(e[1]), e[0]))
+            winner = max(replace_entries, key=lambda e: (_basename_bytes(e[1]), e[0], e[2].start_line))
             winner_reason = (
                 f"LOCA_REPLACE: '{posixpath.basename(winner[1].display_path)}' "
                 f"({layer_by_idx[winner[0]].mod_name}) overrides ordinary localisation"
             )
         elif "LOCA_ORDINARY" in rules_present:
             effective_rule = "LOCA_ORDINARY"
-            winner = min(entries, key=lambda e: (_basename_bytes(e[1]), -e[0]))
+            winner = min(entries, key=lambda e: (_basename_bytes(e[1]), -e[0], e[2].start_line))
             winner_reason = (
                 f"LOCA_ORDINARY: '{posixpath.basename(winner[1].display_path)}' "
                 f"({layer_by_idx[winner[0]].mod_name}) has smallest UTF-8 filename"
@@ -121,7 +121,7 @@ def resolve_world_index(
         else:
             effective_rule = entries[0][3].rule
             if effective_rule == "LIOS":
-                winner = max(entries, key=lambda e: (_basename_bytes(e[1]), e[0]))
+                winner = max(entries, key=lambda e: (_basename_bytes(e[1]), e[0], e[2].start_line))
                 other = next((e for e in entries if e is not winner), winner)
                 winner_reason = (
                     f"LIOS: '{posixpath.basename(winner[1].display_path)}' "
@@ -129,7 +129,7 @@ def resolve_world_index(
                     f"'{posixpath.basename(other[1].display_path)}' ({layer_by_idx[other[0]].mod_name})"
                 )
             elif effective_rule == "FIOS":
-                winner = min(entries, key=lambda e: (_basename_bytes(e[1]), -e[0]))
+                winner = min(entries, key=lambda e: (_basename_bytes(e[1]), -e[0], e[2].start_line))
                 other = next((e for e in entries if e is not winner), winner)
                 winner_reason = (
                     f"FIOS: '{posixpath.basename(winner[1].display_path)}' "
@@ -137,17 +137,17 @@ def resolve_world_index(
                     f"'{posixpath.basename(other[1].display_path)}' ({layer_by_idx[other[0]].mod_name})"
                 )
             elif effective_rule == "MERGE":
-                winner = max(entries, key=lambda e: e[0])
+                winner = max(entries, key=lambda e: (e[0], e[2].start_line))
                 winner_reason = (
                     f"MERGE: {len(entries)} blocks combine additively across layers"
                 )
             elif effective_rule == "DUPL":
-                winner = max(entries, key=lambda e: e[0])
+                winner = max(entries, key=lambda e: (e[0], e[2].start_line))
                 winner_reason = (
                     f"DUPL: {len(entries)} definitions coexist without overwriting"
                 )
             else:  # UNKNOWN_DEFAULT
-                winner = max(entries, key=lambda e: (_basename_bytes(e[1]), e[0]))
+                winner = max(entries, key=lambda e: (_basename_bytes(e[1]), e[0], e[2].start_line))
                 winner_reason = (
                     f"UNKNOWN_DEFAULT: '{posixpath.basename(winner[1].display_path)}' "
                     f"({layer_by_idx[winner[0]].mod_name}); folder precedence unverified"
@@ -159,9 +159,12 @@ def resolve_world_index(
         elif effective_rule == "DUPL":
             scope = "duplicate_ok"
         else:
-            non_vanilla_layers = {e[0] for e in entries if e[0] > 0}
+            layers_present = {e[0] for e in entries}
+            non_vanilla_layers = {idx for idx in layers_present if idx > 0}
             if len(non_vanilla_layers) >= 2:
                 scope = "mod_conflict"
+            elif 0 not in layers_present:
+                scope = "duplicate_ok"
             elif winner_idx == 0:
                 scope = "vanilla_wins"
             else:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from collections import Counter
 from dataclasses import dataclass, field
 from typing import Literal
@@ -89,6 +90,70 @@ def _slice_normalized(text: str, start: int, end: int) -> str:
     return "\n".join(out)
 
 
+def _extend_to_inline_comment(text: str, end_pos: int) -> int:
+    """Extend statement end offset to include a trailing same-line '#' comment if present."""
+    n = len(text)
+    j = end_pos
+    while j < n and text[j] in (" ", "\t"):
+        j += 1
+    if j < n and text[j] == "#":
+        nl = text.find("\n", j)
+        if nl == -1:
+            return len(text.rstrip("\r"))
+        return nl - 1 if nl > 0 and text[nl - 1] == "\r" else nl
+    return end_pos
+
+
+def _leading_comment_start(text: str, prev_end: int, stmt_start: int) -> int:
+    """Return the start offset of any standalone '#' comment lines between prev_end and stmt_start."""
+    if prev_end >= stmt_start:
+        return stmt_start
+    gap = text[prev_end:stmt_start]
+    if "#" not in gap:
+        return stmt_start
+    # Walk lines in gap; start from the first line that begins with '#' (after optional whitespace).
+    pos = prev_end
+    for raw_line in gap.splitlines(keepends=True):
+        stripped = raw_line.lstrip(" \t")
+        if stripped.startswith("#"):
+            return pos + (len(raw_line) - len(stripped))
+        pos += len(raw_line)
+    return stmt_start
+
+
+def _coalesce_control_flow_chains(statements: list[_Statement]) -> list[_Statement]:
+    """Group `if` followed by `else_if`/`else` blocks into a single atomic statement."""
+    out: list[_Statement] = []
+    i = 0
+    n = len(statements)
+    while i < n:
+        cur = statements[i]
+        if cur.key.lower() == "if":
+            chain = [cur]
+            j = i + 1
+            while j < n and statements[j].key.lower() in ("else_if", "else"):
+                chain.append(statements[j])
+                j += 1
+            if len(chain) > 1:
+                h = hashlib.sha256()
+                for item in chain:
+                    h.update(item.norm_hash.encode("ascii"))
+                    h.update(b"\0")
+                out.append(
+                    _Statement(
+                        key=cur.key,
+                        raw="\n".join(item.raw for item in chain),
+                        norm_hash=h.hexdigest(),
+                        is_block=True,
+                    )
+                )
+                i = j
+                continue
+        out.append(cur)
+        i += 1
+    return out
+
+
 def _extract_block_statements(text: str) -> tuple[str, str, str, list[_Statement]]:
     """Parse a single outer `{ ... }` Clausewitz block into header, footer, and depth-1 statements."""
     tokens, warnings = _tokenize_clausewitz(text)
@@ -125,6 +190,7 @@ def _extract_block_statements(text: str) -> tuple[str, str, str, list[_Statement
     footer = "}"
 
     statements: list[_Statement] = []
+    prev_end = tokens[2].end
     i = 3
     while i < outer_rbrace_idx:
         tok = tokens[i]
@@ -137,23 +203,49 @@ def _extract_block_statements(text: str) -> tuple[str, str, str, list[_Statement
                 rbrace_idx, stmt_closed = _find_matching_rbrace(tokens, i + 2)
                 if not stmt_closed or rbrace_idx >= outer_rbrace_idx:
                     raise ValueError("Unbalanced braces in Clausewitz block.")
-                raw = _slice_normalized(text, tok.start, tokens[rbrace_idx].end)
+                eff_start = _leading_comment_start(text, prev_end, tok.start)
+                eff_end = _extend_to_inline_comment(text, tokens[rbrace_idx].end)
+                raw = _slice_normalized(text, eff_start, eff_end)
                 norm_hash = _hash_tokens(tokens, i, rbrace_idx + 1)
                 statements.append(_Statement(key=key, raw=raw, norm_hash=norm_hash, is_block=True))
+                prev_end = eff_end
+                i = rbrace_idx + 1
+                continue
+            if (
+                val_tok.kind == "ATOM"
+                and val_tok.value.lower() in ("rgb", "hsv", "hsv360")
+                and i + 3 < outer_rbrace_idx
+                and tokens[i + 3].kind == "LBRACE"
+            ):
+                rbrace_idx, stmt_closed = _find_matching_rbrace(tokens, i + 3)
+                if not stmt_closed or rbrace_idx >= outer_rbrace_idx:
+                    raise ValueError("Unbalanced braces in Clausewitz block.")
+                eff_start = _leading_comment_start(text, prev_end, tok.start)
+                eff_end = _extend_to_inline_comment(text, tokens[rbrace_idx].end)
+                raw = _slice_normalized(text, eff_start, eff_end)
+                norm_hash = _hash_tokens(tokens, i, rbrace_idx + 1)
+                statements.append(_Statement(key=key, raw=raw, norm_hash=norm_hash, is_block=False))
+                prev_end = eff_end
                 i = rbrace_idx + 1
                 continue
             if val_tok.kind in ("ATOM", "QSTR"):
-                raw = _slice_normalized(text, tok.start, val_tok.end)
+                eff_start = _leading_comment_start(text, prev_end, tok.start)
+                eff_end = _extend_to_inline_comment(text, val_tok.end)
+                raw = _slice_normalized(text, eff_start, eff_end)
                 norm_hash = _hash_tokens(tokens, i, i + 3)
                 statements.append(_Statement(key=key, raw=raw, norm_hash=norm_hash, is_block=False))
+                prev_end = eff_end
                 i += 3
                 continue
             raise ValueError("Malformed statement in Clausewitz block.")
 
         if tok.kind in ("ATOM", "QSTR"):
-            raw = _slice_normalized(text, tok.start, tok.end)
+            eff_start = _leading_comment_start(text, prev_end, tok.start)
+            eff_end = _extend_to_inline_comment(text, tok.end)
+            raw = _slice_normalized(text, eff_start, eff_end)
             norm_hash = _hash_tokens(tokens, i, i + 1)
             statements.append(_Statement(key=tok.value, raw=raw, norm_hash=norm_hash, is_block=False))
+            prev_end = eff_end
             i += 1
             continue
 
@@ -161,15 +253,18 @@ def _extract_block_statements(text: str) -> tuple[str, str, str, list[_Statement
             rbrace_idx, stmt_closed = _find_matching_rbrace(tokens, i)
             if not stmt_closed or rbrace_idx >= outer_rbrace_idx:
                 raise ValueError("Unbalanced braces in Clausewitz block.")
-            raw = _slice_normalized(text, tok.start, tokens[rbrace_idx].end)
+            eff_start = _leading_comment_start(text, prev_end, tok.start)
+            eff_end = _extend_to_inline_comment(text, tokens[rbrace_idx].end)
+            raw = _slice_normalized(text, eff_start, eff_end)
             norm_hash = _hash_tokens(tokens, i, rbrace_idx + 1)
             statements.append(_Statement(key=raw, raw=raw, norm_hash=norm_hash, is_block=True))
+            prev_end = eff_end
             i = rbrace_idx + 1
             continue
 
         raise ValueError("Unexpected token in Clausewitz block.")
 
-    return header_key, header, footer, statements
+    return header_key, header, footer, _coalesce_control_flow_chains(statements)
 
 
 def _group_by_key(statements: list[_Statement]) -> dict[str, list[_Statement]]:
@@ -351,34 +446,6 @@ def assemble_merged_block(
     return assembled
 
 
-def _has_control_flow_chain(stmts: list[_Statement]) -> bool:
-    """Return True if any top-level statement in the block is an else/else_if chain."""
-    return any(s.key.lower() in {"else", "else_if"} for s in stmts)
-
-
-def _has_inline_comments(block_text: str) -> bool:
-    """Return True if block_text contains a '#' comment outside double-quoted strings."""
-    in_string = False
-    i = 0
-    n = len(block_text)
-    while i < n:
-        ch = block_text[i]
-        if in_string:
-            if ch == "\\" and i + 1 < n:
-                i += 2
-                continue
-            if ch == '"':
-                in_string = False
-            i += 1
-            continue
-        if ch == '"':
-            in_string = True
-        elif ch == "#":
-            return True
-        i += 1
-    return False
-
-
 def build_merge_preview(
     conflict_id: str = "",
     tier: str = "object",
@@ -422,36 +489,6 @@ def build_merge_preview(
             conflict_id=conflict_id,
             supported=False,
             reason=str(exc),
-            mode=mode,
-            base_layer=effective_base_layer,
-            left_layer=left_layer,
-            right_layer=right_layer,
-        )
-
-    if (
-        _has_control_flow_chain(left_stmts)
-        or _has_control_flow_chain(right_stmts)
-        or _has_control_flow_chain(base_stmts)
-    ):
-        return MergePreview(
-            conflict_id=conflict_id,
-            supported=False,
-            reason="Experimental Smart Merge does not support blocks with 'else' / 'else_if' chains (key grouping can reorder control flow). Use Manual Merge instead.",
-            mode=mode,
-            base_layer=effective_base_layer,
-            left_layer=left_layer,
-            right_layer=right_layer,
-        )
-
-    if (
-        _has_inline_comments(left_text)
-        or _has_inline_comments(right_text)
-        or (is_3way and base_text is not None and _has_inline_comments(base_text))
-    ):
-        return MergePreview(
-            conflict_id=conflict_id,
-            supported=False,
-            reason="Experimental Smart Merge does not preserve inline '#' comments. Use Manual Merge instead.",
             mode=mode,
             base_layer=effective_base_layer,
             left_layer=left_layer,

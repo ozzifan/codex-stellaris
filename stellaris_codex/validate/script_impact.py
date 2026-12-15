@@ -6,7 +6,7 @@ import hashlib
 import posixpath
 import time
 from collections import defaultdict, deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Literal
 
@@ -243,6 +243,7 @@ class _LayerSurvivingRefs:
     flag_consumers: dict[str, list[ScriptCallSite]]
     var_consumers: dict[str, list[ScriptCallSite]]
     tech_calls: dict[str, list[ScriptCallSite]]
+    surviving_producers: set[tuple[str, str]] = field(default_factory=set)
 
 
 def _scan_file_references(
@@ -250,9 +251,17 @@ def _scan_file_references(
     layer_idx: int,
     relpath: str,
     refs: _LayerSurvivingRefs,
+    overridden_ranges: list[tuple[int, int]] = (),
 ) -> list[tuple[str, int]]:
-    """Scan a single `.txt` file for references, consumers, and `inline_script` calls."""
+    """Scan a single `.txt` file for references, consumers, surviving producers, and `inline_script` calls."""
     tokens = cache.get_tokens(layer_idx, relpath)
+    if overridden_ranges:
+        surviving_tokens = [
+            t for t in tokens if not any(s <= t.line <= e for s, e in overridden_ranges)
+        ]
+    else:
+        surviving_tokens = tokens
+    refs.surviving_producers.update(_extract_producers(surviving_tokens).keys())
     n = len(tokens)
     inline_calls: list[tuple[str, int]] = []
 
@@ -529,11 +538,33 @@ def analyze_script_impact(
         visited_files.add(relpath)
         bfs_queue.append((layer_idx, fe.display_path))
 
+    overridden_line_ranges: dict[tuple[int, str], list[tuple[int, int]]] = defaultdict(list)
+    for conflict in world_index.conflicts:
+        if conflict.tier != "object":
+            continue
+        for entry in conflict.timeline:
+            if (
+                entry.layer_index > 0
+                and entry.status == "overridden"
+                and entry.start_line is not None
+                and entry.end_line is not None
+            ):
+                overridden_line_ranges[(entry.layer_index, entry.relpath.replace("\\", "/").lstrip("/").lower())].append(
+                    (entry.start_line, entry.end_line)
+                )
+
     while bfs_queue:
         cur_layer_idx, cur_display_path = bfs_queue.popleft()
         scanned_file_count += 1
         refs = layer_refs[cur_layer_idx]
-        inline_calls = _scan_file_references(cache, cur_layer_idx, cur_display_path, refs)
+        cur_norm = cur_display_path.replace("\\", "/").lstrip("/").lower()
+        inline_calls = _scan_file_references(
+            cache,
+            cur_layer_idx,
+            cur_display_path,
+            refs,
+            overridden_line_ranges.get((cur_layer_idx, cur_norm), ()),
+        )
 
         for raw_inline, line_no in inline_calls:
             norm_inline = raw_inline.replace("\\", "/").strip("/").lower()
@@ -912,7 +943,9 @@ def _emit_dropped_producers(
     winning_producers = _extract_producers(winning_tokens)
 
     for (prod_kind, prod_sym), prod_line in losing_producers.items():
-        if (prod_kind, prod_sym) in winning_producers:
+        if (prod_kind, prod_sym) in winning_producers or (
+            prod_kind in ("flag", "var") and (prod_kind, prod_sym) in refs.surviving_producers
+        ):
             continue
 
         sites: list[ScriptCallSite] = []

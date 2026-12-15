@@ -100,6 +100,27 @@ def _tokenize_clausewitz(text: str) -> tuple[list[_Token], list[str]]:
             tokens.append(_Token("QSTR", "".join(buf), start_line, str_start, i))
             continue
 
+        if ch == "@" and i + 1 < n and text[i + 1] == "[":
+            start = i
+            start_line = line
+            depth = 0
+            i += 1
+            while i < n:
+                c = text[i]
+                if c == "[":
+                    depth += 1
+                elif c == "]":
+                    depth -= 1
+                    i += 1
+                    if depth == 0:
+                        break
+                    continue
+                elif c == "\n":
+                    line += 1
+                i += 1
+            tokens.append(_Token("ATOM", text[start:i], start_line, start, i))
+            continue
+
         start = i
         while (
             i < n
@@ -204,6 +225,25 @@ def _extract_defines(
                             j = end_idx + 1
                             continue
                         val_tok = tokens[j + 2]
+                        if (
+                            val_tok.kind == "ATOM"
+                            and val_tok.value.lower() in ("rgb", "hsv", "hsv360")
+                            and j + 3 < limit
+                            and tokens[j + 3].kind == "LBRACE"
+                        ):
+                            inner_end, inner_closed = _find_matching_rbrace(tokens, j + 3)
+                            end_idx = min(inner_end, limit - 1) if not inner_closed else inner_end
+                            objects.append(
+                                ObjectDef(
+                                    object_id=f"{group_name}.{key_name}",
+                                    kind=group_name,
+                                    start_line=inner.line,
+                                    end_line=tokens[end_idx].line,
+                                    normalized_hash=_hash_tokens(tokens, j, end_idx + 1),
+                                )
+                            )
+                            j = end_idx + 1
+                            continue
                         objects.append(
                             ObjectDef(
                                 object_id=f"{group_name}.{key_name}",
@@ -275,7 +315,7 @@ def extract_clausewitz_objects(text: str, relpath: str) -> tuple[list[ObjectDef]
                                 )
                             )
                 else:
-                    if not key.startswith("@"):
+                    if not key.startswith("@") and key != "inline_script":
                         objects.append(
                             ObjectDef(
                                 object_id=key,
@@ -285,6 +325,30 @@ def extract_clausewitz_objects(text: str, relpath: str) -> tuple[list[ObjectDef]
                                 normalized_hash=_hash_tokens(tokens, i, stmt_end),
                             )
                         )
+                i = stmt_end
+                continue
+
+            # Color expression `key = hsv { ... }` / `rgb { ... }` / `hsv360 { ... }`
+            if (
+                val_tok.kind == "ATOM"
+                and val_tok.value.lower() in ("rgb", "hsv", "hsv360")
+                and i + 3 < n
+                and tokens[i + 3].kind == "LBRACE"
+            ):
+                rbrace_idx, closed = _find_matching_rbrace(tokens, i + 3)
+                if not closed:
+                    warnings.append(f"{relpath}:{tok.line}: Unclosed color block '{key}'")
+                stmt_end = rbrace_idx + 1
+                if not is_events and not key.startswith("@") and key != "inline_script":
+                    objects.append(
+                        ObjectDef(
+                            object_id=key,
+                            kind="entry",
+                            start_line=tok.line,
+                            end_line=tokens[rbrace_idx].line,
+                            normalized_hash=_hash_tokens(tokens, i, stmt_end),
+                        )
+                    )
                 i = stmt_end
                 continue
 

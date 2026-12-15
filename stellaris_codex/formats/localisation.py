@@ -8,7 +8,7 @@ import re
 from stellaris_codex.model.types import ObjectDef
 
 _HEADER_RE = re.compile(r"^\s*l_[A-Za-z0-9_]+:\s*(?:#.*)?$")
-_ENTRY_RE = re.compile(r'^\s*([A-Za-z0-9_.\-@]+)(?::\d*)?\s+"((?:[^"\\]|\\.)*)"')
+_ENTRY_RE = re.compile(r'^\s*([A-Za-z0-9_.\-@]+)(?::\d*)?\s+"(.*)"\s*(?:#[^"]*)?$')
 
 
 def parse_localisation_yml(text: str, relpath: str) -> tuple[list[ObjectDef], list[str]]:
