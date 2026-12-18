@@ -1,13 +1,16 @@
 from __future__ import annotations
 
+import io
 import os
 import re
 import shutil
+import struct
 import zipfile
 from pathlib import Path
 
 from stellaris_codex.formats.descriptor import parse_descriptor_file
 from stellaris_codex.formats.workshop_sync import (
+    _MAX_ARCHIVE_DESCRIPTOR_BYTES,
     WorkshopSyncResult,
     sync_workshop_descriptors,
 )
@@ -353,6 +356,14 @@ def test_acf_verified_orphan_pruning_guards(tmp_path: Path):
         f'name="External Missing"\npath="{(outside / "9998").resolve().as_posix()}"\nremote_file_id="9998"\n',
         encoding="utf-8",
     )
+    # Mixed in-workshop archive + external path -> MUST NOT be pruned
+    (mod_dir / "ugc_9997.mod").write_text(
+        'name="Mixed External Path"\n'
+        f'archive="{(ws / "9997" / "mod.zip").resolve().as_posix()}"\n'
+        f'path="{(outside / "9997").resolve().as_posix()}"\n'
+        'remote_file_id="9997"\n',
+        encoding="utf-8",
+    )
 
     # Guard 1: missing workshop_dir -> zero files pruned, synced_at is None
     res_missing_ws = sync_workshop_descriptors(user, tmp_path / "missing_ws", appworkshop_acf=acf)
@@ -397,6 +408,7 @@ def test_acf_verified_orphan_pruning_guards(tmp_path: Path):
         "codex_patch_alpha.mod",
         "ugc_9999.mod",
         "ugc_9998.mod",
+        "ugc_9997.mod",
     ):
         assert (mod_dir / preserved).exists()
 
@@ -441,3 +453,71 @@ def test_sync_fallback_name_oversized_zip_and_external_ugc_protection(tmp_path: 
     d3001 = parse_descriptor_file(mod_dir / "ugc_3001.mod", user_dir=user)
     assert d3001.name == "Workshop Mod 3001"
     assert d3001.parse_warnings == []
+
+
+def test_zip_stream_cap_and_unsupported_or_truncated_zip_continues(tmp_path: Path, monkeypatch):
+    user = tmp_path / "user"
+    ws = tmp_path / "workshop" / "content" / "281990"
+    user.mkdir(parents=True)
+
+    # 4001: unsupported compression method (9 = Deflate64 -> NotImplementedError) before valid zip
+    mod4001 = ws / "4001"
+    mod4001.mkdir(parents=True)
+    bad_method_zip = mod4001 / "00_deflate64.zip"
+    _write_zip(bad_method_zip, {"descriptor.mod": 'name="Ignored"\n'})
+    raw = bytearray(bad_method_zip.read_bytes())
+    lfh = raw.index(b"PK\x03\x04")
+    cdfh = raw.index(b"PK\x01\x02")
+    raw[lfh + 8 : lfh + 10] = struct.pack("<H", 9)
+    raw[cdfh + 10 : cdfh + 12] = struct.pack("<H", 9)
+    bad_method_zip.write_bytes(bytes(raw))
+    _write_zip(
+        mod4001 / "01_valid.zip",
+        {"descriptor.mod": 'name="Valid After Deflate64"\nsupported_version="v4.5.*"\n'},
+    )
+
+    # 4002: EOFError during zip member read before valid zip
+    mod4002 = ws / "4002"
+    mod4002.mkdir(parents=True)
+    _write_zip(mod4002 / "00_eof.zip", {"descriptor.mod": 'name="EOF"\n'})
+    _write_zip(
+        mod4002 / "01_valid.zip",
+        {"descriptor.mod": 'name="Valid After EOF"\nsupported_version="v4.5.*"\n'},
+    )
+
+    # 4003: spoofed small central-directory header whose stream yields > _MAX_ARCHIVE_DESCRIPTOR_BYTES
+    mod4003 = ws / "4003"
+    mod4003.mkdir(parents=True)
+    _write_zip(mod4003 / "00_spoofed.zip", {"descriptor.mod": 'name="SmallHeader"\n'})
+    _write_zip(
+        mod4003 / "01_valid.zip",
+        {"descriptor.mod": 'name="Valid After Spoof"\nsupported_version="v4.5.*"\n'},
+    )
+
+    real_open = zipfile.ZipFile.open
+
+    def patched_open(self: zipfile.ZipFile, name, mode="r", pwd=None, *, force_zip64=False):
+        fname = Path(self.filename).name if self.filename else ""
+        if fname == "00_eof.zip":
+            raise EOFError("Simulated truncated stream")
+        if fname == "00_spoofed.zip":
+            return io.BytesIO(b"# spoofed\n" * ((_MAX_ARCHIVE_DESCRIPTOR_BYTES // 10) + 100))
+        return real_open(self, name, mode=mode, pwd=pwd, force_zip64=force_zip64)
+
+    monkeypatch.setattr(zipfile.ZipFile, "open", patched_open)
+
+    res = sync_workshop_descriptors(user, ws)
+    assert res.created == ["mod/ugc_4001.mod", "mod/ugc_4002.mod", "mod/ugc_4003.mod"]
+    assert any("00_deflate64.zip" in w for w in res.warnings)
+    assert any("00_eof.zip" in w for w in res.warnings)
+    assert any("00_spoofed.zip" in w for w in res.warnings)
+
+    assert parse_descriptor_file(user / "mod" / "ugc_4001.mod", user_dir=user).archive == (
+        mod4001 / "01_valid.zip"
+    ).resolve()
+    assert parse_descriptor_file(user / "mod" / "ugc_4002.mod", user_dir=user).archive == (
+        mod4002 / "01_valid.zip"
+    ).resolve()
+    assert parse_descriptor_file(user / "mod" / "ugc_4003.mod", user_dir=user).archive == (
+        mod4003 / "01_valid.zip"
+    ).resolve()

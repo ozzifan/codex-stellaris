@@ -161,8 +161,22 @@ def _discover_wid_mod(
                         f"({desc_info.file_size} bytes)"
                     )
                     continue
-                raw_bytes = zf.read(desc_info)
-        except (zipfile.BadZipFile, zlib.error, RuntimeError, OSError) as exc:
+                with zf.open(desc_info, "r") as fh:
+                    raw_bytes = fh.read(_MAX_ARCHIVE_DESCRIPTOR_BYTES + 1)
+                if len(raw_bytes) > _MAX_ARCHIVE_DESCRIPTOR_BYTES:
+                    warnings.append(
+                        f"Skipped oversized descriptor.mod in {wid}/{archive_file.name} "
+                        f"(exceeds {_MAX_ARCHIVE_DESCRIPTOR_BYTES} bytes)"
+                    )
+                    continue
+        except (
+            zipfile.BadZipFile,
+            zlib.error,
+            RuntimeError,
+            OSError,
+            NotImplementedError,
+            EOFError,
+        ) as exc:
             warnings.append(f"Failed to read Workshop archive {wid}/{archive_file.name}: {exc}")
             continue
 
@@ -315,8 +329,7 @@ def _prune_orphan_descriptors(
             continue
 
         existing = parse_descriptor_file(mod_file, user_dir=user_dir)
-        target = existing.archive or existing.path
-        if target is None or not _is_within_dir(target, workshop_dir, strict=True):
+        if not _targets_within_workshop(existing, workshop_dir):
             continue
 
         try:
