@@ -5,7 +5,7 @@ All notable changes to **Codex: Stellaris** will be documented in this file.
 ## [Unreleased]
 
 ### Fixed
-- Workshop descriptor sync now copies an existing `ugc_<id>.mod` to `<data_root>/backups/workshop_sync/<UTC timestamp>/` (newest 10 kept) before overwriting or pruning it, skips the file with a warning if the backup fails, and reports `backup_dir` in `WorkshopSyncResult` and `POST /api/steam/sync-workshop`.
+- Workshop descriptor sync now copies an existing `ugc_<id>.mod` to `<data_root>/backups/workshop_sync/<UTC timestamp>/` (newest 10 kept) before overwriting or pruning it, skips the file with a warning if the backup fails (so if no backup can be made, that file is neither repaired nor pruned), and reports `backup_dir` in `WorkshopSyncResult` and `POST /api/steam/sync-workshop`.
 
 ## [0.1.0-beta.2] - 2026-12-18
 
