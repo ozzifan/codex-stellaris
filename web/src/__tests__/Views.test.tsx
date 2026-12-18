@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "../api/client";
 import type {
@@ -1565,6 +1566,96 @@ describe("Views smoke tests", () => {
 
     expect(onUpdateItems).toHaveBeenCalledTimes(1);
     expect(onUpdateItems).toHaveBeenCalledWith([playset.items[0]]);
+  });
+
+  it("ModContextMenu keeps keyboard focus on the moved mod's row after Move to Top", async () => {
+    const makeItem = (registryId: string): PlaysetDetail["items"][number] => ({
+      type: "mod",
+      registry_id: registryId,
+      enabled: true,
+      note: "",
+      id: null,
+      title: null,
+      collapsed: false,
+      color: null,
+    });
+    const mods: ModSummary[] = [
+      { ...SAMPLE_MODS[0], registry_id: "mod/alpha.mod", name: "Alpha Mod", remote_file_id: null },
+      { ...SAMPLE_MODS[0], registry_id: "mod/beta.mod", name: "Beta Mod", remote_file_id: null },
+    ];
+
+    function Harness() {
+      const [playset, setPlayset] = useState<PlaysetDetail>({
+        slug: "default",
+        name: "Default",
+        source: "manual",
+        updated_at: "2026-12-18T00:00:00Z",
+        items: [makeItem("mod/alpha.mod"), makeItem("mod/beta.mod")],
+      });
+      return (
+        <LoadOrderView
+          playset={playset}
+          mods={mods}
+          busyAction={null}
+          onUpdateItems={async (items) => {
+            setPlayset((prev) => ({ ...prev, items }));
+          }}
+          onOpenImport={vi.fn()}
+          onRefreshSteam={vi.fn().mockResolvedValue(undefined)}
+          onInspectMod={vi.fn()}
+        />
+      );
+    }
+
+    render(<Harness />);
+    const betaRow = screen.getByText("Beta Mod").closest("[data-mod-row-id]") as HTMLElement;
+    betaRow.focus();
+    fireEvent.keyDown(betaRow, { key: "F10", shiftKey: true });
+    fireEvent.click(await screen.findByRole("menuitem", { name: /Move to Top/i }));
+
+    await waitFor(() => {
+      const rows = Array.from(document.querySelectorAll<HTMLElement>("[data-mod-row-id]"));
+      expect(rows[0].dataset.modRowId).toBe("mod/beta.mod");
+      expect(document.activeElement).toBe(rows[0]);
+    });
+  });
+
+  it("ModContextMenu closes when Tab is pressed", async () => {
+    render(
+      <LoadOrderView
+        playset={{
+          slug: "default",
+          name: "Default",
+          source: "manual",
+          updated_at: "2026-12-18T00:00:00Z",
+          items: [
+            {
+              type: "mod",
+              registry_id: SAMPLE_MODS[0].registry_id,
+              enabled: true,
+              note: "",
+              id: null,
+              title: null,
+              collapsed: false,
+              color: null,
+            },
+          ],
+        }}
+        mods={[SAMPLE_MODS[0]]}
+        busyAction={null}
+        onUpdateItems={vi.fn().mockResolvedValue(undefined)}
+        onOpenImport={vi.fn()}
+        onRefreshSteam={vi.fn().mockResolvedValue(undefined)}
+        onInspectMod={vi.fn()}
+      />,
+    );
+    const row = document.querySelector<HTMLElement>("[data-mod-row-id]") as HTMLElement;
+    fireEvent.contextMenu(row, { clientX: 40, clientY: 40 });
+    const item = await screen.findByRole("menuitem", { name: /Move to Top/i });
+    fireEvent.keyDown(item, { key: "Tab" });
+    await waitFor(() => {
+      expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    });
   });
 
   it("LoadOrderView Add Mod picker inserts installed un-added mod immediately before trailing codex_patch_* items", () => {

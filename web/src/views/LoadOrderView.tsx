@@ -1156,6 +1156,7 @@ export function LoadOrderView({
               return (
                 <div
                   key={`${regId}-${index}`}
+                  data-mod-row-id={regId || undefined}
                   tabIndex={0}
                   draggable
                   onDragStart={() => setDragIndex(index)}
