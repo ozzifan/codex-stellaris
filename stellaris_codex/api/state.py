@@ -11,7 +11,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Literal
 
-from stellaris_codex.api.deps import _validate_slug_or_400
+from stellaris_codex.api.deps import _validate_slug_or_400, resolve_paradox_status_fn
 from stellaris_codex.api.state_helpers import (
     _COMMON_TARGET_VERSIONS,
     build_mod_summary_payload,
@@ -21,6 +21,7 @@ from stellaris_codex.api.state_helpers import (
 from stellaris_codex.catalog import LocaStore, TechGraph, build_loca_store, build_tech_graph
 from stellaris_codex.env import classify_supported_version, discover_paths
 from stellaris_codex.formats.descriptor import discover_descriptors
+from stellaris_codex.formats.workshop_sync import WorkshopSyncResult, sync_workshop_descriptors
 from stellaris_codex.index.cache import LayerManifest, build_or_load_layer_manifest
 from stellaris_codex.index.resolver import VfsLayerInput, WorldIndex, resolve_world_index
 from stellaris_codex.model.types import GameVersionInfo, ModDescriptor, Playset, StellarisPaths
@@ -89,6 +90,9 @@ class CodexState:
         self.vanilla_manifest: LayerManifest | None = None
         self.mod_manifests: dict[str, LayerManifest] = {}
         self.manifest_warnings: list[str] = []
+        self._vanilla_manifest_warnings: list[str] = []
+        self.last_workshop_sync: WorkshopSyncResult | None = None
+        self.workshop_sync_warnings: list[str] = []
         self.acf_installed_times: dict[str, int] = {}
         self.acf_latest_times: dict[str, int] = {}
 
@@ -115,15 +119,17 @@ class CodexState:
         self._catalog_epoch: int = 0
         self.error_log_cache: ErrorLogCache | None = None
 
+        self._maybe_sync_workshop_descriptors()
+        self.manifest_warnings = list(self.workshop_sync_warnings)
         self._refresh_descriptors()
         self._load_acf_times()
         self._init_active_playset()
         if target_game_version is not None:
             self._save_ui_state()
         if defer_index:
-            self.start_background_reindex(full=force_rebuild)
+            self.start_background_reindex(full=force_rebuild, sync_workshop=False)
         else:
-            self.reindex(full=force_rebuild)
+            self.reindex(full=force_rebuild, sync_workshop=False)
 
     def _sweep_stale_tmp_files(self) -> None:
         if not self.cache_dir.is_dir():
@@ -157,7 +163,7 @@ class CodexState:
                 "error": self.progress.error,
             }
 
-    def start_background_reindex(self, full: bool = False) -> bool:
+    def start_background_reindex(self, full: bool = False, *, sync_workshop: bool = True) -> bool:
         with self._progress_lock:
             if self.progress.state == "indexing":
                 return False
@@ -173,16 +179,16 @@ class CodexState:
             )
         worker = threading.Thread(
             target=self._background_reindex_worker,
-            args=(full,),
+            args=(full, sync_workshop),
             daemon=True,
             name="codex-reindex",
         )
         worker.start()
         return True
 
-    def _background_reindex_worker(self, full: bool) -> None:
+    def _background_reindex_worker(self, full: bool, sync_workshop: bool = True) -> None:
         try:
-            self.reindex(full=full, log_stderr=False)
+            self.reindex(full=full, log_stderr=False, sync_workshop=sync_workshop)
         except Exception:
             # Error state and message are already recorded in self.progress by reindex().
             pass
@@ -241,6 +247,33 @@ class CodexState:
             for desc in self.descriptors:
                 desc.version_status = classify_supported_version(desc.supported_version, compat)
             self.resolve_active()
+
+    def _refresh_manifest_warnings(self) -> None:
+        self.manifest_warnings = [*self.workshop_sync_warnings, *self._vanilla_manifest_warnings]
+
+    def _maybe_sync_workshop_descriptors(self) -> WorkshopSyncResult | None:
+        if (
+            self.read_only
+            or self.paths.user_dir is None
+            or not self.paths.user_dir.is_dir()
+            or self.paths.workshop_dir is None
+            or not self.paths.workshop_dir.is_dir()
+        ):
+            self.workshop_sync_warnings = []
+            return None
+        if resolve_paradox_status_fn()().get("blocked_apply"):
+            self.workshop_sync_warnings = [
+                "Skipped Steam Workshop descriptor sync because Stellaris or Paradox Launcher is running."
+            ]
+            return None
+        result = sync_workshop_descriptors(
+            self.paths.user_dir,
+            self.paths.workshop_dir,
+            appworkshop_acf=self.paths.appworkshop_acf,
+        )
+        self.last_workshop_sync = result
+        self.workshop_sync_warnings = list(result.warnings)
+        return result
 
     def _refresh_descriptors(self) -> None:
         if self.paths.user_dir is not None and self.paths.user_dir.is_dir():
@@ -393,6 +426,7 @@ class CodexState:
         *,
         report_progress: bool = True,
         log_stderr: bool = True,
+        sync_workshop: bool = True,
     ) -> None:
         if report_progress:
             with self._progress_lock:
@@ -415,9 +449,12 @@ class CodexState:
             self._index_pause_event.wait(timeout=10.0)
 
         try:
+            if sync_workshop:
+                self._maybe_sync_workshop_descriptors()
             self._refresh_descriptors()
             self._load_acf_times()
-            self.manifest_warnings = []
+            self._vanilla_manifest_warnings = []
+            self._refresh_manifest_warnings()
             if full:
                 self.vanilla_manifest = None
                 self.mod_manifests.clear()
@@ -439,7 +476,8 @@ class CodexState:
                     **({"write_cache": False} if self.read_only else {}),
                 )
                 self.vanilla_manifest = manifest
-                self.manifest_warnings.extend(warns)
+                self._vanilla_manifest_warnings = list(warns)
+                self._refresh_manifest_warnings()
             else:
                 self.vanilla_manifest = LayerManifest(layer_key="vanilla", source_kind="dir")
 
@@ -471,9 +509,14 @@ class CodexState:
             if log_stderr:
                 print(f"[codex] Index ready ({elapsed} ms)", file=sys.stderr)
 
-    def reindex(self, full: bool = False, *, log_stderr: bool = True) -> None:
+    def reindex(self, full: bool = False, *, log_stderr: bool = True, sync_workshop: bool = True) -> None:
         with self._lock:
-            self._reindex_unlocked(full=full, report_progress=True, log_stderr=log_stderr)
+            self._reindex_unlocked(
+                full=full,
+                report_progress=True,
+                log_stderr=log_stderr,
+                sync_workshop=sync_workshop,
+            )
 
     def resolve_active(
         self,
@@ -494,7 +537,8 @@ class CodexState:
                         **({"write_cache": False} if self.read_only else {}),
                     )
                     self.vanilla_manifest = manifest
-                    self.manifest_warnings.extend(warns)
+                    self._vanilla_manifest_warnings = list(warns)
+                    self._refresh_manifest_warnings()
                 else:
                     self.vanilla_manifest = LayerManifest(layer_key="vanilla", source_kind="dir")
 
@@ -614,6 +658,7 @@ class CodexState:
                 warnings.append(w)
 
         eff_version = self.effective_game_version()
+        last_sync = self.last_workshop_sync
         return {
             "paths": {
                 "game_dir": str(self.paths.game_dir) if self.paths.game_dir else None,
@@ -641,6 +686,7 @@ class CodexState:
             "duplicate_ok": scope_counts["duplicate_ok"],
             "parse_warnings": warnings,
             "indexing": self.indexing_payload(),
+            "last_workshop_sync": asdict(last_sync) if last_sync is not None else None,
         }
 
     def _mod_win_loss_counts(self) -> tuple[dict[str, int], dict[str, int]]:

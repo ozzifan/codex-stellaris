@@ -12,6 +12,7 @@ from stellaris_codex.api.deps import (
     _validate_slug_or_400,
     _validate_snapshot_id_or_400,
     get_codex_state,
+    resolve_paradox_status_fn,
 )
 from stellaris_codex.api.schemas import (
     ApplyPlaysetResponse,
@@ -21,9 +22,11 @@ from stellaris_codex.api.schemas import (
     ImportCollectionRequest,
     ImportParadoxRequest,
     PlaysetsListResponse,
+    SyncWorkshopResponse,
     UpdatePlaysetRequest,
 )
 from stellaris_codex.api.state import CodexState
+from stellaris_codex.formats.workshop_sync import sync_workshop_descriptors
 from stellaris_codex.model.types import Playset, PlaysetItem
 from stellaris_codex.playsets.diff import diff_playsets
 from stellaris_codex.playsets.paradox_sync import (
@@ -503,4 +506,68 @@ def refresh_steam_metadata(state: CodexState = Depends(get_codex_state)) -> dict
     return {
         "refreshed_count": len(refreshed),
         "warnings": list(state.steam_client.last_warnings),
+    }
+
+
+@router.post("/api/steam/sync-workshop", response_model=SyncWorkshopResponse)
+def sync_workshop(state: CodexState = Depends(get_codex_state)) -> dict[str, Any]:
+    if state.read_only:
+        raise HTTPException(status_code=403, detail="Workshop sync is disabled in read-only mode.")
+    if state.is_indexing():
+        raise HTTPException(status_code=409, detail="Indexing already in progress")
+    user_dir = state.paths.user_dir
+    if user_dir is None or not user_dir.is_dir():
+        raise HTTPException(status_code=400, detail="Stellaris user_dir is not configured.")
+    workshop_dir = state.paths.workshop_dir
+    if workshop_dir is None or not workshop_dir.is_dir():
+        raise HTTPException(
+            status_code=400,
+            detail="Stellaris workshop_dir is not configured or not found on disk.",
+        )
+    if resolve_paradox_status_fn()().get("blocked_apply"):
+        raise HTTPException(
+            status_code=409,
+            detail="Cannot sync Workshop descriptors while Stellaris or Paradox Launcher is running.",
+        )
+
+    with state._lock:
+        if state.is_indexing():
+            raise HTTPException(status_code=409, detail="Indexing already in progress")
+        sync_res = sync_workshop_descriptors(
+            user_dir,
+            workshop_dir,
+            appworkshop_acf=state.paths.appworkshop_acf,
+        )
+        state.last_workshop_sync = sync_res
+        state.workshop_sync_warnings = list(sync_res.warnings)
+        changed = bool(sync_res.created or sync_res.updated or sync_res.pruned)
+        if changed:
+            state._reindex_unlocked(
+                full=False,
+                report_progress=True,
+                log_stderr=False,
+                sync_workshop=False,
+            )
+        else:
+            state._load_acf_times()
+            state._refresh_manifest_warnings()
+        workshop_ids = [d.remote_file_id for d in state.descriptors if d.remote_file_id]
+
+    refreshed = state.steam_client.fetch_published_file_details(workshop_ids)
+    steam_warnings = list(state.steam_client.last_warnings)
+    with state._lock:
+        state.invalidate_candidates()
+
+    combined_warnings = list(dict.fromkeys([*sync_res.warnings, *steam_warnings]))
+    return {
+        "created": list(sync_res.created),
+        "updated": list(sync_res.updated),
+        "pruned": list(sync_res.pruned),
+        "unchanged_count": sync_res.unchanged_count,
+        "metadata_drift": list(sync_res.metadata_drift),
+        "skipped_non_mods": list(sync_res.skipped_non_mods),
+        "reindexed": changed,
+        "refreshed_steam_count": len(refreshed),
+        "synced_at": sync_res.synced_at,
+        "warnings": combined_warnings,
     }

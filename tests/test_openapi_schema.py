@@ -23,6 +23,7 @@ def test_openapi_schema_exposes_typed_response_models(tmp_path: Path) -> None:
         ("/api/system/paradox-status", "get"): "ParadoxStatusResponse",
         ("/api/playsets", "get"): "PlaysetsListResponse",
         ("/api/playsets/{slug}/apply", "post"): "ApplyPlaysetResponse",
+        ("/api/steam/sync-workshop", "post"): "SyncWorkshopResponse",
         ("/api/patches", "get"): "PatchesListResponse",
         ("/api/conflicts/{conflict_id}/merge-preview", "get"): "MergePreviewResponse",
     }
@@ -36,6 +37,12 @@ def test_openapi_schema_exposes_typed_response_models(tmp_path: Path) -> None:
     assert "enabled_count" in apply_props
     assert "applied_mods" not in apply_props
 
+    sync_props = schemas["SyncWorkshopResponse"]["properties"]
+    assert "created" in sync_props
+    assert "reindexed" in sync_props
+    assert "refreshed_steam_count" in sync_props
+
     status_props = schemas["StatusResponse"]["properties"]
     assert "has_unapplied_changes" in status_props
     assert "active_mods" in status_props
+    assert "last_workshop_sync" in status_props

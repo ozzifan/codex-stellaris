@@ -1065,6 +1065,7 @@ def test_api_route_table_order_and_operation_ids(tmp_path: Path):
         ("GET", "/api/mods"),
         ("GET", "/api/mods/detail"),
         ("POST", "/api/steam/refresh"),
+        ("POST", "/api/steam/sync-workshop"),
         ("GET", "/api/conflicts"),
         ("GET", "/api/conflicts/{conflict_id}/diff"),
         ("GET", "/api/conflicts/{conflict_id}/merge-preview"),
@@ -1097,7 +1098,7 @@ def test_api_route_table_order_and_operation_ids(tmp_path: Path):
         ("POST", "/api/validate/script-impact/scan"),
     ]
 
-    assert len(api_routes) == 56
+    assert len(api_routes) == 57
     assert api_routes == expected_api_routes
 
     # Route-order invariants
@@ -1106,7 +1107,7 @@ def test_api_route_table_order_and_operation_ids(tmp_path: Path):
     assert api_routes.index(("GET", "/api/patches/history")) < api_routes.index(("GET", "/api/patches/{slug}"))
     assert all_routes[-1] == ("GET", "/{full_path:path}")
 
-    # OpenAPI operationIds present and unique for all 56 /api/* operations
+    # OpenAPI operationIds present and unique for all 57 /api/* operations
     schema = app.openapi()
     operation_ids: list[str] = []
     for method, path in expected_api_routes:
@@ -1114,7 +1115,7 @@ def test_api_route_table_order_and_operation_ids(tmp_path: Path):
         op_id = op.get("operationId")
         assert isinstance(op_id, str) and op_id
         operation_ids.append(op_id)
-    assert len(set(operation_ids)) == 56
+    assert len(set(operation_ids)) == 57
 
 
 def test_corrupt_patch_entry_is_listed_and_deletable_over_http(tmp_path: Path):
@@ -1882,6 +1883,305 @@ def test_h4_resolve_active_uses_lock_and_invalidates_epochs_after_swap(tmp_path:
 
     _check()
     assert observed_epochs[0][1] > observed_epochs[0][0]
+
+
+def _setup_workshop_sync_sandbox(
+    tmp_path: Path,
+    *,
+    with_acf: bool = False,
+    workshop_ids: list[str] | None = None,
+) -> tuple[Path, Path, Path, Path, Path]:
+    game = tmp_path / "game"
+    user = tmp_path / "user"
+    data = tmp_path / "data"
+    ws = tmp_path / "steamapps" / "workshop" / "content" / "281990"
+    acf = tmp_path / "steamapps" / "workshop" / "appworkshop_281990.acf"
+    (game / "common" / "buildings").mkdir(parents=True)
+    (game / "launcher-settings.json").write_text(
+        json.dumps({"version": "4.5.4", "rawVersion": "v4.5.4", "modsCompatibilityVersion": "4.5"}),
+        encoding="utf-8",
+    )
+    (game / "common" / "buildings" / "00_b.txt").write_text("b_1 = { cost = 100 }\n", encoding="utf-8")
+    user.mkdir(parents=True, exist_ok=True)
+    ws.mkdir(parents=True, exist_ok=True)
+
+    installed_wids = workshop_ids or []
+    for wid in installed_wids:
+        mod_dir = ws / wid
+        (mod_dir / "common" / "buildings").mkdir(parents=True, exist_ok=True)
+        (mod_dir / "descriptor.mod").write_text(
+            f'name="Workshop Mod {wid}"\nsupported_version="4.5.*"\n',
+            encoding="utf-8",
+        )
+        (mod_dir / "common" / "buildings" / f"zz_{wid}.txt").write_text(
+            f"b_1 = {{ cost = {wid[-3:]} }}\n",
+            encoding="utf-8",
+        )
+
+    if with_acf:
+        entries = "\n".join(f'        "{wid}" {{ "size" "10" }}' for wid in installed_wids)
+        acf.write_text(
+            f'"AppWorkshop"\n{{\n    "WorkshopItemsInstalled"\n    {{\n{entries}\n    }}\n}}\n',
+            encoding="utf-8",
+        )
+    return game, user, ws, acf, data
+
+
+def test_startup_sync_runs_once_before_initial_playset_resolution(tmp_path: Path, monkeypatch):
+    import time
+
+    from stellaris_codex.api import state as state_mod
+    from stellaris_codex.formats import workshop_sync as ws_sync_mod
+
+    _mock_paradox_idle(monkeypatch)
+    wid = "1121692237"
+    game, user, ws, _acf, data = _setup_workshop_sync_sandbox(tmp_path / "sync", workshop_ids=[wid])
+    (user / "dlc_load.json").write_text(
+        json.dumps({"disabled_dlcs": [], "enabled_mods": [f"mod/ugc_{wid}.mod"]}),
+        encoding="utf-8",
+    )
+    assert not (user / "mod" / f"ugc_{wid}.mod").exists()
+
+    sync_calls: list[tuple[Path, Path]] = []
+    real_sync = ws_sync_mod.sync_workshop_descriptors
+
+    def spy_sync(user_dir: Path, workshop_dir: Path, *, appworkshop_acf: Path | None = None):
+        sync_calls.append((user_dir, workshop_dir))
+        return real_sync(user_dir, workshop_dir, appworkshop_acf=appworkshop_acf)
+
+    monkeypatch.setattr(state_mod, "sync_workshop_descriptors", spy_sync)
+
+    app = create_app(
+        paths=discover_paths(game_dir=game, user_dir=user, workshop_dir=ws),
+        data_root=data,
+    )
+    client = TestClient(app, base_url="http://127.0.0.1:8765", headers={"X-Codex-Request": "1"})
+
+    assert len(sync_calls) == 1
+    assert (user / "mod" / f"ugc_{wid}.mod").is_file()
+    status = client.get("/api/status").json()
+    assert status["active_mods"] == 1
+    assert status["last_workshop_sync"]["created"] == [f"mod/ugc_{wid}.mod"]
+
+    # Also verify defer_index=True runs startup sync exactly once (not twice in background worker)
+    sync_calls.clear()
+    game_d, user_d, ws_d, _acf_d, data_d = _setup_workshop_sync_sandbox(tmp_path / "defer", workshop_ids=[wid])
+    (user_d / "dlc_load.json").write_text(
+        json.dumps({"disabled_dlcs": [], "enabled_mods": [f"mod/ugc_{wid}.mod"]}),
+        encoding="utf-8",
+    )
+    app_defer = create_app(
+        paths=discover_paths(game_dir=game_d, user_dir=user_d, workshop_dir=ws_d),
+        data_root=data_d,
+        defer_index=True,
+    )
+    client_defer = TestClient(app_defer, base_url="http://127.0.0.1:8765", headers={"X-Codex-Request": "1"})
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline:
+        st = client_defer.get("/api/status").json()
+        if st["indexing"]["state"] == "ready":
+            break
+        time.sleep(0.01)
+
+    assert len(sync_calls) == 1
+    assert st["indexing"]["state"] == "ready"
+    assert st["active_mods"] == 1
+    assert st["last_workshop_sync"]["created"] == [f"mod/ugc_{wid}.mod"]
+
+
+def test_startup_and_reindex_skip_sync_with_preserved_warning_when_blocked_apply(tmp_path: Path, monkeypatch):
+    wid = "1121692237"
+    game, user, ws, _acf, data = _setup_workshop_sync_sandbox(tmp_path, workshop_ids=[wid])
+    (user / "dlc_load.json").write_text(
+        json.dumps({"disabled_dlcs": [], "enabled_mods": [f"mod/ugc_{wid}.mod"]}),
+        encoding="utf-8",
+    )
+
+    def blocked():
+        return {"stellaris_running": True, "launcher_running": False, "blocked_apply": True}
+
+    monkeypatch.setattr("stellaris_codex.api.app.get_paradox_process_status", blocked)
+    monkeypatch.setattr("stellaris_codex.playsets.paradox_sync.get_paradox_process_status", blocked)
+
+    app = create_app(
+        paths=discover_paths(game_dir=game, user_dir=user, workshop_dir=ws),
+        data_root=data,
+    )
+    client = TestClient(app, base_url="http://127.0.0.1:8765", headers={"X-Codex-Request": "1"})
+
+    expected_warn = "Skipped Steam Workshop descriptor sync because Stellaris or Paradox Launcher is running."
+    assert not (user / "mod" / f"ugc_{wid}.mod").exists()
+    status = client.get("/api/status").json()
+    assert status["last_workshop_sync"] is None
+    assert expected_warn in status["parse_warnings"]
+
+    reidx = client.post("/api/reindex")
+    assert reidx.status_code == 200
+    assert not (user / "mod" / f"ugc_{wid}.mod").exists()
+    assert expected_warn in reidx.json()["parse_warnings"]
+    assert expected_warn in client.get("/api/status").json()["parse_warnings"]
+
+
+def test_post_sync_workshop_lifecycle_and_guards(tmp_path: Path, monkeypatch):
+    import shutil
+
+    from fastapi import HTTPException
+    from stellaris_codex.api.routers import playsets as playsets_router
+
+    _mock_paradox_idle(monkeypatch)
+
+    # 1. 400 when workshop_dir is None, and 400 when user_dir is None
+    from dataclasses import replace
+
+    game_no_ws, user_no_ws, data_no_ws = _setup_fixture_env(tmp_path / "no_ws")
+    app_no_ws = create_app(
+        paths=discover_paths(game_dir=game_no_ws, user_dir=user_no_ws),
+        data_root=data_no_ws,
+    )
+    client_no_ws = TestClient(app_no_ws, base_url="http://127.0.0.1:8765", headers={"X-Codex-Request": "1"})
+    r_400 = client_no_ws.post("/api/steam/sync-workshop")
+    assert r_400.status_code == 400
+
+    orig_paths = app_no_ws.state.codex.paths
+    app_no_ws.state.codex.paths = replace(orig_paths, user_dir=None)
+    try:
+        r_400_user = client_no_ws.post("/api/steam/sync-workshop")
+        assert r_400_user.status_code == 400
+    finally:
+        app_no_ws.state.codex.paths = orig_paths
+
+    # 2. Full lifecycle sandbox with ACF
+    game, user, ws, acf, data = _setup_workshop_sync_sandbox(
+        tmp_path / "lifecycle",
+        with_acf=True,
+        workshop_ids=["111"],
+    )
+    (user / "dlc_load.json").write_text(
+        json.dumps({"disabled_dlcs": [], "enabled_mods": ["mod/ugc_111.mod"]}),
+        encoding="utf-8",
+    )
+    app = create_app(
+        paths=discover_paths(game_dir=game, user_dir=user, workshop_dir=ws),
+        data_root=data,
+    )
+    monkeypatch.setattr(
+        app.state.codex.steam_client,
+        "fetch_published_file_details",
+        lambda ids: {wid: {"publishedfileid": wid, "title": f"Mod {wid}"} for wid in ids},
+    )
+    client = TestClient(app, base_url="http://127.0.0.1:8765", headers={"X-Codex-Request": "1"})
+
+    # 3. 409 when blocked_apply=True
+    monkeypatch.setattr(
+        "stellaris_codex.api.app.get_paradox_process_status",
+        lambda: {"stellaris_running": True, "launcher_running": False, "blocked_apply": True},
+    )
+    assert client.post("/api/steam/sync-workshop").status_code == 409
+    _mock_paradox_idle(monkeypatch)
+
+    # 4. 403 when read_only=True
+    app.state.codex.read_only = True
+    try:
+        assert client.post("/api/steam/sync-workshop").status_code == 403
+    finally:
+        app.state.codex.read_only = False
+
+    # 5. 409 when is_indexing() is True (TOCTOU / direct handler check)
+    with monkeypatch.context() as mp:
+        mp.setattr(app.state.codex, "is_indexing", lambda: True)
+        try:
+            playsets_router.sync_workshop(state=app.state.codex)
+            raise AssertionError("Expected HTTPException 409 when indexing")
+        except HTTPException as exc:
+            assert exc.status_code == 409
+
+    # 6. 200 on subscribing a new Workshop mod -> created + reindexed=True + visible in /api/mods
+    mod_222 = ws / "222"
+    (mod_222 / "common" / "buildings").mkdir(parents=True)
+    (mod_222 / "descriptor.mod").write_text('name="Workshop Mod 222"\nsupported_version="4.5.*"\n', encoding="utf-8")
+    (mod_222 / "common" / "buildings" / "zz_222.txt").write_text("b_2 = { cost = 222 }\n", encoding="utf-8")
+    acf.write_text(
+        '"AppWorkshop"\n{\n    "WorkshopItemsInstalled"\n    {\n'
+        '        "111" { "size" "10" }\n'
+        '        "222" { "size" "10" }\n'
+        "    }\n}\n",
+        encoding="utf-8",
+    )
+
+    res_create = client.post("/api/steam/sync-workshop")
+    assert res_create.status_code == 200
+    body_create = res_create.json()
+    assert body_create["reindexed"] is True
+    assert body_create["created"] == ["mod/ugc_222.mod"]
+    assert body_create["updated"] == []
+    assert body_create["pruned"] == []
+    assert body_create["refreshed_steam_count"] == 2
+    mods_after_add = [m["registry_id"] for m in client.get("/api/mods").json()["mods"]]
+    assert "mod/ugc_222.mod" in mods_after_add
+
+    # 7. 200 on immediate repeat call with no disk changes -> reindexed=False, unchanged_count >= 1
+    res_repeat = client.post("/api/steam/sync-workshop")
+    assert res_repeat.status_code == 200
+    body_repeat = res_repeat.json()
+    assert body_repeat["reindexed"] is False
+    assert body_repeat["created"] == []
+    assert body_repeat["updated"] == []
+    assert body_repeat["pruned"] == []
+    assert body_repeat["unchanged_count"] >= 2
+
+    # 8. 200 after deleting ws/222 and removing 222 from ACF -> pruned + reindexed=True
+    shutil.rmtree(mod_222)
+    acf.write_text(
+        '"AppWorkshop"\n{\n    "WorkshopItemsInstalled"\n    {\n'
+        '        "111" { "size" "10" }\n'
+        "    }\n}\n",
+        encoding="utf-8",
+    )
+    res_prune = client.post("/api/steam/sync-workshop")
+    assert res_prune.status_code == 200
+    body_prune = res_prune.json()
+    assert body_prune["pruned"] == ["mod/ugc_222.mod"]
+    assert body_prune["reindexed"] is True
+    assert not (user / "mod" / "ugc_222.mod").exists()
+    mods_after_prune = [m["registry_id"] for m in client.get("/api/mods").json()["mods"]]
+    assert "mod/ugc_222.mod" not in mods_after_prune
+
+
+def test_sync_workshop_succeeds_with_warning_when_steam_http_fails(tmp_path: Path, monkeypatch):
+    _mock_paradox_idle(monkeypatch)
+    game, user, ws, _acf, data = _setup_workshop_sync_sandbox(tmp_path, workshop_ids=[])
+    (user / "dlc_load.json").write_text(
+        json.dumps({"disabled_dlcs": [], "enabled_mods": []}),
+        encoding="utf-8",
+    )
+
+    app = create_app(
+        paths=discover_paths(game_dir=game, user_dir=user, workshop_dir=ws),
+        data_root=data,
+    )
+    client = TestClient(app, base_url="http://127.0.0.1:8765", headers={"X-Codex-Request": "1"})
+
+    wid = "333"
+    mod_333 = ws / wid
+    mod_333.mkdir(parents=True)
+    (mod_333 / "descriptor.mod").write_text('name="Steam Fail Mod"\nsupported_version="4.5.*"\n', encoding="utf-8")
+
+    steam_warning = "Steam Workshop request failed; using cached metadata (simulated timeout)"
+
+    def failing_steam_fetch(ids: list[str]) -> dict[str, dict[str, object]]:
+        app.state.codex.steam_client.last_warnings = [steam_warning]
+        return {}
+
+    monkeypatch.setattr(app.state.codex.steam_client, "fetch_published_file_details", failing_steam_fetch)
+
+    res = client.post("/api/steam/sync-workshop")
+    assert res.status_code == 200
+    body = res.json()
+    assert body["created"] == [f"mod/ugc_{wid}.mod"]
+    assert body["reindexed"] is True
+    assert body["refreshed_steam_count"] == 0
+    assert steam_warning in body["warnings"]
+    assert f"mod/ugc_{wid}.mod" in [m["registry_id"] for m in client.get("/api/mods").json()["mods"]]
 
 
 

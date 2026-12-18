@@ -224,6 +224,23 @@ class PatchesListResponse(BaseModel):
     patches: list[PatchSummaryDto] = Field(default_factory=list)
 
 
+class WorkshopSyncSummary(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    created: list[str] = Field(default_factory=list)
+    updated: list[str] = Field(default_factory=list)
+    pruned: list[str] = Field(default_factory=list)
+    unchanged_count: int = 0
+    metadata_drift: list[str] = Field(default_factory=list)
+    skipped_non_mods: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+    synced_at: str | None = None
+
+
+class SyncWorkshopResponse(WorkshopSyncSummary):
+    reindexed: bool = False
+    refreshed_steam_count: int = 0
+
+
 class StatusResponse(BaseModel):
     model_config = ConfigDict(extra="allow")
     paths: dict[str, Any]
@@ -246,4 +263,5 @@ class StatusResponse(BaseModel):
     duplicate_ok: int = 0
     parse_warnings: list[str] = Field(default_factory=list)
     indexing: dict[str, Any] = Field(default_factory=dict)
+    last_workshop_sync: WorkshopSyncSummary | None = None
 
