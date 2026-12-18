@@ -1,6 +1,6 @@
 > [!WARNING]
 > **Beta: for testing, not yet for everyday use.**
-> Codex: Stellaris can write to your Paradox launcher files (`launcher-v2.sqlite` and `dlc_load.json`) when you click **Apply to Paradox**, and to your `mod` folder when you deploy a patch. When it starts or re-indexes, it also adds `ugc_<id>.mod` entries for your installed Workshop mods and removes the ones for mods you have unsubscribed from (the same files the Paradox launcher manages). It makes its own backups, but before you try it, please also make your own copy of:
+> Codex: Stellaris can write to your Paradox launcher files (`launcher-v2.sqlite` and `dlc_load.json`) when you click **Apply to Paradox**, and to your `mod` folder when you deploy a patch. When it starts or re-indexes, it also adds `ugc_<id>.mod` entries for your installed Workshop mods and removes the ones for mods you have unsubscribed from (the same files the Paradox launcher manages). It backs up the launcher files before changing them, but before you try it, please also make your own copy of:
 > - your Stellaris user folder's `launcher-v2.sqlite` and `dlc_load.json`
 > - any playsets you care about
 >
