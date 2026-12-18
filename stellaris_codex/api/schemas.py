@@ -234,6 +234,7 @@ class WorkshopSyncSummary(BaseModel):
     skipped_non_mods: list[str] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
     synced_at: str | None = None
+    backup_dir: str | None = None
 
 
 class SyncWorkshopResponse(WorkshopSyncSummary):

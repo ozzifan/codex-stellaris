@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import zipfile
 import zlib
 from dataclasses import dataclass, field
@@ -19,6 +20,7 @@ _WORKSHOP_ID_RE = re.compile(r"^[1-9]\d*\Z")
 _UGC_MOD_FILE_RE = re.compile(r"^ugc_([1-9]\d*)\.mod\Z")
 _MAX_ARCHIVE_DESCRIPTOR_BYTES = 1_048_576
 _MISSING_NAME_WARNING_PREFIX = "Missing 'name' field in "
+_MAX_WORKSHOP_BACKUP_FOLDERS = 10
 
 
 @dataclass
@@ -33,6 +35,44 @@ class WorkshopSyncResult:
     skipped_non_mods: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     synced_at: str | None = None
+    backup_dir: str | None = None
+
+
+class _DescriptorBackup:
+    """Lazily creates one timestamped backup folder outside `mod/` per sync pass."""
+
+    def __init__(self, backup_root: Path | None) -> None:
+        self._root = backup_root
+        self._dir: Path | None = None
+
+    @property
+    def backup_dir(self) -> Path | None:
+        return self._dir
+
+    def save(self, src: Path) -> str | None:
+        """Copy `src` into the backup folder. Return None on success or an error message."""
+        if self._root is None:
+            return "no backup location is configured"
+        try:
+            if self._dir is None:
+                stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+                new_dir = self._root / stamp
+                new_dir.mkdir(parents=True, exist_ok=False)
+                self._dir = new_dir
+            shutil.copy2(src, self._dir / src.name)
+        except OSError as exc:
+            return str(exc)
+        return None
+
+    def rotate(self) -> None:
+        if self._root is None or not self._root.is_dir():
+            return
+        try:
+            folders = sorted(p for p in self._root.iterdir() if p.is_dir())
+        except OSError:
+            return
+        for old in folders[: max(0, len(folders) - _MAX_WORKSHOP_BACKUP_FOLDERS)]:
+            shutil.rmtree(old, ignore_errors=True)
 
 
 def _utc_now_iso() -> str:
@@ -308,6 +348,7 @@ def _prune_orphan_descriptors(
     valid_wids: set[str],
     acf_known_ids: set[str],
     result: WorkshopSyncResult,
+    backup: _DescriptorBackup,
 ) -> None:
     mod_dir = user_dir / "mod"
     if not mod_dir.is_dir():
@@ -332,6 +373,12 @@ def _prune_orphan_descriptors(
         if not _targets_within_workshop(existing, workshop_dir):
             continue
 
+        err = backup.save(mod_file)
+        if err is not None:
+            result.warnings.append(
+                f"Skipped pruning mod/{mod_file.name}: could not back it up first ({err})."
+            )
+            continue
         try:
             mod_file.unlink()
         except OSError as exc:
@@ -345,8 +392,14 @@ def sync_workshop_descriptors(
     workshop_dir: Path,
     *,
     appworkshop_acf: Path | None = None,
+    backup_root: Path | None = None,
 ) -> WorkshopSyncResult:
-    """Synchronize `<user_dir>/mod/ugc_<id>.mod` files from `<workshop_dir>` safely."""
+    """Synchronize `<user_dir>/mod/ugc_<id>.mod` files from `<workshop_dir>` safely.
+
+    Before an existing descriptor is overwritten or deleted it is copied to
+    `<backup_root>/<UTC timestamp>/`. If that copy fails (or `backup_root` is None)
+    the file is left untouched and a warning is reported.
+    """
     if user_dir is None or workshop_dir is None:
         return WorkshopSyncResult()
     user_dir = Path(user_dir)
@@ -357,6 +410,7 @@ def sync_workshop_descriptors(
         return WorkshopSyncResult()
 
     result = WorkshopSyncResult(synced_at=_utc_now_iso())
+    backup = _DescriptorBackup(Path(backup_root) if backup_root is not None else None)
 
     try:
         ws_entries = sorted(workshop_dir.iterdir(), key=lambda p: p.name)
@@ -402,6 +456,12 @@ def sync_workshop_descriptors(
                     f"Skipped updating {registry_id}: target is missing or outside workshop_dir."
                 )
                 continue
+            err = backup.save(ugc_path)
+            if err is not None:
+                result.warnings.append(
+                    f"Skipped updating {registry_id}: could not back it up first ({err})."
+                )
+                continue
             try:
                 atomic_write_text(ugc_path, rendered)
             except OSError as exc:
@@ -420,7 +480,13 @@ def sync_workshop_descriptors(
 
     acf_known_ids = _load_acf_known_ids(acf_path, result.warnings)
     if acf_known_ids is not None:
-        _prune_orphan_descriptors(user_dir, workshop_dir, valid_wids, acf_known_ids, result)
+        _prune_orphan_descriptors(
+            user_dir, workshop_dir, valid_wids, acf_known_ids, result, backup
+        )
+
+    if backup.backup_dir is not None:
+        result.backup_dir = str(backup.backup_dir)
+        backup.rotate()
 
     result.created.sort()
     result.updated.sort()

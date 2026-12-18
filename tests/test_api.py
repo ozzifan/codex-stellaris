@@ -1945,9 +1945,9 @@ def test_startup_sync_runs_once_before_initial_playset_resolution(tmp_path: Path
     sync_calls: list[tuple[Path, Path]] = []
     real_sync = ws_sync_mod.sync_workshop_descriptors
 
-    def spy_sync(user_dir: Path, workshop_dir: Path, *, appworkshop_acf: Path | None = None):
+    def spy_sync(user_dir: Path, workshop_dir: Path, **kwargs):
         sync_calls.append((user_dir, workshop_dir))
-        return real_sync(user_dir, workshop_dir, appworkshop_acf=appworkshop_acf)
+        return real_sync(user_dir, workshop_dir, **kwargs)
 
     monkeypatch.setattr(state_mod, "sync_workshop_descriptors", spy_sync)
 

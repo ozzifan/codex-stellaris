@@ -248,7 +248,7 @@ def test_hand_edited_ugc_metadata_preserved_while_broken_pointer_repaired(tmp_pa
         encoding="utf-8",
     )
 
-    res = sync_workshop_descriptors(user, ws)
+    res = sync_workshop_descriptors(user, ws, backup_root=tmp_path / "bk")
     assert ugc_1001.read_bytes() == before_bytes
     assert ugc_1001.stat().st_mtime_ns == before_mtime_ns
     assert res.unchanged_count == 1
@@ -298,7 +298,9 @@ def test_case_and_slash_insensitive_pointer_match_and_prune(tmp_path: Path):
     # Now unsubscribe/remove folder & ACF entry -> pruned
     shutil.rmtree(ws / "1001")
     _write_acf(acf, installed=[], details=[])
-    res2 = sync_workshop_descriptors(user, ws, appworkshop_acf=acf)
+    res2 = sync_workshop_descriptors(
+        user, ws, appworkshop_acf=acf, backup_root=tmp_path / "bk"
+    )
     assert res2.pruned == ["mod/ugc_1001.mod"]
     assert not ugc_1001.exists()
 
@@ -396,7 +398,9 @@ def test_acf_verified_orphan_pruning_guards(tmp_path: Path):
         needs_download=["1004"],
         needs_update=["1005"],
     )
-    res_valid = sync_workshop_descriptors(user, ws, appworkshop_acf=acf)
+    res_valid = sync_workshop_descriptors(
+        user, ws, appworkshop_acf=acf, backup_root=tmp_path / "bk"
+    )
     assert res_valid.pruned == ["mod/ugc_1001.mod"]
     assert not (mod_dir / "ugc_1001.mod").exists()
     for preserved in (
@@ -521,3 +525,71 @@ def test_zip_stream_cap_and_unsupported_or_truncated_zip_continues(tmp_path: Pat
     assert parse_descriptor_file(user / "mod" / "ugc_4003.mod", user_dir=user).archive == (
         mod4003 / "01_valid.zip"
     ).resolve()
+
+
+def _setup_repair_and_prune(tmp_path: Path):
+    user = tmp_path / "user"
+    mod_dir = user / "mod"
+    ws = tmp_path / "workshop" / "content" / "281990"
+    acf = tmp_path / "workshop" / "appworkshop_281990.acf"
+    mod_dir.mkdir(parents=True)
+    (ws / "1002").mkdir(parents=True)
+    (ws / "1002" / "descriptor.mod").write_text('name="Two"\n', encoding="utf-8")
+    repair = (
+        'name="Two"\nsupported_version="v9.*"\n'
+        f'path="{(ws / "gone").resolve().as_posix()}"\nremote_file_id="1002"\n'
+    )
+    prune = (
+        f'name="Old"\npath="{(ws / "1001").resolve().as_posix()}"\nremote_file_id="1001"\n'
+    )
+    (mod_dir / "ugc_1002.mod").write_text(repair, encoding="utf-8")
+    (mod_dir / "ugc_1001.mod").write_text(prune, encoding="utf-8")
+    _write_acf(acf, installed=["1002"], details=["1002"])
+    return user, ws, acf, mod_dir, repair, prune
+
+
+def test_prune_and_repair_back_up_originals_outside_mod_dir(tmp_path: Path):
+    user, ws, acf, mod_dir, repair, prune = _setup_repair_and_prune(tmp_path)
+    root = tmp_path / "backups" / "workshop_sync"
+    res = sync_workshop_descriptors(user, ws, appworkshop_acf=acf, backup_root=root)
+    assert res.pruned == ["mod/ugc_1001.mod"]
+    assert res.updated == ["mod/ugc_1002.mod"]
+    assert res.backup_dir is not None
+    bdir = Path(res.backup_dir)
+    assert bdir.parent == root
+    assert (bdir / "ugc_1001.mod").read_text(encoding="utf-8") == prune
+    assert (bdir / "ugc_1002.mod").read_text(encoding="utf-8") == repair
+    assert not any(p.name.startswith("ugc_") and p.parent != mod_dir for p in mod_dir.rglob("*"))
+
+
+def test_unwritable_backup_leaves_files_untouched(tmp_path: Path):
+    user, ws, acf, mod_dir, repair, prune = _setup_repair_and_prune(tmp_path)
+    blocker = tmp_path / "blocker"
+    blocker.write_text("not a directory", encoding="utf-8")
+    res = sync_workshop_descriptors(user, ws, appworkshop_acf=acf, backup_root=blocker / "sub")
+    assert res.pruned == [] and res.updated == []
+    assert res.backup_dir is None
+    assert (mod_dir / "ugc_1001.mod").read_text(encoding="utf-8") == prune
+    assert (mod_dir / "ugc_1002.mod").read_text(encoding="utf-8") == repair
+    assert any("Skipped pruning mod/ugc_1001.mod" in w for w in res.warnings)
+    assert any("Skipped updating mod/ugc_1002.mod" in w for w in res.warnings)
+
+
+def test_missing_backup_root_fails_closed(tmp_path: Path):
+    user, ws, acf, mod_dir, repair, prune = _setup_repair_and_prune(tmp_path)
+    res = sync_workshop_descriptors(user, ws, appworkshop_acf=acf)
+    assert res.pruned == [] and res.updated == []
+    assert (mod_dir / "ugc_1001.mod").read_text(encoding="utf-8") == prune
+    assert (mod_dir / "ugc_1002.mod").read_text(encoding="utf-8") == repair
+
+
+def test_backup_rotation_keeps_newest_folders(tmp_path: Path):
+    user, ws, acf, mod_dir, repair, prune = _setup_repair_and_prune(tmp_path)
+    root = tmp_path / "backups" / "workshop_sync"
+    for i in range(12):
+        (root / f"2020010{i:02d}T000000000000Z").mkdir(parents=True)
+    res = sync_workshop_descriptors(user, ws, appworkshop_acf=acf, backup_root=root)
+    folders = sorted(p.name for p in root.iterdir())
+    assert len(folders) == 10
+    assert Path(res.backup_dir).name in folders
+    assert "2020010" + "00T000000000000Z" not in folders
