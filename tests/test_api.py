@@ -1943,10 +1943,12 @@ def test_startup_sync_runs_once_before_initial_playset_resolution(tmp_path: Path
     assert not (user / "mod" / f"ugc_{wid}.mod").exists()
 
     sync_calls: list[tuple[Path, Path]] = []
+    sync_backup_roots: list[Path | None] = []
     real_sync = ws_sync_mod.sync_workshop_descriptors
 
     def spy_sync(user_dir: Path, workshop_dir: Path, **kwargs):
         sync_calls.append((user_dir, workshop_dir))
+        sync_backup_roots.append(kwargs.get("backup_root"))
         return real_sync(user_dir, workshop_dir, **kwargs)
 
     monkeypatch.setattr(state_mod, "sync_workshop_descriptors", spy_sync)
@@ -1958,6 +1960,8 @@ def test_startup_sync_runs_once_before_initial_playset_resolution(tmp_path: Path
     client = TestClient(app, base_url="http://127.0.0.1:8765", headers={"X-Codex-Request": "1"})
 
     assert len(sync_calls) == 1
+    # Startup sync must be given the backup folder; without it, prune and repair silently stop.
+    assert sync_backup_roots == [data / "backups" / "workshop_sync"]
     assert (user / "mod" / f"ugc_{wid}.mod").is_file()
     status = client.get("/api/status").json()
     assert status["active_mods"] == 1
@@ -2143,6 +2147,12 @@ def test_post_sync_workshop_lifecycle_and_guards(tmp_path: Path, monkeypatch):
     assert body_prune["pruned"] == ["mod/ugc_222.mod"]
     assert body_prune["reindexed"] is True
     assert not (user / "mod" / "ugc_222.mod").exists()
+    # The pruned descriptor was backed up first, outside the mod folder, and the API says where.
+    backup_dir = Path(body_prune["backup_dir"])
+    assert backup_dir.parent == data / "backups" / "workshop_sync"
+    assert (backup_dir / "ugc_222.mod").is_file()
+    assert 'remote_file_id="222"' in (backup_dir / "ugc_222.mod").read_text(encoding="utf-8")
+    assert body_repeat["backup_dir"] is None
     mods_after_prune = [m["registry_id"] for m in client.get("/api/mods").json()["mods"]]
     assert "mod/ugc_222.mod" not in mods_after_prune
 
