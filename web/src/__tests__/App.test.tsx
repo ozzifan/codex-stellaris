@@ -40,6 +40,7 @@ vi.mock("../api/client", () => {
       listConflicts: vi.fn(),
       getTechTree: vi.fn(),
       getTechSubgraph: vi.fn(),
+      syncWorkshop: vi.fn(),
     },
   };
 });
@@ -268,5 +269,66 @@ describe("App smoke tests", () => {
       ).not.toBeInTheDocument();
     });
     expect(await screen.findByText("Conflict Filters")).toBeInTheDocument();
+  });
+
+  it("renders a one-time startup Workshop sync toast when last_workshop_sync reports changes", async () => {
+    vi.mocked(api.getStatus).mockResolvedValue(
+      makeStatus({
+        last_workshop_sync: {
+          created: ["mod/ugc_555.mod"],
+          updated: [],
+          pruned: [],
+          unchanged_count: 10,
+          metadata_drift: [],
+          skipped_non_mods: [],
+          warnings: [],
+          synced_at: "2026-12-18T12:00:00Z",
+        },
+      }),
+    );
+
+    render(<App />);
+
+    const toast = await screen.findByRole("status");
+    expect(toast).toHaveTextContent(/Startup Workshop sync/i);
+    expect(toast).toHaveTextContent(/\+1 new descriptor/i);
+
+    // Dismiss toast and trigger a refresh via Sync Workshop or tab interaction:
+    // verify the same synced_at does not re-trigger the startup toast.
+    fireEvent.click(toast.querySelector("button") as HTMLButtonElement);
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+
+    // Triggering Sync Workshop updates the ref so refreshAll doesn't double-fire startup toast
+    vi.mocked(api.syncWorkshop).mockResolvedValue({
+      created: [],
+      updated: [],
+      pruned: ["mod/ugc_999.mod"],
+      unchanged_count: 10,
+      metadata_drift: [],
+      skipped_non_mods: [],
+      warnings: [],
+      synced_at: "2026-12-18T12:05:00Z",
+      reindexed: true,
+      refreshed_steam_count: 10,
+    });
+    vi.mocked(api.getStatus).mockResolvedValue(
+      makeStatus({
+        last_workshop_sync: {
+          created: [],
+          updated: [],
+          pruned: ["mod/ugc_999.mod"],
+          unchanged_count: 10,
+          metadata_drift: [],
+          skipped_non_mods: [],
+          warnings: [],
+          synced_at: "2026-12-18T12:05:00Z",
+        },
+      }),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Sync Workshop/i }));
+    const manualToast = await screen.findByRole("status");
+    expect(manualToast).toHaveTextContent(/Synced Workshop:/i);
+    expect(manualToast).not.toHaveTextContent(/Startup Workshop sync/i);
   });
 });

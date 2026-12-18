@@ -5,11 +5,17 @@ import {
   ExternalLink,
   FolderArchive,
   FolderOpen,
+  Globe,
   Swords,
   X,
 } from "lucide-react";
 import { api } from "../api/client";
 import type { ModDetail, ModSummary, VersionStatus } from "../api/types";
+import {
+  resolveSteamWorkshopId,
+  steamClientWorkshopUrl,
+  steamWebWorkshopUrl,
+} from "../utils/steamUrl";
 
 interface ModInspectorDrawerProps {
   registryId: string | null;
@@ -91,6 +97,7 @@ export function ModInspectorDrawer({
   if (!registryId) return null;
 
   const mod = detail ?? fallbackMod;
+  const workshopId = resolveSteamWorkshopId(registryId, mod);
   const vBadge = mod ? versionBadgeClasses(mod.version_status) : null;
 
   return (
@@ -121,10 +128,32 @@ export function ModInspectorDrawer({
 
         <div className="flex-1 space-y-5 overflow-y-auto p-5 text-xs">
           {!mod ? (
-            <div className="rounded-lg border border-slate-800 bg-slate-950 p-4 text-slate-400">
-              {loading
-                ? "Loading mod descriptor..."
-                : "Mod descriptor not found on disk."}
+            <div className="space-y-3">
+              <div className="rounded-lg border border-slate-800 bg-slate-950 p-4 text-slate-400">
+                {loading
+                  ? "Loading mod descriptor..."
+                  : "Mod descriptor not found on disk."}
+              </div>
+              {workshopId && (
+                <div className="flex flex-wrap gap-2">
+                  <a
+                    href={steamClientWorkshopUrl(workshopId)}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                    Open in Steam Workshop
+                  </a>
+                  <a
+                    href={steamWebWorkshopUrl(workshopId)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
+                  >
+                    <Globe className="h-3.5 w-3.5" />
+                    Open in Browser
+                  </a>
+                </div>
+              )}
             </div>
           ) : (
             <>
@@ -166,14 +195,25 @@ export function ModInspectorDrawer({
                   <Swords className="h-3.5 w-3.5" />
                   View Mod Conflicts ({mod.win_count + mod.loss_count})
                 </button>
-                {mod.remote_file_id && (
-                  <a
-                    href={`steam://url/CommunityFilePage/${mod.remote_file_id}`}
-                    className="inline-flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
-                  >
-                    <ExternalLink className="h-3.5 w-3.5" />
-                    Open in Steam Workshop
-                  </a>
+                {workshopId && (
+                  <>
+                    <a
+                      href={steamClientWorkshopUrl(workshopId)}
+                      className="inline-flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
+                    >
+                      <ExternalLink className="h-3.5 w-3.5" />
+                      Open in Steam Workshop
+                    </a>
+                    <a
+                      href={steamWebWorkshopUrl(workshopId)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
+                    >
+                      <Globe className="h-3.5 w-3.5" />
+                      Open in Browser
+                    </a>
+                  </>
                 )}
               </div>
 
@@ -191,7 +231,7 @@ export function ModInspectorDrawer({
                   </dd>
                   <dt className="text-slate-400">Workshop ID</dt>
                   <dd className="font-mono text-slate-200">
-                    {mod.remote_file_id ?? "—"}
+                    {mod.remote_file_id ?? workshopId ?? "—"}
                   </dd>
                   <dt className="text-slate-400">Conflicts</dt>
                   <dd className="text-slate-200">

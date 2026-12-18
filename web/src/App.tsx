@@ -203,6 +203,7 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
 
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [toast, setToast] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+  const lastNotifiedWorkshopSyncRef = useRef<string | null>(null);
 
   const [importOpen, setImportOpen] = useState(false);
   const [importMode, setImportMode] = useState<ImportMode>("paradox");
@@ -260,6 +261,31 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
   useEffect(() => {
     void refreshAll();
   }, [refreshAll]);
+
+  useEffect(() => {
+    const sync = status?.last_workshop_sync;
+    if (!sync || !sync.synced_at) return;
+    if (lastNotifiedWorkshopSyncRef.current === sync.synced_at) return;
+    lastNotifiedWorkshopSyncRef.current = sync.synced_at;
+    const changeCount = sync.created.length + sync.updated.length + sync.pruned.length;
+    if (changeCount === 0) return;
+
+    const parts: string[] = [];
+    if (sync.created.length > 0) {
+      parts.push(
+        `+${sync.created.length} new descriptor${sync.created.length === 1 ? "" : "s"}`,
+      );
+    }
+    if (sync.updated.length > 0) {
+      parts.push(`${sync.updated.length} updated`);
+    }
+    if (sync.pruned.length > 0) {
+      parts.push(
+        `${sync.pruned.length} unsubscribed descriptor${sync.pruned.length === 1 ? "" : "s"} pruned`,
+      );
+    }
+    showToast("ok", `Startup Workshop sync: ${parts.join(", ")}.`);
+  }, [status?.last_workshop_sync, showToast]);
 
   useEffect(() => {
     setSelectedConflict(null);
@@ -380,7 +406,7 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
       const baseMsg = `Applied ${res.enabled_count ?? 0} enabled mod(s) to Paradox Launcher.`;
       const skippedNote =
         skipped.length > 0
-          ? ` Unregistered local patch(es) skipped from launcher SQLite (${skipped.join(", ")}): open Paradox Launcher once to register, close it, then click Apply again.`
+          ? ` Ready for Direct Executable launch via dlc_load.json. Unregistered in launcher SQLite (${skipped.join(", ")}): if launching via Paradox Launcher / Steam, open Paradox Launcher once to register, close it, then click Apply again.`
           : "";
       showToast("ok", `${baseMsg}${skippedNote}`);
     } catch (err) {
@@ -513,6 +539,38 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
       showToast("ok", `Refreshed Steam metadata for ${res.refreshed_count} mod(s).`);
     } catch (err) {
       showToast("err", err instanceof ApiError ? err.detail : "Steam refresh failed.");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleSyncWorkshop = async () => {
+    setBusyAction("sync-workshop");
+    try {
+      const res = await api.syncWorkshop();
+      if (res.synced_at) {
+        lastNotifiedWorkshopSyncRef.current = res.synced_at;
+      }
+      await refreshAll();
+      const parts: string[] = [];
+      if (res.created.length > 0) parts.push(`+${res.created.length} new`);
+      if (res.updated.length > 0) parts.push(`${res.updated.length} updated`);
+      if (res.pruned.length > 0) parts.push(`${res.pruned.length} pruned`);
+      const warnSuffix =
+        res.warnings.length > 0 ? ` (${res.warnings.length} warning(s))` : "";
+      if (parts.length > 0) {
+        showToast(
+          "ok",
+          `Synced Workshop: ${parts.join(", ")} (${res.unchanged_count} unchanged).${warnSuffix}`,
+        );
+      } else {
+        showToast(
+          "ok",
+          `Workshop up to date (${res.unchanged_count} mod(s)).${warnSuffix}`,
+        );
+      }
+    } catch (err) {
+      showToast("err", err instanceof ApiError ? err.detail : "Workshop sync failed.");
     } finally {
       setBusyAction(null);
     }
@@ -703,6 +761,7 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
             mods={mods}
             busyAction={busyAction}
             playsets={playsets}
+            paradoxStatus={paradoxStatus}
             onUpdateItems={async (items) => {
               await handleUpdateItems(items);
             }}
@@ -711,11 +770,17 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
               setImportOpen(true);
             }}
             onRefreshSteam={handleRefreshSteam}
+            onSyncWorkshop={handleSyncWorkshop}
             onInspectMod={(regId) => setInspectedModId(regId)}
+            onViewConflicts={(regId) => {
+              setConflictModFilter(regId);
+              setActiveTab("conflicts");
+            }}
             onPlaysetChanged={async (message) => {
               await refreshAll();
               if (message) showToast("ok", message);
             }}
+            onNotify={showToast}
           />
         ) : activeTab === "conflicts" ? (
           <ConflictsView

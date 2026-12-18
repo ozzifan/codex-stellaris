@@ -20,6 +20,7 @@ import {
   Hash,
   History,
   Layers,
+  MoreHorizontal,
   Pencil,
   Plus,
   RefreshCw,
@@ -33,6 +34,7 @@ import {
 import { api, ApiError } from "../api/client";
 import type {
   ModSummary,
+  ParadoxStatus,
   PlaysetDetail,
   PlaysetItemDto,
   PlaysetSummary,
@@ -40,21 +42,29 @@ import type {
 } from "../api/types";
 import { FixDependenciesModal } from "../components/FixDependenciesModal";
 import type { ImportMode } from "../components/ImportModal";
+import { ModContextMenu } from "../components/ModContextMenu";
 import { PlaysetCompareModal } from "../components/PlaysetCompareModal";
 import { PlaysetHistoryModal } from "../components/PlaysetHistoryModal";
+import { resolveSteamWorkshopId, steamClientWorkshopUrl } from "../utils/steamUrl";
 
 type QuickFilter = "all" | "enabled" | "disabled" | "conflicts" | "outdated";
+
+const CODEX_PATCH_ID_RE = /^(?:mod\/)?codex_patch_/i;
 
 interface LoadOrderViewProps {
   playset: PlaysetDetail | null;
   mods: ModSummary[];
   busyAction: string | null;
   playsets?: PlaysetSummary[];
+  paradoxStatus?: ParadoxStatus | null;
   onUpdateItems: (items: PlaysetItemDto[]) => Promise<void>;
   onOpenImport: (mode: ImportMode) => void;
   onRefreshSteam: () => Promise<void>;
+  onSyncWorkshop?: () => Promise<void>;
   onInspectMod: (registryId: string) => void;
+  onViewConflicts?: (registryId: string) => void;
   onPlaysetChanged?: (message?: string) => Promise<void> | void;
+  onNotify?: (kind: "ok" | "err", text: string) => void;
 }
 
 const SEPARATOR_COLORS: Record<
@@ -173,11 +183,15 @@ export function LoadOrderView({
   mods,
   busyAction,
   playsets = [],
+  paradoxStatus = null,
   onUpdateItems,
   onOpenImport,
   onRefreshSteam,
+  onSyncWorkshop,
   onInspectMod,
+  onViewConflicts,
   onPlaysetChanged,
+  onNotify,
 }: LoadOrderViewProps) {
   const [search, setSearch] = useState("");
   const [quickFilter, setQuickFilter] = useState<QuickFilter>("all");
@@ -192,11 +206,22 @@ export function LoadOrderView({
   const [newSepTitle, setNewSepTitle] = useState("");
   const [newSepColor, setNewSepColor] = useState("cyan");
 
+  const [addingMod, setAddingMod] = useState(false);
+  const [addModSearch, setAddModSearch] = useState("");
+  const [selectedAddModId, setSelectedAddModId] = useState("");
+
   const [editingSepIndex, setEditingSepIndex] = useState<number | null>(null);
   const [editingSepTitle, setEditingSepTitle] = useState("");
 
   const [movingPosIndex, setMovingPosIndex] = useState<number | null>(null);
   const [movingPosValue, setMovingPosValue] = useState("");
+
+  const [contextMenu, setContextMenu] = useState<{
+    index: number;
+    registryId: string;
+    anchor: { x: number; y: number };
+    returnFocusTo: HTMLElement | null;
+  } | null>(null);
 
   const [historyOpen, setHistoryOpen] = useState(false);
   const [compareOpen, setCompareOpen] = useState(false);
@@ -206,6 +231,7 @@ export function LoadOrderView({
   const [compareLeftSnapshot, setCompareLeftSnapshot] = useState<string | undefined>(undefined);
   const [undoing, setUndoing] = useState(false);
   const [toolError, setToolError] = useState<string | null>(null);
+  const [toolNotice, setToolNotice] = useState<string | null>(null);
 
   const modsById = useMemo(() => {
     const map = new Map<string, ModSummary>();
@@ -221,7 +247,50 @@ export function LoadOrderView({
     setTargetSepKey(null);
     setPickingSepForIndex(null);
     setMovingPosIndex(null);
+    setAddingMod(false);
+    setAddModSearch("");
+    setSelectedAddModId("");
+    setContextMenu(null);
   }, [playset?.slug]);
+
+  const presentRegistryIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const item of items) {
+      if (item.type === "mod" && item.registry_id) {
+        set.add(item.registry_id);
+      }
+    }
+    return set;
+  }, [items]);
+
+  const availableMods = useMemo(
+    () =>
+      mods
+        .filter((m) => !presentRegistryIds.has(m.registry_id))
+        .sort((a, b) => a.name.localeCompare(b.name)),
+    [mods, presentRegistryIds],
+  );
+
+  const filteredAvailableMods = useMemo(() => {
+    const q = addModSearch.trim().toLowerCase();
+    if (!q) return availableMods;
+    return availableMods.filter(
+      (m) =>
+        m.name.toLowerCase().includes(q) ||
+        m.registry_id.toLowerCase().includes(q) ||
+        (m.remote_file_id ?? "").toLowerCase().includes(q),
+    );
+  }, [availableMods, addModSearch]);
+
+  const resolvedAddModId = useMemo(() => {
+    if (
+      selectedAddModId &&
+      filteredAvailableMods.some((m) => m.registry_id === selectedAddModId)
+    ) {
+      return selectedAddModId;
+    }
+    return filteredAvailableMods[0]?.registry_id ?? "";
+  }, [filteredAvailableMods, selectedAddModId]);
 
   const separators = useMemo(
     () =>
@@ -400,6 +469,12 @@ export function LoadOrderView({
     void onUpdateItems(next);
   };
 
+  const removeItem = (idx: number) => {
+    if (idx < 0 || idx >= items.length) return;
+    const next = items.filter((_, i) => i !== idx);
+    void onUpdateItems(next);
+  };
+
   const saveSeparatorRename = (idx: number) => {
     const trimmed = editingSepTitle.trim();
     if (!trimmed) {
@@ -430,6 +505,72 @@ export function LoadOrderView({
     setAddingSeparator(false);
     setNewSepTitle("");
     void onUpdateItems([sep, ...items]);
+  };
+
+  const handleAddMod = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!playset || !resolvedAddModId) return;
+
+    let trailingPatchStart = items.length;
+    for (let i = items.length - 1; i >= 0; i -= 1) {
+      const cur = items[i];
+      if (cur.type === "mod" && cur.registry_id && CODEX_PATCH_ID_RE.test(cur.registry_id)) {
+        trailingPatchStart = i;
+      } else {
+        break;
+      }
+    }
+
+    let insertIdx = trailingPatchStart;
+    if (targetSep) {
+      let nextSepIdx = items.length;
+      for (let i = targetSep.index + 1; i < items.length; i += 1) {
+        if (items[i].type === "separator") {
+          nextSepIdx = i;
+          break;
+        }
+      }
+      insertIdx = Math.min(nextSepIdx, Math.max(targetSep.index + 1, trailingPatchStart));
+    }
+
+    const newItem: PlaysetItemDto = {
+      type: "mod",
+      registry_id: resolvedAddModId,
+      enabled: true,
+      note: "",
+      id: null,
+      title: null,
+      collapsed: false,
+      color: null,
+    };
+    const next = [...items];
+    next.splice(insertIdx, 0, newItem);
+    setAddingMod(false);
+    setAddModSearch("");
+    setSelectedAddModId("");
+    void onUpdateItems(next);
+  };
+
+  const activeContextMenu = useMemo(() => {
+    if (!contextMenu) return null;
+    const rowItem = items[contextMenu.index];
+    if (!rowItem || rowItem.type !== "mod" || rowItem.registry_id !== contextMenu.registryId) {
+      return null;
+    }
+    return {
+      ...contextMenu,
+      item: rowItem,
+      mod: rowItem.registry_id ? modsById.get(rowItem.registry_id) : undefined,
+    };
+  }, [contextMenu, items, modsById]);
+
+  const openContextMenuAt = (
+    index: number,
+    registryId: string,
+    anchor: { x: number; y: number },
+    returnFocusTo: HTMLElement | null,
+  ) => {
+    setContextMenu({ index, registryId, anchor, returnFocusTo });
   };
 
   const handleUndoLast = async () => {
@@ -593,11 +734,35 @@ export function LoadOrderView({
           <button
             type="button"
             disabled={!playset || busyAction !== null}
-            onClick={() => setAddingSeparator((prev) => !prev)}
+            onClick={() => {
+              setAddingSeparator((prev) => !prev);
+              setAddingMod(false);
+            }}
             className="inline-flex h-8 items-center gap-1.5 rounded-md border border-slate-700 bg-slate-800 px-2.5 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-50"
           >
             <Plus className="h-3.5 w-3.5 text-cyan-400" />
             Add Separator
+          </button>
+
+          <button
+            type="button"
+            disabled={!playset || busyAction !== null || availableMods.length === 0}
+            onClick={() => {
+              setAddingMod((prev) => !prev);
+              setAddingSeparator(false);
+            }}
+            title={
+              availableMods.length === 0
+                ? "All installed mods are already in this playset"
+                : `Add an installed mod not yet in this playset (${availableMods.length} available)`
+            }
+            className="inline-flex h-8 items-center gap-1.5 rounded-md border border-slate-700 bg-slate-800 px-2.5 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-50"
+          >
+            <Plus className="h-3.5 w-3.5 text-emerald-400" />
+            Add Mod
+            <span className="rounded-full bg-slate-900 px-1.5 py-0.2 font-mono text-[10px] text-cyan-300">
+              {availableMods.length}
+            </span>
           </button>
 
           <button
@@ -629,6 +794,27 @@ export function LoadOrderView({
 
           <button
             type="button"
+            disabled={
+              !onSyncWorkshop ||
+              busyAction !== null ||
+              Boolean(paradoxStatus?.blocked_apply)
+            }
+            onClick={() => void onSyncWorkshop?.()}
+            title={
+              paradoxStatus?.blocked_apply
+                ? "Cannot sync Workshop descriptors while Stellaris or Paradox Launcher is running"
+                : "Sync Steam Workshop ugc_*.mod descriptors on disk, re-index changes, and refresh Steam metadata"
+            }
+            className="inline-flex h-8 items-center gap-1.5 rounded-md border border-slate-700 bg-slate-800 px-2.5 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-50"
+          >
+            <RefreshCw
+              className={`h-3.5 w-3.5 ${busyAction === "sync-workshop" ? "animate-spin text-cyan-400" : "text-emerald-400"}`}
+            />
+            Sync Workshop
+          </button>
+
+          <button
+            type="button"
             disabled={busyAction !== null}
             onClick={() => void onRefreshSteam()}
             className="inline-flex h-8 items-center gap-1.5 rounded-md border border-slate-700 bg-slate-800 px-2.5 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-50"
@@ -641,7 +827,7 @@ export function LoadOrderView({
         </div>
       </div>
 
-      {/* Inline Add Separator Bar */}
+      {/* Inline Add Separator / Add Mod Bar */}
       {toolError && (
         <div className="flex items-center justify-between gap-2 rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
           <span>{toolError}</span>
@@ -653,6 +839,73 @@ export function LoadOrderView({
             <X className="h-3.5 w-3.5" />
           </button>
         </div>
+      )}
+
+      {toolNotice && (
+        <div
+          role="status"
+          className="flex items-center justify-between gap-2 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-200"
+        >
+          <span>{toolNotice}</span>
+          <button
+            type="button"
+            onClick={() => setToolNotice(null)}
+            className="rounded p-0.5 text-emerald-300 hover:bg-emerald-500/20"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
+      {addingMod && availableMods.length > 0 && (
+        <form
+          onSubmit={handleAddMod}
+          className="flex flex-wrap items-center gap-2 rounded-xl border border-emerald-500/40 bg-slate-900 p-3"
+        >
+          <span className="text-xs font-medium text-emerald-300">Add Mod:</span>
+          <input
+            type="text"
+            value={addModSearch}
+            onChange={(e) => setAddModSearch(e.target.value)}
+            placeholder="Filter available mods by name, ID, or Workshop ID..."
+            aria-label="Filter available mods"
+            className="h-8 w-56 rounded-md border border-slate-700 bg-slate-950 px-2.5 text-xs text-slate-100 placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none"
+          />
+          <select
+            aria-label="Select mod to add"
+            value={resolvedAddModId}
+            onChange={(e) => setSelectedAddModId(e.target.value)}
+            className="h-8 min-w-[240px] flex-1 rounded-md border border-slate-700 bg-slate-950 px-2.5 text-xs text-slate-100 focus:border-cyan-500 focus:outline-none"
+          >
+            {filteredAvailableMods.length === 0 ? (
+              <option value="">No matching available mods</option>
+            ) : (
+              filteredAvailableMods.map((m) => (
+                <option key={m.registry_id} value={m.registry_id}>
+                  {m.name} ({m.registry_id})
+                </option>
+              ))
+            )}
+          </select>
+          <button
+            type="submit"
+            disabled={!resolvedAddModId || busyAction !== null}
+            className="h-8 rounded-md bg-emerald-600 px-3 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+          >
+            Add to Playset
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setAddingMod(false);
+              setAddModSearch("");
+              setSelectedAddModId("");
+            }}
+            className="h-8 rounded-md border border-slate-700 bg-slate-800 px-2.5 text-xs text-slate-300 hover:bg-slate-700"
+          >
+            Cancel
+          </button>
+        </form>
       )}
 
       {addingSeparator && (
@@ -896,12 +1149,14 @@ export function LoadOrderView({
 
               const regId = item.registry_id ?? "";
               const mod = regId ? modsById.get(regId) : undefined;
+              const workshopId = resolveSteamWorkshopId(regId, mod);
               const priority = priorityByIndex.get(index);
               const modTags = getModTags(mod);
 
               return (
                 <div
                   key={`${regId}-${index}`}
+                  tabIndex={0}
                   draggable
                   onDragStart={() => setDragIndex(index)}
                   onDragOver={(e) => {
@@ -922,7 +1177,33 @@ export function LoadOrderView({
                     setDragOverIndex(null);
                   }}
                   onClick={() => regId && onInspectMod(regId)}
-                  className={`grid cursor-pointer grid-cols-[28px_46px_32px_1fr_auto] items-center gap-2 px-3 py-2 text-xs transition hover:bg-slate-800/50 ${
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    openContextMenuAt(
+                      index,
+                      regId,
+                      { x: e.clientX, y: e.clientY },
+                      e.currentTarget,
+                    );
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) {
+                      e.preventDefault();
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      const returnTarget =
+                        document.activeElement instanceof HTMLElement &&
+                        e.currentTarget.contains(document.activeElement)
+                          ? document.activeElement
+                          : e.currentTarget;
+                      openContextMenuAt(
+                        index,
+                        regId,
+                        { x: rect.left + 32, y: rect.top + rect.height / 2 },
+                        returnTarget,
+                      );
+                    }
+                  }}
+                  className={`grid cursor-pointer grid-cols-[28px_46px_32px_1fr_auto] items-center gap-2 px-3 py-2 text-xs transition hover:bg-slate-800/50 focus:outline-none focus:ring-1 focus:ring-inset focus:ring-cyan-400/70 ${
                     !item.enabled ? "opacity-55" : ""
                   } ${isDropTarget ? "ring-2 ring-inset ring-cyan-400" : ""}`}
                 >
@@ -1061,9 +1342,9 @@ export function LoadOrderView({
                       </div>
                     )}
 
-                    {mod?.remote_file_id && (
+                    {workshopId && (
                       <a
-                        href={`steam://url/CommunityFilePage/${mod.remote_file_id}`}
+                        href={steamClientWorkshopUrl(workshopId)}
                         title="Open in Steam Workshop"
                         className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-cyan-300"
                       >
@@ -1110,16 +1391,7 @@ export function LoadOrderView({
                       </button>
 
                       {separators.length > 0 && (
-                        targetSep ? (
-                          <button
-                            type="button"
-                            title={`Send to bottom of "${targetSep.item.title || "Untitled Section"}"`}
-                            onClick={() => moveToSeparatorBottom(index, targetSep.key)}
-                            className="rounded p-1 text-cyan-300 hover:bg-cyan-500/20 hover:text-cyan-200"
-                          >
-                            <FolderSymlink className="h-3.5 w-3.5" />
-                          </button>
-                        ) : pickingSepForIndex === index ? (
+                        pickingSepForIndex === index ? (
                           <div className="ml-1 flex items-center gap-1">
                             <select
                               autoFocus
@@ -1155,6 +1427,15 @@ export function LoadOrderView({
                               <X className="h-3.5 w-3.5" />
                             </button>
                           </div>
+                        ) : targetSep ? (
+                          <button
+                            type="button"
+                            title={`Send to bottom of "${targetSep.item.title || "Untitled Section"}"`}
+                            onClick={() => moveToSeparatorBottom(index, targetSep.key)}
+                            className="rounded p-1 text-cyan-300 hover:bg-cyan-500/20 hover:text-cyan-200"
+                          >
+                            <FolderSymlink className="h-3.5 w-3.5" />
+                          </button>
                         ) : (
                           <button
                             type="button"
@@ -1219,6 +1500,31 @@ export function LoadOrderView({
                           <Hash className="h-3.5 w-3.5" />
                         </button>
                       )}
+
+                      <button
+                        type="button"
+                        aria-label={`Mod actions for ${mod?.name ?? regId}`}
+                        title="Mod actions"
+                        aria-haspopup="menu"
+                        aria-expanded={activeContextMenu?.index === index}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (activeContextMenu?.index === index) {
+                            setContextMenu(null);
+                            return;
+                          }
+                          const rect = e.currentTarget.getBoundingClientRect();
+                          openContextMenuAt(
+                            index,
+                            regId,
+                            { x: rect.right, y: rect.bottom + 4 },
+                            e.currentTarget,
+                          );
+                        }}
+                        className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-cyan-300"
+                      >
+                        <MoreHorizontal className="h-3.5 w-3.5" />
+                      </button>
                     </div>
                   </div>
                 </div>
@@ -1265,6 +1571,61 @@ export function LoadOrderView({
           await onPlaysetChanged?.(msg);
         }}
       />
+
+      {activeContextMenu && (
+        <ModContextMenu
+          anchor={activeContextMenu.anchor}
+          registryId={activeContextMenu.registryId}
+          mod={activeContextMenu.mod}
+          enabled={activeContextMenu.item.enabled}
+          index={activeContextMenu.index}
+          itemsLength={items.length}
+          separatorsCount={separators.length}
+          targetSepTitle={
+            targetSep ? targetSep.item.title || "Untitled Section" : null
+          }
+          busyAction={busyAction}
+          blockedApply={Boolean(paradoxStatus?.blocked_apply)}
+          canSyncWorkshop={Boolean(onSyncWorkshop)}
+          canViewConflicts={Boolean(onViewConflicts)}
+          returnFocusTo={activeContextMenu.returnFocusTo}
+          onClose={() => setContextMenu(null)}
+          onCopyWorkshopId={(wid, ok) => {
+            if (ok) {
+              const msg = `Copied Workshop ID ${wid} to clipboard.`;
+              if (onNotify) onNotify("ok", msg);
+              else setToolNotice(msg);
+            } else {
+              const msg = `Clipboard unavailable; Workshop ID is ${wid}.`;
+              if (onNotify) onNotify("err", msg);
+              else setToolError(msg);
+            }
+          }}
+          onSyncWorkshop={() => {
+            void onSyncWorkshop?.();
+          }}
+          onToggleEnabled={() => toggleModEnabled(activeContextMenu.index)}
+          onInspectMod={() => {
+            if (activeContextMenu.registryId) {
+              onInspectMod(activeContextMenu.registryId);
+            }
+          }}
+          onViewConflicts={() => {
+            if (activeContextMenu.registryId && onViewConflicts) {
+              onViewConflicts(activeContextMenu.registryId);
+            }
+          }}
+          onMoveToTop={() => moveItem(activeContextMenu.index, 0)}
+          onMoveToBottom={() => moveItem(activeContextMenu.index, items.length - 1)}
+          onSendToTargetSection={() => {
+            if (targetSep) {
+              moveToSeparatorBottom(activeContextMenu.index, targetSep.key);
+            }
+          }}
+          onPickSection={() => setPickingSepForIndex(activeContextMenu.index)}
+          onRemoveFromPlayset={() => removeItem(activeContextMenu.index)}
+        />
+      )}
     </div>
   );
 }

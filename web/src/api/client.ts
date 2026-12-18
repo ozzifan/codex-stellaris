@@ -36,6 +36,7 @@ import type {
   SendCatalogToPatchRequest,
   StatusResponse,
   SteamRefreshResponse,
+  SyncWorkshopResponse,
   TechLayoutRequest,
   TechLayoutResponse,
   TechSubgraphResponse,
@@ -251,6 +252,12 @@ export const api = {
 
   refreshSteam(): Promise<SteamRefreshResponse> {
     return requestJson<SteamRefreshResponse>("/api/steam/refresh", {
+      method: "POST",
+    });
+  },
+
+  syncWorkshop(): Promise<SyncWorkshopResponse> {
+    return requestJson<SyncWorkshopResponse>("/api/steam/sync-workshop", {
       method: "POST",
     });
   },

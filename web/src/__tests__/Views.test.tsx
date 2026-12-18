@@ -15,6 +15,7 @@ import type {
 import { FixDependenciesModal } from "../components/FixDependenciesModal";
 import { ManualMergeModal } from "../components/ManualMergeModal";
 import { ModalShell } from "../components/ModalShell";
+import { ModInspectorDrawer } from "../components/ModInspectorDrawer";
 import { PlaysetCompareModal } from "../components/PlaysetCompareModal";
 import { PlaysetHistoryModal } from "../components/PlaysetHistoryModal";
 import { ScriptImpactPanel } from "../components/ScriptImpactPanel";
@@ -46,6 +47,7 @@ vi.mock("../api/client", () => {
       getCatalogEntries: vi.fn(),
       getTechTree: vi.fn(),
       getTechSubgraph: vi.fn(),
+      getModDetail: vi.fn(),
       listPatches: vi.fn(),
       listConflicts: vi.fn(),
       fetchScriptImpact: vi.fn(),
@@ -1282,5 +1284,598 @@ describe("Views smoke tests", () => {
     fireEvent.keyDown(window, { key: "Escape" });
     expect(onCloseMerge).toHaveBeenCalledTimes(1);
     confirmSpy.mockRestore();
+  });
+
+  it("LoadOrderView opens ModContextMenu on right-click for installed Workshop mod and closes on Escape", async () => {
+    const workshopMod: ModSummary = {
+      ...SAMPLE_MODS[0],
+      registry_id: "mod/ugc_1121692237.mod",
+      name: "UI Overhaul Dynamic",
+      remote_file_id: "1121692237",
+    };
+    const otherMod: ModSummary = {
+      ...SAMPLE_MODS[0],
+      registry_id: "mod/local_helper.mod",
+      name: "Local Helper",
+      remote_file_id: null,
+    };
+    const playset: PlaysetDetail = {
+      slug: "default",
+      name: "Default",
+      source: "manual",
+      updated_at: "2026-12-18T00:00:00Z",
+      items: [
+        {
+          type: "mod",
+          registry_id: "mod/local_helper.mod",
+          enabled: true,
+          note: "",
+          id: null,
+          title: null,
+          collapsed: false,
+          color: null,
+        },
+        {
+          type: "mod",
+          registry_id: "mod/ugc_1121692237.mod",
+          enabled: true,
+          note: "",
+          id: null,
+          title: null,
+          collapsed: false,
+          color: null,
+        },
+        {
+          type: "mod",
+          registry_id: "mod/codex_patch_main.mod",
+          enabled: true,
+          note: "",
+          id: null,
+          title: null,
+          collapsed: false,
+          color: null,
+        },
+      ],
+    };
+
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    const onSyncWorkshop = vi.fn().mockResolvedValue(undefined);
+    const onInspectMod = vi.fn();
+    const onViewConflicts = vi.fn();
+
+    render(
+      <LoadOrderView
+        playset={playset}
+        mods={[otherMod, workshopMod]}
+        busyAction={null}
+        onUpdateItems={vi.fn().mockResolvedValue(undefined)}
+        onOpenImport={vi.fn()}
+        onRefreshSteam={vi.fn().mockResolvedValue(undefined)}
+        onSyncWorkshop={onSyncWorkshop}
+        onInspectMod={onInspectMod}
+        onViewConflicts={onViewConflicts}
+      />,
+    );
+
+    const row = screen.getByText("UI Overhaul Dynamic").closest("[tabindex='0']") as HTMLElement;
+    expect(row).toBeTruthy();
+    fireEvent.contextMenu(row, { clientX: 120, clientY: 160 });
+
+    const menu = await screen.findByRole("menu");
+    expect(menu).toBeInTheDocument();
+
+    const steamLink = screen.getByRole("menuitem", { name: /Open in Steam/i });
+    expect(steamLink).toHaveAttribute("href", "steam://url/CommunityFilePage/1121692237");
+
+    const browserLink = screen.getByRole("menuitem", { name: /Open in Browser/i });
+    expect(browserLink).toHaveAttribute(
+      "href",
+      "https://steamcommunity.com/sharedfiles/filedetails/?id=1121692237",
+    );
+    expect(browserLink).toHaveAttribute("target", "_blank");
+
+    expect(screen.getByRole("menuitem", { name: /Copy Workshop ID/i })).not.toBeDisabled();
+    expect(screen.getByRole("menuitem", { name: /Sync All Workshop Mods/i })).not.toBeDisabled();
+    expect(screen.getByRole("menuitem", { name: /Disable Mod/i })).not.toBeDisabled();
+    expect(screen.getByRole("menuitem", { name: /Inspect Mod Details/i })).not.toBeDisabled();
+    expect(screen.getByRole("menuitem", { name: /View Mod Conflicts/i })).not.toBeDisabled();
+    expect(screen.getByRole("menuitem", { name: /Move to Top/i })).not.toBeDisabled();
+    expect(screen.getByRole("menuitem", { name: /Move to Bottom/i })).not.toBeDisabled();
+    expect(screen.getByRole("menuitem", { name: /Remove from Playset/i })).not.toBeDisabled();
+
+    fireEvent.click(screen.getByRole("menuitem", { name: /Copy Workshop ID/i }));
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith("1121692237");
+    });
+
+    // Reopen and verify Escape closes menu
+    fireEvent.contextMenu(row, { clientX: 120, clientY: 160 });
+    expect(await screen.findByRole("menu")).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+  });
+
+  it("LoadOrderView enables Steam links on Not Installed Workshop row via actions button while disabling View Mod Conflicts", async () => {
+    const playset: PlaysetDetail = {
+      slug: "default",
+      name: "Default",
+      source: "manual",
+      updated_at: "2026-12-18T00:00:00Z",
+      items: [
+        {
+          type: "mod",
+          registry_id: "mod/ugc_777888999.mod",
+          enabled: true,
+          note: "",
+          id: null,
+          title: null,
+          collapsed: false,
+          color: null,
+        },
+      ],
+    };
+
+    render(
+      <LoadOrderView
+        playset={playset}
+        mods={[]}
+        busyAction={null}
+        onUpdateItems={vi.fn().mockResolvedValue(undefined)}
+        onOpenImport={vi.fn()}
+        onRefreshSteam={vi.fn().mockResolvedValue(undefined)}
+        onInspectMod={vi.fn()}
+        onViewConflicts={vi.fn()}
+      />,
+    );
+
+    const actionsBtn = screen.getByRole("button", { name: /Mod actions/i });
+    fireEvent.click(actionsBtn);
+
+    expect(await screen.findByRole("menu")).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: /Open in Steam/i })).toHaveAttribute(
+      "href",
+      "steam://url/CommunityFilePage/777888999",
+    );
+    expect(screen.getByRole("menuitem", { name: /Open in Browser/i })).toHaveAttribute(
+      "href",
+      "https://steamcommunity.com/sharedfiles/filedetails/?id=777888999",
+    );
+    expect(screen.getByRole("menuitem", { name: /Copy Workshop ID/i })).not.toBeDisabled();
+    expect(screen.getByRole("menuitem", { name: /View Mod Conflicts/i })).toBeDisabled();
+  });
+
+  it("LoadOrderView disables Steam context menu items on local mod rows", async () => {
+    const localMod: ModSummary = {
+      ...SAMPLE_MODS[0],
+      registry_id: "mod/local_custom.mod",
+      name: "Local Custom Mod",
+      remote_file_id: null,
+      steam: null,
+    };
+    const playset: PlaysetDetail = {
+      slug: "default",
+      name: "Default",
+      source: "manual",
+      updated_at: "2026-12-18T00:00:00Z",
+      items: [
+        {
+          type: "mod",
+          registry_id: "mod/local_custom.mod",
+          enabled: true,
+          note: "",
+          id: null,
+          title: null,
+          collapsed: false,
+          color: null,
+        },
+      ],
+    };
+
+    render(
+      <LoadOrderView
+        playset={playset}
+        mods={[localMod]}
+        busyAction={null}
+        onUpdateItems={vi.fn().mockResolvedValue(undefined)}
+        onOpenImport={vi.fn()}
+        onRefreshSteam={vi.fn().mockResolvedValue(undefined)}
+        onInspectMod={vi.fn()}
+        onViewConflicts={vi.fn()}
+      />,
+    );
+
+    const row = screen.getByText("Local Custom Mod").closest("[tabindex='0']") as HTMLElement;
+    fireEvent.contextMenu(row, { clientX: 100, clientY: 100 });
+
+    expect(await screen.findByRole("menu")).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: /Open in Steam/i })).toBeDisabled();
+    expect(screen.getByRole("menuitem", { name: /Open in Browser/i })).toBeDisabled();
+    expect(screen.getByRole("menuitem", { name: /Copy Workshop ID/i })).toBeDisabled();
+  });
+
+  it("LoadOrderView Remove from Playset uses true playset.items index when search filter hides row #0", async () => {
+    const mod0: ModSummary = {
+      ...SAMPLE_MODS[0],
+      registry_id: "mod/alpha.mod",
+      name: "Alpha Hidden",
+      remote_file_id: null,
+    };
+    const mod1: ModSummary = {
+      ...SAMPLE_MODS[0],
+      registry_id: "mod/beta.mod",
+      name: "Beta Target",
+      remote_file_id: null,
+    };
+    const playset: PlaysetDetail = {
+      slug: "default",
+      name: "Default",
+      source: "manual",
+      updated_at: "2026-12-18T00:00:00Z",
+      items: [
+        {
+          type: "mod",
+          registry_id: "mod/alpha.mod",
+          enabled: true,
+          note: "",
+          id: null,
+          title: null,
+          collapsed: false,
+          color: null,
+        },
+        {
+          type: "mod",
+          registry_id: "mod/beta.mod",
+          enabled: true,
+          note: "",
+          id: null,
+          title: null,
+          collapsed: false,
+          color: null,
+        },
+      ],
+    };
+
+    const onUpdateItems = vi.fn().mockResolvedValue(undefined);
+
+    render(
+      <LoadOrderView
+        playset={playset}
+        mods={[mod0, mod1]}
+        busyAction={null}
+        onUpdateItems={onUpdateItems}
+        onOpenImport={vi.fn()}
+        onRefreshSteam={vi.fn().mockResolvedValue(undefined)}
+        onInspectMod={vi.fn()}
+      />,
+    );
+
+    fireEvent.change(screen.getByPlaceholderText(/Search mods/i), {
+      target: { value: "Beta" },
+    });
+    expect(screen.queryByText("Alpha Hidden")).not.toBeInTheDocument();
+
+    const betaRow = screen.getByText("Beta Target").closest("[tabindex='0']") as HTMLElement;
+    fireEvent.contextMenu(betaRow, { clientX: 80, clientY: 120 });
+    fireEvent.click(await screen.findByRole("menuitem", { name: /Remove from Playset/i }));
+
+    expect(onUpdateItems).toHaveBeenCalledTimes(1);
+    expect(onUpdateItems).toHaveBeenCalledWith([playset.items[0]]);
+  });
+
+  it("LoadOrderView Add Mod picker inserts installed un-added mod immediately before trailing codex_patch_* items", () => {
+    const modInPlayset: ModSummary = {
+      ...SAMPLE_MODS[0],
+      registry_id: "mod/ugc_100.mod",
+      name: "Existing Mod",
+      remote_file_id: "100",
+    };
+    const newMod: ModSummary = {
+      ...SAMPLE_MODS[0],
+      registry_id: "mod/ugc_200.mod",
+      name: "Newly Synced Mod",
+      remote_file_id: "200",
+    };
+    const patchMod: ModSummary = {
+      ...SAMPLE_MODS[0],
+      registry_id: "mod/codex_patch_alpha.mod",
+      name: "Codex Patch Alpha",
+      remote_file_id: null,
+    };
+    const playset: PlaysetDetail = {
+      slug: "default",
+      name: "Default",
+      source: "manual",
+      updated_at: "2026-12-18T00:00:00Z",
+      items: [
+        {
+          type: "mod",
+          registry_id: "mod/ugc_100.mod",
+          enabled: true,
+          note: "",
+          id: null,
+          title: null,
+          collapsed: false,
+          color: null,
+        },
+        {
+          type: "mod",
+          registry_id: "mod/codex_patch_alpha.mod",
+          enabled: true,
+          note: "",
+          id: null,
+          title: null,
+          collapsed: false,
+          color: null,
+        },
+      ],
+    };
+
+    const onUpdateItems = vi.fn().mockResolvedValue(undefined);
+
+    render(
+      <LoadOrderView
+        playset={playset}
+        mods={[modInPlayset, newMod, patchMod]}
+        busyAction={null}
+        onUpdateItems={onUpdateItems}
+        onOpenImport={vi.fn()}
+        onRefreshSteam={vi.fn().mockResolvedValue(undefined)}
+        onInspectMod={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Add Mod/i }));
+    const select = screen.getByRole("combobox", { name: /Select mod to add/i });
+    expect(select).toHaveValue("mod/ugc_200.mod");
+
+    fireEvent.click(screen.getByRole("button", { name: /Add to Playset/i }));
+
+    expect(onUpdateItems).toHaveBeenCalledTimes(1);
+    const updated = onUpdateItems.mock.calls[0][0] as PlaysetDetail["items"];
+    expect(updated.map((i) => i.registry_id)).toEqual([
+      "mod/ugc_100.mod",
+      "mod/ugc_200.mod",
+      "mod/codex_patch_alpha.mod",
+    ]);
+  });
+
+  it("LoadOrderView Sync Workshop button calls onSyncWorkshop and disables when blocked_apply is true", () => {
+    const playset: PlaysetDetail = {
+      slug: "default",
+      name: "Default",
+      source: "manual",
+      updated_at: "2026-12-18T00:00:00Z",
+      items: [],
+    };
+    const onSyncWorkshop = vi.fn().mockResolvedValue(undefined);
+
+    const { rerender } = render(
+      <LoadOrderView
+        playset={playset}
+        mods={[]}
+        busyAction={null}
+        paradoxStatus={{ stellaris_running: false, launcher_running: false, blocked_apply: false }}
+        onUpdateItems={vi.fn().mockResolvedValue(undefined)}
+        onOpenImport={vi.fn()}
+        onRefreshSteam={vi.fn().mockResolvedValue(undefined)}
+        onSyncWorkshop={onSyncWorkshop}
+        onInspectMod={vi.fn()}
+      />,
+    );
+
+    const syncBtn = screen.getByRole("button", { name: /Sync Workshop/i });
+    expect(syncBtn).not.toBeDisabled();
+    fireEvent.click(syncBtn);
+    expect(onSyncWorkshop).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <LoadOrderView
+        playset={playset}
+        mods={[]}
+        busyAction={null}
+        paradoxStatus={{ stellaris_running: true, launcher_running: false, blocked_apply: true }}
+        onUpdateItems={vi.fn().mockResolvedValue(undefined)}
+        onOpenImport={vi.fn()}
+        onRefreshSteam={vi.fn().mockResolvedValue(undefined)}
+        onSyncWorkshop={onSyncWorkshop}
+        onInspectMod={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByRole("button", { name: /Sync Workshop/i })).toBeDisabled();
+  });
+
+  it("ModInspectorDrawer renders Steam Workshop links for Not Installed ugc_<id>.mod rows", async () => {
+    vi.mocked(api.getModDetail).mockRejectedValue(new Error("404"));
+
+    render(
+      <ModInspectorDrawer
+        registryId="mod/ugc_777888999.mod"
+        fallbackMod={null}
+        onClose={vi.fn()}
+        onViewConflicts={vi.fn()}
+      />,
+    );
+
+    expect(await screen.findByText("Mod descriptor not found on disk.")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /Open in Steam Workshop/i })).toHaveAttribute(
+      "href",
+      "steam://url/CommunityFilePage/777888999",
+    );
+    expect(screen.getByRole("link", { name: /Open in Browser/i })).toHaveAttribute(
+      "href",
+      "https://steamcommunity.com/sharedfiles/filedetails/?id=777888999",
+    );
+  });
+
+  it("ModContextMenu supports Shift+F10, Arrow/Home/End navigation, outside pointerdown dismissal, targetSep actions, and clipboard fallback", async () => {
+    const modA: ModSummary = {
+      ...SAMPLE_MODS[0],
+      registry_id: "mod/ugc_111.mod",
+      name: "Mod A",
+      remote_file_id: "111",
+    };
+    const modB: ModSummary = {
+      ...SAMPLE_MODS[0],
+      registry_id: "mod/ugc_222.mod",
+      name: "Mod B",
+      remote_file_id: "222",
+    };
+    const modC: ModSummary = {
+      ...SAMPLE_MODS[0],
+      registry_id: "mod/ugc_333.mod",
+      name: "Mod C",
+      remote_file_id: "333",
+    };
+
+    const playset: PlaysetDetail = {
+      slug: "default",
+      name: "Default",
+      source: "manual",
+      updated_at: "2026-12-18T00:00:00Z",
+      items: [
+        {
+          type: "separator",
+          registry_id: null,
+          enabled: true,
+          note: "",
+          id: "sep-1",
+          title: "Core",
+          collapsed: false,
+          color: "cyan",
+        },
+        {
+          type: "mod",
+          registry_id: "mod/ugc_111.mod",
+          enabled: true,
+          note: "",
+          id: null,
+          title: null,
+          collapsed: false,
+          color: null,
+        },
+        {
+          type: "separator",
+          registry_id: null,
+          enabled: true,
+          note: "",
+          id: "sep-2",
+          title: "Patches",
+          collapsed: false,
+          color: "amber",
+        },
+        {
+          type: "mod",
+          registry_id: "mod/ugc_222.mod",
+          enabled: true,
+          note: "",
+          id: null,
+          title: null,
+          collapsed: false,
+          color: null,
+        },
+      ],
+    };
+
+    const origClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    Object.defineProperty(navigator, "clipboard", {
+      value: undefined,
+      configurable: true,
+    });
+
+    const onUpdateItems = vi.fn().mockResolvedValue(undefined);
+    const onViewConflicts = vi.fn();
+
+    try {
+      render(
+        <LoadOrderView
+          playset={playset}
+          mods={[modA, modB, modC]}
+          busyAction={null}
+          onUpdateItems={onUpdateItems}
+          onOpenImport={vi.fn()}
+          onRefreshSteam={vi.fn().mockResolvedValue(undefined)}
+          onInspectMod={vi.fn()}
+          onViewConflicts={onViewConflicts}
+        />,
+      );
+
+      // Flag "Core" separator as Target
+      const flagButtons = screen.getAllByTitle(/Flag as Target Separator/i);
+      fireEvent.click(flagButtons[0]);
+      expect(screen.getByText(/Target: Core/i)).toBeInTheDocument();
+
+      // Add Mod inserts at bottom of Target section ("Core", right before "Patches")
+      fireEvent.click(screen.getByRole("button", { name: /Add Mod/i }));
+      fireEvent.click(screen.getByRole("button", { name: /Add to Playset/i }));
+      expect(onUpdateItems).toHaveBeenCalledWith([
+        playset.items[0],
+        playset.items[1],
+        {
+          type: "mod",
+          registry_id: "mod/ugc_333.mod",
+          enabled: true,
+          note: "",
+          id: null,
+          title: null,
+          collapsed: false,
+          color: null,
+        },
+        playset.items[2],
+        playset.items[3],
+      ]);
+
+      // Focus Mod B row and open context menu via Shift+F10
+      const modBRow = screen.getByText("Mod B").closest("[tabindex='0']") as HTMLElement;
+      modBRow.focus();
+      fireEvent.keyDown(modBRow, { key: "F10", shiftKey: true });
+
+      expect(await screen.findByRole("menu")).toBeInTheDocument();
+      const openSteamItem = screen.getByRole("menuitem", { name: /Open in Steam/i });
+      const openBrowserItem = screen.getByRole("menuitem", { name: /Open in Browser/i });
+      const removeItem = screen.getByRole("menuitem", { name: /Remove from Playset/i });
+
+      expect(document.activeElement).toBe(openSteamItem);
+      fireEvent.keyDown(window, { key: "ArrowDown" });
+      expect(document.activeElement).toBe(openBrowserItem);
+      fireEvent.keyDown(window, { key: "End" });
+      expect(document.activeElement).toBe(removeItem);
+      fireEvent.keyDown(window, { key: "Home" });
+      expect(document.activeElement).toBe(openSteamItem);
+
+      // Escape closes and returns focus to row
+      fireEvent.keyDown(window, { key: "Escape" });
+      expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+      expect(document.activeElement).toBe(modBRow);
+
+      // Open again and verify Send to "Core", Move to Section…, and outside pointerdown dismissal
+      fireEvent.contextMenu(modBRow, { clientX: 50, clientY: 50 });
+      expect(screen.getByRole("menuitem", { name: 'Send to "Core"' })).toBeInTheDocument();
+      expect(screen.getByRole("menuitem", { name: /Move to Section/i })).toBeInTheDocument();
+
+      fireEvent.pointerDown(document.body);
+      expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+
+      // Copy Workshop ID handles missing navigator.clipboard gracefully without crashing
+      fireEvent.contextMenu(modBRow, { clientX: 50, clientY: 50 });
+      fireEvent.click(screen.getByRole("menuitem", { name: /Copy Workshop ID/i }));
+      expect(await screen.findByText(/222/)).toBeInTheDocument();
+
+      // Move to Section… opens inline section picker even while Target section is active
+      fireEvent.contextMenu(modBRow, { clientX: 50, clientY: 50 });
+      fireEvent.click(screen.getByRole("menuitem", { name: /Move to Section/i }));
+      expect(screen.getByRole("combobox", { name: /Choose target separator/i })).toBeInTheDocument();
+    } finally {
+      if (origClipboard) {
+        Object.defineProperty(navigator, "clipboard", origClipboard);
+      } else {
+        delete (navigator as { clipboard?: unknown }).clipboard;
+      }
+    }
   });
 });

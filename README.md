@@ -4,8 +4,9 @@
 
 > [!IMPORTANT]
 > **Safety Notes Before Writing to Game Files**
-> - **Close Stellaris and Paradox Launcher** before clicking **Apply to Paradox** or deploying/undeploying patch mods. The process guard blocks writes when running processes are detected and fails closed if process inspection fails.
+> - **Close Stellaris and Paradox Launcher** before clicking **Apply to Paradox**, **Sync Workshop**, or deploying/undeploying patch mods. The process guard blocks writes (and skips automatic startup/re-index Workshop descriptor sync) when running processes are detected and fails closed if process inspection fails.
 > - **Back up your Paradox user folder** (`dlc_load.json` and `launcher-v2.sqlite`) before first use. On every apply, **Codex: Stellaris** preserves a never-overwritten `.codex.orig.bak` alongside up to 10 rolling timestamped backups (using SQLite's backup API for WAL safety).
+> - **Steam Workshop Descriptor Sync (`<user_dir>/mod/ugc_<id>.mod`):** On startup, re-index, and manual **Sync Workshop**, Codex creates missing `ugc_<id>.mod` descriptors for installed Workshop mods (preserving existing valid descriptors and user hand-edits such as `supported_version` overrides). Orphaned `ugc_<id>.mod` files are pruned **only** when their target points inside your Workshop content folder, the Workshop folder is absent on disk, **and** `appworkshop_281990.acf` confirms the item is no longer subscribed (local `.mod` and `codex_patch_*.mod` descriptors are never pruned).
 > - **Do not expose `--host 0.0.0.0` on untrusted networks.** By default the server binds to `127.0.0.1` and enforces a loopback `Host` allowlist. Binding to `0.0.0.0` exposes unauthenticated write endpoints to your local network (DNS-rebinding `Host` protection stays active for loopback, your machine hostname, local interface IPs, and any `--allow-host` names).
 > - **Smart Merge (Experimental):** Always review the merged text before saving. Smart Merge groups contiguous `if`/`else_if`/`else` chains, preserves `#` comments, and falls back to the **Raw Clausewitz Editor** whenever non-contiguous repeated keys would change statement order.
 
@@ -13,14 +14,15 @@
 
 ## Features
 
-- **Playsets & MO2-Style Separators:** Create, duplicate, reorder, and filter named playsets (`playsets/<slug>.json`) with collapsible, color-coded section separators for organizing large mod lists.
+- **Playsets & MO2-Style Separators:** Create, duplicate, reorder, and filter named playsets (`playsets/<slug>.json`) with collapsible, color-coded section separators, an inline **Add Mod** picker (inserting into a targeted section or before trailing Codex patches), and a keyboard-accessible right-click context menu (**Open in Steam**, **Open in Browser**, **Copy Workshop ID**, load-order & section actions).
 - **Playset Snapshots, Undo & Compare:** Automatic ring-buffer JSON snapshots (`playsets/.snapshots/<slug>/`, up to 25 per playset with 10-second `auto_edit` coalescing and named manual checkpoints), 1-click **Undo** / **Restore**, and side-by-side **Compare** (`Moved`, `Added`, `Removed`, `Toggled`) between any two playsets or snapshots.
 - **One-Click Dependency Auto-Fixer:** Fixpoint minimal-movement topological sorter (`Minimal (Auto)`, `Move Requirements Up`, `Move Dependents Down`) that resolves late `.mod` dependencies (including normalized and token-Jaccard matches), preserves separators and deployed Codex patches, previews What-If conflict deltas before applying, and saves a `pre_fix_deps` snapshot automatically.
 - **Safe Paradox Launcher Sync:** Import from and apply directly to `dlc_load.json` and `launcher-v2.sqlite` with:
   - Automatic `.codex.orig.bak` (never overwritten) plus rolling timestamped backups before any write (using `sqlite3.Connection.backup()` for WAL safety).
   - A **running-process safety guard** (via `psutil`, failing closed on error) that blocks writes (`409 Conflict`) while `stellaris.exe`, `Paradox Launcher.exe`, `dowser.exe`, or Proton/Wine equivalents are running.
   - A `PRAGMA table_info` **schema guard** that verifies expected `launcher-v2.sqlite` tables and columns before touching the database.
-- **Steam Workshop Metadata & Collection Import:** Cached Steam Workshop HTTP metadata lookup, Steam Workshop collection import by URL or ID, and `appworkshop_281990.acf` staleness detection (`Stale Download` badges).
+  - **Direct Executable vs. Paradox Launcher Registration:** **Apply to Paradox** writes every enabled mod (including newly synced `ugc_<id>.mod` Workshop mods and local `codex_patch_*.mod` patches) directly to `dlc_load.json` for immediate **Launch → Direct Executable** (`stellaris.exe`) play without opening Paradox Launcher. Mods not yet scanned into `launcher-v2.sqlite` are reported in `skipped_unregistered_mods` so users launching via **Paradox Launcher / Launch via Steam** know to open Paradox Launcher once to register them.
+- **Steam Workshop Descriptor Sync, Metadata & Collection Import:** Automatic startup/re-index and on-demand (**Sync Workshop**) `ugc_<id>.mod` descriptor synchronization in `<user_dir>/mod/` (supporting both loose `descriptor.mod` and legacy `.zip`/`.bin` Workshop archives while preserving hand-edits and pruning only ACF-confirmed unsubscriptions), cached Steam Workshop HTTP metadata lookup, Steam Workshop collection import by URL or ID, and `appworkshop_281990.acf` staleness detection (`Stale Download` badges).
 - **Paradox & Irony JSON Import/Export:** Import existing Paradox Launcher playsets or Irony Mod Manager JSON exports, and export playsets for sharing.
 - **Two-Tier Conflict Inspector:** Models both Tier 1 file-path overrides and Tier 2 Clausewitz object-level overrides (`FIOS`, `LIOS`, `MERGE`, `DUPL`, `LOCA_REPLACE`, `LOCA_ORDINARY`, `REPLACE_PATH`, `LOAD_ORDER`) with ordered provenance timelines, on-demand unified/side-by-side diffs, **Hide Patched** filtering, and `Patched` status badges.
 - **Multi-Patch Mod Builder & Deployer:** Create multiple independent local patch mods (`codex_patches/`) backed by a local Git repository, resolve conflicts in 1 click or via side-by-side manual merge, and deploy safely into your Stellaris `mod/` directory.
@@ -43,7 +45,7 @@ Codex: Stellaris lets you resolve Tier 1 and Tier 2 conflicts into one or more l
 - **Git History, Revert & Restore:** Every patch creation, edit, and conflict resolution is committed to `<data_root>/codex_patches/` (with `.deploy_state.json` gitignored so the tree stays clean). Inspect commit diffs, revert individual commits, or restore a single patch or the entire workspace tree from the **Git History** sub-tab.
 - **Safe `.codex_managed` Deployment & Paradox Launcher Registration:**
   - Deploying writes `user_dir/mod/codex_patch_<slug>/` (marked with `.codex_managed`) and `codex_patch_<slug>.mod` using a Windows-safe 3-step swap, refuses to touch unmanaged mod folders, and blocks deploy/undeploy (`HTTP 409`) while Stellaris or Paradox Launcher is running.
-  - **Two-Step Paradox Launcher Local-Mod Registration:** `Apply to Paradox` immediately writes `mod/codex_patch_<slug>.mod` into `dlc_load.json` (ready for direct launch), while `launcher-v2.sqlite` only registers a local `.mod` after Paradox Launcher scans `mod/`. If `Apply to Paradox` reports unregistered local patches (`skipped_unregistered_mods`), open Paradox Launcher once so it registers the new local mod, close it, and click **Apply to Paradox** once more.
+  - **Direct Executable vs. Paradox Launcher Registration (`dlc_load.json` vs. `launcher-v2.sqlite`):** `Apply to Paradox` immediately writes all enabled `mod/ugc_<id>.mod` and `mod/codex_patch_<slug>.mod` entries into `dlc_load.json` (ready for **Launch → Direct Executable**), while `launcher-v2.sqlite` only registers mods after Paradox Launcher itself scans `<user_dir>/mod/`. If `Apply to Paradox` reports unregistered mods (`skipped_unregistered_mods` — newly synced Workshop descriptors or newly deployed local patches) and you prefer launching via **Paradox Launcher / Launch via Steam**, open Paradox Launcher once so it registers them, close it, and click **Apply to Paradox** once more.
 
 ---
 
@@ -187,7 +189,7 @@ run.py / stellaris_codex/__main__.py
   ├── cli.py                 # CLI argument parser & Uvicorn launcher
   ├── env.py                 # Cross-platform path & game version discovery
   ├── model/types.py         # Core dataclasses (ModDescriptor, Playset, ConflictRecord, etc.)
-  ├── formats/               # Parsers: descriptor.py, clausewitz.py, localisation.py, vdf.py
+  ├── formats/               # Parsers & sync: descriptor.py, workshop_sync.py, clausewitz.py, localisation.py, vdf.py
   ├── playsets/              # store.py, paradox_sync.py, steam_api.py, diff.py, sorter.py
   ├── index/                 # rules.py, vfs.py, cache.py, resolver.py (Tier 1 & Tier 2 engine)
   ├── catalog/               # loca.py, categories.py, parser.py, tech_tree.py (Encyclopedia & Tech Whiteboard)

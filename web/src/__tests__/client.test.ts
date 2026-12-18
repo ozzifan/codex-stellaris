@@ -43,4 +43,38 @@ describe("api client error handling (M7)", () => {
       detail: "body.name: Field required",
     } satisfies Partial<ApiError>);
   });
+
+  it("syncWorkshop posts to /api/steam/sync-workshop with X-Codex-Request header", async () => {
+    const payload = {
+      created: ["mod/ugc_555.mod"],
+      updated: [],
+      pruned: [],
+      unchanged_count: 3,
+      metadata_drift: [],
+      skipped_non_mods: [],
+      warnings: [],
+      synced_at: "2026-12-18T12:00:00Z",
+      reindexed: true,
+      refreshed_steam_count: 4,
+    };
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify(payload), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const res = await api.syncWorkshop();
+    expect(res).toEqual(payload);
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/steam/sync-workshop",
+      expect.objectContaining({
+        method: "POST",
+        headers: expect.objectContaining({
+          "X-Codex-Request": "1",
+        }),
+      }),
+    );
+  });
 });

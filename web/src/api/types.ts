@@ -22,6 +22,17 @@ export interface IndexingProgressDto {
   error: string | null;
 }
 
+export interface WorkshopSyncSummary {
+  created: string[];
+  updated: string[];
+  pruned: string[];
+  unchanged_count: number;
+  metadata_drift: string[];
+  skipped_non_mods: string[];
+  warnings: string[];
+  synced_at: string | null;
+}
+
 export interface StatusResponse {
   paths: PathsInfo;
   game_version: GameVersionInfo | null;
@@ -43,6 +54,7 @@ export interface StatusResponse {
   duplicate_ok: number;
   parse_warnings: string[];
   indexing?: IndexingProgressDto;
+  last_workshop_sync?: WorkshopSyncSummary | null;
 }
 
 export interface ParadoxStatus {
@@ -157,6 +169,11 @@ export type ModDetail = ModSummary;
 export interface SteamRefreshResponse {
   refreshed_count: number;
   warnings: string[];
+}
+
+export interface SyncWorkshopResponse extends WorkshopSyncSummary {
+  reindexed: boolean;
+  refreshed_steam_count: number;
 }
 
 export interface ProvenanceEntryDto {
