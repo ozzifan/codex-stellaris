@@ -537,6 +537,7 @@ def sync_workshop(state: CodexState = Depends(get_codex_state)) -> dict[str, Any
             user_dir,
             workshop_dir,
             appworkshop_acf=state.paths.appworkshop_acf,
+            backup_root=state.data_root / "backups" / "workshop_sync",
         )
         state.last_workshop_sync = sync_res
         state.workshop_sync_warnings = list(sync_res.warnings)
@@ -569,5 +570,6 @@ def sync_workshop(state: CodexState = Depends(get_codex_state)) -> dict[str, Any
         "reindexed": changed,
         "refreshed_steam_count": len(refreshed),
         "synced_at": sync_res.synced_at,
+        "backup_dir": sync_res.backup_dir,
         "warnings": combined_warnings,
     }

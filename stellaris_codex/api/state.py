@@ -270,6 +270,7 @@ class CodexState:
             self.paths.user_dir,
             self.paths.workshop_dir,
             appworkshop_acf=self.paths.appworkshop_acf,
+            backup_root=self.data_root / "backups" / "workshop_sync",
         )
         self.last_workshop_sync = result
         self.workshop_sync_warnings = list(result.warnings)
