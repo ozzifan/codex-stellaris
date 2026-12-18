@@ -59,14 +59,14 @@
     ```
   - `stellaris_codex.formats.workshop_sync.sync_workshop_descriptors(user_dir: Path, workshop_dir: Path, *, appworkshop_acf: Path | None = None) -> WorkshopSyncResult`
 
-- [ ] **Step 1: Write failing `discover_paths` isolation tests in `tests/test_env.py`**
+- [x] **Step 1: Write failing `discover_paths` isolation tests in `tests/test_env.py`**
 
 Add tests in `tests/test_env.py` monkeypatching `stellaris_codex.env._discover_steam_paths` to return synthetic host paths `(host_game, host_ws, host_acf, [host_lib])`:
 - `test_discover_paths_isolates_explicit_game_and_user_sandbox`: `discover_paths(game_dir=sandbox_game, user_dir=sandbox_user)` returns `paths.workshop_dir is None` and `paths.appworkshop_acf is None`.
 - `test_discover_paths_derives_sibling_workshop_from_explicit_steam_game_dir`: when `explicit_game = steamlib / "steamapps" / "common" / "Stellaris"` and `steamlib / "steamapps" / "workshop" / "content" / "281990"` + `appworkshop_281990.acf` exist, `discover_paths(game_dir=explicit_game, user_dir=custom_user)` resolves both `workshop_dir` and `appworkshop_acf` from `steamlib`.
 - `test_discover_paths_preserves_host_steam_when_only_user_dir_overridden`: `discover_paths(user_dir=custom_user)` returns `game_dir == host_game`, `workshop_dir == host_ws`, and `appworkshop_acf == host_acf`.
 
-- [ ] **Step 2: Write failing unit tests in `tests/test_workshop_sync.py`**
+- [x] **Step 2: Write failing unit tests in `tests/test_workshop_sync.py`**
 
 Create `tests/test_workshop_sync.py` covering:
 - `test_sync_creates_loose_archive_and_skips_non_mod_dirs`:
@@ -85,13 +85,13 @@ Create `tests/test_workshop_sync.py` covering:
   - Local `my_local.mod`, `codex_patch_alpha.mod`, and `ugc_9999.mod` pointing to an existing or missing directory *outside* `ws` → **never** pruned.
   - `workshop_dir` missing OR `appworkshop_acf` `None`/missing/corrupt VDF → **zero** files pruned.
 
-- [ ] **Step 3: Run tests to verify they fail**
+- [x] **Step 3: Run tests to verify they fail**
 
 Run (from worktree root with `$env:PYTHONPATH = (Get-Location).Path`):
 `python -m pytest tests/test_env.py tests/test_workshop_sync.py -v`
 Expected: FAIL (`ModuleNotFoundError: No module named 'stellaris_codex.formats.workshop_sync'` and `test_env.py` isolation failures).
 
-- [ ] **Step 4: Implement `discover_paths` isolation, `parse_descriptor_text`, and `workshop_sync.py`**
+- [x] **Step 4: Implement `discover_paths` isolation, `parse_descriptor_text`, and `workshop_sync.py`**
 
 1. In `stellaris_codex/env.py:256-306`:
    - Keep track of `explicit_game`, `explicit_user`, `explicit_ws` from `_resolve_override(...)`.
@@ -101,12 +101,12 @@ Expected: FAIL (`ModuleNotFoundError: No module named 'stellaris_codex.formats.w
    - Extract `parse_descriptor_text(...)` from `parse_descriptor_file(...)` with `check_targets_on_disk: bool = True` so `parse_descriptor_file` delegates to it with zero behavior change while `workshop_sync.py` parses archive `descriptor.mod` bytes without false disk-target warnings.
 3. Create `stellaris_codex/formats/workshop_sync.py` implementing `WorkshopSyncResult` and `sync_workshop_descriptors` per Spec §4.2 (escape `\` and `"` in text fields; POSIX literal paths for `path`/`archive`/`replace_path`; atomic `.tmp` + `os.replace` writes; hand-edit-safe pointer comparison populating `metadata_drift`; ACF-verified orphan pruning).
 
-- [ ] **Step 5: Run unit tests to verify they pass**
+- [x] **Step 5: Run unit tests to verify they pass**
 
 Run: `python -m pytest tests/test_env.py tests/test_workshop_sync.py tests/test_formats.py -v`
 Expected: PASS.
 
-- [ ] **Step 6: Commit Task 1**
+- [x] **Step 6: Commit Task 1**
 
 ```bash
 git add stellaris_codex/env.py stellaris_codex/formats/descriptor.py stellaris_codex/formats/workshop_sync.py tests/test_env.py tests/test_workshop_sync.py
@@ -137,7 +137,7 @@ git commit -m "feat(workshop): add ACF-verified Workshop descriptor sync and san
   - `CodexState.reindex(self, full: bool = False, *, log_stderr: bool = True, sync_workshop: bool = True) -> None`
   - `POST /api/steam/sync-workshop` returning `SyncWorkshopResponse` (`200`), or `403` (`read_only`), `400` (missing `user_dir`/`workshop_dir`), `409` (`is_indexing()` or `blocked_apply`)
 
-- [ ] **Step 1: Write failing API & OpenAPI schema tests in `tests/test_openapi_schema.py` and `tests/test_api.py`**
+- [x] **Step 1: Write failing API & OpenAPI schema tests in `tests/test_openapi_schema.py` and `tests/test_api.py`**
 
 1. In `tests/test_openapi_schema.py`:
    - Add `("/api/steam/sync-workshop", "post"): "SyncWorkshopResponse"` to `expected_refs` and assert `"last_workshop_sync"` is in `schemas["StatusResponse"]["properties"]`.
@@ -152,12 +152,12 @@ git commit -m "feat(workshop): add ACF-verified Workshop descriptor sync and san
      - `200` when subscribing a new Workshop mod (`reindexed is True`, `created == [...]`, `GET /api/mods` includes the new mod), `200` on immediate repeat call with no disk changes (`reindexed is False`, `unchanged_count >= 1`), and `200` after deleting `<ws>/<wid>` + removing `<wid>` from `appworkshop_281990.acf` (`pruned == [...]`, `reindexed is True`).
    - Add `test_sync_workshop_succeeds_with_warning_when_steam_http_fails`: mock `steam_client.fetch_published_file_details` to record a warning in `steam_client.last_warnings` and return `{}`; assert `POST /api/steam/sync-workshop` still returns `200` with `created == [...]`, `reindexed is True`, `refreshed_steam_count == 0`, and the Steam warning included in `warnings`.
 
-- [ ] **Step 2: Run tests to verify they fail**
+- [x] **Step 2: Run tests to verify they fail**
 
 Run: `python -m pytest tests/test_openapi_schema.py tests/test_api.py -k "openapi or route_table or sync_workshop or startup_sync or startup_and_reindex_skip_sync" -v`
 Expected: FAIL (`KeyError: '/api/steam/sync-workshop'` / `404`).
 
-- [ ] **Step 3: Implement schemas, `CodexState` sync hooks, and `POST /api/steam/sync-workshop`**
+- [x] **Step 3: Implement schemas, `CodexState` sync hooks, and `POST /api/steam/sync-workshop`**
 
 1. Add `WorkshopSyncSummary`, `SyncWorkshopResponse`, and `StatusResponse.last_workshop_sync` to `stellaris_codex/api/schemas.py`.
 2. In `stellaris_codex/api/state.py`:
@@ -170,12 +170,12 @@ Expected: FAIL (`KeyError: '/api/steam/sync-workshop'` / `404`).
 3. In `stellaris_codex/api/routers/playsets.py`:
    - Add `@router.post("/api/steam/sync-workshop", response_model=SyncWorkshopResponse)` implementing the guard order, locked sync + conditional `_reindex_unlocked(..., sync_workshop=False)` vs `_load_acf_times()`, unlocked `fetch_published_file_details`, locked `invalidate_candidates()`, and combined `warnings` per Spec §4.3.2.
 
-- [ ] **Step 4: Run full backend pytest suite to verify everything passes**
+- [x] **Step 4: Run full backend pytest suite to verify everything passes**
 
 Run: `python -m pytest -q`
 Expected: PASS (all existing tests + new Workshop sync & API tests green, zero live Workshop leakage).
 
-- [ ] **Step 5: Commit Task 2**
+- [x] **Step 5: Commit Task 2**
 
 ```bash
 git add stellaris_codex/api/schemas.py stellaris_codex/api/state.py stellaris_codex/api/routers/playsets.py tests/test_openapi_schema.py tests/test_api.py
@@ -217,7 +217,7 @@ git commit -m "feat(api): wire startup/reindex Workshop sync and POST /api/steam
     - `onViewConflicts?: (registryId: string) => void`
     - `paradoxStatus?: ParadoxStatus | null`
 
-- [ ] **Step 1: Write failing Vitest unit & component tests**
+- [x] **Step 1: Write failing Vitest unit & component tests**
 
 1. Create `web/src/__tests__/steamUrl.test.ts` testing:
    - `resolveSteamWorkshopId`: prefers `mod.remote_file_id`, falls back to `mod.steam.publishedfileid`, falls back to `"mod/ugc_1121692237.mod"` / `"ugc_1121692237.mod"` when `mod` is `undefined` (`"Not Installed"` row), and returns `null` for `"mod/local_mod.mod"`, `"mod/codex_patch_alpha.mod"`, `"0"`, `"-5"`, or `"123;javascript:alert(1)"`.
@@ -232,12 +232,12 @@ git commit -m "feat(api): wire startup/reindex Workshop sync and POST /api/steam
 3. Add a test in `web/src/__tests__/App.test.tsx`:
    - Initial `/api/status` payload carrying `last_workshop_sync` with `created: ["mod/ugc_555.mod"]` and `synced_at: "2026-12-18T12:00:00Z"` renders a one-time startup Workshop sync toast.
 
-- [ ] **Step 2: Run Vitest to verify new tests fail**
+- [x] **Step 2: Run Vitest to verify new tests fail**
 
 Run: `npm --prefix web test`
 Expected: FAIL (`Cannot find module '../utils/steamUrl'`).
 
-- [ ] **Step 3: Implement `steamUrl.ts`, API types/client, `ModContextMenu.tsx`, `LoadOrderView.tsx`, `ModInspectorDrawer.tsx`, and `App.tsx`**
+- [x] **Step 3: Implement `steamUrl.ts`, API types/client, `ModContextMenu.tsx`, `LoadOrderView.tsx`, `ModInspectorDrawer.tsx`, and `App.tsx`**
 
 1. Create `web/src/utils/steamUrl.ts` per Spec §4.4.1.
 2. Add `WorkshopSyncSummary`, `SyncWorkshopResponse`, and `StatusResponse.last_workshop_sync?: WorkshopSyncSummary | null` to `web/src/api/types.ts`, and `syncWorkshop()` (`POST /api/steam/sync-workshop`) to `web/src/api/client.ts`.
@@ -257,7 +257,7 @@ Expected: FAIL (`Cannot find module '../utils/steamUrl'`).
    - Update `handleApplyToParadox`'s `skipped_unregistered_mods` toast (`App.tsx:380-385`) to cover both newly synced Workshop mods and local patches (`Direct Executable` via `dlc_load.json` vs Paradox Launcher SQLite scan).
    - Pass `onSyncWorkshop={handleSyncWorkshop}`, `onViewConflicts={(regId) => { setConflictModFilter(regId); setActiveTab("conflicts"); }}`, and `paradoxStatus={paradoxStatus}` to `LoadOrderView`.
 
-- [ ] **Step 4: Update `README.md`, `SECURITY.md`, and rebuild `stellaris_codex/static/`**
+- [x] **Step 4: Update `README.md`, `SECURITY.md`, and rebuild `stellaris_codex/static/`**
 
 1. Update `README.md` (Safety Notes, Features, and Paradox Sync sections) and `SECURITY.md` (Local-Server Threat Model) to document automatic startup/reindex and manual `ugc_<id>.mod` descriptor sync + ACF-verified orphan pruning in `<user_dir>/mod/`, hand-edit preservation, and the `Direct Executable` (`dlc_load.json`) vs Paradox Launcher (`launcher-v2.sqlite`) registration behavior.
 2. Run frontend lint, tests, and production build:
@@ -267,7 +267,7 @@ Expected: FAIL (`Cannot find module '../utils/steamUrl'`).
 3. Run full backend suite to verify SPA static serving and all API/unit tests:
    - `python -m pytest -q`
 
-- [ ] **Step 5: Commit Task 3**
+- [x] **Step 5: Commit Task 3**
 
 ```bash
 git add web/ stellaris_codex/static/ README.md SECURITY.md

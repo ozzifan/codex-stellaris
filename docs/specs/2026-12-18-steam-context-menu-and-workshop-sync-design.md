@@ -1,8 +1,8 @@
 # Steam Workshop Right-Click Context Menu & Descriptor Sync — Design Specification
 
 **Date:** 2026-12-18
-**Status:** Revised after design review (pending user approval)
-**Parent Project:** Codex: Stellaris (`E:\Projects\Stellaris Codex`)
+**Status:** Implemented (2026-12-18)
+**Parent Project:** Codex: Stellaris (local repository)
 
 ---
 

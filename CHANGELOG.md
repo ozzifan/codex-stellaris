@@ -2,6 +2,16 @@
 
 All notable changes to **Codex: Stellaris** will be documented in this file.
 
+## [Unreleased]
+
+### Added
+- **Playset Right-Click Steam Context Menu & `Add Mod` Picker:** Viewport-clamped, keyboard-accessible context menu (`ModContextMenu.tsx`, opened via right-click, focusable row `⋯` button, or `ContextMenu` / `Shift+F10`) on playset mod rows in `LoadOrderView` with **Open in Steam** (`steam://url/CommunityFilePage/<id>`), **Open in Browser**, **Copy Workshop ID**, **Sync All Workshop Mods**, **Enable / Disable Mod**, **Inspect Mod Details**, **View Mod Conflicts**, **Move to Top / Bottom / Section**, and **Remove from Playset** (including on `"Not Installed"` Workshop rows and in `ModInspectorDrawer`), plus an inline **Add Mod** picker that inserts installed mods into the active target section or immediately before bottom-pinned `codex_patch_*` mods.
+- **Automatic & On-Demand Steam Workshop `ugc_<id>.mod` Descriptor Sync (`formats/workshop_sync.py`, `POST /api/steam/sync-workshop`):** Synchronizes `<user_dir>/mod/ugc_<id>.mod` descriptors from `workshop_dir` (`steamapps/workshop/content/281990`) on startup, `reindex()`, and **Sync Workshop**—supporting standard loose `descriptor.mod` folders (including in-folder `archive=` targets) and legacy `.zip`/`.bin` Workshop archives while skipping non-mod Workshop tool directories, preserving user hand-edits (such as `supported_version` overrides), pruning unsubscribed `ugc_<id>.mod` orphans only when confirmed absent from `appworkshop_281990.acf`, and surfacing sync summaries in `GET /api/status` (`last_workshop_sync`) and startup/manual UI toasts.
+
+### Security & Hardening
+- Isolated `discover_paths` so explicit `(game_dir, user_dir)` sandboxes without a sibling `workshop/content/281990` never inherit the host OS Steam Workshop or `appworkshop_281990.acf` paths (while preserving host Steam discovery when only `--user-dir` is overridden and deriving sibling Workshop paths for explicit Steam `game_dir` overrides).
+- Enforced strict case-normalized `workshop_dir` target containment (`_targets_within_workshop`), `1 MiB` stream-capped ZIP member reads, running-process (`blocked_apply`) and read-only guards on all `<user_dir>/mod/ugc_*.mod` writes/deletions, and positive numeric (`/^[1-9]\d*$/`) Workshop ID validation before constructing `steam://` or `https://` URLs.
+
 ## [0.1.0-beta.1] - 2026-12-15
 
 First public pre-release, for testing. Python package version `0.1.0b1`.
