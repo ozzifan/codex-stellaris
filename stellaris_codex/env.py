@@ -253,16 +253,33 @@ def discover_paths(
     cfg = _load_config(config_path)
     errors: list[str] = []
 
-    resolved_game = _resolve_override(game_dir, "STELLARIS_GAME", cfg, "game_dir")
-    resolved_user = _resolve_override(user_dir, "STELLARIS_USER", cfg, "user_dir")
-    resolved_ws = _resolve_override(workshop_dir, "STELLARIS_WORKSHOP", cfg, "workshop_dir")
+    explicit_game = _resolve_override(game_dir, "STELLARIS_GAME", cfg, "game_dir")
+    explicit_user = _resolve_override(user_dir, "STELLARIS_USER", cfg, "user_dir")
+    explicit_ws = _resolve_override(workshop_dir, "STELLARIS_WORKSHOP", cfg, "workshop_dir")
+
+    resolved_game = explicit_game
+    resolved_user = explicit_user
+    resolved_ws = explicit_ws
+    ws_from_sibling = False
+
+    if resolved_ws is None and explicit_game is not None:
+        sibling_ws = explicit_game.parent.parent / "workshop" / "content" / STELLARIS_APP_ID
+        if sibling_ws.is_dir():
+            resolved_ws = sibling_ws
+            ws_from_sibling = True
+
+    allow_host_steam_ws = not (explicit_game is not None and explicit_user is not None)
 
     steam_game: Path | None = None
     steam_ws: Path | None = None
     steam_acf: Path | None = None
     all_libraries: list[Path] = []
 
-    if resolved_game is None or resolved_user is None or resolved_ws is None:
+    if (
+        resolved_game is None
+        or resolved_user is None
+        or (resolved_ws is None and allow_host_steam_ws)
+    ):
         steam_game, steam_ws, steam_acf, all_libraries = _discover_steam_paths()
 
     if resolved_game is None:
@@ -276,7 +293,7 @@ def discover_paths(
     if resolved_user is None:
         resolved_user = _discover_user_dir(all_libraries)
 
-    if resolved_ws is None:
+    if resolved_ws is None and allow_host_steam_ws:
         resolved_ws = steam_ws
 
     if resolved_game is None:
@@ -297,7 +314,14 @@ def discover_paths(
         candidate_acf = resolved_ws.parent.parent / f"appworkshop_{STELLARIS_APP_ID}.acf"
         if candidate_acf.is_file():
             appworkshop_acf = candidate_acf
-    if appworkshop_acf is None and steam_acf is not None and steam_acf.is_file():
+    if (
+        appworkshop_acf is None
+        and allow_host_steam_ws
+        and explicit_ws is None
+        and not ws_from_sibling
+        and steam_acf is not None
+        and steam_acf.is_file()
+    ):
         appworkshop_acf = steam_acf
 
     game_version: GameVersionInfo | None = None

@@ -122,32 +122,19 @@ def _resolve_mod_target(raw: str, user_dir: Path | None) -> Path:
     return p
 
 
-def parse_descriptor_file(
-    mod_file: Path,
+def parse_descriptor_text(
+    text: str,
+    *,
+    registry_id: str,
+    source_name: str,
     user_dir: Path | None = None,
     compat_version: str | None = None,
+    check_targets_on_disk: bool = True,
 ) -> ModDescriptor:
-    """Parse a `.mod` descriptor file into a `ModDescriptor`."""
-    warnings: list[str] = []
-    try:
-        text = mod_file.read_text(encoding="utf-8-sig")
-    except UnicodeDecodeError:
-        text = mod_file.read_text(encoding="utf-8", errors="replace")
-        warnings.append(f"Invalid UTF-8 bytes replaced while reading {mod_file.name}")
-    except OSError as exc:
-        warnings.append(f"Failed to read descriptor {mod_file}: {exc}")
-        text = ""
-
-    tokens, tok_warnings = _tokenize_descriptor(text)
-    warnings.extend(tok_warnings)
-
-    if user_dir is not None:
-        try:
-            registry_id = mod_file.relative_to(user_dir).as_posix()
-        except ValueError:
-            registry_id = f"mod/{mod_file.name}"
-    else:
-        registry_id = f"mod/{mod_file.name}"
+    """Parse `.mod` descriptor text into a `ModDescriptor`."""
+    if text.startswith("\ufeff"):
+        text = text[1:]
+    tokens, warnings = _tokenize_descriptor(text)
 
     name: str | None = None
     supported_version = ""
@@ -175,7 +162,7 @@ def parse_descriptor_file(
 
         idx += 2
         if idx >= total:
-            warnings.append(f"Missing value for key '{key}' in {mod_file.name}")
+            warnings.append(f"Missing value for key '{key}' in {source_name}")
             break
 
         val_kind, val_str = tokens[idx]
@@ -193,7 +180,7 @@ def parse_descriptor_file(
                     items.append(v)
                 idx += 1
             if depth > 0:
-                warnings.append(f"Unclosed block for '{key}' in {mod_file.name}")
+                warnings.append(f"Unclosed block for '{key}' in {source_name}")
 
             if key == "tags":
                 tags.extend(items)
@@ -222,13 +209,14 @@ def parse_descriptor_file(
                 replace_paths.append(norm)
 
     if not name:
-        name = mod_file.stem
-        warnings.append(f"Missing 'name' field in {mod_file.name}")
+        name = Path(source_name).stem
+        warnings.append(f"Missing 'name' field in {source_name}")
 
-    if archive_path is not None and not archive_path.is_file():
-        warnings.append(f"Mod archive is missing on disk: {archive_path}")
-    elif mod_path is not None and not mod_path.is_dir():
-        warnings.append(f"Mod directory is missing on disk: {mod_path}")
+    if check_targets_on_disk:
+        if archive_path is not None and not archive_path.is_file():
+            warnings.append(f"Mod archive is missing on disk: {archive_path}")
+        elif mod_path is not None and not mod_path.is_dir():
+            warnings.append(f"Mod directory is missing on disk: {mod_path}")
 
     version_status = classify_supported_version(supported_version, compat_version)
 
@@ -247,6 +235,43 @@ def parse_descriptor_file(
         parse_warnings=warnings,
         version_status=version_status,
     )
+
+
+def parse_descriptor_file(
+    mod_file: Path,
+    user_dir: Path | None = None,
+    compat_version: str | None = None,
+) -> ModDescriptor:
+    """Parse a `.mod` descriptor file into a `ModDescriptor`."""
+    read_warnings: list[str] = []
+    try:
+        text = mod_file.read_text(encoding="utf-8-sig")
+    except UnicodeDecodeError:
+        text = mod_file.read_text(encoding="utf-8", errors="replace")
+        read_warnings.append(f"Invalid UTF-8 bytes replaced while reading {mod_file.name}")
+    except OSError as exc:
+        read_warnings.append(f"Failed to read descriptor {mod_file}: {exc}")
+        text = ""
+
+    if user_dir is not None:
+        try:
+            registry_id = mod_file.relative_to(user_dir).as_posix()
+        except ValueError:
+            registry_id = f"mod/{mod_file.name}"
+    else:
+        registry_id = f"mod/{mod_file.name}"
+
+    desc = parse_descriptor_text(
+        text,
+        registry_id=registry_id,
+        source_name=mod_file.name,
+        user_dir=user_dir,
+        compat_version=compat_version,
+        check_targets_on_disk=True,
+    )
+    if read_warnings:
+        desc.parse_warnings = [*read_warnings, *desc.parse_warnings]
+    return desc
 
 
 def discover_descriptors(

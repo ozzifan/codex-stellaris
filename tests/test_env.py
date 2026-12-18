@@ -87,3 +87,98 @@ def test_classify_supported_version_four_states():
     assert classify_supported_version("", "4.5") == "unknown"
     assert classify_supported_version("v4.5.*", None) == "unknown"
     assert classify_supported_version("v4.5.*", "") == "unknown"
+
+
+def _make_host_steam(tmp_path: Path) -> tuple[Path, Path, Path, Path]:
+    host_lib = tmp_path / "host_steam"
+    host_game = host_lib / "steamapps" / "common" / "Stellaris"
+    host_ws = host_lib / "steamapps" / "workshop" / "content" / "281990"
+    host_acf = host_lib / "steamapps" / "workshop" / "appworkshop_281990.acf"
+    host_game.mkdir(parents=True)
+    host_ws.mkdir(parents=True)
+    host_acf.write_text('"AppWorkshop" { "appid" "281990" }\n', encoding="utf-8")
+    return host_game, host_ws, host_acf, host_lib
+
+
+def _clear_env_overrides(monkeypatch) -> None:
+    for var in ("STELLARIS_GAME", "STELLARIS_USER", "STELLARIS_WORKSHOP"):
+        monkeypatch.delenv(var, raising=False)
+
+
+def test_discover_paths_isolates_explicit_game_and_user_sandbox(tmp_path: Path, monkeypatch):
+    _clear_env_overrides(monkeypatch)
+    host_game, host_ws, host_acf, host_lib = _make_host_steam(tmp_path)
+    monkeypatch.setattr(
+        "stellaris_codex.env._discover_steam_paths",
+        lambda: (host_game, host_ws, host_acf, [host_lib]),
+    )
+
+    sandbox_game = tmp_path / "sandbox" / "game"
+    sandbox_user = tmp_path / "sandbox" / "user"
+    sandbox_game.mkdir(parents=True)
+    sandbox_user.mkdir(parents=True)
+
+    paths = discover_paths(
+        game_dir=sandbox_game,
+        user_dir=sandbox_user,
+        config_path=tmp_path / "missing_config.json",
+    )
+    assert paths.game_dir == sandbox_game
+    assert paths.user_dir == sandbox_user
+    assert paths.workshop_dir is None
+    assert paths.appworkshop_acf is None
+
+
+def test_discover_paths_derives_sibling_workshop_from_explicit_steam_game_dir(
+    tmp_path: Path, monkeypatch
+):
+    _clear_env_overrides(monkeypatch)
+    host_game, host_ws, host_acf, host_lib = _make_host_steam(tmp_path)
+    monkeypatch.setattr(
+        "stellaris_codex.env._discover_steam_paths",
+        lambda: (host_game, host_ws, host_acf, [host_lib]),
+    )
+
+    steamlib = tmp_path / "alt_steamlib"
+    explicit_game = steamlib / "steamapps" / "common" / "Stellaris"
+    sibling_ws = steamlib / "steamapps" / "workshop" / "content" / "281990"
+    sibling_acf = steamlib / "steamapps" / "workshop" / "appworkshop_281990.acf"
+    explicit_game.mkdir(parents=True)
+    sibling_ws.mkdir(parents=True)
+    sibling_acf.write_text('"AppWorkshop" { "appid" "281990" }\n', encoding="utf-8")
+
+    custom_user = tmp_path / "custom_user"
+    custom_user.mkdir()
+
+    paths = discover_paths(
+        game_dir=explicit_game,
+        user_dir=custom_user,
+        config_path=tmp_path / "missing_config.json",
+    )
+    assert paths.game_dir == explicit_game
+    assert paths.user_dir == custom_user
+    assert paths.workshop_dir == sibling_ws
+    assert paths.appworkshop_acf == sibling_acf
+
+
+def test_discover_paths_preserves_host_steam_when_only_user_dir_overridden(
+    tmp_path: Path, monkeypatch
+):
+    _clear_env_overrides(monkeypatch)
+    host_game, host_ws, host_acf, host_lib = _make_host_steam(tmp_path)
+    monkeypatch.setattr(
+        "stellaris_codex.env._discover_steam_paths",
+        lambda: (host_game, host_ws, host_acf, [host_lib]),
+    )
+
+    custom_user = tmp_path / "custom_user"
+    custom_user.mkdir()
+
+    paths = discover_paths(
+        user_dir=custom_user,
+        config_path=tmp_path / "missing_config.json",
+    )
+    assert paths.game_dir == host_game
+    assert paths.user_dir == custom_user
+    assert paths.workshop_dir == host_ws
+    assert paths.appworkshop_acf == host_acf
