@@ -39,6 +39,27 @@ import { ValidateView } from "./views/ValidateView";
 
 type ActiveTab = "load-order" | "conflicts" | "patches" | "validate" | "catalog";
 
+
+// The server keeps reporting its last automatic Workshop sync until it restarts,
+// so remember which one was announced to avoid repeating the toast on every reload.
+const ANNOUNCED_WORKSHOP_SYNC_KEY = "codex.announcedWorkshopSync";
+
+function readAnnouncedWorkshopSync(): string | null {
+  try {
+    return window.localStorage.getItem(ANNOUNCED_WORKSHOP_SYNC_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function rememberAnnouncedWorkshopSync(syncedAt: string): void {
+  try {
+    window.localStorage.setItem(ANNOUNCED_WORKSHOP_SYNC_KEY, syncedAt);
+  } catch {
+    // Storage can be unavailable (private mode); the in-memory ref still prevents repeats.
+  }
+}
+
 export default function App() {
   const isTechWhiteboard =
     typeof window !== "undefined" &&
@@ -267,6 +288,8 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
     if (!sync || !sync.synced_at) return;
     if (lastNotifiedWorkshopSyncRef.current === sync.synced_at) return;
     lastNotifiedWorkshopSyncRef.current = sync.synced_at;
+    if (readAnnouncedWorkshopSync() === sync.synced_at) return;
+    rememberAnnouncedWorkshopSync(sync.synced_at);
     const changeCount = sync.created.length + sync.updated.length + sync.pruned.length;
     if (changeCount === 0) return;
 
@@ -284,7 +307,7 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
         `${sync.pruned.length} unsubscribed descriptor${sync.pruned.length === 1 ? "" : "s"} pruned`,
       );
     }
-    showToast("ok", `Startup Workshop sync: ${parts.join(", ")}.`);
+    showToast("ok", `Automatic Workshop sync: ${parts.join(", ")}.`);
   }, [status?.last_workshop_sync, showToast]);
 
   useEffect(() => {
@@ -550,6 +573,7 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
       const res = await api.syncWorkshop();
       if (res.synced_at) {
         lastNotifiedWorkshopSyncRef.current = res.synced_at;
+        rememberAnnouncedWorkshopSync(res.synced_at);
       }
       await refreshAll();
       const parts: string[] = [];

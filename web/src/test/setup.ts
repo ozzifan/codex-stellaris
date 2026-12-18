@@ -4,6 +4,7 @@ import { afterEach } from "vitest";
 
 afterEach(() => {
   cleanup();
+  window.localStorage.clear();
 });
 
 if (typeof Element !== "undefined" && !Element.prototype.getBoundingClientRect) {

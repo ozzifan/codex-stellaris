@@ -113,6 +113,7 @@ export function ModContextMenu({
   const menuRef = useRef<HTMLDivElement | null>(null);
   const onCloseRef = useRef(onClose);
   const returnFocusRef = useRef(returnFocusTo);
+  const registryIdRef = useRef(registryId);
   const [position, setPosition] = useState<{ left: number; top: number }>({
     left: anchor.x,
     top: anchor.y,
@@ -121,13 +122,28 @@ export function ModContextMenu({
   useEffect(() => {
     onCloseRef.current = onClose;
     returnFocusRef.current = returnFocusTo;
-  }, [onClose, returnFocusTo]);
+    registryIdRef.current = registryId;
+  }, [onClose, returnFocusTo, registryId]);
 
   const restoreFocus = () => {
     const el = returnFocusRef.current;
     if (el && el.isConnected) {
       el.focus();
     }
+    // Move/section actions re-render the list and can replace the row element
+    // that held focus. Once React has re-rendered, fall back to the same mod's row.
+    const targetId = registryIdRef.current;
+    window.setTimeout(() => {
+      const current = returnFocusRef.current;
+      if (current && current.isConnected) return;
+      const rows = document.querySelectorAll<HTMLElement>("[data-mod-row-id]");
+      for (const row of Array.from(rows)) {
+        if (row.dataset.modRowId === targetId) {
+          row.focus();
+          return;
+        }
+      }
+    }, 0);
   };
 
   useLayoutEffect(() => {
@@ -164,6 +180,12 @@ export function ModContextMenu({
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Tab") {
+        // Standard menu behaviour: Tab closes the menu and continues from the row.
+        onCloseRef.current();
+        restoreFocus();
+        return;
+      }
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();

@@ -271,7 +271,7 @@ describe("App smoke tests", () => {
     expect(await screen.findByText("Conflict Filters")).toBeInTheDocument();
   });
 
-  it("renders a one-time startup Workshop sync toast when last_workshop_sync reports changes", async () => {
+  it("renders a one-time automatic Workshop sync toast when last_workshop_sync reports changes", async () => {
     vi.mocked(api.getStatus).mockResolvedValue(
       makeStatus({
         last_workshop_sync: {
@@ -290,7 +290,7 @@ describe("App smoke tests", () => {
     render(<App />);
 
     const toast = await screen.findByRole("status");
-    expect(toast).toHaveTextContent(/Startup Workshop sync/i);
+    expect(toast).toHaveTextContent(/Automatic Workshop sync/i);
     expect(toast).toHaveTextContent(/\+1 new descriptor/i);
 
     // Dismiss toast and trigger a refresh via Sync Workshop or tab interaction:
@@ -329,6 +329,38 @@ describe("App smoke tests", () => {
     fireEvent.click(screen.getByRole("button", { name: /Sync Workshop/i }));
     const manualToast = await screen.findByRole("status");
     expect(manualToast).toHaveTextContent(/Synced Workshop:/i);
-    expect(manualToast).not.toHaveTextContent(/Startup Workshop sync/i);
+    expect(manualToast).not.toHaveTextContent(/Automatic Workshop sync/i);
+  });
+
+  it("does not repeat the automatic Workshop sync toast after a page reload", async () => {
+    vi.mocked(api.getStatus).mockResolvedValue(
+      makeStatus({
+        last_workshop_sync: {
+          created: ["mod/ugc_555.mod"],
+          updated: [],
+          pruned: [],
+          unchanged_count: 10,
+          metadata_drift: [],
+          skipped_non_mods: [],
+          warnings: [],
+          synced_at: "2026-12-18T12:00:00Z",
+        },
+      }),
+    );
+
+    const first = render(<App />);
+    expect(await screen.findByRole("status")).toHaveTextContent(/Automatic Workshop sync/i);
+    first.unmount();
+
+    // Same server, same sync: a fresh App (as after a browser reload) stays quiet.
+    const callsBefore = vi.mocked(api.getStatus).mock.calls.length;
+    render(<App />);
+    await waitFor(() => {
+      expect(vi.mocked(api.getStatus).mock.calls.length).toBeGreaterThan(callsBefore);
+    });
+    expect(await screen.findByText("Alpha Mod")).toBeInTheDocument();
+    // Give the status effect time to run before checking that nothing was announced.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(screen.queryByText(/Automatic Workshop sync/i)).not.toBeInTheDocument();
   });
 });
