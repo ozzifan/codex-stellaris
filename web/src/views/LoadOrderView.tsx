@@ -1507,6 +1507,11 @@ export function LoadOrderView({
                         title="Mod actions"
                         aria-haspopup="menu"
                         aria-expanded={activeContextMenu?.index === index}
+                        onPointerDown={(e) => {
+                          if (activeContextMenu?.index === index) {
+                            e.stopPropagation();
+                          }
+                        }}
                         onClick={(e) => {
                           e.stopPropagation();
                           if (activeContextMenu?.index === index) {

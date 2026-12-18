@@ -1861,10 +1861,24 @@ describe("Views smoke tests", () => {
       fireEvent.pointerDown(document.body);
       expect(screen.queryByRole("menu")).not.toBeInTheDocument();
 
+      // Clicking ⋯ button toggles ModContextMenu open on first click and closed on second click (with pointerdown)
+      const modBActionsBtn = screen.getByRole("button", { name: /Mod actions for Mod B/i });
+      fireEvent.pointerDown(modBActionsBtn);
+      fireEvent.click(modBActionsBtn);
+      expect(await screen.findByRole("menu")).toBeInTheDocument();
+      expect(modBActionsBtn).toHaveAttribute("aria-expanded", "true");
+
+      fireEvent.pointerDown(modBActionsBtn);
+      fireEvent.click(modBActionsBtn);
+      expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+      expect(modBActionsBtn).toHaveAttribute("aria-expanded", "false");
+
       // Copy Workshop ID handles missing navigator.clipboard gracefully without crashing
       fireEvent.contextMenu(modBRow, { clientX: 50, clientY: 50 });
       fireEvent.click(screen.getByRole("menuitem", { name: /Copy Workshop ID/i }));
-      expect(await screen.findByText(/222/)).toBeInTheDocument();
+      expect(
+        await screen.findByText(/Clipboard unavailable; Workshop ID is 222\./i),
+      ).toBeInTheDocument();
 
       // Move to Section… opens inline section picker even while Target section is active
       fireEvent.contextMenu(modBRow, { clientX: 50, clientY: 50 });
