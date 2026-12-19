@@ -64,6 +64,8 @@ codex-stellaris --validate
 
 AI-assisted contributions are welcome provided you have reviewed, understood, and tested the changes yourself, and every check above passes.
 
+The project's own features are built with AI help through a fixed process: a reviewed spec and plan, a draft PR, then a final-acceptance review before the PR is marked ready. See [docs/review-process.md](docs/review-process.md).
+
 ## Automated Triage and Reviews
 
 New issues are labelled by Claude, and pull requests from maintainers get an automated Claude review. These are suggestions; a maintainer makes the decisions. How it works, and how releases are drafted: [docs/maintainer-automation.md](docs/maintainer-automation.md).

@@ -18,5 +18,12 @@ locally:
 
     python tools/release/build_workshop_kit.py 0.1.0-beta.3 kit-folder
 
+After an upload, check that it really arrived: the item page should show
+today's **Updated** date. The launcher can report "uploaded successfully" even
+when Steam received nothing, for example when `remote_file_id` is missing or the
+launcher read a different (stale) copy of the folder. Editing the Workshop
+**description** sends the item back through Steam's automated checks for a
+while; uploading new files with the description unchanged has not done so.
+
 Posting to Steam is optional for any release; `docs/steam-changenotes.md`
 keeps every release's note so several can be posted together.

@@ -5,6 +5,7 @@ All notable changes to **Codex: Stellaris** will be documented in this file.
 ## [Unreleased]
 
 ### Fixed
+- When Codex is run from a clone of the repository (its default data folder), the Workshop sync backups in `backups/` are now ignored by git, like `playsets/` and `codex_patches/`, so they can't be committed by accident.
 - Right after indexing finished, the status could briefly report the index as ready while still showing the previous mod list (for example 0 active mods) until the next refresh.
 
 ## [0.1.0-beta.3] - 2026-12-19

@@ -1,6 +1,7 @@
 /.stellariscodex_cache/
 /playsets/
 /codex_patches/
+/backups/
 /config.json
 
 __pycache__/
