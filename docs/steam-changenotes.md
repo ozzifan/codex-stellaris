@@ -46,10 +46,10 @@ was built. Leave out file names, API routes and HTTP codes.
 [/list]
 ```
 
-## [Unreleased]
+## [0.1.0-beta.3]
 
 ```text
-[b]Next release[/b]
+[b]0.1.0-beta.3[/b]
 [list]
 [*][b]Accept conflicts you're happy with.[/b] Accepted conflicts are hidden from the list and come back on their own if the winning mod changes. You can accept them one at a time, by selection, or everything matching a filter, and Undo straight away.
 [*]Filter conflicts by winning mod, overridden mod or category, search by mod name or file path, and choose 25, 50 or 100 per page.
@@ -59,3 +59,7 @@ was built. Leave out file names, API routes and HTTP codes.
 [*]Workshop sync now backs up a mod's launcher entry before changing or removing it.
 [/list]
 ```
+
+## [Unreleased]
+
+Nothing yet.

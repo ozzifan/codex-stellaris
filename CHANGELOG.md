@@ -4,6 +4,10 @@ All notable changes to **Codex: Stellaris** will be documented in this file.
 
 ## [Unreleased]
 
+## [0.1.0-beta.3] - 2026-12-19
+
+Third public pre-release, for testing. Python package version `0.1.0b3`.
+
 ### Added
 - **Per-Playset Conflict Acceptance & Filtering (`playsets/triage.py`, `api/routers/conflicts.py`, `web/src/components/conflicts/`):** Fingerprint-bound conflict acceptance stored per playset in `playsets/.triage/<slug>.json` (auto-resurfacing whenever the winning mod, overridden mod set, or identical-file state changes; preserved across playset clones and optional `?include_triage=true` JSON export/import), single-row / checkbox-selected / bulk-filtered **Accept** and **Unaccept** actions (with confirmation above 25 items, inline toast **Undo**, **Show Accepted (N)** toggle, and **Accept Resolution** inside `ConflictDiffDrawer`), **Winning Mod** and **Overridden Mod** filters, clickable **Category Chips**, page-size selector (`25`/`50`/`100`), multi-token search across mod names and relative paths, and unreviewed conflict badges in `TopBar` and the **Conflicts & Overrides** tab.
 - **Guarded Tier-1 `Flip Order…` Relative Reorder Preview (`POST /api/playsets/{slug}/reorder-relative`, `ReorderPreviewModal.tsx`):** Dry-run full-playset impact modal on eligible Tier 1 `LOAD_ORDER` rows allowing users to compare moving the overridden mod after the winner vs. moving the winner before the overridden mod—reporting flipped pair conflicts, collateral third-mod file/object winner changes with expandable samples, resurfaced accepted conflicts, and declared `.mod` dependency / `replace_path` crossing warnings gated behind an explicit **Override dependency / replace_path warning** checkbox and backed by a `pre_reorder_conflict` Undo snapshot.
