@@ -226,7 +226,7 @@ def parse_and_validate_playset_items(raw_items: Sequence[Any]) -> list[PlaysetIt
                     f"Separator item at index {idx} requires boolean collapsed, got {type(raw_collapsed).__name__}."
                 )
 
-            sep_id = raw_id if isinstance(raw_id, str) and raw_id.strip() else ""
+            sep_id = raw_id.strip() if isinstance(raw_id, str) else ""
             while not sep_id or sep_id in seen_sep_ids:
                 sep_id = f"sep-{uuid4().hex[:8]}"
             seen_sep_ids.add(sep_id)

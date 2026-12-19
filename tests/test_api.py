@@ -3341,7 +3341,7 @@ def test_playset_item_validation_rejects_malformed_types_and_duplicates_without_
             "name": "Sep Pack",
             "slug": "sep-pack",
             "items": [
-                {"type": "separator", "id": "dup"},
+                {"type": "separator", "id": "  dup  "},
                 {"type": "separator", "id": "dup"},
                 {"type": "separator", "id": ""},
             ],
@@ -3353,7 +3353,7 @@ def test_playset_item_validation_rejects_malformed_types_and_duplicates_without_
     assert sep_body["activated"] is False
     sep_ids = [item["id"] for item in sep_body["items"]]
     assert len(sep_ids) == 3
-    assert all(isinstance(sid, str) and bool(sid.strip()) for sid in sep_ids)
+    assert all(isinstance(sid, str) and bool(sid.strip()) and sid == sid.strip() for sid in sep_ids)
     assert len(set(sep_ids)) == 3
     assert sep_ids[0] == "dup"
     assert sep_ids[1].startswith("sep-")

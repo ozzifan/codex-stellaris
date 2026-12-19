@@ -348,8 +348,8 @@ function detectSeparatorChanges(
   stagedItems: PlaysetItemDto[],
   sharedBaseStageIds: ReadonlySet<string>,
 ): boolean {
-  const baseSnaps = snapshotSeparators(baseItems, sharedBaseStageIds);
-  const stagedSnaps = snapshotSeparators(stagedItems, sharedBaseStageIds);
+  const baseSnaps = snapshotSeparators(sanitizeStageItems(baseItems), sharedBaseStageIds);
+  const stagedSnaps = snapshotSeparators(sanitizeStageItems(stagedItems), sharedBaseStageIds);
   if (baseSnaps.length !== stagedSnaps.length) return true;
 
   for (let i = 0; i < baseSnaps.length; i += 1) {
@@ -913,8 +913,9 @@ function parseUpdatedAtMs(updatedAt: string): number {
 
 function sortByNewestUpdatedAt(candidates: PlaysetSummary[]): PlaysetSummary[] {
   return [...candidates].sort((a, b) => {
-    const diff = parseUpdatedAtMs(b.updated_at) - parseUpdatedAtMs(a.updated_at);
-    if (diff !== 0) return diff;
+    const msA = parseUpdatedAtMs(a.updated_at);
+    const msB = parseUpdatedAtMs(b.updated_at);
+    if (msA !== msB) return msB > msA ? 1 : -1;
     return (b.updated_at ?? "").localeCompare(a.updated_at ?? "");
   });
 }

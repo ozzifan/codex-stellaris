@@ -49,6 +49,7 @@ export function CompareDiffSummary({ diff, loading, onStageMod }: CompareDiffSum
             <button
               key={tab.id}
               type="button"
+              aria-pressed={activeTab === tab.id}
               onClick={() => setActiveTab(tab.id)}
               className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition ${
                 activeTab === tab.id
@@ -155,6 +156,7 @@ export function CompareDiffSummary({ diff, loading, onStageMod }: CompareDiffSum
                   </span>
                   <button
                     type="button"
+                    aria-label={`Stage ${r.mod_name} in Right`}
                     onClick={() => onStageMod(r.registry_id)}
                     className="inline-flex items-center gap-0.5 rounded border border-cyan-500/50 bg-cyan-500/15 px-2 py-0.5 font-sans text-[11px] font-semibold text-cyan-200 hover:bg-cyan-500/25"
                   >

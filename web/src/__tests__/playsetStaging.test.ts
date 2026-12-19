@@ -314,6 +314,40 @@ describe("playsetStaging utilities", () => {
       expect(sepReorderedComp.stageDelta.moved).toBe(0);
       expect(sepReorderedComp.stageDelta.separatorChanged).toBe(true);
       expect(sepReorderedComp.stageDelta.isDirty).toBe(true);
+
+      // Raw legacy id:null or whitespace/duplicate separator IDs in baseRightItems vs sanitized stagedRightItems stays clean
+      const rawLegacyBase: PlaysetItemDto[] = [
+        {
+          type: "separator",
+          registry_id: null,
+          enabled: true,
+          note: "",
+          id: null,
+          title: "Legacy Null Sep",
+          collapsed: false,
+          color: "cyan",
+        },
+        makeModItemDto("mod/shared.mod", true),
+        {
+          type: "separator",
+          registry_id: null,
+          enabled: true,
+          note: "",
+          id: "  sep-padded  ",
+          title: "Padded Sep",
+          collapsed: false,
+          color: "amber",
+        },
+        makeModItemDto("mod/right_only.mod", true),
+      ];
+      const legacyCleanComp = computeStageComparison({
+        leftItems,
+        baseRightItems: rawLegacyBase,
+        stagedRightItems: sanitizeStageItems(rawLegacyBase),
+        modsById,
+      });
+      expect(legacyCleanComp.stageDelta.separatorChanged).toBe(false);
+      expect(legacyCleanComp.stageDelta.isDirty).toBe(false);
     });
 
     it("uses LIS for relative-order detection while preserving 1-based rank parity in diffSummary", () => {
@@ -741,6 +775,45 @@ describe("playsetStaging utilities", () => {
       ];
 
       expect(pickSmartDefaultLeftSlug(playsets, "codex-active")).toBe("latest-collection");
+
+      // Multiple invalid/empty updated_at timestamps never produce NaN and deterministically fall through to localeCompare
+      const invalidTimestampPlaysets: PlaysetSummary[] = [
+        {
+          slug: "active-pack",
+          name: "Active Pack",
+          source: "manual",
+          updated_at: "",
+          mod_count: 10,
+          enabled_count: 10,
+        },
+        {
+          slug: "alpha-invalid",
+          name: "Alpha Invalid",
+          source: "manual",
+          updated_at: "not-a-date-a",
+          mod_count: 5,
+          enabled_count: 5,
+        },
+        {
+          slug: "zeta-invalid",
+          name: "Zeta Invalid",
+          source: "manual",
+          updated_at: "not-a-date-z",
+          mod_count: 5,
+          enabled_count: 5,
+        },
+        {
+          slug: "blank-ts",
+          name: "Blank TS",
+          source: "manual",
+          updated_at: "",
+          mod_count: 5,
+          enabled_count: 5,
+        },
+      ];
+      expect(pickSmartDefaultLeftSlug(invalidTimestampPlaysets, "active-pack")).toBe(
+        "zeta-invalid",
+      );
     });
 
     it("suggestMergedPlaysetName disambiguates '(Merged)' then '(Merged 2)' and beyond", () => {

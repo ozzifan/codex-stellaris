@@ -710,4 +710,283 @@ describe("PlaysetCompareModal — Side-by-Side Staging Builder", () => {
     expect(await screen.findByText(/Failed to load target playset/i)).toBeInTheDocument();
     expect(submitBtn).toBeDisabled();
   });
+
+  it("Select Section under Only in Left or search filter selects only visible installed mods in that section and excludes hidden In Right mods", async () => {
+    render(
+      <PlaysetCompareModal
+        open={true}
+        currentSlug="active"
+        playsets={PLAYSETS}
+        mods={INSTALLED_MODS}
+        onClose={vi.fn()}
+      />,
+    );
+
+    await screen.findByTestId("left-mod-row-mod_ui");
+
+    // In "Reference Core": mod_core & mod_ships are shared with Right; mod_ui & mod_events are Only in Left; ugc_999999.mod is Not Installed
+    const leftPane = screen.getByTestId("compare-source-pane");
+    fireEvent.click(within(leftPane).getByRole("button", { name: /^Only in Left \(/i }));
+
+    expect(screen.queryByTestId("left-mod-row-mod_core")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("left-mod-row-mod_ships")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Select section Reference Core/i }));
+    expect(within(leftPane).getByText("2 selected")).toBeInTheDocument();
+    expect(within(screen.getByTestId("left-mod-row-mod_ui")).getByRole("checkbox")).toBeChecked();
+    expect(
+      within(screen.getByTestId("left-mod-row-mod_events")).getByRole("checkbox"),
+    ).toBeChecked();
+
+    // Switching back to All must confirm hidden shared mods (mod_core, mod_ships) were NOT selected
+    fireEvent.click(within(leftPane).getByRole("button", { name: /^All \(/i }));
+    expect(
+      within(screen.getByTestId("left-mod-row-mod_core")).getByRole("checkbox"),
+    ).not.toBeChecked();
+    expect(
+      within(screen.getByTestId("left-mod-row-mod_ships")).getByRole("checkbox"),
+    ).not.toBeChecked();
+
+    // Search filter narrows Reference Core to "Extra Events" -> Select Section selects only mod_events
+    fireEvent.click(within(leftPane).getByRole("button", { name: /^Clear$/i }));
+    fireEvent.change(screen.getByLabelText("Search left playset"), {
+      target: { value: "Extra Events" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Select section Reference Core/i }));
+    expect(within(leftPane).getByText("1 selected")).toBeInTheDocument();
+  });
+
+  it("re-runs loadRight cleanly when closed and re-opened with the same currentSlug, and preserves dirty staged edits when props refresh while open", async () => {
+    const { rerender } = render(
+      <PlaysetCompareModal
+        open={true}
+        currentSlug="active"
+        playsets={PLAYSETS}
+        mods={INSTALLED_MODS}
+        onClose={vi.fn()}
+      />,
+    );
+
+    await screen.findByTestId("right-mod-row-mod_core");
+
+    // Stage mod_ui so Right has dirty staged edits
+    fireEvent.click(
+      within(screen.getByTestId("left-mod-row-mod_ui")).getByRole("button", {
+        name: /Stage UI Overhaul/i,
+      }),
+    );
+    expect(getRightModOrder()).toEqual(["mod_ships", "mod_core", "mod_ui", "codex_patch_main"]);
+
+    // (b) Re-render while open=true with refreshed playsets & updated currentSlug -> must NOT wipe dirty staged edits or freeze rightLoading
+    const refreshedPlaysets = PLAYSETS.map((p) => ({ ...p, updated_at: "2026-12-19T15:00:00Z" }));
+    rerender(
+      <PlaysetCompareModal
+        open={true}
+        currentSlug="older_ref"
+        playsets={refreshedPlaysets}
+        mods={INSTALLED_MODS}
+        onClose={vi.fn()}
+      />,
+    );
+    expect(screen.queryByText("Loading target playset...")).not.toBeInTheDocument();
+    expect(getRightModOrder()).toEqual(["mod_ships", "mod_core", "mod_ui", "codex_patch_main"]);
+
+    // (a) Close modal (open=false), update backend active playset items, and re-open with same currentSlug="active"
+    rerender(
+      <PlaysetCompareModal
+        open={false}
+        currentSlug="active"
+        playsets={PLAYSETS}
+        mods={INSTALLED_MODS}
+        onClose={vi.fn()}
+      />,
+    );
+
+    vi.mocked(api.getPlayset).mockImplementation(async (slug: string) => {
+      if (slug === "active") {
+        return {
+          ...structuredClone(PLAYSET_DETAILS.active),
+          items: [
+            sepItem("sep-core", "Core Section"),
+            modItem("mod_ships", true),
+            modItem("mod_core", true),
+            modItem("mod_music", true),
+            modItem("codex_patch_main", true),
+          ],
+        };
+      }
+      return structuredClone(PLAYSET_DETAILS[slug]);
+    });
+
+    rerender(
+      <PlaysetCompareModal
+        open={true}
+        currentSlug="active"
+        playsets={PLAYSETS}
+        mods={INSTALLED_MODS}
+        onClose={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.queryByText("Loading target playset...")).not.toBeInTheDocument();
+      expect(getRightModOrder()).toEqual([
+        "mod_ships",
+        "mod_core",
+        "mod_music",
+        "codex_patch_main",
+      ]);
+    });
+  });
+
+  it("prunes rightSelectedIds on Undo and Reset and clears Right selection immediately on Swap Sides or Right target switch", async () => {
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    vi.mocked(api.listPlaysetSnapshots).mockImplementation(async (slug: string) => ({
+      slug,
+      snapshots:
+        slug === "older_ref"
+          ? [
+              {
+                snapshot_id: "snap-1",
+                slug: "older_ref",
+                name: "Older Ref",
+                created_at: "2026-12-10T01:00:00Z",
+                reason: "manual",
+                label: "Snap One",
+                mod_count: 1,
+                enabled_count: 1,
+                items: [modItem("mod_core", true)],
+              },
+            ]
+          : [],
+    }));
+
+    render(
+      <PlaysetCompareModal
+        open={true}
+        currentSlug="active"
+        playsets={PLAYSETS}
+        mods={INSTALLED_MODS}
+        onClose={vi.fn()}
+      />,
+    );
+
+    await screen.findByTestId("right-mod-row-mod_core");
+
+    // Stage mod_ui, then select both mod_core (baseline) and mod_ui (newly added) on Right
+    fireEvent.click(
+      within(screen.getByTestId("left-mod-row-mod_ui")).getByRole("button", {
+        name: /Stage UI Overhaul/i,
+      }),
+    );
+    fireEvent.click(within(screen.getByTestId("right-mod-row-mod_core")).getByRole("checkbox"));
+    fireEvent.click(within(screen.getByTestId("right-mod-row-mod_ui")).getByRole("checkbox"));
+    expect(screen.getByRole("button", { name: "Remove Selected (2)" })).toBeInTheDocument();
+
+    // Undo removes mod_ui -> Remove Selected count prunes to (1) (only mod_core remains)
+    fireEvent.click(screen.getByRole("button", { name: /Undo staged change/i }));
+    expect(screen.getByRole("button", { name: "Remove Selected (1)" })).toBeInTheDocument();
+
+    // Re-stage mod_ui, select mod_ui again -> (2), then Reset -> prunes back to (1)
+    fireEvent.click(
+      within(screen.getByTestId("left-mod-row-mod_ui")).getByRole("button", {
+        name: /Stage UI Overhaul/i,
+      }),
+    );
+    fireEvent.click(within(screen.getByTestId("right-mod-row-mod_ui")).getByRole("checkbox"));
+    expect(screen.getByRole("button", { name: "Remove Selected (2)" })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Reset staged changes/i }));
+    expect(screen.getByRole("button", { name: "Remove Selected (1)" })).toBeInTheDocument();
+
+    // Pending load on Right switch immediately clears Remove Selected before fetch resolves
+    let resolveOlder!: (val: PlaysetDetail) => void;
+    vi.mocked(api.getPlayset).mockImplementation((slug: string) => {
+      if (slug === "older_ref") {
+        return new Promise<PlaysetDetail>((res) => {
+          resolveOlder = res;
+        });
+      }
+      return Promise.resolve(structuredClone(PLAYSET_DETAILS[slug]));
+    });
+
+    fireEvent.change(screen.getByLabelText("Right playset"), { target: { value: "older_ref" } });
+    expect(screen.queryByRole("button", { name: /Remove Selected/i })).not.toBeInTheDocument();
+
+    resolveOlder(structuredClone(PLAYSET_DETAILS.older_ref));
+    await screen.findByTestId("right-mod-row-mod_music");
+
+    // Select on Right, then change Right snapshot -> immediately clears Remove Selected
+    fireEvent.click(within(screen.getByTestId("right-mod-row-mod_music")).getByRole("checkbox"));
+    expect(screen.getByRole("button", { name: "Remove Selected (1)" })).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Right snapshot"), { target: { value: "snap-1" } });
+    expect(screen.queryByRole("button", { name: /Remove Selected/i })).not.toBeInTheDocument();
+    await screen.findByTestId("right-mod-row-mod_core");
+
+    // Select on Right, then Swap Sides -> immediately clears Remove Selected
+    fireEvent.click(within(screen.getByTestId("right-mod-row-mod_core")).getByRole("checkbox"));
+    expect(screen.getByRole("button", { name: "Remove Selected (1)" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Swap Sides/i }));
+    expect(screen.queryByRole("button", { name: /Remove Selected/i })).not.toBeInTheDocument();
+  });
+
+  it("exposes aria-pressed on Diff Summary tabs, mod-specific aria-label on Stage in Right, multi-drag count pills, and separator-over-separator insertion bars", async () => {
+    render(
+      <PlaysetCompareModal
+        open={true}
+        currentSlug="active"
+        playsets={PLAYSETS}
+        mods={INSTALLED_MODS}
+        onClose={vi.fn()}
+      />,
+    );
+
+    await screen.findByTestId("left-mod-row-mod_ui");
+
+    // 1. Multi-drag pill on Left (> 1 selected mods) appears during drag and clears on drop/dragEnd
+    fireEvent.click(within(screen.getByTestId("left-mod-row-mod_ui")).getByRole("checkbox"));
+    fireEvent.click(within(screen.getByTestId("left-mod-row-mod_events")).getByRole("checkbox"));
+    const leftUiRow = screen.getByTestId("left-mod-row-mod_ui");
+    fireEvent.dragStart(leftUiRow);
+    expect(screen.getByText("Dragging 2 mods")).toBeInTheDocument();
+    fireEvent.dragEnd(leftUiRow);
+    expect(screen.queryByText("Dragging 2 mods")).not.toBeInTheDocument();
+
+    // 2. Multi-drag pill on Right (> 1 selected mods) + separator-over-separator insertion bar (no "Drop at end of")
+    fireEvent.click(within(screen.getByTestId("right-mod-row-mod_ships")).getByRole("checkbox"));
+    fireEvent.click(within(screen.getByTestId("right-mod-row-mod_core")).getByRole("checkbox"));
+    const rightShipsRow = screen.getByTestId("right-mod-row-mod_ships");
+    fireEvent.dragStart(rightShipsRow);
+    expect(screen.getByText("Dragging 2 mods")).toBeInTheDocument();
+    fireEvent.dragEnd(rightShipsRow);
+    expect(screen.queryByText("Dragging 2 mods")).not.toBeInTheDocument();
+
+    const extraSepRow = screen.getByTestId("right-sep-row-sep-extra");
+    const coreSepRow = screen.getByTestId("right-sep-row-sep-core");
+    fireEvent.dragStart(extraSepRow);
+    fireEvent.dragOver(coreSepRow, { clientY: 0 });
+    expect(within(coreSepRow).queryByText(/Drop at end of/i)).not.toBeInTheDocument();
+    expect(screen.getByTestId("right-sep-drop-before-sep-core")).toBeInTheDocument();
+    fireEvent.dragEnd(extraSepRow);
+
+    // 3. Diff Summary aria-pressed on tabs and mod-specific aria-label on Removed "+ Stage in Right"
+    fireEvent.click(screen.getByRole("button", { name: /Diff Summary/i }));
+    const summaryPane = await screen.findByTestId("compare-diff-summary");
+    const movedTab = within(summaryPane).getByRole("button", { name: /^Moved/i });
+    const removedTab = within(summaryPane).getByRole("button", { name: /^Removed/i });
+    expect(movedTab).toHaveAttribute("aria-pressed", "true");
+    expect(removedTab).toHaveAttribute("aria-pressed", "false");
+
+    fireEvent.click(removedTab);
+    expect(removedTab).toHaveAttribute("aria-pressed", "true");
+    expect(movedTab).toHaveAttribute("aria-pressed", "false");
+
+    const stageUiBtn = within(summaryPane).getByRole("button", {
+      name: "Stage UI Overhaul in Right",
+    });
+    fireEvent.click(stageUiBtn);
+    expect(
+      within(summaryPane).queryByRole("button", { name: "Stage UI Overhaul in Right" }),
+    ).not.toBeInTheDocument();
+  });
 });

@@ -47,6 +47,22 @@ function cloneItems(items: PlaysetItemDto[]): PlaysetItemDto[] {
   return items.map((item) => ({ ...item }));
 }
 
+function pruneSelectedModIds(prev: Set<string>, items: PlaysetItemDto[]): Set<string> {
+  if (prev.size === 0) return prev;
+  const validModIds = new Set<string>();
+  for (const item of items) {
+    if (item.type === "mod" && typeof item.registry_id === "string") {
+      const regId = item.registry_id.trim();
+      if (regId) validModIds.add(regId);
+    }
+  }
+  const next = new Set<string>();
+  for (const id of prev) {
+    if (validModIds.has(id)) next.add(id);
+  }
+  return next.size === prev.size ? prev : next;
+}
+
 function areStageItemsEqual(a: PlaysetItemDto[], b: PlaysetItemDto[]): boolean {
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i += 1) {
@@ -126,6 +142,7 @@ export function PlaysetCompareModal({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const dragPayloadRef = useRef<CompareDragPayload | null>(null);
+  const wasOpenRef = useRef(false);
   const playsetsRef = useRef(playsets);
   playsetsRef.current = playsets;
 
@@ -142,7 +159,13 @@ export function PlaysetCompareModal({
   }, []);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      wasOpenRef.current = false;
+      return;
+    }
+    if (wasOpenRef.current) return;
+    wasOpenRef.current = true;
+
     const currentPlaysets = playsetsRef.current;
     const fallbackSlug = currentSlug ?? currentPlaysets[0]?.slug ?? "";
     const resolvedRight = initialRightSlug ?? fallbackSlug;
@@ -157,6 +180,7 @@ export function PlaysetCompareModal({
     setLeftSlug(resolvedLeft);
     setRightSnapshot(initialRightSnapshot ?? "");
     setLeftSnapshot(initialLeftSnapshot ?? "");
+    setRightSeedEpoch((n) => n + 1);
     setLeftSelectedIds(new Set());
     setRightSelectedIds(new Set());
     setPinnedSeparatorId(null);
@@ -365,6 +389,8 @@ export function PlaysetCompareModal({
   );
 
   const handleUndo = useCallback(() => {
+    if (undoStack.length === 0) return;
+    const restored = undoStack[undoStack.length - 1];
     setStagedState((prev) => {
       if (prev.undoStack.length === 0) return prev;
       const previous = prev.undoStack[prev.undoStack.length - 1];
@@ -373,12 +399,13 @@ export function PlaysetCompareModal({
         undoStack: prev.undoStack.slice(0, -1),
       };
     });
-  }, []);
+    setRightSelectedIds((prev) => pruneSelectedModIds(prev, restored));
+  }, [undoStack]);
 
   const handleReset = useCallback(() => {
     if (!comparison.stageDelta.isDirty) return;
     applyStageMutation(() => cloneItems(baseRightItems));
-    setRightSelectedIds(new Set());
+    setRightSelectedIds((prev) => pruneSelectedModIds(prev, baseRightItems));
   }, [comparison.stageDelta.isDirty, applyStageMutation, baseRightItems]);
 
   useEffect(() => {
@@ -435,6 +462,7 @@ export function PlaysetCompareModal({
     setRightSnapshot(prevLeftSnap);
     setRightSeedEpoch((n) => n + 1);
     setLeftSelectedIds(new Set());
+    setRightSelectedIds(new Set());
     if (!nameManuallyEdited) {
       setNewPlaysetName(suggestMergedPlaysetName(resolvePlaysetName(nextRightSlug), playsets));
     }
@@ -445,6 +473,7 @@ export function PlaysetCompareModal({
     if (!confirmDiscardIfDirty()) return;
     setBaseRightItems([]);
     setStagedState({ items: [], undoStack: [] });
+    setRightSelectedIds(new Set());
     setRightLoading(Boolean(nextSlug));
     setRightError(null);
     setRightSlug(nextSlug);
@@ -459,6 +488,7 @@ export function PlaysetCompareModal({
     if (!confirmDiscardIfDirty()) return;
     setBaseRightItems([]);
     setStagedState({ items: [], undoStack: [] });
+    setRightSelectedIds(new Set());
     setRightLoading(Boolean(rightSlug));
     setRightError(null);
     setRightSnapshot(nextSnap);

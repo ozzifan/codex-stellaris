@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type MutableRefObject } from "react";
+import { useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
 import { ArrowRight, GripVertical, Plus, Search } from "lucide-react";
 import type { ModSummary, PlaysetItemDto } from "../../api/types";
 import type { LeftRowAnnotation, StageComparison, StageModEntry } from "../../utils/playsetStaging";
@@ -71,24 +71,19 @@ export function CompareSourcePane({
 }: CompareSourcePaneProps) {
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<LeftFilter>("all");
+  const [draggingCount, setDraggingCount] = useState(0);
   const anchorRegIdRef = useRef<string | null>(null);
 
-  const sectionInstalledModsMap = useMemo(() => {
-    const map = new Map<number, string[]>();
-    let curSep: number | null = null;
-    leftItems.forEach((item, idx) => {
-      if (item.type === "separator") {
-        curSep = idx;
-        map.set(idx, []);
-        return;
-      }
-      const regId = typeof item.registry_id === "string" ? item.registry_id.trim() : "";
-      if (curSep !== null && regId && comparison.leftByRegId.get(regId)?.installed) {
-        map.get(curSep)?.push(regId);
-      }
-    });
-    return map;
-  }, [leftItems, comparison.leftByRegId]);
+  useEffect(() => {
+    if (draggingCount <= 0) return;
+    const clear = () => setDraggingCount(0);
+    window.addEventListener("drop", clear, true);
+    window.addEventListener("dragend", clear, true);
+    return () => {
+      window.removeEventListener("drop", clear, true);
+      window.removeEventListener("dragend", clear, true);
+    };
+  }, [draggingCount]);
 
   const visibleEntries = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -118,6 +113,23 @@ export function CompareSourcePane({
     });
     return out;
   }, [leftItems, comparison.leftByRegId, filter, search, modsById]);
+
+  const sectionInstalledModsMap = useMemo(() => {
+    const map = new Map<number, string[]>();
+    let curSep: number | null = null;
+    for (const { item, index } of visibleEntries) {
+      if (item.type === "separator") {
+        curSep = index;
+        map.set(index, []);
+        continue;
+      }
+      const regId = typeof item.registry_id === "string" ? item.registry_id.trim() : "";
+      if (curSep !== null && regId && comparison.leftByRegId.get(regId)?.installed) {
+        map.get(curSep)?.push(regId);
+      }
+    }
+    return map;
+  }, [visibleEntries, comparison.leftByRegId]);
 
   const visibleModIds = useMemo(
     () => visibleEntries.filter((e) => e.item.type === "mod" && Boolean(e.item.registry_id?.trim())).map((e) => e.item.registry_id!.trim()),
@@ -220,6 +232,11 @@ export function CompareSourcePane({
               Clear
             </button>
           )}
+          {draggingCount > 1 && (
+            <span className="rounded border border-cyan-500/40 bg-cyan-500/20 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-cyan-200">
+              Dragging {draggingCount} mods
+            </span>
+          )}
         </div>
         <button
           type="button"
@@ -274,14 +291,16 @@ export function CompareSourcePane({
                 data-testid={`left-mod-row-${regId}`}
                 draggable
                 onDragStart={(e) => {
-                  const payload: CompareDragPayload = { source: "left", mods: buildDragEntries(regId, item) };
+                  const modsToDrag = buildDragEntries(regId, item);
+                  const payload: CompareDragPayload = { source: "left", mods: modsToDrag };
                   dragPayloadRef.current = payload;
+                  setDraggingCount(modsToDrag.length > 1 ? modsToDrag.length : 0);
                   try {
                     e.dataTransfer?.setData(COMPARE_DRAG_MIME, JSON.stringify(payload));
                     if (e.dataTransfer) e.dataTransfer.effectAllowed = "copyMove";
                   } catch { /* synthetic drag fallback */ }
                 }}
-                onDragEnd={() => { dragPayloadRef.current = null; }}
+                onDragEnd={() => { dragPayloadRef.current = null; setDraggingCount(0); }}
                 onClick={(e) => { if (e.shiftKey || e.ctrlKey || e.metaKey) handleToggleSelectMod(regId, e.shiftKey); }}
                 className={`flex items-center gap-2 px-3 py-1.5 text-xs transition hover:bg-slate-800/50 ${isSelected ? "bg-cyan-950/25" : ""} ${!item.enabled ? "opacity-65" : ""}`}
               >
