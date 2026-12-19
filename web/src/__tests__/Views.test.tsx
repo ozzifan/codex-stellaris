@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { api } from "../api/client";
+import { api, ApiError } from "../api/client";
 import type {
   ConflictRecordDto,
   MergePreviewResponse,
@@ -63,6 +63,7 @@ vi.mock("../api/client", () => {
       createPlayset: vi.fn(),
       previewFixDependencies: vi.fn(),
       applyFixDependencies: vi.fn(),
+      openSteamWorkshop: vi.fn(),
     },
   };
 });
@@ -2018,5 +2019,157 @@ describe("Views smoke tests", () => {
         delete (navigator as { clipboard?: unknown }).clipboard;
       }
     }
+  });
+
+  it("Open in Steam links prevent default tab navigation and launch via api.openSteamWorkshop across context menu, row icon, and ModInspectorDrawer", async () => {
+    const steamMod: ModSummary = {
+      ...SAMPLE_MODS[0],
+      registry_id: "mod/ugc_1121692237.mod",
+      name: "UI Overhaul Dynamic",
+      remote_file_id: "1121692237",
+    };
+    const playset: PlaysetDetail = {
+      slug: "default",
+      name: "Default",
+      source: "manual",
+      updated_at: "2026-12-20T00:00:00Z",
+      items: [
+        {
+          type: "mod",
+          registry_id: steamMod.registry_id,
+          enabled: true,
+          note: "",
+          id: null,
+          title: null,
+          collapsed: false,
+          color: null,
+        },
+      ],
+    };
+    const onNotify = vi.fn();
+    (
+      api as unknown as {
+        openSteamWorkshop: ReturnType<typeof vi.fn>;
+      }
+    ).openSteamWorkshop.mockResolvedValue({
+      status: "opened",
+      workshop_id: "1121692237",
+      uri: "steam://url/CommunityFilePage/1121692237",
+    });
+
+    const { unmount } = render(
+      <LoadOrderView
+        playset={playset}
+        mods={[steamMod]}
+        busyAction={null}
+        onUpdateItems={vi.fn().mockResolvedValue(undefined)}
+        onOpenImport={vi.fn()}
+        onRefreshSteam={vi.fn().mockResolvedValue(undefined)}
+        onInspectMod={vi.fn()}
+        onViewConflicts={vi.fn()}
+        onNotify={onNotify}
+      />,
+    );
+
+    // 1. Inline row "Open in Steam Workshop" icon link prevents browser navigation on click and middle-click
+    const rowIconLink = screen.getByTitle("Open in Steam Workshop");
+    const rowClick = new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 });
+    fireEvent(rowIconLink, rowClick);
+    expect(rowClick.defaultPrevented).toBe(true);
+    await waitFor(() => {
+      expect(
+        (api as unknown as { openSteamWorkshop: ReturnType<typeof vi.fn> }).openSteamWorkshop,
+      ).toHaveBeenCalledWith("1121692237");
+    });
+
+    const rowAuxClick = new MouseEvent("auxclick", { bubbles: true, cancelable: true, button: 1 });
+    fireEvent(rowIconLink, rowAuxClick);
+    expect(rowAuxClick.defaultPrevented).toBe(true);
+    await waitFor(() => {
+      expect(
+        (api as unknown as { openSteamWorkshop: ReturnType<typeof vi.fn> }).openSteamWorkshop,
+      ).toHaveBeenCalledTimes(2);
+    });
+
+    // 2. Context menu "Open in Steam" item prevents browser navigation (both click and middle-click) and closes menu
+    const row = screen.getByText("UI Overhaul Dynamic").closest("[tabindex='0']") as HTMLElement;
+    fireEvent.contextMenu(row, { clientX: 100, clientY: 100 });
+    const menuSteamLink = await screen.findByRole("menuitem", { name: /Open in Steam/i });
+    const menuClick = new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 });
+    fireEvent(menuSteamLink, menuClick);
+    expect(menuClick.defaultPrevented).toBe(true);
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+
+    fireEvent.contextMenu(row, { clientX: 100, clientY: 100 });
+    const menuSteamAux = await screen.findByRole("menuitem", { name: /Open in Steam/i });
+    const auxClick = new MouseEvent("auxclick", { bubbles: true, cancelable: true, button: 1 });
+    fireEvent(menuSteamAux, auxClick);
+    expect(auxClick.defaultPrevented).toBe(true);
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    unmount();
+
+    // 3. ModInspectorDrawer (installed mod + missing descriptor) prevents browser navigation and surfaces API errors via onNotify
+    vi.mocked(api.getModDetail).mockResolvedValueOnce(steamMod);
+    (
+      api as unknown as {
+        openSteamWorkshop: ReturnType<typeof vi.fn>;
+      }
+    ).openSteamWorkshop.mockRejectedValueOnce(new ApiError(500, "Steam client not found"));
+
+    const drawerNotify = vi.fn();
+    const { rerender } = render(
+      <ModInspectorDrawer
+        registryId={steamMod.registry_id}
+        fallbackMod={steamMod}
+        onClose={vi.fn()}
+        onViewConflicts={vi.fn()}
+        onNotify={drawerNotify}
+      />,
+    );
+
+    const drawerLink = await screen.findByRole("link", { name: /Open in Steam Workshop/i });
+    const drawerClick = new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 });
+    fireEvent(drawerLink, drawerClick);
+    expect(drawerClick.defaultPrevented).toBe(true);
+    await waitFor(() => {
+      expect(drawerNotify).toHaveBeenCalledWith("err", "Steam client not found");
+    });
+
+    vi.mocked(api.getModDetail).mockRejectedValueOnce(new Error("404"));
+    rerender(
+      <ModInspectorDrawer
+        registryId="mod/ugc_777888999.mod"
+        fallbackMod={null}
+        onClose={vi.fn()}
+        onViewConflicts={vi.fn()}
+        onNotify={drawerNotify}
+      />,
+    );
+    expect(await screen.findByText("Mod descriptor not found on disk.")).toBeInTheDocument();
+    const missingDrawerLink = screen.getByRole("link", { name: /Open in Steam Workshop/i });
+    const missingClick = new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 });
+    fireEvent(missingDrawerLink, missingClick);
+    expect(missingClick.defaultPrevented).toBe(true);
+
+    // 4. LoadOrderView without onNotify falls back to inline toolError banner when openSteamWorkshop rejects
+    (
+      api as unknown as {
+        openSteamWorkshop: ReturnType<typeof vi.fn>;
+      }
+    ).openSteamWorkshop.mockRejectedValueOnce(new ApiError(500, "No Steam URI handler registered"));
+    render(
+      <LoadOrderView
+        playset={playset}
+        mods={[steamMod]}
+        busyAction={null}
+        onUpdateItems={vi.fn().mockResolvedValue(undefined)}
+        onOpenImport={vi.fn()}
+        onRefreshSteam={vi.fn().mockResolvedValue(undefined)}
+        onInspectMod={vi.fn()}
+        onViewConflicts={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByTitle("Open in Steam Workshop"));
+    expect(await screen.findByText("No Steam URI handler registered")).toBeInTheDocument();
   });
 });

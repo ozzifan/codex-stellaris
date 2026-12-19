@@ -39,6 +39,10 @@ class LaunchRequest(BaseModel):
     mode: str = "steam"
 
 
+class OpenSteamWorkshopRequest(BaseModel):
+    workshop_id: str
+
+
 class CreatePatchRequest(BaseModel):
     name: str
     slug: str | None = None

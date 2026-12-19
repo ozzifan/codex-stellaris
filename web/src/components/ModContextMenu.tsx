@@ -16,6 +16,7 @@ import {
 import type { ModSummary } from "../api/types";
 import {
   resolveSteamWorkshopId,
+  steamClientLinkHandlers,
   steamClientWorkshopUrl,
   steamWebWorkshopUrl,
 } from "../utils/steamUrl";
@@ -65,6 +66,7 @@ export interface ModContextMenuProps {
   canViewConflicts: boolean;
   returnFocusTo: HTMLElement | null;
   onClose: () => void;
+  onSteamOpenError?: (detail: string) => void;
   onCopyWorkshopId: (workshopId: string, ok: boolean) => void;
   onSyncWorkshop: () => void;
   onToggleEnabled: () => void;
@@ -99,6 +101,7 @@ export function ModContextMenu({
   canViewConflicts,
   returnFocusTo,
   onClose,
+  onSteamOpenError,
   onCopyWorkshopId,
   onSyncWorkshop,
   onToggleEnabled,
@@ -275,7 +278,7 @@ export function ModContextMenu({
           <a
             role="menuitem"
             href={steamClientWorkshopUrl(workshopId)}
-            onClick={() => onClose()}
+            {...steamClientLinkHandlers(workshopId, onSteamOpenError, onClose)}
             className={ITEM_CLASS}
           >
             <ExternalLink className="h-3.5 w-3.5 shrink-0 text-cyan-400" />

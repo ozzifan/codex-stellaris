@@ -13,6 +13,7 @@ import { api } from "../api/client";
 import type { ModDetail, ModSummary, VersionStatus } from "../api/types";
 import {
   resolveSteamWorkshopId,
+  steamClientLinkHandlers,
   steamClientWorkshopUrl,
   steamWebWorkshopUrl,
 } from "../utils/steamUrl";
@@ -22,6 +23,7 @@ interface ModInspectorDrawerProps {
   fallbackMod: ModSummary | null;
   onClose: () => void;
   onViewConflicts: (registryId: string) => void;
+  onNotify?: (kind: "ok" | "err", text: string) => void;
 }
 
 function versionBadgeClasses(status: VersionStatus): { label: string; cls: string } {
@@ -66,6 +68,7 @@ export function ModInspectorDrawer({
   fallbackMod,
   onClose,
   onViewConflicts,
+  onNotify,
 }: ModInspectorDrawerProps) {
   const [detail, setDetail] = useState<ModDetail | null>(fallbackMod);
   const [loading, setLoading] = useState(false);
@@ -138,6 +141,9 @@ export function ModInspectorDrawer({
                 <div className="flex flex-wrap gap-2">
                   <a
                     href={steamClientWorkshopUrl(workshopId)}
+                    {...steamClientLinkHandlers(workshopId, (detail) =>
+                      onNotify?.("err", detail),
+                    )}
                     className="inline-flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
                   >
                     <ExternalLink className="h-3.5 w-3.5" />
@@ -199,6 +205,9 @@ export function ModInspectorDrawer({
                   <>
                     <a
                       href={steamClientWorkshopUrl(workshopId)}
+                      {...steamClientLinkHandlers(workshopId, (detail) =>
+                        onNotify?.("err", detail),
+                      )}
                       className="inline-flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
                     >
                       <ExternalLink className="h-3.5 w-3.5" />

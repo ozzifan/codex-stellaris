@@ -45,7 +45,11 @@ import type { ImportMode } from "../components/ImportModal";
 import { ModContextMenu } from "../components/ModContextMenu";
 import { PlaysetCompareModal } from "../components/PlaysetCompareModal";
 import { PlaysetHistoryModal } from "../components/PlaysetHistoryModal";
-import { resolveSteamWorkshopId, steamClientWorkshopUrl } from "../utils/steamUrl";
+import {
+  resolveSteamWorkshopId,
+  steamClientLinkHandlers,
+  steamClientWorkshopUrl,
+} from "../utils/steamUrl";
 
 type QuickFilter = "all" | "enabled" | "disabled" | "conflicts" | "outdated";
 
@@ -1347,6 +1351,10 @@ export function LoadOrderView({
                       <a
                         href={steamClientWorkshopUrl(workshopId)}
                         title="Open in Steam Workshop"
+                        {...steamClientLinkHandlers(workshopId, (detail) => {
+                          if (onNotify) onNotify("err", detail);
+                          else setToolError(detail);
+                        })}
                         className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-cyan-300"
                       >
                         <ExternalLink className="h-3.5 w-3.5" />
@@ -1601,6 +1609,10 @@ export function LoadOrderView({
           canViewConflicts={Boolean(onViewConflicts)}
           returnFocusTo={activeContextMenu.returnFocusTo}
           onClose={() => setContextMenu(null)}
+          onSteamOpenError={(detail) => {
+            if (onNotify) onNotify("err", detail);
+            else setToolError(detail);
+          }}
           onCopyWorkshopId={(wid, ok) => {
             if (ok) {
               const msg = `Copied Workshop ID ${wid} to clipboard.`;

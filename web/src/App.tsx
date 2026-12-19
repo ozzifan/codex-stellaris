@@ -940,6 +940,7 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
           setConflictModFilter(regId);
           setActiveTab("conflicts");
         }}
+        onNotify={showToast}
       />
 
       <ConflictDiffDrawer
