@@ -18,9 +18,13 @@ concurrency:
 
 jobs:
   review:
-    # Skip drafts, and PRs opened by bots (including Claude itself via @claude),
-    # which the action would refuse and mark as failed.
-    if: github.event.pull_request.draft == false && github.event.pull_request.user.type != 'Bot'
+    # Skip drafts, PRs opened by bots, and runs started by a bot's push (for
+    # example a commit @claude pushes to your PR). The action refuses those and
+    # would mark the run as failed; this shows them as skipped instead.
+    if: >-
+      github.event.pull_request.draft == false &&
+      github.event.pull_request.user.type != 'Bot' &&
+      github.event.sender.type != 'Bot'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:

@@ -7,7 +7,7 @@ Claude suggests and drafts; the maintainer merges and publishes.
 | Workflow | Runs when | What it does | Can it change code? |
 |---|---|---|---|
 | `claude-issue-triage.yml` | Anyone opens an issue | Adds type, priority and area labels; asks for missing details; points out duplicates | No. It can only label and comment on that one issue |
-| `claude-pr-review.yml` | A pull request from someone with write access is opened or updated | Posts a review: one summary comment plus inline notes | No. It only comments |
+| `claude-pr-review.yml` | A pull request from someone with write access is opened or updated (not drafts, bot PRs, or commits a bot such as `@claude` pushes) | Posts a review: one summary comment plus inline notes | No. It only comments |
 | `claude.yml` | Someone with write access writes `@claude` in an issue or PR | Answers questions; can make changes on a branch and open a PR | Yes, on a branch. It cannot merge |
 | `release-draft.yml` | The maintainer presses **Run workflow** | Checks the version everywhere and creates a hidden **draft** release | No. It doesn't use Claude, and nothing is published automatically |
 | `dependabot.yml` | Once a month (GitHub's Dependabot, not a workflow) | Opens one pull request updating the GitHub Actions the workflows use, when newer versions exist | Only on its own branch. CI runs on it; the maintainer merges. The Claude review skips it, as it skips all bot PRs |
