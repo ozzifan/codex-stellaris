@@ -4,7 +4,7 @@
 # Start it from the Actions tab: "Draft release" -> "Run workflow", type the
 # version (for example 0.1.0-beta.2) and choose whether it is a pre-release.
 # It first checks that pyproject.toml, web/package.json and CHANGELOG.md all
-# agree on that version. No Claude involved; nothing is published automatically.
+# agree on that version, and that docs/steam-changenotes.md has a note for it. No Claude involved; nothing is published automatically.
 # Details: docs/maintainer-automation.md
 
 name: Draft release

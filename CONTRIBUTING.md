@@ -49,6 +49,8 @@ Every pull request updates the documentation for what it changes:
 
 The automated pull request review checks both.
 
+When the version is bumped for a release, that pull request also renames `## [Unreleased]` in [`docs/steam-changenotes.md`](docs/steam-changenotes.md) to the new version and updates its short Steam Workshop note to match the CHANGELOG. The **Draft release** workflow refuses to run without it.
+
 ## Real-Game Testing & Override Rules
 
 If you have *Stellaris* installed and want to help verify engine edge cases (such as `replace_path` recursion, case-sensitivity on Windows/Linux/macOS, `localisation/<lang>/replace` precedence, or `launcher-v2.sqlite` schema updates), see the `Override Rule Check` issue template or run:

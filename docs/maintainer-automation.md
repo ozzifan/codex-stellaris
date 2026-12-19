@@ -47,7 +47,9 @@ the prompt in `claude-issue-triage.yml` if you want it used differently.
 1. Bump the version in a pull request: `pyproject.toml` (Python spelling, for
    example `0.1.0b2`), `stellaris_codex/__init__.py`, and `web/package.json` plus
    `web/package-lock.json` (`npm version 0.1.0-beta.2 --no-git-tag-version` in
-   `web/`). Add a `## [0.1.0-beta.2] - date` section to `CHANGELOG.md`.
+   `web/`). Add a `## [0.1.0-beta.2] - date` section to `CHANGELOG.md`, and
+   rename `## [Unreleased]` in `docs/steam-changenotes.md` to `## [0.1.0-beta.2]`,
+   updating the short Steam note to match.
    (You can ask `@claude` in an issue to do this for you.)
 2. Merge it.
 3. On GitHub: **Actions** -> **Draft release** -> **Run workflow**. Type the version
@@ -56,6 +58,9 @@ the prompt in `claude-issue-triage.yml` if you want it used differently.
 4. Open **Releases**, check the draft (the notes come from
    `.github/release-notes-template.md` plus the CHANGELOG section), edit if needed,
    and press **Publish release**. That also creates the tag.
+5. Whenever you like (not every release needs one), post the Steam notes you
+   haven't posted yet from `docs/steam-changenotes.md` on the Workshop item's
+   **Change Notes**. The top of that file explains how.
 
 You can test the notes locally with
 `python tools/release/draft_release_notes.py 0.1.0-beta.2 notes.md`.

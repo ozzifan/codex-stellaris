@@ -28,6 +28,9 @@ React/TypeScript frontend (`web/`) whose built bundle is committed in
   - update `README.md` when a feature, safety note, CLI option, or a file or
     folder Codex reads or writes changes. If nothing in the README is affected,
     say so in the pull request description.
+- A version-bump pull request also renames `## [Unreleased]` in
+  `docs/steam-changenotes.md` to the new version and makes that short Steam note
+  (Steam formatting tags, plain player-facing words) match the CHANGELOG.
 - Work on a branch and open a pull request; never push to `main`.
 
 Maintainer automation (triage, reviews, releases) is described in

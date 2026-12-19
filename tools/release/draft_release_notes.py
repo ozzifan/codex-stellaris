@@ -5,7 +5,8 @@ Used by .github/workflows/release-draft.yml. It can also be run locally:
     python tools/release/draft_release_notes.py 0.1.0-beta.2 notes.md
 
 It stops with a clear message if the version in pyproject.toml or
-web/package.json doesn't match, or if CHANGELOG.md has no section for it.
+web/package.json doesn't match, or if CHANGELOG.md or docs/steam-changenotes.md
+has no section for it.
 """
 
 from __future__ import annotations
@@ -55,6 +56,19 @@ def changelog_section(version: str, root: Path = ROOT) -> str:
     return match.group(1).strip()
 
 
+def check_steam_notes(version: str, root: Path = ROOT) -> None:
+    """Fail unless docs/steam-changenotes.md has a `## [version]` section with a note."""
+    path = root / "docs" / "steam-changenotes.md"
+    text = path.read_text(encoding="utf-8") if path.is_file() else ""
+    pattern = re.compile(rf"^## \[{re.escape(version)}\][^\n]*\n(.*?)(?=^## \[|\Z)", re.S | re.M)
+    match = pattern.search(text)
+    if not match or "[list]" not in match.group(1):
+        raise ReleaseError(
+            f"docs/steam-changenotes.md has no '## [{version}]' Steam note. "
+            "Rename its [Unreleased] section to this version in the version-bump pull request."
+        )
+
+
 def render_notes(version: str, root: Path = ROOT) -> str:
     template = (root / ".github" / "release-notes-template.md").read_text(encoding="utf-8")
     return (
@@ -71,6 +85,7 @@ def main(argv: list[str]) -> int:
     version = argv[1].removeprefix("v")
     try:
         check_versions(version)
+        check_steam_notes(version)
         notes = render_notes(version)
     except ReleaseError as exc:
         print(f"Error: {exc}", file=sys.stderr)

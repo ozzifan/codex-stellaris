@@ -1,0 +1,61 @@
+# Steam Workshop Change Notes
+
+Short change notes for the **Codex: Stellaris** Steam Workshop page, in Steam's
+formatting tags (`[b]`, `[list]`, `[*]`). Each one is a plain-language summary of
+the matching section of [`CHANGELOG.md`](../CHANGELOG.md).
+
+- **Oldest first, newest at the bottom.** To see what you haven't posted yet,
+  compare the newest note on Steam with the end of this file. Everything below
+  it is still to post.
+- **Not every release goes on Steam.** Every release gets a note here anyway,
+  so several can be posted together later. To post a batch, put the notes one
+  after another in the Workshop item's change notes box, oldest first.
+- **To post:** copy the text inside a grey box (not the version heading above
+  it) into the item's change notes, either on its **Change Notes** tab or when
+  you upload an update. Steam's preview shows whether the formatting worked.
+- **Who writes them:** the pull request that bumps the version renames
+  `## [Unreleased]` below to the new version, exactly as it does in the
+  CHANGELOG, and makes the note match. The **Draft release** workflow refuses
+  to run until this file has a section for that version.
+
+Keep each note short, and write it for players: what they will notice, not how it
+was built. Leave out file names, API routes and HTTP codes.
+
+## [0.1.0-beta.1]
+
+```text
+[b]0.1.0-beta.1: first release on the Workshop[/b]
+[list]
+[*]Named playsets with sections, undo and side-by-side comparison, synced with the Paradox launcher (backed up first).
+[*]Conflict inspector: see which mod wins each file and each game object, and why.
+[*]Patch Builder for making your own compatibility patch.
+[*]Validate: a health score for your modlist, plus a read-only "what if" preview.
+[*]Catalog and a pop-out tech tree.
+[/list]
+```
+
+## [0.1.0-beta.2]
+
+```text
+[b]0.1.0-beta.2[/b]
+[list]
+[*]Right-click a mod in a playset to open it in Steam or a browser, copy its Workshop ID, enable or disable it, move it, or remove it.
+[*]New [b]Add Mod[/b] button to add installed mods straight into a playset.
+[*]Workshop mods you subscribe to now appear without opening the Paradox launcher first, and mods you unsubscribe from are tidied up.
+[*]Fixed the Workshop sync notice reappearing on every reload.
+[/list]
+```
+
+## [Unreleased]
+
+```text
+[b]Next release[/b]
+[list]
+[*][b]Accept conflicts you're happy with.[/b] Accepted conflicts are hidden from the list and come back on their own if the winning mod changes. You can accept them one at a time, by selection, or everything matching a filter, and Undo straight away.
+[*]Filter conflicts by winning mod, overridden mod or category, search by mod name or file path, and choose 25, 50 or 100 per page.
+[*][b]Flip Order…[/b] previews swapping two conflicting mods: what else would change, and any dependency problems. It takes an Undo snapshot before applying.
+[*][b]Ignore[/b] Validate findings you don't care about. They come back if the cause changes.
+[*]A mod can now only appear once per playset.
+[*]Workshop sync now backs up a mod's launcher entry before changing or removing it.
+[/list]
+```
