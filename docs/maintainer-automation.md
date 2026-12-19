@@ -10,6 +10,7 @@ Claude suggests and drafts; the maintainer merges and publishes.
 | `claude-pr-review.yml` | A pull request from someone with write access is opened or updated | Posts a review: one summary comment plus inline notes | No. It only comments |
 | `claude.yml` | Someone with write access writes `@claude` in an issue or PR | Answers questions; can make changes on a branch and open a PR | Yes, on a branch. It cannot merge |
 | `release-draft.yml` | The maintainer presses **Run workflow** | Checks the version everywhere and creates a hidden **draft** release | No. It doesn't use Claude, and nothing is published automatically |
+| `dependabot.yml` | Once a month (GitHub's Dependabot, not a workflow) | Opens one pull request updating the GitHub Actions the workflows use, when newer versions exist | Only on its own branch. CI runs on it; the maintainer merges. The Claude review skips it, as it skips all bot PRs |
 
 Claude's work is billed to the maintainer's Claude subscription (it shares the
 plan's usage limits). GitHub Actions minutes are free for public repositories.
