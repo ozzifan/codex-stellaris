@@ -33,5 +33,11 @@ React/TypeScript frontend (`web/`) whose built bundle is committed in
   (Steam formatting tags, plain player-facing words) match the CHANGELOG.
 - Work on a branch and open a pull request; never push to `main`.
 
+How features are planned, built and reviewed (roles, draft PRs, the
+final-acceptance review checklist, safe real-game testing) is in
+`docs/review-process.md`. When asked for a final-acceptance review, follow it:
+read the spec, plan and plan-review notes first, and write findings up for the
+author instead of changing the code.
+
 Maintainer automation (triage, reviews, releases) is described in
 `docs/maintainer-automation.md`.
