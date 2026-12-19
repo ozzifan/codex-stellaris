@@ -75,14 +75,12 @@ export interface StageComparison {
 
 let separatorSeq = 0;
 
-function nextGeneratedSeparatorId(reserved?: ReadonlySet<string>): string {
-  while (true) {
-    separatorSeq += 1;
-    const candidate = `sep-auto-${separatorSeq}`;
-    if (!reserved || !reserved.has(candidate)) {
-      return candidate;
-    }
+function nextGeneratedSeparatorId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return `sep-${crypto.randomUUID()}`;
   }
+  separatorSeq += 1;
+  return `sep-${Date.now().toString(36)}-${separatorSeq}`;
 }
 
 export function makeModItemDto(

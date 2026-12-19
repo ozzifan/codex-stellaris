@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { ModSummary, PlaysetItemDto, PlaysetSummary } from "../api/types";
 import {
   alignSharedModToLeftNeighbor,
@@ -176,6 +176,39 @@ describe("playsetStaging utilities", () => {
       const sepIds = sepItems.map((s) => s.id);
       expect(sepIds.every((id) => typeof id === "string" && id.trim().length > 0)).toBe(true);
       expect(new Set(sepIds).size).toBe(4);
+    });
+
+    it("generates collision-resistant separator IDs across sessions using crypto.randomUUID with timestamp+counter fallback", () => {
+      const uuidRe =
+        /^sep-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+      const sepA = makeSeparatorItemDto("Section A");
+      const sepB = makeSeparatorItemDto("Section B", "   ");
+      expect(sepA.id).toMatch(uuidRe);
+      expect(sepB.id).toMatch(uuidRe);
+      expect(sepA.id).not.toBe(sepB.id);
+
+      // Hydrating a playset with persisted sep-auto-1 and adding a new separator never collides
+      const hydrated = sanitizeStageItems([
+        makeSeparatorItemDto("Legacy Auto", "sep-auto-1"),
+        makeModItemDto("mod/a.mod"),
+      ]);
+      const addedSep = makeSeparatorItemDto("New Section");
+      expect(hydrated[0].id).toBe("sep-auto-1");
+      expect(addedSep.id).not.toBe("sep-auto-1");
+      expect(new Set([...hydrated.map((i) => i.id), addedSep.id].filter(Boolean)).size).toBe(2);
+
+      // Fallback when crypto.randomUUID is unavailable
+      try {
+        vi.stubGlobal("crypto", undefined);
+        const fb1 = makeSeparatorItemDto("Fallback 1");
+        const fb2 = makeSeparatorItemDto("Fallback 2");
+        expect(fb1.id).toMatch(/^sep-[a-z0-9]+-\d+$/);
+        expect(fb2.id).toMatch(/^sep-[a-z0-9]+-\d+$/);
+        expect(fb1.id).not.toBe(fb2.id);
+      } finally {
+        vi.unstubAllGlobals();
+      }
     });
   });
 
