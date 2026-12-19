@@ -12,6 +12,8 @@ from pathlib import Path
 from stellaris_codex.index.cache import LayerManifest, is_non_mod_relpath
 from stellaris_codex.model.types import ConflictRecord, FileEntry, ProvenanceEntry
 
+DigestCache = dict[tuple[str, str, int, int], str]
+
 
 @dataclass(frozen=True)
 class VfsLayerInput:
@@ -38,22 +40,38 @@ def _normalize_replace_path(rp: str) -> str:
     return rp.replace("\\", "/").strip("/").lower()
 
 
-def _lazy_file_sha256(layer: VfsLayerInput, fe: FileEntry) -> str:
+def _lazy_file_sha256(
+    layer: VfsLayerInput,
+    fe: FileEntry,
+    digest_cache: DigestCache | None = None,
+) -> str:
     """Return cached sha256 or lazily hash raw file bytes for colliding unparsed assets."""
     if fe.sha256:
         return fe.sha256
+    cache_key = (layer.registry_id, fe.relpath, fe.size, fe.mtime_ns)
+    if digest_cache is not None:
+        cached = digest_cache.get(cache_key)
+        if cached:
+            return cached
+    digest = ""
     try:
         if layer.archive_path is not None:
             with zipfile.ZipFile(layer.archive_path, "r") as zf:
-                return hashlib.sha256(zf.read(fe.display_path)).hexdigest()
-        if layer.root_path is not None:
-            return hashlib.sha256((layer.root_path / fe.display_path).read_bytes()).hexdigest()
+                digest = hashlib.sha256(zf.read(fe.display_path)).hexdigest()
+        elif layer.root_path is not None:
+            digest = hashlib.sha256((layer.root_path / fe.display_path).read_bytes()).hexdigest()
     except (OSError, KeyError, zipfile.BadZipFile):
         return ""
-    return ""
+    if digest and digest_cache is not None:
+        digest_cache[cache_key] = digest
+    return digest
 
 
-def build_vfs_plan(layers: list[VfsLayerInput]) -> VfsPlan:
+def build_vfs_plan(
+    layers: list[VfsLayerInput],
+    *,
+    digest_cache: DigestCache | None = None,
+) -> VfsPlan:
     """Resolve Tier 1 VFS file winners, `replace_path` suppressions, and `LOAD_ORDER` collisions."""
     ordered = sorted(layers, key=lambda l: l.layer_index)
     layer_by_idx = {l.layer_index: l for l in ordered}
@@ -98,7 +116,10 @@ def build_vfs_plan(layers: list[VfsLayerInput]) -> VfsPlan:
             losers = entries[:-1]
             mod_count = sum(1 for idx, _ in entries if idx > 0)
             scope = "mod_conflict" if mod_count >= 2 else "vanilla_override"
-            hashes = {idx: _lazy_file_sha256(layer_by_idx[idx], fe) for idx, fe in entries}
+            hashes = {
+                idx: _lazy_file_sha256(layer_by_idx[idx], fe, digest_cache=digest_cache)
+                for idx, fe in entries
+            }
             identical = all(hashes.values()) and len(set(hashes.values())) == 1
             prev_idx, _ = losers[-1]
             prev_layer = layer_by_idx[prev_idx]

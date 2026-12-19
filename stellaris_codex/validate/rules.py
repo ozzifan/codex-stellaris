@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -70,6 +71,7 @@ class AuditFinding:
     detail: str
     registry_ids: tuple[str, ...]
     suggested_action: str = ""
+    evidence_hash: str = ""
 
 
 @dataclass(frozen=True)
@@ -83,9 +85,20 @@ class VersionSignal:
     steam_updated_at: int | None = None
 
 
-def make_finding_id(code: str, registry_ids: tuple[str, ...] | list[str]) -> str:
-    """Compute a deterministic 16-char finding ID from code and sorted registry IDs."""
-    payload = f"{code}:{'|'.join(sorted(registry_ids))}"
+def make_finding_id(
+    code: str,
+    registry_ids: tuple[str, ...] | list[str],
+    *,
+    directed: bool = False,
+) -> str:
+    """Compute a deterministic 16-char finding ID from code and registry IDs."""
+    payload = f"{code}:{'|'.join(registry_ids if directed else sorted(registry_ids))}"
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+
+
+def make_evidence_hash(*parts: Any) -> str:
+    """Compute a deterministic 16-char SHA-256 digest of canonical JSON-serialized evidence parts."""
+    payload = json.dumps(parts, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
 
 

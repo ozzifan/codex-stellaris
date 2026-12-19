@@ -9,7 +9,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 
 from stellaris_codex.index.rules import RuleSpec, lookup_folder_rule
-from stellaris_codex.index.vfs import VfsLayerInput, build_vfs_plan
+from stellaris_codex.index.vfs import DigestCache, VfsLayerInput, build_vfs_plan
 from stellaris_codex.model.types import ConflictRecord, FileEntry, ObjectDef, ProvenanceEntry
 
 
@@ -50,12 +50,13 @@ def resolve_world_index(
     layers: list[VfsLayerInput],
     compat_version: str | None = None,
     collect_winning_objects: bool = True,
+    digest_cache: DigestCache | None = None,
 ) -> WorldIndex:
     """Run Tier 1 VFS and Tier 2 object-level resolution across ordered layers."""
     ordered_layers = sorted(layers, key=lambda l: l.layer_index)
     layer_by_idx = {l.layer_index: l for l in ordered_layers}
 
-    vfs_plan = build_vfs_plan(ordered_layers)
+    vfs_plan = build_vfs_plan(ordered_layers, digest_cache=digest_cache)
     conflicts: list[ConflictRecord] = list(vfs_plan.file_conflicts)
     parse_warnings: list[str] = []
     winning_objects: dict[tuple[str, str], WinningObject] = {}
