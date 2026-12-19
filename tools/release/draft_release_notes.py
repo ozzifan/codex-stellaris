@@ -56,17 +56,34 @@ def changelog_section(version: str, root: Path = ROOT) -> str:
     return match.group(1).strip()
 
 
-def check_steam_notes(version: str, root: Path = ROOT) -> None:
-    """Fail unless docs/steam-changenotes.md has a `## [version]` section with a note."""
+def steam_note(version: str, root: Path = ROOT) -> str:
+    """Return the Steam note (the text in the grey box) for `version` from docs/steam-changenotes.md.
+
+    Fails if the note is missing or contains anything but plain ASCII, which Steam may drop.
+    """
     path = root / "docs" / "steam-changenotes.md"
     text = path.read_text(encoding="utf-8") if path.is_file() else ""
     pattern = re.compile(rf"^## \[{re.escape(version)}\][^\n]*\n(.*?)(?=^## \[|\Z)", re.S | re.M)
     match = pattern.search(text)
-    if not match or "[list]" not in match.group(1):
+    box = re.search(r"^```text\n(.*?)^```", match.group(1), re.S | re.M) if match else None
+    if not box or "[list]" not in box.group(1):
         raise ReleaseError(
             f"docs/steam-changenotes.md has no '## [{version}]' Steam note. "
             "Rename its [Unreleased] section to this version in the version-bump pull request."
         )
+    note = box.group(1).strip()
+    bad = sorted({ch for ch in note if ord(ch) > 127})
+    if bad:
+        raise ReleaseError(
+            f"The '## [{version}]' Steam note contains characters Steam may drop: {' '.join(bad)}. "
+            "Use plain ASCII (for example ... instead of \u2026, ' instead of \u2019)."
+        )
+    return note
+
+
+def check_steam_notes(version: str, root: Path = ROOT) -> None:
+    """Fail unless docs/steam-changenotes.md has a plain-ASCII `## [version]` Steam note."""
+    steam_note(version, root)
 
 
 def render_notes(version: str, root: Path = ROOT) -> str:

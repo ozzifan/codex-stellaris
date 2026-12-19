@@ -1,0 +1,22 @@
+# Steam Workshop item
+
+Codex: Stellaris has an information-only Steam Workshop item,
+[3856599731](https://steamcommunity.com/sharedfiles/filedetails/?id=3856599731).
+It contains no game content: only the project README and a thumbnail, so people
+browsing the Workshop can find the tool. It is uploaded with the Paradox
+launcher's **Upload Mod** screen.
+
+- `descriptor.mod`: the mod descriptor. `remote_file_id` ties the upload to the
+  existing Workshop item; without it the launcher's upload does not update the
+  item. `version` is rewritten by the kit builder.
+- `thumbnail.png`: the Workshop thumbnail.
+- `UPDATE_STEPS.txt`: the steps included in every kit.
+
+The **Draft release** workflow builds a ready-to-copy kit for each release and
+attaches it to the workflow run as `steam-workshop-kit-<version>`. To build one
+locally:
+
+    python tools/release/build_workshop_kit.py 0.1.0-beta.3 kit-folder
+
+Posting to Steam is optional for any release; `docs/steam-changenotes.md`
+keeps every release's note so several can be posted together.

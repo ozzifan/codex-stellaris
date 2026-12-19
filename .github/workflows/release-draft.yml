@@ -4,7 +4,8 @@
 # Start it from the Actions tab: "Draft release" -> "Run workflow", type the
 # version (for example 0.1.0-beta.2) and choose whether it is a pre-release.
 # It first checks that pyproject.toml, web/package.json and CHANGELOG.md all
-# agree on that version, and that docs/steam-changenotes.md has a note for it. No Claude involved; nothing is published automatically.
+# agree on that version, and that docs/steam-changenotes.md has a note for it.
+# It also builds the Steam Workshop update kit and attaches it to the run. No Claude involved; nothing is published automatically.
 # Details: docs/maintainer-automation.md
 
 name: Draft release
@@ -47,6 +48,19 @@ jobs:
           pip install --quiet packaging
           python tools/release/draft_release_notes.py "$VERSION" "$RUNNER_TEMP/notes.md"
 
+      - name: Build the Steam Workshop kit
+        env:
+          VERSION: ${{ inputs.version }}
+        run: python tools/release/build_workshop_kit.py "$VERSION" "$RUNNER_TEMP/workshop-kit"
+
+      - name: Attach the Steam Workshop kit to this run
+        uses: actions/upload-artifact@v7
+        with:
+          name: steam-workshop-kit-${{ inputs.version }}
+          path: ${{ runner.temp }}/workshop-kit/
+          retention-days: 90
+          if-no-files-found: error
+
       - name: Create the draft release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -67,4 +81,8 @@ jobs:
             FLAGS+=(--prerelease)
           fi
           gh release create "$TAG" "${FLAGS[@]}"
-          echo "Draft created. Open the Releases page, check it, then press Publish." >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo "Draft created. Open the Releases page, check it, then press Publish."
+            echo ""
+            echo "The Steam Workshop update kit is under **Artifacts** below (optional; see UPDATE_STEPS.txt inside)."
+          } >> "$GITHUB_STEP_SUMMARY"
