@@ -13,7 +13,7 @@ should follow it. Releases are covered in
 | Author | **Gemini 4 Neon** | Writes the spec, plan and code; runs its own review when the build is complete. Pushes from the maintainer's GitHub account |
 | Plan reviewer | **GLM 5.4** | Reviews every spec and plan before implementation starts |
 | Final-acceptance reviewer | **Claude** | Reviews the finished build against the plan before the PR is marked ready; also makes smaller fixes in its own PRs when asked |
-| Automated review | Claude PR Review workflow | Runs when a PR is opened or marked ready (it skips drafts and bot PRs) |
+| Automated review | Claude PR Review workflow | Runs when a PR is opened or marked ready (it skips drafts, bot PRs, and commits a bot such as `@claude` pushes) |
 
 ## The steps
 
