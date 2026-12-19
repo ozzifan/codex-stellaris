@@ -1,3 +1,4 @@
+import { StrictMode } from "react";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "../api/client";
@@ -623,5 +624,90 @@ describe("PlaysetCompareModal — Side-by-Side Staging Builder", () => {
       expect(screen.getByLabelText("Left playset")).toHaveValue("active");
     });
     expect(screen.getByLabelText("New playset name")).toHaveValue("Workshop Collection (Merged)");
+  });
+
+  it("keeps Undo stack pure under React StrictMode, skips no-op drops, and disables Create & Load Playset while a new Right target is loading", async () => {
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+
+    render(
+      <StrictMode>
+        <PlaysetCompareModal
+          open={true}
+          currentSlug="active"
+          playsets={PLAYSETS}
+          mods={INSTALLED_MODS}
+          onClose={vi.fn()}
+        />
+      </StrictMode>,
+    );
+
+    await screen.findByTestId("right-mod-row-mod_ships");
+
+    // 1. Single edit inside <StrictMode> must push exactly 1 undo entry ("Undo (1)"), not 2
+    fireEvent.click(
+      within(screen.getByTestId("left-mod-row-mod_ui")).getByRole("button", {
+        name: /Stage UI Overhaul/i,
+      }),
+    );
+    const undoBtn = screen.getByRole("button", { name: /Undo staged change/i });
+    expect(undoBtn).toHaveTextContent("Undo (1)");
+
+    // 2. No-op drop on Right (dropping first mod "before" itself) must not push a duplicate undo snapshot
+    const firstRightRow = screen.getByTestId("right-mod-row-mod_ships");
+    fireEvent.dragStart(firstRightRow);
+    fireEvent.dragOver(firstRightRow, { clientY: 0 });
+    fireEvent.drop(firstRightRow, { clientY: 0 });
+    fireEvent.dragEnd(firstRightRow);
+    expect(undoBtn).toHaveTextContent("Undo (1)");
+
+    // Clicking Undo under StrictMode restores baseline in one step and empties undoStack
+    fireEvent.click(undoBtn);
+    expect(undoBtn).toBeDisabled();
+    expect(getRightModOrder()).toEqual(["mod_ships", "mod_core", "codex_patch_main"]);
+
+    // Re-stage mod_ui so Right is dirty again before testing Right target switch
+    fireEvent.click(
+      within(screen.getByTestId("left-mod-row-mod_ui")).getByRole("button", {
+        name: /Stage UI Overhaul/i,
+      }),
+    );
+    expect(undoBtn).toHaveTextContent("Undo (1)");
+
+    // 3. Switching Right target while dirty must immediately disable Create & Load Playset while new Right is loading
+    const submitBtn = screen.getByRole("button", { name: /Create & Load Playset/i });
+    expect(submitBtn).not.toBeDisabled();
+
+    let resolveOlderRef!: (detail: PlaysetDetail) => void;
+    const pendingOlderRef = new Promise<PlaysetDetail>((res) => {
+      resolveOlderRef = res;
+    });
+    vi.mocked(api.getPlayset).mockImplementation((slug: string) => {
+      if (slug === "older_ref") return pendingOlderRef;
+      return Promise.resolve(structuredClone(PLAYSET_DETAILS[slug]));
+    });
+
+    fireEvent.change(screen.getByLabelText("Right playset"), {
+      target: { value: "older_ref" },
+    });
+
+    // Must be disabled immediately while older_ref is still loading so stale items cannot be submitted
+    expect(submitBtn).toBeDisabled();
+
+    resolveOlderRef(structuredClone(PLAYSET_DETAILS.older_ref));
+    await waitFor(() => {
+      expect(getRightModOrder()).toEqual(["mod_music", "mod_core"]);
+    });
+    expect(submitBtn).toBeDisabled();
+
+    // 4. Failed Right fetch sets rightError, clears items, and keeps Create & Load Playset disabled
+    vi.mocked(api.getPlayset).mockImplementation((slug: string) => {
+      if (slug === "active") return Promise.reject(new Error("boom"));
+      return Promise.resolve(structuredClone(PLAYSET_DETAILS[slug]));
+    });
+    fireEvent.change(screen.getByLabelText("Right playset"), {
+      target: { value: "active" },
+    });
+    expect(await screen.findByText(/Failed to load target playset/i)).toBeInTheDocument();
+    expect(submitBtn).toBeDisabled();
   });
 });
