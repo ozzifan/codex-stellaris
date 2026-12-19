@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { api } from "../api/client";
+import { api, ApiError } from "../api/client";
 import type {
   AuditFinding,
   BaselineReport,
@@ -315,6 +315,33 @@ describe("Conflict triage, filtering, guarded Flip Order modal, and Validate ign
     });
     await waitFor(() => {
       expect(onToast).toHaveBeenLastCalledWith("ok", "Unaccepted 1 conflict(s).");
+    });
+
+    // While search or category input debounce is pending, bulk-filtered buttons are disabled,
+    // and once settled currentFilterPayload uses debouncedSearch / debouncedCategory.
+    const searchBox = screen.getByPlaceholderText(
+      /Search object ID, file path, mod name, or reason/i,
+    );
+    const catBox = screen.getByPlaceholderText(/Category prefix/i);
+    fireEvent.change(searchBox, { target: { value: "shields" } });
+    fireEvent.change(catBox, { target: { value: "common/technology" } });
+    expect(acceptAllBtn).toBeDisabled();
+    expect(unacceptAllBtn).toBeDisabled();
+
+    await waitFor(() => {
+      expect(acceptAllBtn).not.toBeDisabled();
+      expect(unacceptAllBtn).not.toBeDisabled();
+    });
+    confirmSpy.mockReturnValueOnce(true);
+    fireEvent.click(acceptAllBtn);
+    await waitFor(() => {
+      expect(api.acceptConflicts).toHaveBeenLastCalledWith({
+        accept_filtered: true,
+        filters: expect.objectContaining({
+          search: "shields",
+          category: "common/technology",
+        }),
+      });
     });
     confirmSpy.mockRestore();
   });
@@ -790,6 +817,19 @@ describe("Conflict triage, filtering, guarded Flip Order modal, and Validate ign
         finding_ids: ["bf_2"],
       });
     });
+
+    // Surfacing and dismissing an ApiError thrown during handleToggleIgnore
+    vi.mocked(api.ignoreFindings).mockRejectedValueOnce(
+      new ApiError(403, "PlaysetTriageStore is in read-only mode."),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Ignore" }));
+    expect(
+      await screen.findByText("PlaysetTriageStore is in read-only mode."),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss error" }));
+    expect(
+      screen.queryByText("PlaysetTriageStore is in read-only mode."),
+    ).not.toBeInTheDocument();
 
     unmount();
 

@@ -1,5 +1,6 @@
 import { useState } from "react";
 import {
+  AlertCircle,
   Eye,
   EyeOff,
   Info,
@@ -10,8 +11,9 @@ import {
   ShieldCheck,
   Swords,
   Wrench,
+  X,
 } from "lucide-react";
-import { api } from "../../api/client";
+import { api, ApiError } from "../../api/client";
 import type { AuditFinding, BaselineReport, ModSummary } from "../../api/types";
 
 const SEVERITY_OPTIONS = [
@@ -82,10 +84,12 @@ export function BaselineAuditPanel({
   onToggleShowIgnored,
 }: BaselineAuditPanelProps) {
   const [ignoringId, setIgnoringId] = useState<string | null>(null);
+  const [ignoreError, setIgnoreError] = useState<string | null>(null);
   const ignoredCount = baselineReport?.ignored_count ?? 0;
 
   const handleToggleIgnore = async (finding: AuditFinding) => {
     setIgnoringId(finding.finding_id);
+    setIgnoreError(null);
     try {
       if (finding.ignored) {
         await api.unignoreFindings({
@@ -99,8 +103,10 @@ export function BaselineAuditPanel({
         });
       }
       onRefreshBaseline();
-    } catch {
-      // Refresh anyway so state stays accurate
+    } catch (err) {
+      setIgnoreError(
+        err instanceof ApiError ? err.detail : "Failed to update baseline ignore state.",
+      );
       onRefreshBaseline();
     } finally {
       setIgnoringId(null);
@@ -147,6 +153,26 @@ export function BaselineAuditPanel({
           </button>
         </div>
       </div>
+
+      {ignoreError && (
+        <div
+          role="alert"
+          className="flex items-center justify-between gap-2 rounded-lg border border-rose-500/40 bg-rose-950/40 px-3 py-2 text-xs text-rose-200"
+        >
+          <div className="flex items-center gap-2">
+            <AlertCircle className="h-4 w-4 shrink-0 text-rose-400" />
+            <span>{ignoreError}</span>
+          </div>
+          <button
+            type="button"
+            aria-label="Dismiss error"
+            onClick={() => setIgnoreError(null)}
+            className="rounded p-0.5 text-rose-300 hover:bg-rose-500/20 hover:text-rose-100"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* Filters */}
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-900/50 p-3">

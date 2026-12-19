@@ -442,6 +442,11 @@ def unaccept_conflicts_endpoint(
         fps: set[str] = set()
 
         if mode_explicit:
+            if req.conflict_ids and target_slug != state.active_slug:
+                raise HTTPException(
+                    status_code=400,
+                    detail="conflict_ids requires targeting the active playset; pass fingerprints for non-active playsets.",
+                )
             fps.update(fp for fp in req.fingerprints if fp)
             if req.conflict_ids:
                 requested_set = {cid for cid in req.conflict_ids if cid}

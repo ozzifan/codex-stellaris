@@ -2531,6 +2531,15 @@ def test_unaccept_honors_explicit_playset_slug(tmp_path: Path):
         ).status_code
         == 400
     )
+    bad_cid_non_active = client.post(
+        "/api/conflicts/unaccept",
+        json={"conflict_ids": [cid], "playset_slug": "ps-alpha"},
+    )
+    assert bad_cid_non_active.status_code == 400
+    assert (
+        bad_cid_non_active.json()["detail"]
+        == "conflict_ids requires targeting the active playset; pass fingerprints for non-active playsets."
+    )
 
     # Explicit playset_slug="ps-alpha" removes from ps-alpha while leaving active ps-beta untouched
     res = client.post(

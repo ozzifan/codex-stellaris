@@ -756,10 +756,21 @@ describe("Views smoke tests", () => {
       enabled_count: 8,
       items: [],
     };
+    const snapFlip = {
+      snapshot_id: "20261215T000030Z_pre_reorder_conflict",
+      slug: "default",
+      name: "Default",
+      created_at: "2026-12-15T00:00:30Z",
+      reason: "pre_reorder_conflict",
+      label: "Before moving Alpha after Beta",
+      mod_count: 10,
+      enabled_count: 8,
+      items: [],
+    };
 
     vi.mocked(api.listPlaysetSnapshots)
-      .mockResolvedValueOnce({ slug: "default", snapshots: [snap1] })
-      .mockResolvedValueOnce({ slug: "default", snapshots: [snap2, snap1] });
+      .mockResolvedValueOnce({ slug: "default", snapshots: [snap1, snapFlip] })
+      .mockResolvedValueOnce({ slug: "default", snapshots: [snap2, snap1, snapFlip] });
     vi.mocked(api.createPlaysetSnapshot).mockResolvedValue(snap2);
     vi.mocked(api.restorePlaysetSnapshot).mockResolvedValue({
       restored_snapshot_id: snap1.snapshot_id,
@@ -788,7 +799,9 @@ describe("Views smoke tests", () => {
     );
 
     expect(await screen.findByText("Before reorder")).toBeInTheDocument();
-    expect(screen.getByText("8/10 enabled")).toBeInTheDocument();
+    expect(screen.getByText("Pre-Flip Order")).toBeInTheDocument();
+    expect(screen.queryByText("pre_reorder_conflict")).not.toBeInTheDocument();
+    expect(screen.getAllByText("8/10 enabled").length).toBeGreaterThan(0);
 
     fireEvent.change(screen.getByPlaceholderText(/Snapshot label/i), {
       target: { value: "Before ACOT" },

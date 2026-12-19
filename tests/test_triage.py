@@ -404,6 +404,19 @@ def test_triage_store_crud_clone_delete_export_import_and_corrupt_quarantine(
     assert (rem_ig, left_si) == (1, 0)
     assert len(store.ignored_findings_map("main", source="baseline")) == 1
 
+    # Conflicting source prefix in raw_key vs source arg or entry["source"] raises ValueError
+    with pytest.raises(ValueError, match="Conflicting finding source"):
+        store.ignore_findings(
+            "main",
+            {"baseline:fid_mismatch": {"evidence_hash": "ev_m1"}},
+            source="script_impact",
+        )
+    with pytest.raises(ValueError, match="Conflicting finding source"):
+        store.ignore_findings(
+            "main",
+            {"baseline:fid_mismatch": {"source": "script_impact", "evidence_hash": "ev_m1"}},
+        )
+
     # copy_triage (existing src -> dst, and non-existent src cleans stale dst)
     store.copy_triage("main", "cloned")
     cloned = store.get_triage("cloned")

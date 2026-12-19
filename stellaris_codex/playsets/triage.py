@@ -301,7 +301,14 @@ class PlaysetTriageStore:
 
                 if ":" in key_str and key_str.split(":", 1)[0] in _VALID_SOURCES:
                     key_src, key_fid = key_str.split(":", 1)
-                    src = str(entry.get("source") or source or key_src)
+                    if (source is not None and key_src != source) or (
+                        entry.get("source") and str(entry.get("source")) != key_src
+                    ):
+                        raise ValueError(
+                            f"Conflicting finding source for {key_str!r} "
+                            f"(key_src={key_src!r}, source={source!r}, entry.source={entry.get('source')!r})"
+                        )
+                    src = key_src
                     finding_id = str(entry.get("finding_id") or key_fid)
                 else:
                     src = str(entry.get("source") or source or "")

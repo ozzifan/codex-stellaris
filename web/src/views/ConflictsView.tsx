@@ -189,16 +189,19 @@ export function ConflictsView({
     [mods],
   );
 
+  const isFilterPending =
+    categoryInput.trim() !== debouncedCategory || searchInput.trim() !== debouncedSearch;
+
   const currentFilterPayload: ConflictFilterPayload = useMemo(
     () => ({
       scope,
       tier: tier === "all" ? null : tier,
       rule: rule || null,
-      category: categoryInput.trim() || null,
+      category: debouncedCategory || null,
       mod: modFilter || null,
       winner_mod: winnerMod || null,
       loser_mod: loserMod || null,
-      search: searchInput.trim() || null,
+      search: debouncedSearch || null,
       hide_identical: hideIdentical,
       hide_patched: hidePatched,
     }),
@@ -206,11 +209,11 @@ export function ConflictsView({
       scope,
       tier,
       rule,
-      categoryInput,
+      debouncedCategory,
       modFilter,
       winnerMod,
       loserMod,
-      searchInput,
+      debouncedSearch,
       hideIdentical,
       hidePatched,
     ],
@@ -383,7 +386,7 @@ export function ConflictsView({
   };
 
   const handleAcceptAllFiltered = async () => {
-    if (unacceptedCount === 0) return;
+    if (unacceptedCount === 0 || isFilterPending) return;
     if (
       unacceptedCount > 25 &&
       !window.confirm(`Accept all ${unacceptedCount} matching conflicts?`)
@@ -412,7 +415,7 @@ export function ConflictsView({
   };
 
   const handleUnacceptAllFiltered = async () => {
-    if (acceptedCount === 0) return;
+    if (acceptedCount === 0 || isFilterPending) return;
     if (
       acceptedCount > 25 &&
       !window.confirm(`Unaccept all ${acceptedCount} matching accepted conflicts?`)
@@ -561,6 +564,7 @@ export function ConflictsView({
           acceptedCount={acceptedCount}
           includeAccepted={includeAccepted}
           busy={triageBusy}
+          filterPending={isFilterPending}
           onAcceptSelected={() => void handleAcceptSelected()}
           onUnacceptSelected={() => void handleUnacceptSelected()}
           onClearSelection={clearSelection}

@@ -8,6 +8,7 @@ interface ConflictBulkBarProps {
   acceptedCount: number;
   includeAccepted: boolean;
   busy: boolean;
+  filterPending?: boolean;
   onAcceptSelected: () => void;
   onUnacceptSelected: () => void;
   onClearSelection: () => void;
@@ -23,6 +24,7 @@ export function ConflictBulkBar({
   acceptedCount,
   includeAccepted,
   busy,
+  filterPending = false,
   onAcceptSelected,
   onUnacceptSelected,
   onClearSelection,
@@ -68,7 +70,7 @@ export function ConflictBulkBar({
       <div className="flex flex-wrap items-center gap-2">
         <button
           type="button"
-          disabled={busy || unacceptedCount === 0}
+          disabled={busy || filterPending || unacceptedCount === 0}
           onClick={onAcceptAllFiltered}
           className="inline-flex items-center gap-1.5 rounded-md border border-cyan-500/40 bg-cyan-500/15 px-2.5 py-1 text-[11px] font-semibold text-cyan-200 hover:bg-cyan-500/25 disabled:cursor-not-allowed disabled:opacity-40"
         >
@@ -79,7 +81,7 @@ export function ConflictBulkBar({
         {includeAccepted && acceptedCount > 0 && (
           <button
             type="button"
-            disabled={busy}
+            disabled={busy || filterPending}
             onClick={onUnacceptAllFiltered}
             className="inline-flex items-center gap-1.5 rounded-md border border-rose-500/40 bg-rose-500/15 px-2.5 py-1 text-[11px] font-semibold text-rose-200 hover:bg-rose-500/25 disabled:cursor-not-allowed disabled:opacity-40"
           >
