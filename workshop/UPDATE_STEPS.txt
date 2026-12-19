@@ -1,0 +1,39 @@
+HOW TO UPDATE THE "Codex: Stellaris" STEAM WORKSHOP ITEM TO {{VERSION}}
+=======================================================================
+
+This kit already contains the right descriptor (with remote_file_id, which ties
+the upload to the existing Workshop item 3856599731), the new README and the
+thumbnail. You replace the files and upload. Nothing else needs editing.
+
+1. FIND THE FOLDER THE LAUNCHER REALLY USES.
+   Some PCs have two "Paradox Interactive\Stellaris" folders: one in
+   C:\Users\<you>\Documents and an old copy in C:\Users\<you>\OneDrive\Documents.
+   The real one has today's or a recent "Date modified" on launcher-v2.sqlite
+   and on the "logs" folder. Running "codex-stellaris --check" also prints it
+   as "User dir". Below, <Stellaris> means that folder.
+
+2. Close Stellaris and the Paradox launcher completely: in Task Manager
+   (Ctrl+Shift+Esc), end every "Paradox Launcher" process.
+
+3. Copy BOTH items from this kit into <Stellaris>\mod\ :
+     codex_stellaris_workshop        (folder)
+     codex_stellaris_workshop.mod    (file)
+   When Windows asks, choose "Replace the files in the destination".
+
+4. Start the launcher. In the mod library (search "codex"), the row with the
+   drive icon should now show v. {{VERSION}}. If it still shows the old
+   version, stop: the launcher is reading a different folder (see step 1).
+
+5. Click UPLOAD MOD and choose the Codex mod. Check that:
+     Mod ID     says 3856599731
+     Upload to  is Steam Workshop
+   Leave the Description box as it is (it is the current Workshop text).
+   Press UPLOAD MOD.
+
+6. On the Workshop item's page, open Change Notes, edit the newest entry and
+   paste the text from STEAM_CHANGE_NOTES.txt. To post several releases at
+   once, take their notes from docs/steam-changenotes.md in the repository,
+   oldest first.
+
+7. Check the page shows today's "Updated" date. If it does not, the upload did
+   not reach Steam: go back to step 1.

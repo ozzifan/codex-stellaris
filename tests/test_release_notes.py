@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 import shutil
 from pathlib import Path
 
@@ -90,3 +91,21 @@ def test_missing_steam_notes_file_is_refused(tmp_path: Path) -> None:
     (root / "docs" / "steam-changenotes.md").unlink()
     with pytest.raises(drn.ReleaseError, match="Steam note"):
         drn.check_steam_notes("0.1.0-beta.2", root)
+
+
+def test_every_steam_note_is_plain_ascii() -> None:
+    text = (ROOT / "docs" / "steam-changenotes.md").read_text(encoding="utf-8")
+    for version in re.findall(r"^## \[([^\]]+)\]", text, re.M):
+        if version != "Unreleased":
+            drn.steam_note(version)
+
+
+def test_non_ascii_steam_note_is_refused(tmp_path: Path) -> None:
+    root = _copy_repo_bits(tmp_path)
+    notes = root / "docs" / "steam-changenotes.md"
+    notes.write_text(
+        notes.read_text(encoding="utf-8").replace("[b]0.1.0-beta.2[/b]", "[b]0.1.0-beta.2\u2026[/b]"),
+        encoding="utf-8",
+    )
+    with pytest.raises(drn.ReleaseError, match="characters Steam may drop"):
+        drn.steam_note("0.1.0-beta.2", root)

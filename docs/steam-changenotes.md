@@ -10,16 +10,19 @@ the matching section of [`CHANGELOG.md`](../CHANGELOG.md).
 - **Not every release goes on Steam.** Every release gets a note here anyway,
   so several can be posted together later. To post a batch, put the notes one
   after another in the Workshop item's change notes box, oldest first.
-- **To post:** copy the text inside a grey box (not the version heading above
-  it) into the item's change notes, either on its **Change Notes** tab or when
-  you upload an update. Steam's preview shows whether the formatting worked.
+- **To post:** update the Workshop item with the kit the **Draft release**
+  workflow builds (see [`workshop/README.md`](../workshop/README.md)), then on
+  the item's **Change Notes** tab edit the newest entry and paste the text
+  inside the grey box (not the version heading above it).
 - **Who writes them:** the pull request that bumps the version renames
   `## [Unreleased]` below to the new version, exactly as it does in the
   CHANGELOG, and makes the note match. The **Draft release** workflow refuses
   to run until this file has a section for that version.
 
 Keep each note short, and write it for players: what they will notice, not how it
-was built. Leave out file names, API routes and HTTP codes.
+was built. Leave out file names, API routes and HTTP codes. Use plain ASCII only
+(`...` not `…`, `'` not `’`): Steam may drop a change note with other
+characters, and the release check refuses them.
 
 ## [0.1.0-beta.1]
 
@@ -53,7 +56,7 @@ was built. Leave out file names, API routes and HTTP codes.
 [list]
 [*][b]Accept conflicts you're happy with.[/b] Accepted conflicts are hidden from the list and come back on their own if the winning mod changes. You can accept them one at a time, by selection, or everything matching a filter, and Undo straight away.
 [*]Filter conflicts by winning mod, overridden mod or category, search by mod name or file path, and choose 25, 50 or 100 per page.
-[*][b]Flip Order…[/b] previews swapping two conflicting mods: what else would change, and any dependency problems. It takes an Undo snapshot before applying.
+[*][b]Flip Order...[/b] previews swapping two conflicting mods: what else would change, and any dependency problems. It takes an Undo snapshot before applying.
 [*][b]Ignore[/b] Validate findings you don't care about. They come back if the cause changes.
 [*]A mod can now only appear once per playset.
 [*]Workshop sync now backs up a mod's launcher entry before changing or removing it.
