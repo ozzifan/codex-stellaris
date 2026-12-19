@@ -22,7 +22,15 @@ React/TypeScript frontend (`web/`) whose built bundle is committed in
 - Anything that writes to the user's Paradox launcher files, `mod` folder or
   playsets must keep the backup and running-process safeguards, and needs tests.
 - Paths must work on Windows (including UNC paths) and Linux.
-- Add a line to `CHANGELOG.md` for user-facing changes.
+- Keep the documentation current in the same pull request as the change:
+  - add a line under `## [Unreleased]` in `CHANGELOG.md` for every user-facing
+    change (new features, changed behaviour, fixes, removed options);
+  - update `README.md` when a feature, safety note, CLI option, or a file or
+    folder Codex reads or writes changes. If nothing in the README is affected,
+    say so in the pull request description.
+- A version-bump pull request also renames `## [Unreleased]` in
+  `docs/steam-changenotes.md` to the new version and makes that short Steam note
+  (Steam formatting tags, plain player-facing words) match the CHANGELOG.
 - Work on a branch and open a pull request; never push to `main`.
 
 Maintainer automation (triage, reviews, releases) is described in

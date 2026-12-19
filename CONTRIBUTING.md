@@ -40,6 +40,17 @@ npm run build
 
 CI verifies that `stellaris_codex/static/` matches a fresh `npm run build` (`git diff --exit-code stellaris_codex/static`).
 
+## Keeping the Documentation Current
+
+Every pull request updates the documentation for what it changes:
+
+- **`CHANGELOG.md`:** add a line under `## [Unreleased]` for each user-facing change (new features, changed behaviour, fixes, removed options). Releases are drafted from this file.
+- **`README.md`:** update it when you add or change a feature, a safety note, a CLI option, or a file or folder Codex reads or writes. If the README needs no change, say so in the pull request description.
+
+The automated pull request review checks both.
+
+When the version is bumped for a release, that pull request also renames `## [Unreleased]` in [`docs/steam-changenotes.md`](docs/steam-changenotes.md) to the new version and updates its short Steam Workshop note to match the CHANGELOG. The **Draft release** workflow refuses to run without it.
+
 ## Real-Game Testing & Override Rules
 
 If you have *Stellaris* installed and want to help verify engine edge cases (such as `replace_path` recursion, case-sensitivity on Windows/Linux/macOS, `localisation/<lang>/replace` precedence, or `launcher-v2.sqlite` schema updates), see the `Override Rule Check` issue template or run:

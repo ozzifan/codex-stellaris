@@ -51,7 +51,11 @@ jobs:
             - missing or weak tests for changed behaviour;
             - Windows and Linux path handling;
             - if files under web/ changed: was stellaris_codex/static/ rebuilt?
-            - user-facing changes missing from CHANGELOG.md.
+            - user-facing changes missing from CHANGELOG.md (under [Unreleased]);
+            - README.md out of date with this change: features, safety notes, CLI
+              options, or files and folders Codex reads or writes.
+            - in a version-bump pull request, docs/steam-changenotes.md not
+              having a note for the new version.
 
             Be concise and concrete. Skip style nits that ruff and ESLint already
             catch. If you find nothing worth raising, say so in one short comment.
