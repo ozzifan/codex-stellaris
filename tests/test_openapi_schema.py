@@ -46,3 +46,7 @@ def test_openapi_schema_exposes_typed_response_models(tmp_path: Path) -> None:
     assert "has_unapplied_changes" in status_props
     assert "active_mods" in status_props
     assert "last_workshop_sync" in status_props
+    assert "non_identical_mod_conflicts" in status_props
+    assert "accepted_mod_conflicts" in status_props
+    assert "unreviewed_mod_conflicts" in status_props
+    assert "accepted_conflicts_total" in status_props

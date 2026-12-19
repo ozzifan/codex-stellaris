@@ -1062,11 +1062,14 @@ def test_api_route_table_order_and_operation_ids(tmp_path: Path):
         ("POST", "/api/playsets/{slug}/snapshots/{snapshot_id}/restore"),
         ("POST", "/api/playsets/{slug}/fix-dependencies/preview"),
         ("POST", "/api/playsets/{slug}/fix-dependencies/apply"),
+        ("POST", "/api/playsets/{slug}/reorder-relative"),
         ("GET", "/api/mods"),
         ("GET", "/api/mods/detail"),
         ("POST", "/api/steam/refresh"),
         ("POST", "/api/steam/sync-workshop"),
         ("GET", "/api/conflicts"),
+        ("POST", "/api/conflicts/accept"),
+        ("POST", "/api/conflicts/unaccept"),
         ("GET", "/api/conflicts/{conflict_id}/diff"),
         ("GET", "/api/conflicts/{conflict_id}/merge-preview"),
         ("GET", "/api/patches"),
@@ -1096,9 +1099,11 @@ def test_api_route_table_order_and_operation_ids(tmp_path: Path):
         ("POST", "/api/validate/whatif"),
         ("GET", "/api/validate/script-impact"),
         ("POST", "/api/validate/script-impact/scan"),
+        ("POST", "/api/validate/ignore"),
+        ("POST", "/api/validate/unignore"),
     ]
 
-    assert len(api_routes) == 57
+    assert len(api_routes) == 62
     assert api_routes == expected_api_routes
 
     # Route-order invariants
@@ -1107,7 +1112,7 @@ def test_api_route_table_order_and_operation_ids(tmp_path: Path):
     assert api_routes.index(("GET", "/api/patches/history")) < api_routes.index(("GET", "/api/patches/{slug}"))
     assert all_routes[-1] == ("GET", "/{full_path:path}")
 
-    # OpenAPI operationIds present and unique for all 57 /api/* operations
+    # OpenAPI operationIds present and unique for all 62 /api/* operations
     schema = app.openapi()
     operation_ids: list[str] = []
     for method, path in expected_api_routes:
@@ -1115,7 +1120,7 @@ def test_api_route_table_order_and_operation_ids(tmp_path: Path):
         op_id = op.get("operationId")
         assert isinstance(op_id, str) and op_id
         operation_ids.append(op_id)
-    assert len(set(operation_ids)) == 57
+    assert len(set(operation_ids)) == 62
 
 
 def test_corrupt_patch_entry_is_listed_and_deletable_over_http(tmp_path: Path):
@@ -1251,9 +1256,9 @@ def test_codex_state_stale_tmp_cleanup_and_progress_transitions(tmp_path: Path, 
         observed.append({"hook": f"build:{layer_key}", **active_state.indexing_payload()})
         return real_build(cdir, layer_key, root_path, archive_path, force_rebuild=force_rebuild)
 
-    def spy_resolve(layers, compat_version=None):
+    def spy_resolve(layers, compat_version=None, **kwargs):
         observed.append({"hook": "resolve", **active_state.indexing_payload()})
-        return real_resolve(layers, compat_version=compat_version)
+        return real_resolve(layers, compat_version=compat_version, **kwargs)
 
     pause_event = threading.Event()
     monkeypatch.setattr(state_mod, "build_or_load_layer_manifest", spy_build)
@@ -2192,6 +2197,899 @@ def test_sync_workshop_succeeds_with_warning_when_steam_http_fails(tmp_path: Pat
     assert body["refreshed_steam_count"] == 0
     assert steam_warning in body["warnings"]
     assert f"mod/ugc_{wid}.mod" in [m["registry_id"] for m in client.get("/api/mods").json()["mods"]]
+
+
+def test_conflicts_filtering_bulk_accept_unaccept_and_status_badges(tmp_path: Path):
+    game, user, data = _setup_fixture_env(tmp_path)
+
+    mod2_root = tmp_path / "ws" / "999999999"  # OtherMod
+    mod3_root = tmp_path / "ws" / "555555555"  # UI Overhaul
+
+    # Civics (2-segment common/governments normalization), gfx/interface/icons (1-segment gfx normalization),
+    # identical Tier-1 file, and non-identical Tier-1 file
+    for root, civic_val, gui_val in (
+        (mod2_root, 10, "gui_other"),
+        (mod3_root, 20, "gui_ui"),
+    ):
+        (root / "common" / "governments" / "civics").mkdir(parents=True, exist_ok=True)
+        (root / "gfx" / "interface" / "icons").mkdir(parents=True, exist_ok=True)
+
+    (mod2_root / "common" / "governments" / "civics" / "10_other_civics.txt").write_text(
+        "civic_alpha = { modification = no }\n", encoding="utf-8"
+    )
+    (mod3_root / "common" / "governments" / "civics" / "90_ui_civics.txt").write_text(
+        "civic_alpha = { modification = yes }\n", encoding="utf-8"
+    )
+    (mod2_root / "gfx" / "interface" / "icons" / "shared_diff.gui").write_text(
+        "guiTypes = { name = other }\n", encoding="utf-8"
+    )
+    (mod3_root / "gfx" / "interface" / "icons" / "shared_diff.gui").write_text(
+        "guiTypes = { name = ui_overhaul }\n", encoding="utf-8"
+    )
+    (mod2_root / "gfx" / "interface" / "icons" / "shared_identical.gui").write_text(
+        "guiTypes = { name = identical_bytes }\n", encoding="utf-8"
+    )
+    (mod3_root / "gfx" / "interface" / "icons" / "shared_identical.gui").write_text(
+        "guiTypes = { name = identical_bytes }\n", encoding="utf-8"
+    )
+
+    (user / "mod" / "ugc_555555555.mod").write_text(
+        f'name="UI Overhaul"\npath="{mod3_root.as_posix()}"\nremote_file_id="555555555"\nsupported_version="v4.5.*"\n',
+        encoding="utf-8",
+    )
+
+    app = create_app(paths=discover_paths(game_dir=game, user_dir=user), data_root=data)
+    client = TestClient(app, base_url="http://127.0.0.1:8765", headers={"X-Codex-Request": "1"})
+
+    client.post("/api/playsets", json={"name": "Triage Pack", "slug": "triage-pack"})
+    client.put(
+        "/api/playsets/triage-pack",
+        json={
+            "items": [
+                {"type": "mod", "registry_id": "mod/ugc_999999999.mod", "enabled": True},
+                {"type": "mod", "registry_id": "mod/ugc_683230077.mod", "enabled": True},
+                {"type": "mod", "registry_id": "mod/ugc_555555555.mod", "enabled": True},
+            ]
+        },
+    )
+    client.post("/api/playsets/triage-pack/activate")
+
+    st0 = client.get("/api/status").json()
+    # mod_conflicts: b_1 (OtherMod vs NSC3), civic_alpha (OtherMod vs UI Overhaul),
+    # shared_diff.gui (OtherMod vs UI Overhaul), shared_identical.gui (identical=True)
+    assert st0["mod_conflicts"] == 4
+    assert st0["non_identical_mod_conflicts"] == 3
+    assert st0["accepted_mod_conflicts"] == 0
+    assert st0["unreviewed_mod_conflicts"] == 3
+    assert st0["accepted_conflicts_total"] == 0
+
+    # Multi-token AND search matching mod_name + relpath + key
+    s_res = client.get("/api/conflicts", params={"search": "overhaul 90_ui_civics civic_alpha"}).json()
+    assert s_res["total"] == 1
+    assert s_res["items"][0]["key"] == "civic_alpha"
+    assert s_res["items"][0]["accepted"] is False
+    assert s_res["items"][0]["accepted_at"] is None
+    assert len(s_res["items"][0]["resolution_fingerprint"]) == 16
+
+    # Multi-token search where one token fails -> 0 results
+    assert client.get("/api/conflicts", params={"search": "overhaul nonexistent_token"}).json()["total"] == 0
+
+    # winner_mod and loser_mod filters (by mod_name and registry_id, case-insensitive)
+    win_ui = client.get("/api/conflicts", params={"winner_mod": "ui overhaul", "hide_identical": True}).json()
+    assert {c["key"] for c in win_ui["items"]} == {"civic_alpha", "gfx/interface/icons/shared_diff.gui"}
+
+    lose_other = client.get("/api/conflicts", params={"loser_mod": "MOD/UGC_999999999.MOD", "hide_identical": True}).json()
+    assert {c["key"] for c in lose_other["items"]} == {
+        "b_1",
+        "civic_alpha",
+        "gfx/interface/icons/shared_diff.gui",
+    }
+
+    lose_vanilla = client.get("/api/conflicts", params={"loser_mod": "vanilla"}).json()
+    assert {c["key"] for c in lose_vanilla["items"]} == {"b_1"}
+
+    # category_counts normalizes common/governments/civics -> common/governments and gfx/interface/icons -> gfx,
+    # and stays un-narrowed when category filter is active so sibling chips remain visible
+    cat_filtered = client.get(
+        "/api/conflicts",
+        params={"scope": "mod_conflict", "hide_identical": True, "category": "common/buildings"},
+    ).json()
+    assert cat_filtered["total"] == 1
+    cat_map = {entry["category"]: entry["count"] for entry in cat_filtered["category_counts"]}
+    assert cat_map == {
+        "common/buildings": 1,
+        "common/governments": 1,
+        "gfx": 1,
+    }
+
+    # XOR validation on POST /api/conflicts/accept and /api/conflicts/unaccept
+    assert client.post("/api/conflicts/accept", json={}).status_code == 400
+    assert client.post("/api/conflicts/accept", json={"accept_filtered": True}).status_code == 400
+    assert (
+        client.post(
+            "/api/conflicts/accept",
+            json={"conflict_ids": ["abc"], "accept_filtered": True, "filters": {}},
+        ).status_code
+        == 400
+    )
+    assert client.post("/api/conflicts/unaccept", json={}).status_code == 400
+    assert client.post("/api/conflicts/unaccept", json={"unaccept_filtered": True}).status_code == 400
+    assert (
+        client.post(
+            "/api/conflicts/unaccept",
+            json={"fingerprints": ["fp1"], "unaccept_filtered": True, "filters": {}},
+        ).status_code
+        == 400
+    )
+
+    # Accept single non-identical conflict + identical conflict
+    snaps_before_triage = client.get("/api/playsets/triage-pack/snapshots").json()["snapshots"]
+    all_mod_c = client.get("/api/conflicts", params={"scope": "mod_conflict"}).json()["items"]
+    by_key = {c["key"]: c for c in all_mod_c}
+    cid_b1 = by_key["b_1"]["conflict_id"]
+    cid_ident = by_key["gfx/interface/icons/shared_identical.gui"]["conflict_id"]
+
+    acc_res = client.post("/api/conflicts/accept", json={"conflict_ids": [cid_b1, cid_ident]})
+    assert acc_res.status_code == 200
+    acc_body = acc_res.json()
+    assert acc_body["playset_slug"] == "triage-pack"
+    assert acc_body["accepted_added"] == 2
+    assert acc_body["total_accepted"] == 2
+    assert len(acc_body["added_fingerprints"]) == 2
+
+    # Triage edits create ZERO new PlaysetStore snapshots
+    assert client.get("/api/playsets/triage-pack/snapshots").json()["snapshots"] == snaps_before_triage
+
+    # Status reflects 1 accepted non-identical mod_conflict (unreviewed drops 3 -> 2) and 2 total accepted
+    st1 = client.get("/api/status").json()
+    assert st1["mod_conflicts"] == 4
+    assert st1["non_identical_mod_conflicts"] == 3
+    assert st1["accepted_mod_conflicts"] == 1
+    assert st1["unreviewed_mod_conflicts"] == 2
+    assert st1["accepted_conflicts_total"] == 2
+
+    # Default GET /api/conflicts hides accepted items, while reporting accepted_count & unaccepted_count
+    list_hidden = client.get("/api/conflicts", params={"scope": "mod_conflict"}).json()
+    assert list_hidden["total"] == 2
+    assert list_hidden["unaccepted_count"] == 2
+    assert list_hidden["accepted_count"] == 2
+
+    list_shown = client.get(
+        "/api/conflicts",
+        params={"scope": "mod_conflict", "include_accepted": True},
+    ).json()
+    assert list_shown["total"] == 4
+    shown_b1 = next(c for c in list_shown["items"] if c["conflict_id"] == cid_b1)
+    assert shown_b1["accepted"] is True
+    assert shown_b1["accepted_at"].endswith("Z")
+
+    # Diff endpoint also returns resolution_fingerprint, accepted, accepted_at
+    diff_b1 = client.get(f"/api/conflicts/{cid_b1}/diff", params={"left_layer": 1, "right_layer": 2}).json()
+    assert diff_b1["resolution_fingerprint"] == shown_b1["resolution_fingerprint"]
+    assert diff_b1["accepted"] is True
+    assert diff_b1["accepted_at"] == shown_b1["accepted_at"]
+
+    # Toast Undo via added_fingerprints
+    undo_res = client.post(
+        "/api/conflicts/unaccept",
+        json={"fingerprints": acc_body["added_fingerprints"]},
+    )
+    assert undo_res.status_code == 200
+    assert undo_res.json() == {
+        "playset_slug": "triage-pack",
+        "unaccepted_removed": 2,
+        "total_accepted": 0,
+    }
+    assert client.get("/api/status").json()["unreviewed_mod_conflicts"] == 3
+
+    # Bulk accept_filtered across all non-identical mod_conflicts -> unreviewed_mod_conflicts drops to 0!
+    bulk_acc = client.post(
+        "/api/conflicts/accept",
+        json={
+            "accept_filtered": True,
+            "filters": {"scope": "mod_conflict", "hide_identical": True},
+        },
+    )
+    assert bulk_acc.status_code == 200
+    assert bulk_acc.json()["accepted_added"] == 3
+    assert client.get("/api/status").json()["unreviewed_mod_conflicts"] == 0
+
+    # Bulk unaccept_filtered for winner_mod == "UI Overhaul" -> removes 2, leaves b_1 accepted
+    bulk_unacc = client.post(
+        "/api/conflicts/unaccept",
+        json={
+            "unaccept_filtered": True,
+            "filters": {"scope": "mod_conflict", "winner_mod": "UI Overhaul"},
+        },
+    )
+    assert bulk_unacc.status_code == 200
+    assert bulk_unacc.json() == {
+        "playset_slug": "triage-pack",
+        "unaccepted_removed": 2,
+        "total_accepted": 1,
+    }
+    assert client.get("/api/status").json()["unreviewed_mod_conflicts"] == 2
+
+
+def test_winner_and_loser_mod_filters_handle_intra_mod_duplicates(tmp_path: Path):
+    game, user, data = _setup_fixture_env(tmp_path)
+    # Mod 1 (NSC3) has BOTH an early losing file (00_early.txt) AND a late winning file (zz_b.txt) for b_1,
+    # while Mod 2 (OtherMod) has mm_b.txt (losing).
+    mod1_buildings = tmp_path / "ws" / "683230077" / "common" / "buildings"
+    (mod1_buildings / "00_early.txt").write_text("b_1 = { cost = 110 }\n", encoding="utf-8")
+
+    app = create_app(paths=discover_paths(game_dir=game, user_dir=user), data_root=data)
+    client = TestClient(app, base_url="http://127.0.0.1:8765", headers={"X-Codex-Request": "1"})
+
+    client.post("/api/playsets", json={"name": "Intra Dup", "slug": "intra-dup"})
+    client.put(
+        "/api/playsets/intra-dup",
+        json={
+            "items": [
+                {"type": "mod", "registry_id": "mod/ugc_999999999.mod", "enabled": True},
+                {"type": "mod", "registry_id": "mod/ugc_683230077.mod", "enabled": True},
+            ]
+        },
+    )
+    client.post("/api/playsets/intra-dup/activate")
+
+    # NSC3 wins b_1 (via zz_b.txt), even though NSC3 also has an "overridden" timeline entry (00_early.txt).
+    win_nsc = client.get("/api/conflicts", params={"winner_mod": "NSC3"}).json()
+    assert [c["key"] for c in win_nsc["items"]] == ["b_1"]
+
+    # NSC3 must NOT match loser_mod because NSC3 is the winning mod!
+    lose_nsc = client.get("/api/conflicts", params={"loser_mod": "NSC3"}).json()
+    assert lose_nsc["items"] == []
+    lose_nsc_reg = client.get("/api/conflicts", params={"loser_mod": "mod/ugc_683230077.mod"}).json()
+    assert lose_nsc_reg["items"] == []
+
+    # OtherMod and vanilla DO match loser_mod
+    assert len(client.get("/api/conflicts", params={"loser_mod": "OtherMod"}).json()["items"]) == 1
+    assert len(client.get("/api/conflicts", params={"loser_mod": "vanilla"}).json()["items"]) == 1
+
+
+def test_accept_unknown_conflict_id_returns_404(tmp_path: Path):
+    game, user, data = _setup_fixture_env(tmp_path)
+    app = create_app(paths=discover_paths(game_dir=game, user_dir=user), data_root=data)
+    client = TestClient(app, base_url="http://127.0.0.1:8765", headers={"X-Codex-Request": "1"})
+
+    res = client.post("/api/conflicts/accept", json={"conflict_ids": ["deadbeef00000000"]})
+    assert res.status_code == 404
+
+
+def test_triage_endpoints_with_no_active_playset(tmp_path: Path):
+    from stellaris_codex.model.types import StellarisPaths
+
+    app = create_app(
+        paths=StellarisPaths(game_dir=None, user_dir=None, workshop_dir=None),
+        data_root=tmp_path / "empty_data",
+    )
+    client = TestClient(app, base_url="http://127.0.0.1:8765", headers={"X-Codex-Request": "1"})
+
+    st = client.get("/api/status")
+    assert st.status_code == 200
+    assert st.json()["active_playset_slug"] is None
+    assert st.json()["unreviewed_mod_conflicts"] == 0
+    assert st.json()["accepted_conflicts_total"] == 0
+
+    cf = client.get("/api/conflicts")
+    assert cf.status_code == 200
+    assert cf.json()["accepted_count"] == 0
+    assert cf.json()["unaccepted_count"] == 0
+    assert cf.json()["category_counts"] == []
+
+    assert client.post("/api/conflicts/accept", json={"conflict_ids": ["any"]}).status_code == 400
+    assert client.post("/api/conflicts/unaccept", json={"fingerprints": ["fp1"]}).status_code == 400
+    assert (
+        client.post("/api/validate/ignore", json={"source": "baseline", "finding_ids": ["f1"]}).status_code
+        == 400
+    )
+    assert (
+        client.post("/api/validate/unignore", json={"source": "baseline", "finding_ids": ["f1"]}).status_code
+        == 400
+    )
+
+
+def test_unaccept_honors_explicit_playset_slug(tmp_path: Path):
+    game, user, data = _setup_fixture_env(tmp_path)
+    app = create_app(paths=discover_paths(game_dir=game, user_dir=user), data_root=data)
+    client = TestClient(app, base_url="http://127.0.0.1:8765", headers={"X-Codex-Request": "1"})
+
+    items = [
+        {"type": "mod", "registry_id": "mod/ugc_999999999.mod", "enabled": True},
+        {"type": "mod", "registry_id": "mod/ugc_683230077.mod", "enabled": True},
+    ]
+    for slug in ("ps-alpha", "ps-beta"):
+        client.post("/api/playsets", json={"name": slug, "slug": slug})
+        client.put(f"/api/playsets/{slug}", json={"items": items})
+
+    client.post("/api/playsets/ps-alpha/activate")
+    cid = client.get("/api/conflicts").json()["items"][0]["conflict_id"]
+    acc_alpha = client.post("/api/conflicts/accept", json={"conflict_ids": [cid]}).json()
+    fps = acc_alpha["added_fingerprints"]
+
+    # Also accept in ps-beta and leave ps-beta active
+    client.post("/api/playsets/ps-beta/activate")
+    client.post("/api/conflicts/accept", json={"conflict_ids": [cid]})
+
+    # Reject unknown explicit playset_slug with 404, and unaccept_filtered on non-active slug with 400
+    assert (
+        client.post(
+            "/api/conflicts/unaccept",
+            json={"fingerprints": fps, "playset_slug": "no-such-playset"},
+        ).status_code
+        == 404
+    )
+    assert (
+        client.post(
+            "/api/conflicts/unaccept",
+            json={
+                "unaccept_filtered": True,
+                "filters": {"scope": "mod_conflict"},
+                "playset_slug": "ps-alpha",
+            },
+        ).status_code
+        == 400
+    )
+
+    # Explicit playset_slug="ps-alpha" removes from ps-alpha while leaving active ps-beta untouched
+    res = client.post(
+        "/api/conflicts/unaccept",
+        json={"fingerprints": fps, "playset_slug": "ps-alpha"},
+    )
+    assert res.status_code == 200
+    assert res.json() == {
+        "playset_slug": "ps-alpha",
+        "unaccepted_removed": 1,
+        "total_accepted": 0,
+    }
+    assert client.get("/api/status").json()["accepted_conflicts_total"] == 1
+    client.post("/api/playsets/ps-alpha/activate")
+    assert client.get("/api/status").json()["accepted_conflicts_total"] == 0
+
+
+def test_playset_lifecycle_triage_hooks_and_duplicate_mod_guard(tmp_path: Path):
+    game, user, data = _setup_fixture_env(tmp_path)
+    # Give NSC3 an optional missing dependency so baseline emits a finding we can ignore
+    nsc_mod = user / "mod" / "ugc_683230077.mod"
+    nsc_mod.write_text(
+        nsc_mod.read_text(encoding="utf-8") + 'dependencies={\n\t"Uninstalled Optional Core"\n}\n',
+        encoding="utf-8",
+    )
+
+    app = create_app(paths=discover_paths(game_dir=game, user_dir=user), data_root=data)
+    client = TestClient(app, base_url="http://127.0.0.1:8765", headers={"X-Codex-Request": "1"})
+
+    client.post("/api/playsets", json={"name": "Source Pack", "slug": "source-pack"})
+    client.put(
+        "/api/playsets/source-pack",
+        json={
+            "items": [
+                {"type": "mod", "registry_id": "mod/ugc_999999999.mod", "enabled": True},
+                {"type": "mod", "registry_id": "mod/ugc_683230077.mod", "enabled": True},
+            ]
+        },
+    )
+    client.post("/api/playsets/source-pack/activate")
+
+    # Duplicate mod registry_id in PUT /api/playsets/{slug} is rejected with 400
+    dup_put = client.put(
+        "/api/playsets/source-pack",
+        json={
+            "items": [
+                {"type": "mod", "registry_id": "mod/ugc_683230077.mod", "enabled": True},
+                {"type": "separator", "id": "s1", "title": "Sep"},
+                {"type": "mod", "registry_id": "mod/ugc_683230077.mod", "enabled": False},
+            ]
+        },
+    )
+    assert dup_put.status_code == 400
+    assert "Duplicate mod registry_id in playset: mod/ugc_683230077.mod" in dup_put.json()["detail"]
+
+    # Seed accepted conflict and ignored baseline finding on source-pack
+    cid = client.get("/api/conflicts").json()["items"][0]["conflict_id"]
+    assert client.post("/api/conflicts/accept", json={"conflict_ids": [cid]}).status_code == 200
+    base_fid = client.get("/api/validate/baseline").json()["findings"][0]["finding_id"]
+    assert (
+        client.post("/api/validate/ignore", json={"source": "baseline", "finding_ids": [base_fid]}).status_code
+        == 200
+    )
+
+    triage_dir = data / "playsets" / ".triage"
+    assert (triage_dir / "source-pack.json").is_file()
+
+    # 1. clone_from copies triage sidecar
+    cloned = client.post(
+        "/api/playsets",
+        json={"name": "Cloned Pack", "slug": "cloned-pack", "clone_from": "source-pack"},
+    )
+    assert cloned.status_code == 200
+    assert (triage_dir / "cloned-pack.json").is_file()
+    client.post("/api/playsets/cloned-pack/activate")
+    assert client.get("/api/status").json()["accepted_conflicts_total"] == 1
+    assert client.get("/api/validate/baseline").json()["ignored_count"] == 1
+
+    # 2. export/json omits codex_triage by default, includes it when include_triage=true
+    exp_default = client.get("/api/playsets/source-pack/export/json").json()["export"]
+    assert "codex_triage" not in exp_default
+
+    exp_with_triage = client.get(
+        "/api/playsets/source-pack/export/json",
+        params={"include_triage": True},
+    ).json()["export"]
+    assert "codex_triage" in exp_with_triage
+    assert len(exp_with_triage["codex_triage"]["accepted_conflicts"]) == 1
+    assert f"baseline:{base_fid}" in exp_with_triage["codex_triage"]["ignored_findings"]
+
+    # Inject malformed/mismatched ignored_findings entries to verify import_triage_dict sanitization
+    exp_with_triage["codex_triage"]["ignored_findings"]["orphan_no_source"] = {"evidence_hash": "abc"}
+    exp_with_triage["codex_triage"]["ignored_findings"][f"baseline:{base_fid}"]["source"] = "wrong_source"
+
+    # 3. import/json writes codex_triage onto the newly allocated unique slug ("source-pack-2")
+    imp_res = client.post("/api/playsets/import/json", json={"data": exp_with_triage, "activate": True})
+    assert imp_res.status_code == 200
+    imp_slug = imp_res.json()["slug"]
+    assert imp_slug == "source-pack-2"
+    assert (triage_dir / f"{imp_slug}.json").is_file()
+    assert client.get("/api/status").json()["accepted_conflicts_total"] == 1
+    assert client.get("/api/validate/baseline").json()["ignored_count"] == 1
+
+    saved_imp_triage = json.loads((triage_dir / f"{imp_slug}.json").read_text(encoding="utf-8"))
+    assert "orphan_no_source" not in saved_imp_triage["ignored_findings"]
+    assert saved_imp_triage["ignored_findings"][f"baseline:{base_fid}"]["source"] == "baseline"
+
+    # 4. delete_playset deletes triage sidecar
+    del_res = client.delete("/api/playsets/cloned-pack")
+    assert del_res.status_code == 200
+    assert not (triage_dir / "cloned-pack.json").exists()
+
+
+def test_reorder_relative_preview_collateral_dependency_gate_and_labelled_snapshot(tmp_path: Path):
+    from stellaris_codex.model.types import PlaysetItem
+
+    game, user, data = _setup_fixture_env(tmp_path)
+    mod_a = tmp_path / "ws" / "683230077"  # NSC3 -> rename to Mod A
+    mod_b = tmp_path / "ws" / "999999999"  # OtherMod -> rename to Mod B
+    mod_c = tmp_path / "ws" / "777777777"  # Mod C (intermediary)
+    mod_d = tmp_path / "ws" / "888888888"  # Mod D (disabled)
+    mod_rp = tmp_path / "ws" / "444444444"  # Mod RP (declares replace_path)
+
+    for p in (mod_a, mod_b, mod_c, mod_d, mod_rp):
+        (p / "gfx").mkdir(parents=True, exist_ok=True)
+        (p / "common" / "species_classes").mkdir(parents=True, exist_ok=True)
+
+    # Pair Tier-1 conflict between Mod A and Mod B
+    (mod_a / "gfx" / "pair_ab.gui").write_text("guiTypes = { a = 1 }\n", encoding="utf-8")
+    (mod_b / "gfx" / "pair_ab.gui").write_text("guiTypes = { b = 2 }\n", encoding="utf-8")
+
+    # Collateral Tier-1 file conflict between Mod A and intermediary Mod C
+    (mod_a / "gfx" / "collateral_ac.gui").write_text("guiTypes = { a = 1 }\n", encoding="utf-8")
+    (mod_c / "gfx" / "collateral_ac.gui").write_text("guiTypes = { c = 3 }\n", encoding="utf-8")
+
+    # Collateral Tier-2 same-basename subfolder tie between Mod A and intermediary Mod C
+    (mod_a / "common" / "buildings" / "sub_a").mkdir(parents=True, exist_ok=True)
+    (mod_c / "common" / "buildings" / "sub_c").mkdir(parents=True, exist_ok=True)
+    (mod_a / "common" / "buildings" / "sub_a" / "99_tie.txt").write_text(
+        "b_tie_ac = { cost = 111 }\n", encoding="utf-8"
+    )
+    (mod_c / "common" / "buildings" / "sub_c" / "99_tie.txt").write_text(
+        "b_tie_ac = { cost = 333 }\n", encoding="utf-8"
+    )
+
+    # Missing reference in Mod A so Script Impact scan has a cached report we can verify stays alive on dry_run
+    (mod_a / "common" / "buildings" / "zz_b.txt").write_text(
+        "b_1 = { cost = 200 prerequisites = { \"tech_missing_xyz\" } }\n", encoding="utf-8"
+    )
+
+    # Replace-path crossing setup: Mod A has a species_classes file suppressed while Mod RP is after Mod A
+    (mod_a / "common" / "species_classes" / "01_a_species.txt").write_text(
+        "SPC_A = { archetype = BIOLOGICAL }\n", encoding="utf-8"
+    )
+
+    (user / "mod" / "ugc_683230077.mod").write_text(
+        f'name="Mod A"\npath="{mod_a.as_posix()}"\nremote_file_id="683230077"\nsupported_version="v4.5.*"\n',
+        encoding="utf-8",
+    )
+    # Mod B depends on Mod A (satisfied when Mod A is before Mod B)
+    (user / "mod" / "ugc_999999999.mod").write_text(
+        f'name="Mod B"\npath="{mod_b.as_posix()}"\nremote_file_id="999999999"\nsupported_version="v4.5.*"\n'
+        'dependencies={\n\t"Mod A"\n}\n',
+        encoding="utf-8",
+    )
+    (user / "mod" / "ugc_777777777.mod").write_text(
+        f'name="Mod C"\npath="{mod_c.as_posix()}"\nremote_file_id="777777777"\nsupported_version="v4.5.*"\n',
+        encoding="utf-8",
+    )
+    (user / "mod" / "ugc_888888888.mod").write_text(
+        f'name="Mod D"\npath="{mod_d.as_posix()}"\nremote_file_id="888888888"\nsupported_version="v4.5.*"\n',
+        encoding="utf-8",
+    )
+    (user / "mod" / "ugc_444444444.mod").write_text(
+        f'name="Mod RP"\npath="{mod_rp.as_posix()}"\nremote_file_id="444444444"\nsupported_version="v4.5.*"\n'
+        'replace_path="common/species_classes"\n',
+        encoding="utf-8",
+    )
+
+    patch_dir = user / "mod" / "codex_patch_demo"
+    patch_dir.mkdir(parents=True, exist_ok=True)
+    (user / "mod" / "codex_patch_demo.mod").write_text(
+        f'name="Codex Patch Demo"\npath="{patch_dir.as_posix()}"\nsupported_version="v4.5.*"\n',
+        encoding="utf-8",
+    )
+
+    app = create_app(paths=discover_paths(game_dir=game, user_dir=user), data_root=data)
+    client = TestClient(app, base_url="http://127.0.0.1:8765", headers={"X-Codex-Request": "1"})
+
+    # Playset order: [Mod A, Mod C, Mod B, Mod D (disabled), Codex Patch Demo]
+    client.post("/api/playsets", json={"name": "Reorder Pack", "slug": "reorder-pack"})
+    client.put(
+        "/api/playsets/reorder-pack",
+        json={
+            "items": [
+                {"type": "mod", "registry_id": "mod/ugc_683230077.mod", "enabled": True},
+                {"type": "mod", "registry_id": "mod/ugc_777777777.mod", "enabled": True},
+                {"type": "mod", "registry_id": "mod/ugc_999999999.mod", "enabled": True},
+                {"type": "mod", "registry_id": "mod/ugc_888888888.mod", "enabled": False},
+                {"type": "mod", "registry_id": "mod/codex_patch_demo.mod", "enabled": True},
+            ]
+        },
+    )
+    client.post("/api/playsets/reorder-pack/activate")
+    # Wipe auto_edit snapshot from initial PUT so we verify dry_run & pre_reorder_conflict cleanly
+    snaps_dir = data / "playsets" / ".snapshots" / "reorder-pack"
+    if snaps_dir.exists():
+        for f in snaps_dir.glob("*.json"):
+            f.unlink()
+
+    # 1. Validation 400 checks
+    assert (
+        client.post(
+            "/api/playsets/no-such-slug/reorder-relative",
+            json={"registry_id": "mod/ugc_683230077.mod", "relation": "after", "target_registry_id": "mod/ugc_999999999.mod"},
+        ).status_code
+        == 404
+    )
+    for bad_body in (
+        {"registry_id": "mod/ugc_683230077.mod", "relation": "after", "target_registry_id": "mod/ugc_683230077.mod"},
+        {"registry_id": "vanilla", "relation": "after", "target_registry_id": "mod/ugc_999999999.mod"},
+        {"registry_id": "mod/ugc_683230077.mod", "relation": "before", "target_registry_id": "vanilla"},
+        {"registry_id": "mod/codex_patch_demo.mod", "relation": "before", "target_registry_id": "mod/ugc_999999999.mod"},
+        {"registry_id": "mod/ugc_683230077.mod", "relation": "after", "target_registry_id": "mod/codex_patch_demo.mod"},
+        {"registry_id": "mod/ugc_888888888.mod", "relation": "after", "target_registry_id": "mod/ugc_999999999.mod"},
+        {"registry_id": "mod/ugc_missing.mod", "relation": "after", "target_registry_id": "mod/ugc_999999999.mod"},
+    ):
+        assert client.post("/api/playsets/reorder-pack/reorder-relative", json=bad_body).status_code == 400
+
+    # Seed a duplicate-mod playset directly on disk to verify reorder-relative's own duplicate guard
+    dup_ps = app.state.codex.store.get_playset("reorder-pack")
+    dup_copy = type(dup_ps)(
+        slug="dup-on-disk",
+        name="Dup On Disk",
+        source="manual",
+        updated_at="2026-12-19T00:00:00Z",
+        items=[
+            PlaysetItem(type="mod", registry_id="mod/ugc_683230077.mod", enabled=True),
+            PlaysetItem(type="mod", registry_id="mod/ugc_999999999.mod", enabled=True),
+            PlaysetItem(type="mod", registry_id="mod/ugc_683230077.mod", enabled=True),
+        ],
+    )
+    app.state.codex.store.save_playset(dup_copy, create_auto_snapshot=False)
+    assert (
+        client.post(
+            "/api/playsets/dup-on-disk/reorder-relative",
+            json={"registry_id": "mod/ugc_683230077.mod", "relation": "after", "target_registry_id": "mod/ugc_999999999.mod"},
+        ).status_code
+        == 400
+    )
+
+    # Accept pair_ab.gui conflict and populate cached Script Impact scan
+    pair_conflict = next(
+        c for c in client.get("/api/conflicts").json()["items"] if c["key"] == "gfx/pair_ab.gui"
+    )
+    client.post("/api/conflicts/accept", json={"conflict_ids": [pair_conflict["conflict_id"]]})
+    assert client.post("/api/validate/script-impact/scan").json()["scanned"] is True
+
+    # 2. dry_run=True preview: computes pair flip, collateral file & object flips, resurfaced accepted,
+    # and new_late_dependencies without mutating disk or invalidating Script Impact cache
+    dry = client.post(
+        "/api/playsets/reorder-pack/reorder-relative",
+        json={
+            "registry_id": "mod/ugc_683230077.mod",
+            "relation": "after",
+            "target_registry_id": "mod/ugc_999999999.mod",
+            "dry_run": True,
+        },
+    )
+    assert dry.status_code == 200
+    dry_body = dry.json()
+    assert dry_body["applied"] is False
+    assert dry_body["snapshot_id"] is None
+    assert dry_body["moved"] == "mod/ugc_683230077.mod"
+    assert dry_body["moved_name"] == "Mod A"
+    assert dry_body["target"] == "mod/ugc_999999999.mod"
+    assert dry_body["target_name"] == "Mod B"
+    assert dry_body["pair_conflicts_flipped"] >= 1
+    assert dry_body["collateral_file_winner_changes"] == 1
+    assert dry_body["collateral_file_samples"] == [
+        {"relpath": "gfx/collateral_ac.gui", "before_mod": "Mod C", "after_mod": "Mod A"}
+    ]
+    assert dry_body["collateral_object_winner_changes"] == 1
+    assert dry_body["resurfaced_accepted_conflicts"] == 1
+    assert dry_body["new_late_dependencies"] == [
+        {
+            "mod": "Mod B",
+            "registry_id": "mod/ugc_999999999.mod",
+            "depends_on": "Mod A",
+            "depends_on_registry_id": "mod/ugc_683230077.mod",
+        }
+    ]
+    assert dry_body["invalidates_caches"] is True
+
+    # Disk order, snapshots, and cached Script Impact report remain untouched after dry_run
+    assert [i["registry_id"] for i in client.get("/api/playsets/reorder-pack").json()["items"][:3]] == [
+        "mod/ugc_683230077.mod",
+        "mod/ugc_777777777.mod",
+        "mod/ugc_999999999.mod",
+    ]
+    assert client.get("/api/playsets/reorder-pack/snapshots").json()["snapshots"] == []
+    assert client.get("/api/validate/script-impact").json()["scanned"] is True
+
+    # 3. dry_run=False without allow_dependency_violation -> 409 Conflict with preview detail
+    blocked = client.post(
+        "/api/playsets/reorder-pack/reorder-relative",
+        json={
+            "registry_id": "mod/ugc_683230077.mod",
+            "relation": "after",
+            "target_registry_id": "mod/ugc_999999999.mod",
+            "dry_run": False,
+        },
+    )
+    assert blocked.status_code == 409
+    assert blocked.json()["detail"]["preview"]["new_late_dependencies"] == dry_body["new_late_dependencies"]
+    assert client.get("/api/playsets/reorder-pack/snapshots").json()["snapshots"] == []
+
+    # Also verify replace_path_crossings > 0 triggers 409 without allow_dependency_violation
+    client.post("/api/playsets", json={"name": "RP Pack", "slug": "rp-pack"})
+    client.put(
+        "/api/playsets/rp-pack",
+        json={
+            "items": [
+                {"type": "mod", "registry_id": "mod/ugc_683230077.mod", "enabled": True},
+                {"type": "mod", "registry_id": "mod/ugc_444444444.mod", "enabled": True},
+                {"type": "mod", "registry_id": "mod/ugc_777777777.mod", "enabled": True},
+            ]
+        },
+    )
+    rp_blocked = client.post(
+        "/api/playsets/rp-pack/reorder-relative",
+        json={
+            "registry_id": "mod/ugc_683230077.mod",
+            "relation": "after",
+            "target_registry_id": "mod/ugc_777777777.mod",
+            "dry_run": False,
+        },
+    )
+    assert rp_blocked.status_code == 409
+    assert rp_blocked.json()["detail"]["preview"]["replace_path_crossings"] >= 1
+
+    # 4. dry_run=False with allow_dependency_violation=True -> applies, cuts pre_reorder_conflict snapshot,
+    # invalidates Script Impact cache, and updates active WorldIndex
+    applied = client.post(
+        "/api/playsets/reorder-pack/reorder-relative",
+        json={
+            "registry_id": "mod/ugc_683230077.mod",
+            "relation": "after",
+            "target_registry_id": "mod/ugc_999999999.mod",
+            "dry_run": False,
+            "allow_dependency_violation": True,
+        },
+    )
+    assert applied.status_code == 200
+    app_body = applied.json()
+    assert app_body["applied"] is True
+    assert app_body["snapshot_id"]
+
+    assert [i["registry_id"] for i in client.get("/api/playsets/reorder-pack").json()["items"][:3]] == [
+        "mod/ugc_777777777.mod",
+        "mod/ugc_999999999.mod",
+        "mod/ugc_683230077.mod",
+    ]
+    snaps = client.get("/api/playsets/reorder-pack/snapshots").json()["snapshots"]
+    assert len(snaps) == 1
+    assert snaps[0]["snapshot_id"] == app_body["snapshot_id"]
+    assert snaps[0]["reason"] == "pre_reorder_conflict"
+    assert snaps[0]["label"] == "Before moving Mod A after Mod B"
+    assert client.get("/api/validate/script-impact").json()["scanned"] is False
+
+
+def test_reorder_relative_catches_third_mod_intermediary_dependency_violation(tmp_path: Path):
+    game, user, data = _setup_fixture_env(tmp_path)
+    mod_a = tmp_path / "ws" / "683230077"
+    mod_b = tmp_path / "ws" / "999999999"
+    mod_c = tmp_path / "ws" / "777777777"
+    (mod_c / "common" / "buildings").mkdir(parents=True, exist_ok=True)
+    (mod_a / "gfx").mkdir(parents=True, exist_ok=True)
+    (mod_b / "gfx").mkdir(parents=True, exist_ok=True)
+    (mod_a / "gfx" / "ab.gui").write_text("guiTypes = { a = 1 }\n", encoding="utf-8")
+    (mod_b / "gfx" / "ab.gui").write_text("guiTypes = { b = 2 }\n", encoding="utf-8")
+
+    (user / "mod" / "ugc_683230077.mod").write_text(
+        f'name="Mod A"\npath="{mod_a.as_posix()}"\nremote_file_id="683230077"\nsupported_version="v4.5.*"\n',
+        encoding="utf-8",
+    )
+    (user / "mod" / "ugc_999999999.mod").write_text(
+        f'name="Mod B"\npath="{mod_b.as_posix()}"\nremote_file_id="999999999"\nsupported_version="v4.5.*"\n',
+        encoding="utf-8",
+    )
+    # Neither Mod A nor Mod B depends on anything, but intermediary Mod C depends on Mod A!
+    (user / "mod" / "ugc_777777777.mod").write_text(
+        f'name="Mod C"\npath="{mod_c.as_posix()}"\nremote_file_id="777777777"\nsupported_version="v4.5.*"\n'
+        'dependencies={\n\t"Mod A"\n}\n',
+        encoding="utf-8",
+    )
+
+    app = create_app(paths=discover_paths(game_dir=game, user_dir=user), data_root=data)
+    client = TestClient(app, base_url="http://127.0.0.1:8765", headers={"X-Codex-Request": "1"})
+
+    client.post("/api/playsets", json={"name": "Intermediary Dep", "slug": "intermediary-dep"})
+    client.put(
+        "/api/playsets/intermediary-dep",
+        json={
+            "items": [
+                {"type": "mod", "registry_id": "mod/ugc_683230077.mod", "enabled": True},
+                {"type": "mod", "registry_id": "mod/ugc_777777777.mod", "enabled": True},
+                {"type": "mod", "registry_id": "mod/ugc_999999999.mod", "enabled": True},
+            ]
+        },
+    )
+    client.post("/api/playsets/intermediary-dep/activate")
+
+    # Moving Mod A after Mod B ([Mod C, Mod B, Mod A]) breaks Mod C -> Mod A!
+    blocked = client.post(
+        "/api/playsets/intermediary-dep/reorder-relative",
+        json={
+            "registry_id": "mod/ugc_683230077.mod",
+            "relation": "after",
+            "target_registry_id": "mod/ugc_999999999.mod",
+        },
+    )
+    assert blocked.status_code == 409
+    assert blocked.json()["detail"]["preview"]["new_late_dependencies"] == [
+        {
+            "mod": "Mod C",
+            "registry_id": "mod/ugc_777777777.mod",
+            "depends_on": "Mod A",
+            "depends_on_registry_id": "mod/ugc_683230077.mod",
+        }
+    ]
+
+    # Alternative direction: moving Mod B before Mod A ([Mod B, Mod A, Mod C]) keeps Mod A before Mod C!
+    clean = client.post(
+        "/api/playsets/intermediary-dep/reorder-relative",
+        json={
+            "registry_id": "mod/ugc_999999999.mod",
+            "relation": "before",
+            "target_registry_id": "mod/ugc_683230077.mod",
+        },
+    )
+    assert clean.status_code == 200
+    assert clean.json()["applied"] is True
+    assert clean.json()["new_late_dependencies"] == []
+
+
+def test_validate_ignore_unignore_endpoints(tmp_path: Path):
+    game, user, data = _setup_fixture_env(tmp_path)
+    mod1_root = tmp_path / "ws" / "683230077"
+    # Give Mod 1 a missing technology reference for Script Impact AND an error.log hit for Baseline
+    (mod1_root / "common" / "buildings" / "zz_b.txt").write_text(
+        'b_1 = { cost = 200 prerequisites = { "tech_nonexistent_1" } }\n',
+        encoding="utf-8",
+    )
+    (user / "logs").mkdir(parents=True, exist_ok=True)
+    error_log = user / "logs" / "error.log"
+    error_log.write_text(
+        '[12:00:00][effect_impl.cpp:42]: Error in file: "common/buildings/zz_b.txt" line: 1\n',
+        encoding="utf-8",
+    )
+
+    app = create_app(paths=discover_paths(game_dir=game, user_dir=user), data_root=data)
+    client = TestClient(app, base_url="http://127.0.0.1:8765", headers={"X-Codex-Request": "1"})
+
+    # Empty finding_ids rejected with 400
+    assert client.post("/api/validate/ignore", json={"source": "baseline", "finding_ids": []}).status_code == 400
+    assert client.post("/api/validate/unignore", json={"source": "baseline", "finding_ids": []}).status_code == 400
+
+    # Unknown baseline finding_id rejected with 404
+    assert (
+        client.post("/api/validate/ignore", json={"source": "baseline", "finding_ids": ["unknown_fid"]}).status_code
+        == 404
+    )
+
+    # 1. Baseline ignore / include_ignored / evidence_hash invalidation / unignore
+    b0 = client.get("/api/validate/baseline").json()
+    assert b0["ignored_count"] == 0
+    log_finding = next(f for f in b0["findings"] if f["code"] == "engine_log_errors")
+    assert log_finding["ignored"] is False
+    fid_log = log_finding["finding_id"]
+
+    ig_res = client.post("/api/validate/ignore", json={"source": "baseline", "finding_ids": [fid_log]})
+    assert ig_res.status_code == 200
+    assert ig_res.json()["changed"] == 1
+    assert ig_res.json()["ignored_count"] == 1
+
+    b1 = client.get("/api/validate/baseline").json()
+    assert b1["ignored_count"] == 1
+    assert all(f["finding_id"] != fid_log for f in b1["findings"])
+    assert "engine_log_errors" not in b1["counts_by_code"]
+
+    b1_all = client.get("/api/validate/baseline", params={"include_ignored": True}).json()
+    assert b1_all["ignored_count"] == 1
+    ig_item = next(f for f in b1_all["findings"] if f["finding_id"] == fid_log)
+    assert ig_item["ignored"] is True
+    assert ig_item["ignored_at"].endswith("Z")
+
+    # Growing error.log changes evidence_hash -> finding automatically re-surfaces!
+    error_log.write_text(
+        '[12:00:00][effect_impl.cpp:42]: Error in file: "common/buildings/zz_b.txt" line: 1\n'
+        '[12:00:01][effect_impl.cpp:43]: Second error in file: "common/buildings/zz_b.txt" line: 1\n',
+        encoding="utf-8",
+    )
+    b_resurfaced = client.get("/api/validate/baseline").json()
+    assert b_resurfaced["ignored_count"] == 0
+    assert any(f["finding_id"] == fid_log and f["ignored"] is False for f in b_resurfaced["findings"])
+
+    # Re-ignore updated evidence, then unignore
+    assert client.post("/api/validate/ignore", json={"source": "baseline", "finding_ids": [fid_log]}).status_code == 200
+    assert client.get("/api/validate/baseline").json()["ignored_count"] == 1
+    unig_b = client.post("/api/validate/unignore", json={"source": "baseline", "finding_ids": [fid_log]})
+    assert unig_b.status_code == 200
+    assert unig_b.json()["changed"] == 1
+    assert unig_b.json()["ignored_count"] == 0
+    assert any(f["finding_id"] == fid_log for f in client.get("/api/validate/baseline").json()["findings"])
+
+    # 2. Script Impact: 409 before scan, overlay on scan & cached GET, 404 on unknown fid, ignore & unignore
+    si_unscanned = client.get("/api/validate/script-impact").json()
+    assert si_unscanned["scanned"] is False
+    assert si_unscanned["ignored_count"] == 0
+    assert (
+        client.post("/api/validate/ignore", json={"source": "script_impact", "finding_ids": ["any"]}).status_code
+        == 409
+    )
+
+    si_scanned = client.post("/api/validate/script-impact/scan").json()
+    assert si_scanned["scanned"] is True
+    assert si_scanned["ignored_count"] == 0
+    assert si_scanned["total_findings"] == 1
+    si_fid = si_scanned["findings"][0]["finding_id"]
+
+    assert (
+        client.post("/api/validate/ignore", json={"source": "script_impact", "finding_ids": ["missing_si_fid"]}).status_code
+        == 404
+    )
+
+    ig_si = client.post("/api/validate/ignore", json={"source": "script_impact", "finding_ids": [si_fid]})
+    assert ig_si.status_code == 200
+    assert ig_si.json()["changed"] == 1
+    assert ig_si.json()["ignored_count"] == 1
+
+    si_hidden = client.get("/api/validate/script-impact").json()
+    assert si_hidden["ignored_count"] == 1
+    assert si_hidden["total_findings"] == 0
+    assert si_hidden["summary"]["total"] == 0
+    assert si_hidden["findings"] == []
+
+    si_shown = client.get("/api/validate/script-impact", params={"include_ignored": True}).json()
+    assert si_shown["ignored_count"] == 1
+    assert si_shown["total_findings"] == 0
+    assert len(si_shown["findings"]) == 1
+    assert si_shown["findings"][0]["ignored"] is True
+
+    unig_si = client.post("/api/validate/unignore", json={"source": "script_impact", "finding_ids": [si_fid]})
+    assert unig_si.status_code == 200
+    assert unig_si.json()["changed"] == 1
+    assert unig_si.json()["ignored_count"] == 0
+    assert client.get("/api/validate/script-impact").json()["total_findings"] == 1
+
 
 
 

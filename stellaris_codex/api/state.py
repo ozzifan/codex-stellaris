@@ -24,6 +24,7 @@ from stellaris_codex.formats.descriptor import discover_descriptors
 from stellaris_codex.formats.workshop_sync import WorkshopSyncResult, sync_workshop_descriptors
 from stellaris_codex.index.cache import LayerManifest, build_or_load_layer_manifest
 from stellaris_codex.index.resolver import VfsLayerInput, WorldIndex, resolve_world_index
+from stellaris_codex.index.vfs import DigestCache
 from stellaris_codex.model.types import GameVersionInfo, ModDescriptor, Playset, StellarisPaths
 from stellaris_codex.patch.workspace import PatchWorkspace
 from stellaris_codex.playsets.paradox_sync import (
@@ -34,6 +35,11 @@ from stellaris_codex.playsets.paradox_sync import (
 )
 from stellaris_codex.playsets.steam_api import SteamWorkshopClient
 from stellaris_codex.playsets.store import PlaysetStore, _atomic_write_json, _slugify_name
+from stellaris_codex.playsets.triage import (
+    PlaysetTriageStore,
+    build_layer_reg_map,
+    compute_conflict_fingerprint,
+)
 from stellaris_codex.validate.baseline import ErrorLogCache
 from stellaris_codex.validate.candidates import CandidatesReport
 from stellaris_codex.validate.script_impact import ScriptImpactReport
@@ -76,6 +82,8 @@ class CodexState:
             self._sweep_stale_tmp_files()
 
         self.store = PlaysetStore(self.playsets_dir)
+        self.triage_store = PlaysetTriageStore(self.playsets_dir, read_only=self.read_only)
+        self._digest_cache: DigestCache = {}
         self.workspace = PatchWorkspace(self.data_root / "codex_patches")
         self.steam_client = SteamWorkshopClient(self.cache_dir / "steam_meta.json")
         self._lock = threading.RLock()
@@ -459,6 +467,7 @@ class CodexState:
             if full:
                 self.vanilla_manifest = None
                 self.mod_manifests.clear()
+                self._digest_cache.clear()
 
             if report_progress:
                 with self._progress_lock:
@@ -527,6 +536,8 @@ class CodexState:
         log_stderr: bool = False,
     ) -> WorldIndex:
         with self._lock:
+            if force_rebuild:
+                self._digest_cache.clear()
             if self.vanilla_manifest is None:
                 if self.paths.game_dir is not None and self.paths.game_dir.is_dir():
                     manifest, warns = build_or_load_layer_manifest(
@@ -622,7 +633,11 @@ class CodexState:
                 if log_stderr:
                     print("[codex] Resolving VFS & object conflicts...", file=sys.stderr)
 
-            new_index = resolve_world_index(layers, compat_version=self._compat_version())
+            new_index = resolve_world_index(
+                layers,
+                compat_version=self._compat_version(),
+                digest_cache=self._digest_cache,
+            )
             new_index.parse_warnings.extend(resolve_warnings)
             self.world_index = new_index
             self.invalidate_candidates()
@@ -631,7 +646,27 @@ class CodexState:
             return self.world_index
 
     def status_payload(self) -> dict[str, Any]:
-        active_ps = self.get_active_playset()
+        lock_acquired = self._lock.acquire(blocking=not self.is_indexing())
+        try:
+            active_ps = self.get_active_playset()
+            world_index = self.world_index
+            descriptors = list(self.descriptors)
+            manifest_warnings = list(self.manifest_warnings)
+            triage_warnings = list(self.triage_store.last_warnings)
+            eff_version = self.effective_game_version()
+            installed_version = self.paths.game_version
+            target_version = self.target_game_version
+            avail_versions = self.available_target_versions()
+            last_sync = self.last_workshop_sync
+            accepted_map = (
+                self.triage_store.accepted_conflicts_map(active_ps.slug)
+                if active_ps is not None
+                else {}
+            )
+        finally:
+            if lock_acquired:
+                self._lock.release()
+
         unapplied = False
         if active_ps is not None and self.paths.user_dir is not None:
             unapplied = has_unapplied_changes(active_ps, self.paths.user_dir)
@@ -643,23 +678,38 @@ class CodexState:
             "additive_merge": 0,
             "duplicate_ok": 0,
         }
-        for c in self.world_index.conflicts:
+        layer_reg_map = build_layer_reg_map(world_index.layers)
+        non_identical_mod_conflicts = 0
+        accepted_mod_conflicts = 0
+        accepted_conflicts_total = 0
+
+        for c in world_index.conflicts:
             if c.scope in scope_counts:
                 scope_counts[c.scope] += 1
+            is_accepted = bool(accepted_map) and (
+                compute_conflict_fingerprint(c, layer_reg_map) in accepted_map
+            )
+            if is_accepted:
+                accepted_conflicts_total += 1
+            if c.scope == "mod_conflict" and not c.identical:
+                non_identical_mod_conflicts += 1
+                if is_accepted:
+                    accepted_mod_conflicts += 1
+
+        unreviewed_mod_conflicts = non_identical_mod_conflicts - accepted_mod_conflicts
 
         warnings: list[str] = []
         seen_w: set[str] = set()
         for w in [
-            *(w for d in self.descriptors for w in d.parse_warnings),
-            *self.manifest_warnings,
-            *self.world_index.parse_warnings,
+            *(w for d in descriptors for w in d.parse_warnings),
+            *manifest_warnings,
+            *world_index.parse_warnings,
+            *triage_warnings,
         ]:
             if w not in seen_w:
                 seen_w.add(w)
                 warnings.append(w)
 
-        eff_version = self.effective_game_version()
-        last_sync = self.last_workshop_sync
         return {
             "paths": {
                 "game_dir": str(self.paths.game_dir) if self.paths.game_dir else None,
@@ -669,18 +719,22 @@ class CodexState:
                 "errors": list(self.paths.errors),
             },
             "game_version": asdict(eff_version) if eff_version else None,
-            "installed_game_version": asdict(self.paths.game_version) if self.paths.game_version else None,
-            "target_game_version": self.target_game_version,
-            "available_target_versions": self.available_target_versions(),
+            "installed_game_version": asdict(installed_version) if installed_version else None,
+            "target_game_version": target_version,
+            "available_target_versions": avail_versions,
             "active_playset_slug": active_ps.slug if active_ps else None,
             "active_playset_name": active_ps.name if active_ps else None,
             "has_unapplied_changes": unapplied,
-            "active_mods": max(0, len(self.world_index.layers) - 1),
-            "total_mods": len(self.descriptors),
-            "layer_count": len(self.world_index.layers),
-            "file_count": len(self.world_index.active_files),
-            "object_count": self.world_index.object_count,
+            "active_mods": max(0, len(world_index.layers) - 1),
+            "total_mods": len(descriptors),
+            "layer_count": len(world_index.layers),
+            "file_count": len(world_index.active_files),
+            "object_count": world_index.object_count,
             "mod_conflicts": scope_counts["mod_conflict"],
+            "non_identical_mod_conflicts": non_identical_mod_conflicts,
+            "accepted_mod_conflicts": accepted_mod_conflicts,
+            "unreviewed_mod_conflicts": unreviewed_mod_conflicts,
+            "accepted_conflicts_total": accepted_conflicts_total,
             "vanilla_overrides": scope_counts["vanilla_override"],
             "vanilla_wins": scope_counts["vanilla_wins"],
             "additive_merges": scope_counts["additive_merge"],

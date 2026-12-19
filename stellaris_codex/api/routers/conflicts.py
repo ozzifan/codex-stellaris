@@ -1,18 +1,34 @@
-"""Conflict listing and diff inspection endpoints."""
+"""Conflict listing, acceptance triage, and diff inspection endpoints."""
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import asdict
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
-from stellaris_codex.api.deps import _serialize_conflict, get_codex_state
-from stellaris_codex.api.schemas import MergeFieldDto, MergePreviewResponse
+from stellaris_codex.api.deps import (
+    _serialize_conflict,
+    _validate_slug_or_400,
+    get_codex_state,
+)
+from stellaris_codex.api.schemas import (
+    AcceptConflictsRequest,
+    ConflictFilterPayload,
+    MergeFieldDto,
+    MergePreviewResponse,
+    UnacceptConflictsRequest,
+)
 from stellaris_codex.api.state import CodexState
-from stellaris_codex.index.resolver import read_layer_bytes, read_layer_lines
+from stellaris_codex.index.resolver import WorldIndex, read_layer_bytes, read_layer_lines
 from stellaris_codex.model.types import ConflictRecord, ProvenanceEntry
 from stellaris_codex.patch.smart_merge import build_merge_preview
+from stellaris_codex.playsets.triage import (
+    _resolve_layer_registry_id,
+    build_layer_reg_map,
+    compute_conflict_fingerprint,
+)
 
 router = APIRouter()
 
@@ -27,6 +43,210 @@ def _entry_by_layer(conflict: ConflictRecord) -> dict[int, ProvenanceEntry]:
     return by_layer
 
 
+def _normalize_category_prefix(raw_category: str) -> str:
+    cat = raw_category.replace("\\", "/").strip("/")
+    if not cat:
+        return "root"
+    parts = cat.split("/")
+    if parts[0].lower() == "common" and len(parts) >= 2:
+        return f"{parts[0]}/{parts[1]}"
+    return parts[0]
+
+
+def _winner_and_loser_tokens(
+    c: ConflictRecord,
+    layer_reg_map: dict[int, str],
+    layer_name_map: dict[int, str],
+) -> tuple[str, set[str], set[str]]:
+    winner_reg = _resolve_layer_registry_id(c.winner_layer, c, layer_reg_map, is_winner=True)
+    winner_reg_lower = winner_reg.lower()
+
+    winner_tokens: set[str] = set()
+    if winner_reg_lower:
+        winner_tokens.add(winner_reg_lower)
+    if c.winner_layer == 0:
+        winner_tokens.add("vanilla")
+    win_name = layer_name_map.get(c.winner_layer)
+    if win_name:
+        winner_tokens.add(win_name.lower())
+    for e in c.timeline:
+        if e.layer_index == c.winner_layer or e.status == "winner":
+            if e.registry_id:
+                winner_tokens.add(e.registry_id.lower())
+            if e.mod_name:
+                winner_tokens.add(e.mod_name.lower())
+
+    loser_tokens: set[str] = set()
+    for idx in c.losing_layers:
+        reg = _resolve_layer_registry_id(idx, c, layer_reg_map, is_winner=False)
+        if not reg or reg.lower() == winner_reg_lower:
+            continue
+        loser_tokens.add(reg.lower())
+        if idx == 0:
+            loser_tokens.add("vanilla")
+        l_name = layer_name_map.get(idx)
+        if l_name:
+            loser_tokens.add(l_name.lower())
+
+    for e in c.timeline:
+        if e.status == "winner":
+            continue
+        reg = "vanilla" if e.layer_index == 0 else (layer_reg_map.get(e.layer_index) or e.registry_id)
+        if not reg or reg.lower() == winner_reg_lower:
+            continue
+        loser_tokens.add(reg.lower())
+        if e.mod_name:
+            loser_tokens.add(e.mod_name.lower())
+
+    return winner_reg, winner_tokens, loser_tokens
+
+
+def _matches_non_category_filters(
+    c: ConflictRecord,
+    filters: ConflictFilterPayload,
+    patched_map: dict[str, list[dict[str, Any]]],
+    layer_reg_map: dict[int, str],
+    layer_name_map: dict[int, str],
+    search_tokens: list[str],
+    mod_lower: str | None,
+    winner_lower: str | None,
+    loser_lower: str | None,
+) -> bool:
+    if filters.scope and filters.scope.lower() != "all" and c.scope != filters.scope:
+        return False
+    if filters.tier and filters.tier.lower() != "all" and c.tier != filters.tier:
+        return False
+    if filters.rule and filters.rule.lower() != "all" and c.rule.upper() != filters.rule.upper():
+        return False
+    if filters.hide_identical and c.identical:
+        return False
+    if filters.hide_patched and c.conflict_id in patched_map:
+        return False
+    if mod_lower and not any(
+        e.registry_id.lower() == mod_lower or e.mod_name.lower() == mod_lower
+        for e in c.timeline
+    ):
+        return False
+
+    if winner_lower is not None or loser_lower is not None:
+        _, winner_tokens, loser_tokens = _winner_and_loser_tokens(c, layer_reg_map, layer_name_map)
+        if winner_lower is not None and winner_lower not in winner_tokens:
+            return False
+        if loser_lower is not None and loser_lower not in loser_tokens:
+            return False
+
+    if search_tokens:
+        key_l = c.key.lower()
+        cat_l = c.category.lower()
+        reason_l = c.resolution_reason.lower()
+        for tok in search_tokens:
+            if tok in key_l or tok in cat_l or tok in reason_l:
+                continue
+            if any(
+                tok in e.mod_name.lower()
+                or tok in e.registry_id.lower()
+                or tok in e.relpath.lower()
+                for e in c.timeline
+            ):
+                continue
+            return False
+
+    return True
+
+
+def _matches_category_filter(c: ConflictRecord, cat_lower: str | None) -> bool:
+    if not cat_lower:
+        return True
+    if cat_lower == "root" and not c.category.strip("/"):
+        return True
+    return c.category.lower().startswith(cat_lower)
+
+
+def _evaluate_conflicts(
+    world_index: WorldIndex,
+    patched_map: dict[str, list[dict[str, Any]]],
+    accepted_map: dict[str, dict[str, Any]],
+    layer_reg_map: dict[int, str],
+    filters: ConflictFilterPayload,
+    *,
+    include_accepted: bool = False,
+) -> tuple[
+    list[tuple[ConflictRecord, str, bool, str | None]],
+    int,
+    int,
+    list[dict[str, Any]],
+]:
+    layer_name_map: dict[int, str] = {0: "Vanilla"}
+    for layer in world_index.layers:
+        layer_name_map[int(layer.layer_index)] = (
+            "Vanilla" if int(layer.layer_index) == 0 else str(layer.mod_name)
+        )
+
+    search_tokens = (
+        filters.search.strip().lower().split()
+        if filters.search and filters.search.strip()
+        else []
+    )
+    cat_lower = (
+        filters.category.strip().lower()
+        if filters.category and filters.category.strip()
+        else None
+    )
+    mod_lower = filters.mod.strip().lower() if filters.mod and filters.mod.strip() else None
+    winner_lower = (
+        filters.winner_mod.strip().lower()
+        if filters.winner_mod and filters.winner_mod.strip()
+        else None
+    )
+    loser_lower = (
+        filters.loser_mod.strip().lower()
+        if filters.loser_mod and filters.loser_mod.strip()
+        else None
+    )
+
+    cat_counter: Counter[str] = Counter()
+    accepted_count = 0
+    unaccepted_count = 0
+    matched_rows: list[tuple[ConflictRecord, str, bool, str | None]] = []
+
+    for c in world_index.conflicts:
+        if not _matches_non_category_filters(
+            c,
+            filters,
+            patched_map,
+            layer_reg_map,
+            layer_name_map,
+            search_tokens,
+            mod_lower,
+            winner_lower,
+            loser_lower,
+        ):
+            continue
+
+        fp = compute_conflict_fingerprint(c, layer_reg_map)
+        acc_rec = accepted_map.get(fp)
+        is_accepted = acc_rec is not None
+        accepted_at = str(acc_rec.get("accepted_at")) if (acc_rec and acc_rec.get("accepted_at")) else None
+
+        if include_accepted or not is_accepted:
+            cat_counter[_normalize_category_prefix(c.category)] += 1
+
+        if not _matches_category_filter(c, cat_lower):
+            continue
+
+        if is_accepted:
+            accepted_count += 1
+        else:
+            unaccepted_count += 1
+
+        if include_accepted or not is_accepted:
+            matched_rows.append((c, fp, is_accepted, accepted_at))
+
+    sorted_cats = sorted(cat_counter.items(), key=lambda kv: (-kv[1], kv[0]))[:12]
+    category_counts = [{"category": cat, "count": cnt} for cat, cnt in sorted_cats]
+    return matched_rows, accepted_count, unaccepted_count, category_counts
+
+
 @router.get("/api/conflicts")
 def list_conflicts(
     scope: str | None = Query(default=None),
@@ -34,53 +254,231 @@ def list_conflicts(
     rule: str | None = Query(default=None),
     category: str | None = Query(default=None),
     mod: str | None = Query(default=None),
+    winner_mod: str | None = Query(default=None),
+    loser_mod: str | None = Query(default=None),
     search: str | None = Query(default=None),
     hide_identical: bool = Query(default=False),
     hide_patched: bool = Query(default=False),
+    include_accepted: bool = Query(default=False),
     limit: int = Query(default=100, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
     state: CodexState = Depends(get_codex_state),
 ) -> dict[str, Any]:
-    filtered: list[ConflictRecord] = []
-    search_lower = search.strip().lower() if search and search.strip() else None
-    cat_lower = category.strip().lower() if category and category.strip() else None
-    mod_lower = mod.strip().lower() if mod and mod.strip() else None
-    patched_map = state.workspace.resolve_patched_conflicts()
+    with state._lock:
+        world_index = state.world_index
+        active_slug = state.active_slug
+        patched_map = state.workspace.resolve_patched_conflicts()
+        accepted_map = (
+            state.triage_store.accepted_conflicts_map(active_slug)
+            if active_slug
+            else {}
+        )
+        layer_reg_map = build_layer_reg_map(world_index.layers)
 
-    for c in state.world_index.conflicts:
-        if scope and scope.lower() != "all" and c.scope != scope:
-            continue
-        if tier and tier.lower() != "all" and c.tier != tier:
-            continue
-        if rule and rule.lower() != "all" and c.rule.upper() != rule.upper():
-            continue
-        if hide_identical and c.identical:
-            continue
-        if hide_patched and c.conflict_id in patched_map:
-            continue
-        if cat_lower and not c.category.lower().startswith(cat_lower):
-            continue
-        if mod_lower and not any(
-            e.registry_id.lower() == mod_lower or e.mod_name.lower() == mod_lower
-            for e in c.timeline
-        ):
-            continue
-        if search_lower and (
-            search_lower not in c.key.lower()
-            and search_lower not in c.category.lower()
-            and search_lower not in c.resolution_reason.lower()
-        ):
-            continue
-        filtered.append(c)
+    filters = ConflictFilterPayload(
+        scope=scope,
+        tier=tier,
+        rule=rule,
+        category=category,
+        mod=mod,
+        winner_mod=winner_mod,
+        loser_mod=loser_mod,
+        search=search,
+        hide_identical=hide_identical,
+        hide_patched=hide_patched,
+    )
+    matched_rows, accepted_count, unaccepted_count, category_counts = _evaluate_conflicts(
+        world_index,
+        patched_map,
+        accepted_map,
+        layer_reg_map,
+        filters,
+        include_accepted=include_accepted,
+    )
 
-    total = len(filtered)
-    page = filtered[offset : offset + limit]
+    total = len(matched_rows)
+    page = matched_rows[offset : offset + limit]
     return {
         "total": total,
         "limit": limit,
         "offset": offset,
-        "items": [_serialize_conflict(c, patched_by=patched_map.get(c.conflict_id, [])) for c in page],
+        "accepted_count": accepted_count,
+        "unaccepted_count": unaccepted_count,
+        "category_counts": category_counts,
+        "items": [
+            _serialize_conflict(
+                c,
+                patched_by=patched_map.get(c.conflict_id, []),
+                resolution_fingerprint=fp,
+                accepted=is_acc,
+                accepted_at=acc_at,
+            )
+            for c, fp, is_acc, acc_at in page
+        ],
     }
+
+
+@router.post("/api/conflicts/accept")
+def accept_conflicts_endpoint(
+    req: AcceptConflictsRequest,
+    state: CodexState = Depends(get_codex_state),
+) -> dict[str, Any]:
+    with state._lock:
+        active_slug = state.active_slug
+        if active_slug is None:
+            raise HTTPException(status_code=400, detail="No active playset selected.")
+
+        mode_ids = bool(req.conflict_ids) and not req.accept_filtered and req.filters is None
+        mode_filtered = req.accept_filtered is True and req.filters is not None and not req.conflict_ids
+        if not (mode_ids or mode_filtered):
+            raise HTTPException(
+                status_code=400,
+                detail="Specify either conflict_ids or accept_filtered=true with filters (mutually exclusive).",
+            )
+
+        world_index = state.world_index
+        layer_reg_map = build_layer_reg_map(world_index.layers)
+        entries: dict[str, dict[str, Any]] = {}
+
+        if mode_ids:
+            requested_set = {cid for cid in req.conflict_ids if cid}
+            matched = [c for c in world_index.conflicts if c.conflict_id in requested_set]
+            if not matched:
+                raise HTTPException(status_code=404, detail="No matching conflicts found.")
+            for c in matched:
+                fp = compute_conflict_fingerprint(c, layer_reg_map)
+                winner_reg = _resolve_layer_registry_id(
+                    c.winner_layer, c, layer_reg_map, is_winner=True
+                )
+                entries[fp] = {
+                    "conflict_id": c.conflict_id,
+                    "tier": c.tier,
+                    "category": c.category,
+                    "key": c.key,
+                    "winner_registry_id": winner_reg,
+                }
+        else:
+            assert req.filters is not None
+            patched_map = state.workspace.resolve_patched_conflicts()
+            accepted_map = state.triage_store.accepted_conflicts_map(active_slug)
+            unaccepted_rows, _, _, _ = _evaluate_conflicts(
+                world_index,
+                patched_map,
+                accepted_map,
+                layer_reg_map,
+                req.filters,
+                include_accepted=False,
+            )
+            for c, fp, _, _ in unaccepted_rows:
+                winner_reg = _resolve_layer_registry_id(
+                    c.winner_layer, c, layer_reg_map, is_winner=True
+                )
+                entries[fp] = {
+                    "conflict_id": c.conflict_id,
+                    "tier": c.tier,
+                    "category": c.category,
+                    "key": c.key,
+                    "winner_registry_id": winner_reg,
+                }
+            if not entries:
+                return {
+                    "playset_slug": active_slug,
+                    "accepted_added": 0,
+                    "total_accepted": len(accepted_map),
+                    "added_fingerprints": [],
+                }
+
+        try:
+            added_fps, total_acc = state.triage_store.accept_conflicts(active_slug, entries)
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+        return {
+            "playset_slug": active_slug,
+            "accepted_added": len(added_fps),
+            "total_accepted": total_acc,
+            "added_fingerprints": added_fps,
+        }
+
+
+@router.post("/api/conflicts/unaccept")
+def unaccept_conflicts_endpoint(
+    req: UnacceptConflictsRequest,
+    state: CodexState = Depends(get_codex_state),
+) -> dict[str, Any]:
+    with state._lock:
+        if req.playset_slug:
+            target_slug = _validate_slug_or_400(req.playset_slug)
+            try:
+                state.store.get_playset(target_slug)
+            except FileNotFoundError as exc:
+                raise HTTPException(
+                    status_code=404, detail=f"Playset not found: {target_slug}"
+                ) from exc
+        else:
+            if state.active_slug is None:
+                raise HTTPException(status_code=400, detail="No active playset selected.")
+            target_slug = state.active_slug
+
+        mode_explicit = (
+            (bool(req.conflict_ids) or bool(req.fingerprints))
+            and not req.unaccept_filtered
+            and req.filters is None
+        )
+        mode_filtered = (
+            req.unaccept_filtered is True
+            and req.filters is not None
+            and not req.conflict_ids
+            and not req.fingerprints
+        )
+        if not (mode_explicit or mode_filtered):
+            raise HTTPException(
+                status_code=400,
+                detail="Specify either conflict_ids/fingerprints or unaccept_filtered=true with filters (mutually exclusive).",
+            )
+
+        world_index = state.world_index
+        layer_reg_map = build_layer_reg_map(world_index.layers)
+        fps: set[str] = set()
+
+        if mode_explicit:
+            fps.update(fp for fp in req.fingerprints if fp)
+            if req.conflict_ids:
+                requested_set = {cid for cid in req.conflict_ids if cid}
+                for c in world_index.conflicts:
+                    if c.conflict_id in requested_set:
+                        fps.add(compute_conflict_fingerprint(c, layer_reg_map))
+        else:
+            if target_slug != state.active_slug:
+                raise HTTPException(
+                    status_code=400,
+                    detail="unaccept_filtered requires targeting the active playset.",
+                )
+            assert req.filters is not None
+            patched_map = state.workspace.resolve_patched_conflicts()
+            accepted_map = state.triage_store.accepted_conflicts_map(target_slug)
+            all_rows, _, _, _ = _evaluate_conflicts(
+                world_index,
+                patched_map,
+                accepted_map,
+                layer_reg_map,
+                req.filters,
+                include_accepted=True,
+            )
+            for _c, fp, is_acc, _acc_at in all_rows:
+                if is_acc:
+                    fps.add(fp)
+
+        try:
+            removed, total_acc = state.triage_store.unaccept_conflicts(target_slug, fps)
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+        return {
+            "playset_slug": target_slug,
+            "unaccepted_removed": removed,
+            "total_accepted": total_acc,
+        }
 
 
 @router.get("/api/conflicts/{conflict_id}/diff")
@@ -90,7 +488,17 @@ def get_conflict_diff(
     right_layer: int = Query(...),
     state: CodexState = Depends(get_codex_state),
 ) -> dict[str, Any]:
-    conflict = next((c for c in state.world_index.conflicts if c.conflict_id == conflict_id), None)
+    with state._lock:
+        world_index = state.world_index
+        active_slug = state.active_slug
+        accepted_map = (
+            state.triage_store.accepted_conflicts_map(active_slug)
+            if active_slug
+            else {}
+        )
+        layer_reg_map = build_layer_reg_map(world_index.layers)
+
+    conflict = next((c for c in world_index.conflicts if c.conflict_id == conflict_id), None)
     if conflict is None:
         raise HTTPException(status_code=404, detail=f"Conflict not found: {conflict_id}")
 
@@ -101,7 +509,7 @@ def get_conflict_diff(
             detail="Requested left_layer or right_layer does not participate in this conflict.",
         )
 
-    layer_by_idx = {l.layer_index: l for l in state.world_index.layers}
+    layer_by_idx = {l.layer_index: l for l in world_index.layers}
     left_entry = entry_by_layer[left_layer]
     right_entry = entry_by_layer[right_layer]
 
@@ -121,6 +529,11 @@ def get_conflict_diff(
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
+    fp = compute_conflict_fingerprint(conflict, layer_reg_map)
+    acc_rec = accepted_map.get(fp)
+    is_accepted = acc_rec is not None
+    accepted_at = str(acc_rec.get("accepted_at")) if (acc_rec and acc_rec.get("accepted_at")) else None
+
     return {
         "conflict_id": conflict_id,
         "left_layer": left_layer,
@@ -128,6 +541,9 @@ def get_conflict_diff(
         "left_text": left_text,
         "right_text": right_text,
         "timeline": [asdict(e) for e in conflict.timeline],
+        "resolution_fingerprint": fp,
+        "accepted": is_accepted,
+        "accepted_at": accepted_at,
     }
 
 

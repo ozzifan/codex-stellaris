@@ -448,13 +448,17 @@ class PlaysetTriageStore:
                 entry = dict(v)
                 if ":" in key_str and key_str.split(":", 1)[0] in _VALID_SOURCES:
                     k_src, k_fid = key_str.split(":", 1)
-                    entry.setdefault("source", k_src)
+                    if not k_fid:
+                        continue
+                    entry["source"] = k_src
                     entry.setdefault("finding_id", k_fid)
                 elif entry.get("source") in _VALID_SOURCES:
                     k_src = str(entry["source"])
                     k_fid = str(entry.get("finding_id") or key_str)
                     key_str = f"{k_src}:{k_fid}"
                     entry["finding_id"] = k_fid
+                else:
+                    continue
                 if not isinstance(entry.get("ignored_at"), str) or not entry.get("ignored_at"):
                     entry["ignored_at"] = now_iso
                 sanitized_ig[key_str] = entry
