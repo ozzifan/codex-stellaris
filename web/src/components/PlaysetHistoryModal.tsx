@@ -30,6 +30,10 @@ const REASON_BADGE: Record<string, { label: string; cls: string }> = {
     label: "Pre-Fix Deps",
     cls: "border-violet-500/40 bg-violet-500/15 text-violet-300",
   },
+  pre_reorder_conflict: {
+    label: "Pre-Flip Order",
+    cls: "border-amber-500/40 bg-amber-500/15 text-amber-300",
+  },
 };
 
 function formatTimestamp(iso: string): string {

@@ -6,7 +6,7 @@ import sqlite3
 import re
 from collections import defaultdict
 from contextlib import closing
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +17,7 @@ from stellaris_codex.validate.rules import (
     AuditFinding,
     Severity,
     analyze_version_signals,
+    make_evidence_hash,
     make_finding_id,
     match_dependency_name,
 )
@@ -127,10 +128,13 @@ def _add_finding(
     detail: str,
     registry_ids: tuple[str, ...],
     suggested_action: str = "",
+    directed: bool = False,
+    evidence_hash: str | None = None,
 ) -> None:
+    fid = make_finding_id(code, registry_ids, directed=directed)
     findings.append(
         AuditFinding(
-            finding_id=make_finding_id(code, registry_ids),
+            finding_id=fid,
             code=code,
             severity=severity,
             category=category,
@@ -138,6 +142,7 @@ def _add_finding(
             detail=detail,
             registry_ids=registry_ids,
             suggested_action=suggested_action,
+            evidence_hash=evidence_hash if evidence_hash is not None else fid,
         )
     )
 
@@ -191,6 +196,7 @@ def _check_dependencies(
                 detail=f"{desc.name} lists uninstalled optional dependencies: {', '.join(missing_deps)}.",
                 registry_ids=(reg_id,),
                 suggested_action="Install the listed mods if needed; Stellaris treats .mod dependencies as optional load-order hints.",
+                evidence_hash=make_evidence_hash("missing_dependency", reg_id, sorted(missing_deps)),
             )
 
         for target_id, pairs in mismatch_targets.items():
@@ -204,7 +210,11 @@ def _check_dependencies(
                 category="dependencies",
                 title=f"Dependency name mismatch in {desc.name}",
                 detail=f"{desc.name} references {dep_labels}, matched to installed mod '{target_label}'.",
-                registry_ids=tuple(sorted({reg_id, target_id})),
+                registry_ids=(reg_id, target_id),
+                directed=True,
+                evidence_hash=make_evidence_hash(
+                    "dependency_name_mismatch", reg_id, target_id, sorted(pairs)
+                ),
             )
 
         for target_id, dep_names in disabled_targets.items():
@@ -217,8 +227,12 @@ def _check_dependencies(
                 category="dependencies",
                 title=f"Disabled dependency for {desc.name}: {target_label}",
                 detail=f"{desc.name} lists {', '.join(dep_names)}, which is installed ({target_label}) but disabled in the active playset.",
-                registry_ids=tuple(sorted({reg_id, target_id})),
+                registry_ids=(reg_id, target_id),
                 suggested_action=f"Enable '{target_label}' above '{desc.name}' if this feature is required.",
+                directed=True,
+                evidence_hash=make_evidence_hash(
+                    "disabled_dependency", reg_id, target_id, sorted(dep_names)
+                ),
             )
 
         for target_id, dep_names in late_targets.items():
@@ -234,8 +248,10 @@ def _check_dependencies(
                     f"{desc.name} (layer {my_layer_idx}) depends on {', '.join(dep_names)} "
                     f"({target_label}, layer {active_layer_by_reg[target_id]}), which loads later."
                 ),
-                registry_ids=tuple(sorted({reg_id, target_id})),
+                registry_ids=(reg_id, target_id),
                 suggested_action=f"Move '{target_label}' above '{desc.name}' in load order.",
+                directed=True,
+                evidence_hash=make_evidence_hash("late_dependency", reg_id, target_id),
             )
 
 
@@ -285,6 +301,9 @@ def _audit_error_log_findings(
             title=f"Engine log errors in {layer.mod_name} ({total_hits})",
             detail=f"error.log attributed {total_hits} error(s) to {layer.mod_name}: {top_paths}.",
             registry_ids=(layer.registry_id,),
+            evidence_hash=make_evidence_hash(
+                "engine_log_errors", layer.registry_id, sorted(path_counts.items())
+            ),
         )
     return error_log_mtime, out_cache
 
@@ -304,17 +323,21 @@ def audit_baseline(
     findings: list[AuditFinding] = []
 
     if playset is not None:
-        enabled_regs = [
-            item.registry_id
-            for item in playset.items
-            if item.type == "mod" and item.enabled and item.registry_id
-        ]
+        enabled_regs = list(
+            dict.fromkeys(
+                item.registry_id
+                for item in playset.items
+                if item.type == "mod" and item.enabled and item.registry_id
+            )
+        )
     else:
-        enabled_regs = [
-            layer.registry_id
-            for layer in sorted(world_index.layers, key=lambda l: l.layer_index)
-            if layer.layer_index > 0
-        ]
+        enabled_regs = list(
+            dict.fromkeys(
+                layer.registry_id
+                for layer in sorted(world_index.layers, key=lambda l: l.layer_index)
+                if layer.layer_index > 0
+            )
+        )
 
     active_layer_by_reg: dict[str, int] = {}
     layer_by_idx = {}
@@ -452,6 +475,7 @@ def audit_baseline(
             detail=f"{mod_label} lost {len(paths)} file(s) to a later mod's replace_path (e.g. {sample}).",
             registry_ids=(reg_id,),
             suggested_action="Review replace_path declarations or move the affected mod below the clobbering mod.",
+            evidence_hash=make_evidence_hash("replace_path_clobber", reg_id, sorted(paths)),
         )
 
     for reg_id, keys in vanilla_fios_by_mod.items():
@@ -467,9 +491,11 @@ def audit_baseline(
             detail=f"{mod_label} has {len(keys)} FIOS object(s) silently beaten by Vanilla (e.g. {sample}).",
             registry_ids=(reg_id,),
             suggested_action="Rename the mod file to sort alphabetically before Vanilla, or create a Codex patch.",
+            evidence_hash=make_evidence_hash("vanilla_wins_fios", reg_id, sorted(keys)),
         )
 
     # Version & Steam delisted checks
+    compat_version = game_version.mods_compatibility_version if game_version else None
     for reg_id in active_regs:
         desc = descriptors[reg_id]
         steam_entry = steam_items.get(desc.remote_file_id) if desc.remote_file_id else None
@@ -485,6 +511,9 @@ def audit_baseline(
                 detail=f"{desc.name} targets '{desc.supported_version}', which is an older major version than the game.",
                 registry_ids=(reg_id,),
                 suggested_action="Verify compatibility or look for an updated version.",
+                evidence_hash=make_evidence_hash(
+                    "major_version_older", reg_id, desc.supported_version, compat_version
+                ),
             )
         elif sig.version_detail == "minor_older":
             _add_finding(
@@ -495,6 +524,9 @@ def audit_baseline(
                 title=f"Minor version older: {desc.name}",
                 detail=f"{desc.name} targets '{desc.supported_version}', an older minor version than the game.",
                 registry_ids=(reg_id,),
+                evidence_hash=make_evidence_hash(
+                    "minor_version_older", reg_id, desc.supported_version, compat_version
+                ),
             )
         elif sig.version_detail == "invalid":
             _add_finding(
@@ -505,6 +537,9 @@ def audit_baseline(
                 title=f"Invalid supported_version: {desc.name}",
                 detail=f"{desc.name} has malformed supported_version '{desc.supported_version}'.",
                 registry_ids=(reg_id,),
+                evidence_hash=make_evidence_hash(
+                    "version_invalid", reg_id, desc.supported_version, compat_version
+                ),
             )
         elif sig.version_detail == "newer":
             _add_finding(
@@ -515,6 +550,9 @@ def audit_baseline(
                 title=f"Newer supported_version: {desc.name}",
                 detail=f"{desc.name} targets '{desc.supported_version}', which is newer than the installed game.",
                 registry_ids=(reg_id,),
+                evidence_hash=make_evidence_hash(
+                    "version_newer", reg_id, desc.supported_version, compat_version
+                ),
             )
 
         if sig.steam_delisted:
@@ -589,7 +627,7 @@ def audit_baseline(
     errors = sum(1 for f in findings if f.severity == "error")
     warnings = sum(1 for f in findings if f.severity == "warning")
     infos = sum(1 for f in findings if f.severity == "info")
-    health_score = max(0, 100 - min(60, 15 * errors) - min(40, 2 * warnings))
+    health_score = compute_health_score(errors, warnings)
 
     counts_by_code: dict[str, int] = {}
     for f in findings:
@@ -608,3 +646,60 @@ def audit_baseline(
         error_log_mtime=error_log_mtime,
     )
     return report, out_cache
+
+
+def compute_health_score(errors: int, warnings: int) -> int:
+    """Compute 0..100 playset health score from active error and warning counts."""
+    return max(0, 100 - min(60, 15 * errors) - min(40, 2 * warnings))
+
+
+def overlay_baseline_triage(
+    report: BaselineReport,
+    ignored_map: dict[str, dict[str, Any]],
+    *,
+    include_ignored: bool = False,
+) -> dict[str, Any]:
+    """Overlay evidence-bound Baseline triage ignores and recompute active summary/health."""
+    annotated: list[tuple[AuditFinding, bool, dict[str, Any] | None]] = []
+    active_findings: list[AuditFinding] = []
+    ignored_count = 0
+
+    for f in report.findings:
+        rec = ignored_map.get(f"baseline:{f.finding_id}")
+        is_ignored = rec is not None and rec.get("evidence_hash") == f.evidence_hash
+        annotated.append((f, is_ignored, rec))
+        if is_ignored:
+            ignored_count += 1
+        else:
+            active_findings.append(f)
+
+    errors = sum(1 for f in active_findings if f.severity == "error")
+    warnings = sum(1 for f in active_findings if f.severity == "warning")
+    infos = sum(1 for f in active_findings if f.severity == "info")
+    summary = {
+        "errors": errors,
+        "warnings": warnings,
+        "infos": infos,
+        "total_findings": len(active_findings),
+        "health_score": compute_health_score(errors, warnings),
+    }
+
+    counts_by_code: dict[str, int] = {}
+    for f in active_findings:
+        counts_by_code[f.code] = counts_by_code.get(f.code, 0) + 1
+
+    visible = annotated if include_ignored else [item for item in annotated if not item[1]]
+    serialized_findings: list[dict[str, Any]] = []
+    for f, is_ignored, rec in visible:
+        item = asdict(f)
+        item["ignored"] = is_ignored
+        item["ignored_at"] = rec.get("ignored_at") if (is_ignored and rec is not None) else None
+        serialized_findings.append(item)
+
+    return {
+        "summary": summary,
+        "counts_by_code": counts_by_code,
+        "ignored_count": ignored_count,
+        "findings": serialized_findings,
+        "error_log_mtime": report.error_log_mtime,
+    }

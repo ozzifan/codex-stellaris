@@ -115,6 +115,13 @@ export function TopBar({
   const applyDisabled =
     !activeSlug || paradoxStatus.blocked_apply || busyAction !== null;
 
+  const unreviewedConflicts = status
+    ? (status.unreviewed_mod_conflicts ?? status.mod_conflicts)
+    : 0;
+  const conflictsTitle = status
+    ? `${unreviewedConflicts} unreviewed of ${status.non_identical_mod_conflicts ?? status.mod_conflicts} non-identical mod conflicts (${status.accepted_mod_conflicts ?? 0} accepted, ${status.mod_conflicts} total incl. identical)`
+    : undefined;
+
   return (
     <header className="border-b border-slate-800/90 bg-slate-900/95 backdrop-blur">
       <div className="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-3 px-4 py-3">
@@ -335,10 +342,13 @@ export function TopBar({
               {status?.active_mods ?? 0}
             </span>
           </div>
-          <div className="flex items-center gap-1.5 rounded-full border border-amber-500/30 bg-amber-500/10 px-3 py-1 text-xs">
+          <div
+            title={conflictsTitle}
+            className="flex items-center gap-1.5 rounded-full border border-amber-500/30 bg-amber-500/10 px-3 py-1 text-xs"
+          >
             <span className="text-amber-200/80">Mod Conflicts</span>
             <span className="font-mono font-semibold text-amber-300">
-              {status?.mod_conflicts ?? 0}
+              {unreviewedConflicts}
             </span>
           </div>
           <div className="flex items-center gap-1.5 rounded-full border border-indigo-500/30 bg-indigo-500/10 px-3 py-1 text-xs">

@@ -63,6 +63,10 @@ def _patch_http_errors() -> Iterator[None]:
 def _serialize_conflict(
     c: ConflictRecord,
     patched_by: list[dict[str, Any]] | None = None,
+    *,
+    resolution_fingerprint: str = "",
+    accepted: bool = False,
+    accepted_at: str | None = None,
 ) -> dict[str, Any]:
     return {
         "conflict_id": c.conflict_id,
@@ -77,6 +81,9 @@ def _serialize_conflict(
         "losing_layers": list(c.losing_layers),
         "timeline": [asdict(entry) for entry in c.timeline],
         "patched_by": list(patched_by or []),
+        "resolution_fingerprint": resolution_fingerprint,
+        "accepted": accepted,
+        "accepted_at": accepted_at,
     }
 
 

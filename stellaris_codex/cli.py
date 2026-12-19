@@ -15,7 +15,7 @@ import uvicorn
 from stellaris_codex.api.app import CodexState, create_app
 from stellaris_codex.api.state_helpers import normalize_target_game_version
 from stellaris_codex.env import discover_paths
-from stellaris_codex.validate.baseline import audit_baseline
+from stellaris_codex.validate.baseline import audit_baseline, overlay_baseline_triage
 from stellaris_codex.validate.candidates import scan_candidates
 
 
@@ -185,13 +185,19 @@ def _run_cli(args: argparse.Namespace, paths) -> int:
         print(f"Game version: {ver_str}")
         print(f"Descriptors:  {status['total_mods']}")
         print(f"Active playset: {status['active_playset_name']} ({status['active_playset_slug']})")
-        print(
+        conflicts_line = (
             f"Conflicts:    mod_conflicts={status['mod_conflicts']}, "
             f"vanilla_overrides={status['vanilla_overrides']}, "
             f"vanilla_wins={status['vanilla_wins']}, "
             f"additive_merges={status['additive_merges']}, "
             f"duplicate_ok={status['duplicate_ok']}"
         )
+        if status.get("accepted_conflicts_total", 0) > 0:
+            conflicts_line += (
+                f" (unreviewed={status['unreviewed_mod_conflicts']}, "
+                f"accepted={status['accepted_mod_conflicts']})"
+            )
+        print(conflicts_line)
         if status["paths"]["errors"]:
             for err in status["paths"]["errors"]:
                 print(f"Path warning: {err}")
@@ -248,18 +254,37 @@ def _run_cli(args: argparse.Namespace, paths) -> int:
             write_cache=False,
         )
 
-        s = report.summary
+        triage_store = getattr(state, "triage_store", None)
+        ignored_map = (
+            triage_store.ignored_findings_map(active_ps.slug, source="baseline")
+            if (triage_store is not None and active_ps is not None)
+            else {}
+        )
+        if hasattr(report, "error_log_mtime"):
+            overlaid = overlay_baseline_triage(report, ignored_map, include_ignored=False)
+        else:
+            overlaid = {
+                "summary": dict(report.summary),
+                "ignored_count": 0,
+                "findings": [
+                    f if isinstance(f, dict) else {"severity": f.severity, "code": f.code, "title": f.title}
+                    for f in report.findings
+                ],
+            }
+
+        s = overlaid["summary"]
+        ignored_suffix = f", ignored={overlaid['ignored_count']}" if overlaid["ignored_count"] > 0 else ""
         tc = candidates_report.tier_counts
         ps_label = f"{active_ps.name} ({active_ps.slug})" if active_ps else "none"
         print(f"Active playset: {ps_label}")
         print(
             f"Health score:   {s['health_score']}/100 "
-            f"(errors={s['errors']}, warnings={s['warnings']}, infos={s['infos']})"
+            f"(errors={s['errors']}, warnings={s['warnings']}, infos={s['infos']}{ignored_suffix})"
         )
-        if report.findings:
+        if overlaid["findings"]:
             print("Top findings:")
-            for f in report.findings[:10]:
-                print(f"  [{f.severity.upper()}] {f.code}: {f.title}")
+            for f in overlaid["findings"][:10]:
+                print(f"  [{f['severity'].upper()}] {f['code']}: {f['title']}")
         print(
             f"Disabled mods:  total={candidates_report.total_candidates} "
             f"(Blocked={tc['Blocked']}, Conflict={tc['Conflict']}, "

@@ -40,6 +40,8 @@ interface ValidateViewProps {
   mods: ModSummary[];
   baselineReport: BaselineReport | null;
   baselineLoading: boolean;
+  baselineShowIgnored?: boolean;
+  onToggleBaselineShowIgnored?: (next: boolean) => void;
   busyAction: string | null;
   onRefreshBaseline: () => void;
   onInspectMod: (registryId: string) => void;
@@ -125,6 +127,8 @@ export function ValidateView({
   mods,
   baselineReport,
   baselineLoading,
+  baselineShowIgnored = false,
+  onToggleBaselineShowIgnored,
   busyAction,
   onRefreshBaseline,
   onInspectMod,
@@ -485,6 +489,8 @@ export function ValidateView({
           onInspectMod={onInspectMod}
           onJumpToConflicts={onJumpToConflicts}
           onJumpToPatchBuilder={onJumpToPatchBuilder}
+          showIgnored={baselineShowIgnored}
+          onToggleShowIgnored={onToggleBaselineShowIgnored}
         />
       )}
 

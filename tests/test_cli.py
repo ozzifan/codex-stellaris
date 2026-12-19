@@ -371,3 +371,147 @@ def test_n12_wildcard_host_warning_and_allow_host_keeps_dns_rebinding_protection
     assert create_calls[-1]["allowed_hosts"] == ["*"]
 
 
+def test_cli_readonly_triage_check_and_validate_strict(tmp_path: Path, monkeypatch, capsys):
+    import json
+
+    from stellaris_codex.api.state import CodexState
+    from stellaris_codex.model.types import Playset, PlaysetItem
+    from stellaris_codex.playsets.store import PlaysetStore
+    from stellaris_codex.playsets.triage import (
+        PlaysetTriageStore,
+        build_layer_reg_map,
+        compute_conflict_fingerprint,
+    )
+    from stellaris_codex.validate.rules import make_finding_id
+
+    game = tmp_path / "game"
+    user = tmp_path / "user"
+    data = tmp_path / "data"
+    (game / "common" / "buildings").mkdir(parents=True)
+    (game / "launcher-settings.json").write_text(
+        json.dumps({"version": "4.5.4", "rawVersion": "v4.5.4", "modsCompatibilityVersion": "4.5"}),
+        encoding="utf-8",
+    )
+    (game / "common" / "buildings" / "00_b.txt").write_text("b_1 = { cost = 100 }\n", encoding="utf-8")
+
+    mod_a = tmp_path / "mods_local" / "mod_a"
+    mod_b = tmp_path / "mods_local" / "mod_b"
+    (mod_a / "common" / "buildings").mkdir(parents=True)
+    (mod_b / "common" / "buildings").mkdir(parents=True)
+    (mod_a / "common" / "buildings" / "50_a.txt").write_text("b_shared = { cost = 150 }\n", encoding="utf-8")
+    (mod_b / "common" / "buildings" / "90_b.txt").write_text("b_shared = { cost = 200 }\n", encoding="utf-8")
+    (mod_a / "gfx").mkdir(parents=True)
+    (mod_b / "gfx").mkdir(parents=True)
+    (mod_a / "gfx" / "same.gui").write_text("guiTypes = {}\n", encoding="utf-8")
+    (mod_b / "gfx" / "same.gui").write_text("guiTypes = {}\n", encoding="utf-8")
+    (mod_a / "gfx" / "diff.gui").write_text("guiTypes = { a = 1 }\n", encoding="utf-8")
+    (mod_b / "gfx" / "diff.gui").write_text("guiTypes = { b = 2 }\n", encoding="utf-8")
+
+    (user / "mod").mkdir(parents=True)
+    (user / "mod" / "a.mod").write_text(
+        f'name="Mod A"\npath="{mod_a.as_posix()}"\nsupported_version="v4.5.*"\n',
+        encoding="utf-8",
+    )
+    (user / "mod" / "b.mod").write_text(
+        f'name="Mod B"\npath="{mod_b.as_posix()}"\nsupported_version="v4.5.*"\n',
+        encoding="utf-8",
+    )
+    (user / "dlc_load.json").write_text(
+        json.dumps({"disabled_dlcs": [], "enabled_mods": []}),
+        encoding="utf-8",
+    )
+
+    # Seed playset directly in data/playsets/cli-ps.json (no cache dir created)
+    playsets_dir = data / "playsets"
+    ps_store = PlaysetStore(playsets_dir)
+    ps_store.save_playset(
+        Playset(
+            slug="cli-ps",
+            name="CLI Playset",
+            source="manual",
+            updated_at="2026-12-19T00:00:00Z",
+            items=[
+                PlaysetItem(type="mod", registry_id="mod/a.mod", enabled=True),
+                PlaysetItem(type="mod", registry_id="mod/b.mod", enabled=True),
+                PlaysetItem(type="mod", registry_id="mod/missing_ghost.mod", enabled=True),
+            ],
+        ),
+        create_auto_snapshot=False,
+    )
+
+    paths = StellarisPaths(game_dir=game, user_dir=user, workshop_dir=tmp_path / "ws_nonexistent")
+    monkeypatch.setattr(cli, "discover_paths", lambda **kwargs: paths)
+
+    # Before ignoring the missing_descriptor baseline error, --validate --strict exits 2
+    assert cli_main(["--validate", "--strict", "--data-root", str(data)]) == 2
+    out_before = capsys.readouterr().out
+    assert "missing_descriptor" in out_before
+    assert "ignored=" not in out_before
+
+    # Before accepting any conflict, --check omits "(unreviewed="
+    assert cli_main(["--check", "--data-root", str(data)]) == 0
+    check_before = capsys.readouterr().out
+    assert "(unreviewed=" not in check_before
+
+    # Compute fingerprint of one non-identical mod_conflict using a read-only CodexState
+    ro_probe = CodexState(paths=paths, data_root=data, read_only=True)
+    reg_map = build_layer_reg_map(ro_probe.world_index.layers)
+    non_id_mod_conflicts = [
+        c for c in ro_probe.world_index.conflicts if c.scope == "mod_conflict" and not c.identical
+    ]
+    assert len(non_id_mod_conflicts) == 2
+    accepted_target = non_id_mod_conflicts[0]
+    fp = compute_conflict_fingerprint(accepted_target, reg_map)
+
+    triage_store = PlaysetTriageStore(playsets_dir, read_only=False)
+    triage_store.accept_conflicts(
+        "cli-ps",
+        {
+            fp: {
+                "conflict_id": accepted_target.conflict_id,
+                "tier": accepted_target.tier,
+                "category": accepted_target.category,
+                "key": accepted_target.key,
+                "winner_registry_id": "mod/b.mod",
+            }
+        },
+    )
+    err_fid = make_finding_id("missing_descriptor", ("mod/missing_ghost.mod",))
+    triage_store.ignore_findings(
+        "cli-ps",
+        {
+            f"baseline:{err_fid}": {
+                "source": "baseline",
+                "finding_id": err_fid,
+                "evidence_hash": err_fid,
+                "code": "missing_descriptor",
+                "title": "Missing descriptor: mod/missing_ghost.mod",
+            }
+        },
+        source="baseline",
+    )
+
+    def _snapshot_tree(root: Path) -> dict[str, tuple[int, bytes]]:
+        return {
+            p.relative_to(root).as_posix(): (p.stat().st_mtime_ns, p.read_bytes())
+            for p in sorted(root.rglob("*"))
+            if p.is_file()
+        }
+
+    before_tree = _snapshot_tree(data)
+
+    # 1. --check reads sidecar read-only and prints (unreviewed=1, accepted=1)
+    assert cli_main(["--check", "--data-root", str(data)]) == 0
+    check_after = capsys.readouterr().out
+    assert "(unreviewed=1, accepted=1)" in check_after
+    assert _snapshot_tree(data) == before_tree
+
+    # 2. --validate --strict respects ignored baseline error -> exit 0, health 100/100, ignored=1
+    assert cli_main(["--validate", "--strict", "--data-root", str(data)]) == 0
+    val_after = capsys.readouterr().out
+    assert "Health score:   100/100 (errors=0, warnings=0, infos=0, ignored=1)" in val_after
+    assert "missing_descriptor" not in val_after
+    assert _snapshot_tree(data) == before_tree
+
+
+

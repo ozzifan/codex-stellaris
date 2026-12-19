@@ -169,6 +169,46 @@ class TargetGameVersionRequest(BaseModel):
     target_version: str | None = None
 
 
+class ConflictFilterPayload(BaseModel):
+    scope: str | None = None
+    tier: str | None = None
+    rule: str | None = None
+    category: str | None = None
+    mod: str | None = None
+    winner_mod: str | None = None
+    loser_mod: str | None = None
+    search: str | None = None
+    hide_identical: bool = False
+    hide_patched: bool = False
+
+
+class AcceptConflictsRequest(BaseModel):
+    conflict_ids: list[str] = Field(default_factory=list)
+    accept_filtered: bool = False
+    filters: ConflictFilterPayload | None = None
+
+
+class UnacceptConflictsRequest(BaseModel):
+    conflict_ids: list[str] = Field(default_factory=list)
+    fingerprints: list[str] = Field(default_factory=list)
+    unaccept_filtered: bool = False
+    filters: ConflictFilterPayload | None = None
+    playset_slug: str | None = None
+
+
+class RelativeReorderRequest(BaseModel):
+    registry_id: str
+    relation: Literal["before", "after"]
+    target_registry_id: str
+    dry_run: bool = False
+    allow_dependency_violation: bool = False
+
+
+class ValidateIgnoreRequest(BaseModel):
+    source: Literal["baseline", "script_impact"]
+    finding_ids: list[str] = Field(default_factory=list)
+
+
 class ParadoxStatusResponse(BaseModel):
     model_config = ConfigDict(extra="allow")
     stellaris_running: bool
@@ -258,6 +298,10 @@ class StatusResponse(BaseModel):
     file_count: int = 0
     object_count: int = 0
     mod_conflicts: int = 0
+    non_identical_mod_conflicts: int = 0
+    accepted_mod_conflicts: int = 0
+    unreviewed_mod_conflicts: int = 0
+    accepted_conflicts_total: int = 0
     vanilla_overrides: int = 0
     vanilla_wins: int = 0
     additive_merges: int = 0

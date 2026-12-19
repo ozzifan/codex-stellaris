@@ -19,7 +19,7 @@ Browser UI (React, web/src)  ──HTTP──▶  FastAPI server (stellaris_code
    - **Tier 1 (`build_vfs_plan`):** Applies `replace_path` rules and same-path `LOAD_ORDER` overrides.
    - **Tier 2 (`resolve_world_index`):** Groups Clausewitz objects by folder & ID and picks winners via `FIOS`, `LIOS`, `MERGE`, `DUPL`, `LOCA_ORDINARY`, or `LOCA_REPLACE` rules.
 4. **Consumers:**
-   - **Playsets & Launcher Sync (`playsets/`):** Manages `playsets/<slug>.json`, snapshots, dependency sorting, and atomic sync to `dlc_load.json` and `launcher-v2.sqlite`.
+   - **Playsets, Triage Sidecar & Launcher Sync (`playsets/`):** Manages `playsets/<slug>.json`, per-playset sidecar conflict acceptance and validation ignore records (`playsets/triage.py` under `playsets/.triage/<slug>.json`), snapshots, dependency sorting, and atomic sync to `dlc_load.json` and `launcher-v2.sqlite`.
    - **Patch Builder (`patch/`):** Stores patch entries in a Git-backed `codex_patches/` workspace, materializes deterministic `~zz_` / `!00_` files, and deploys `.codex_managed` folders to `user_dir/mod/`.
    - **Validate (`validate/`):** Runs baseline health audits, candidate triage, non-mutating What-If simulations, and static Script Impact analysis.
    - **Catalog & Tech Whiteboard (`catalog/`):** Builds English encyclopedia views and the interactive technology prerequisite graph.
@@ -34,4 +34,5 @@ Browser UI (React, web/src)  ──HTTP──▶  FastAPI server (stellaris_code
 ## Frontend (`web/src/`)
 
 - Single React 19 + TypeScript + Tailwind v4 app built with Vite into `stellaris_codex/static/` so Python-only users do not need Node.js.
+- Modular view and triage components including `web/src/components/conflicts/` (`ConflictFilterBar.tsx`, `ConflictBulkBar.tsx`, `ConflictRow.tsx`, `ReorderPreviewModal.tsx`) and `web/src/components/validate/` (`BaselineAuditPanel.tsx`).
 - All HTTP requests go through `requestJson()` in `web/src/api/client.ts`.

@@ -6,9 +6,9 @@ import hashlib
 import posixpath
 import time
 from collections import defaultdict, deque
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
-from typing import Literal
+from typing import Any, Literal
 
 from stellaris_codex.formats.clausewitz import _Token, _find_matching_rbrace, _tokenize_clausewitz
 from stellaris_codex.index.cache import _CLAUSEWITZ_ROOTS
@@ -113,6 +113,7 @@ class ScriptImpactReport:
     summary: dict[str, int]
     override_groups: list[OverrideImpactGroup]
     findings: list[ScriptImpactFinding]
+    all_findings: tuple[ScriptImpactFinding, ...] = field(default=(), repr=False)
 
 
 def _finding_id(
@@ -921,7 +922,98 @@ def analyze_script_impact(
         summary=summary,
         override_groups=override_groups,
         findings=all_findings[:_MAX_FINDINGS],
+        all_findings=tuple(all_findings),
     )
+
+
+def script_impact_evidence_hash(finding: ScriptImpactFinding) -> str:
+    """Compute a 16-char SHA-256 digest binding a Script Impact ignore to `finding_id` and `call_site_count`."""
+    payload = f"{finding.finding_id}|{finding.call_site_count}"
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+
+
+def overlay_script_impact_triage(
+    report: ScriptImpactReport,
+    ignored_map: dict[str, dict[str, Any]],
+    *,
+    include_ignored: bool = False,
+) -> dict[str, Any]:
+    """Overlay Script Impact triage ignores over pre-cap `all_findings`, backfilling under the 500 cap."""
+    if not report.scanned:
+        return {
+            "scanned": False,
+            "playset_slug": report.playset_slug,
+            "generated_at": report.generated_at,
+            "elapsed_ms": report.elapsed_ms,
+            "affected_mod_count": report.affected_mod_count,
+            "scanned_file_count": report.scanned_file_count,
+            "truncated": report.truncated,
+            "total_findings": report.total_findings,
+            "ignored_count": 0,
+            "summary": dict(report.summary),
+            "override_groups": [asdict(g) for g in report.override_groups],
+            "findings": [
+                {**asdict(f), "ignored": False, "ignored_at": None}
+                for f in report.findings
+            ],
+        }
+
+    source_findings = list(report.all_findings) if report.all_findings else list(report.findings)
+    annotated: list[tuple[ScriptImpactFinding, bool, dict[str, Any] | None]] = []
+    active_findings: list[ScriptImpactFinding] = []
+    ignored_count = 0
+
+    for f in source_findings:
+        rec = ignored_map.get(f"script_impact:{f.finding_id}")
+        is_ignored = (
+            rec is not None
+            and rec.get("evidence_hash") == script_impact_evidence_hash(f)
+        )
+        annotated.append((f, is_ignored, rec))
+        if is_ignored:
+            ignored_count += 1
+        else:
+            active_findings.append(f)
+
+    total_findings = len(active_findings)
+    summary = {
+        "total": total_findings,
+        "errors": sum(1 for f in active_findings if f.severity == "error"),
+        "warnings": sum(1 for f in active_findings if f.severity == "warning"),
+        "infos": sum(1 for f in active_findings if f.severity == "info"),
+        "missing_reference": sum(1 for f in active_findings if f.kind == "missing_reference"),
+        "broken_reference": sum(1 for f in active_findings if f.kind == "broken_reference"),
+        "dropped_producer": sum(1 for f in active_findings if f.kind == "dropped_producer"),
+        "overridden_dependency": sum(1 for f in active_findings if f.kind == "overridden_dependency"),
+    }
+    override_groups = [asdict(g) for g in _build_override_groups(active_findings)]
+    affected_mod_count = len({f.affected_registry_id for f in active_findings})
+
+    visible_pool = annotated if include_ignored else [item for item in annotated if not item[1]]
+    truncated = len(visible_pool) > _MAX_FINDINGS
+    visible = visible_pool[:_MAX_FINDINGS]
+
+    serialized_findings: list[dict[str, Any]] = []
+    for f, is_ignored, rec in visible:
+        item = asdict(f)
+        item["ignored"] = is_ignored
+        item["ignored_at"] = rec.get("ignored_at") if (is_ignored and rec is not None) else None
+        serialized_findings.append(item)
+
+    return {
+        "scanned": True,
+        "playset_slug": report.playset_slug,
+        "generated_at": report.generated_at,
+        "elapsed_ms": report.elapsed_ms,
+        "affected_mod_count": affected_mod_count,
+        "scanned_file_count": report.scanned_file_count,
+        "truncated": truncated,
+        "total_findings": total_findings,
+        "ignored_count": ignored_count,
+        "summary": summary,
+        "override_groups": override_groups,
+        "findings": serialized_findings,
+    }
 
 
 def _emit_dropped_producers(

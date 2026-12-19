@@ -1,23 +1,27 @@
-"""Baseline validation, candidate mod scoring, and what-if simulation endpoints."""
+"""Baseline validation, triage ignore/unignore, candidate mod scoring, and what-if simulation endpoints."""
 
 from __future__ import annotations
 
 from dataclasses import asdict
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 
 from stellaris_codex.api.deps import get_codex_state
-from stellaris_codex.api.schemas import WhatIfRequestPayload
+from stellaris_codex.api.schemas import ValidateIgnoreRequest, WhatIfRequestPayload
 from stellaris_codex.api.state import CodexState
 from stellaris_codex.index.cache import LayerManifest, build_or_load_layer_manifest
-from stellaris_codex.validate.baseline import audit_baseline
+from stellaris_codex.validate.baseline import audit_baseline, overlay_baseline_triage
 from stellaris_codex.validate.candidates import (
     _get_candidate_descriptors,
     build_active_lookup_maps,
     score_candidates_from_manifests,
 )
-from stellaris_codex.validate.script_impact import analyze_script_impact
+from stellaris_codex.validate.script_impact import (
+    analyze_script_impact,
+    overlay_script_impact_triage,
+    script_impact_evidence_hash,
+)
 from stellaris_codex.validate.whatif import (
     WhatIfAddMod,
     WhatIfReorder,
@@ -29,7 +33,10 @@ router = APIRouter()
 
 
 @router.get("/api/validate/baseline")
-def validate_baseline(state: CodexState = Depends(get_codex_state)) -> dict[str, Any]:
+def validate_baseline(
+    include_ignored: bool = Query(default=False),
+    state: CodexState = Depends(get_codex_state),
+) -> dict[str, Any]:
     with state._lock:
         ps = state.get_active_playset()
         steam_items = state.steam_client._load_cache().get("items", {})
@@ -45,7 +52,16 @@ def validate_baseline(state: CodexState = Depends(get_codex_state)) -> dict[str,
             error_log_cache=state.error_log_cache,
         )
         state.error_log_cache = updated_cache
-        return asdict(report)
+        ignored_map = (
+            state.triage_store.ignored_findings_map(ps.slug, source="baseline")
+            if ps is not None
+            else {}
+        )
+        return overlay_baseline_triage(
+            report,
+            ignored_map,
+            include_ignored=include_ignored,
+        )
 
 
 @router.get("/api/validate/candidates")
@@ -188,11 +204,24 @@ def validate_whatif(
 
 
 @router.get("/api/validate/script-impact")
-def validate_script_impact_cached(state: CodexState = Depends(get_codex_state)) -> dict[str, Any]:
+def validate_script_impact_cached(
+    include_ignored: bool = Query(default=False),
+    state: CodexState = Depends(get_codex_state),
+) -> dict[str, Any]:
     with state._lock:
-        if state.script_impact_report is not None:
-            return asdict(state.script_impact_report)
         playset_slug = state.active_slug
+        if state.script_impact_report is not None:
+            slug_for_triage = state.script_impact_report.playset_slug or playset_slug
+            ignored_map = (
+                state.triage_store.ignored_findings_map(slug_for_triage, source="script_impact")
+                if slug_for_triage
+                else {}
+            )
+            return overlay_script_impact_triage(
+                state.script_impact_report,
+                ignored_map,
+                include_ignored=include_ignored,
+            )
     return {
         "scanned": False,
         "playset_slug": playset_slug,
@@ -202,6 +231,7 @@ def validate_script_impact_cached(state: CodexState = Depends(get_codex_state)) 
         "scanned_file_count": 0,
         "truncated": False,
         "total_findings": 0,
+        "ignored_count": 0,
         "summary": {
             "total": 0,
             "errors": 0,
@@ -218,7 +248,10 @@ def validate_script_impact_cached(state: CodexState = Depends(get_codex_state)) 
 
 
 @router.post("/api/validate/script-impact/scan")
-def validate_script_impact_scan(state: CodexState = Depends(get_codex_state)) -> dict[str, Any]:
+def validate_script_impact_scan(
+    include_ignored: bool = Query(default=False),
+    state: CodexState = Depends(get_codex_state),
+) -> dict[str, Any]:
     with state._lock:
         scan_epoch = state._script_impact_epoch
         world_index = state.world_index
@@ -229,4 +262,142 @@ def validate_script_impact_scan(state: CodexState = Depends(get_codex_state)) ->
     with state._lock:
         if state._script_impact_epoch == scan_epoch:
             state.script_impact_report = report
-        return asdict(report)
+        slug_for_triage = report.playset_slug or state.active_slug
+        ignored_map = (
+            state.triage_store.ignored_findings_map(slug_for_triage, source="script_impact")
+            if slug_for_triage
+            else {}
+        )
+        return overlay_script_impact_triage(
+            report,
+            ignored_map,
+            include_ignored=include_ignored,
+        )
+
+
+@router.post("/api/validate/ignore")
+def validate_ignore_findings(
+    req: ValidateIgnoreRequest,
+    state: CodexState = Depends(get_codex_state),
+) -> dict[str, Any]:
+    with state._lock:
+        ps = state.get_active_playset()
+        if ps is None:
+            raise HTTPException(status_code=400, detail="No active playset selected.")
+
+        prefix = f"{req.source}:"
+        norm_ids = [
+            raw[len(prefix) :] if raw.startswith(prefix) else raw
+            for fid in req.finding_ids
+            if (raw := fid.strip())
+        ]
+        if not norm_ids:
+            raise HTTPException(status_code=400, detail="finding_ids must not be empty.")
+
+        entries: dict[str, dict[str, Any]] = {}
+        if req.source == "baseline":
+            steam_items = state.steam_client._load_cache().get("items", {})
+            report, updated_cache = audit_baseline(
+                playset=ps,
+                world_index=state.world_index,
+                descriptors=state.descriptor_map,
+                steam_items=steam_items,
+                game_version=state.effective_game_version(),
+                user_dir=state.paths.user_dir,
+                patch_workspace=state.workspace,
+                include_error_log=True,
+                error_log_cache=state.error_log_cache,
+            )
+            state.error_log_cache = updated_cache
+            by_id = {f.finding_id: f for f in report.findings}
+            for fid in norm_ids:
+                if fid not in by_id:
+                    raise HTTPException(
+                        status_code=404,
+                        detail=f"Baseline finding not found: {fid}",
+                    )
+            for fid in norm_ids:
+                f = by_id[fid]
+                entries[f"baseline:{fid}"] = {
+                    "source": "baseline",
+                    "finding_id": fid,
+                    "evidence_hash": f.evidence_hash,
+                    "code": f.code,
+                    "title": f.title,
+                }
+        else:
+            if state.script_impact_report is None or not state.script_impact_report.scanned:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Run a Script Impact scan before ignoring findings.",
+                )
+            source_list = (
+                state.script_impact_report.all_findings
+                or state.script_impact_report.findings
+            )
+            by_si_id = {f.finding_id: f for f in source_list}
+            for fid in norm_ids:
+                if fid not in by_si_id:
+                    raise HTTPException(
+                        status_code=404,
+                        detail=f"Script Impact finding not found: {fid}",
+                    )
+            for fid in norm_ids:
+                sf = by_si_id[fid]
+                entries[f"script_impact:{fid}"] = {
+                    "source": "script_impact",
+                    "finding_id": fid,
+                    "evidence_hash": script_impact_evidence_hash(sf),
+                    "code": sf.kind,
+                    "title": sf.title,
+                }
+
+        try:
+            changed, ignored_total = state.triage_store.ignore_findings(
+                ps.slug,
+                entries,
+                source=req.source,
+            )
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+        return {
+            "playset_slug": ps.slug,
+            "source": req.source,
+            "changed": changed,
+            "ignored_count": ignored_total,
+        }
+
+
+@router.post("/api/validate/unignore")
+def validate_unignore_findings(
+    req: ValidateIgnoreRequest,
+    state: CodexState = Depends(get_codex_state),
+) -> dict[str, Any]:
+    with state._lock:
+        ps = state.get_active_playset()
+        if ps is None:
+            raise HTTPException(status_code=400, detail="No active playset selected.")
+
+        cleaned = [raw for fid in req.finding_ids if (raw := fid.strip())]
+        if not cleaned:
+            raise HTTPException(status_code=400, detail="finding_ids must not be empty.")
+
+        prefix = f"{req.source}:"
+        keys = [fid if fid.startswith(prefix) else f"{prefix}{fid}" for fid in cleaned]
+
+        try:
+            removed, ignored_total = state.triage_store.unignore_findings(
+                ps.slug,
+                keys,
+                source=req.source,
+            )
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+        return {
+            "playset_slug": ps.slug,
+            "source": req.source,
+            "changed": removed,
+            "ignored_count": ignored_total,
+        }

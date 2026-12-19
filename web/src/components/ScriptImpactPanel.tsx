@@ -6,10 +6,13 @@ import {
   ChevronDown,
   ChevronRight,
   Code2,
+  Eye,
+  EyeOff,
   Info,
   Loader2,
   Play,
   RefreshCw,
+  RotateCcw,
   Search,
   ShieldCheck,
   Swords,
@@ -97,12 +100,16 @@ export function ScriptImpactPanel({
   const [searchText, setSearchText] = useState("");
   const [overrideSummaryOpen, setOverrideSummaryOpen] = useState(true);
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
+  const [showIgnored, setShowIgnored] = useState(false);
+  const [ignoringId, setIgnoringId] = useState<string | null>(null);
 
-  const loadCached = useCallback(async () => {
+  const loadCached = useCallback(async (includeIgnored = false) => {
     setLoading(true);
     setError(null);
     try {
-      const data = await api.fetchScriptImpact();
+      const data = includeIgnored
+        ? await api.fetchScriptImpact(true)
+        : await api.fetchScriptImpact();
       setReport(data);
     } catch (err) {
       setError(err instanceof ApiError ? err.detail : "Failed to load script impact report.");
@@ -112,20 +119,47 @@ export function ScriptImpactPanel({
   }, []);
 
   useEffect(() => {
-    void loadCached();
-  }, [loadCached, activePlaysetSlug]);
+    void loadCached(showIgnored);
+  }, [loadCached, showIgnored, activePlaysetSlug]);
 
   const handleScan = async () => {
     setScanning(true);
     setError(null);
     try {
-      const data = await api.scanScriptImpact();
+      const data = showIgnored
+        ? await api.scanScriptImpact(true)
+        : await api.scanScriptImpact();
       setReport(data);
       setExpandedIds({});
     } catch (err) {
       setError(err instanceof ApiError ? err.detail : "Failed to scan script impact.");
     } finally {
       setScanning(false);
+    }
+  };
+
+  const handleToggleIgnore = async (finding: ScriptImpactFindingDto) => {
+    setIgnoringId(finding.finding_id);
+    setError(null);
+    try {
+      if (finding.ignored) {
+        await api.unignoreFindings({
+          source: "script_impact",
+          finding_ids: [finding.finding_id],
+        });
+      } else {
+        await api.ignoreFindings({
+          source: "script_impact",
+          finding_ids: [finding.finding_id],
+        });
+      }
+      await loadCached(showIgnored);
+    } catch (err) {
+      setError(
+        err instanceof ApiError ? err.detail : "Failed to update script impact ignore state.",
+      );
+    } finally {
+      setIgnoringId(null);
     }
   };
 
@@ -490,6 +524,24 @@ export function ScriptImpactPanel({
               />
             </div>
 
+            <button
+              type="button"
+              aria-pressed={showIgnored}
+              onClick={() => setShowIgnored((prev) => !prev)}
+              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition ${
+                showIgnored
+                  ? "border-cyan-500/50 bg-cyan-500/20 text-cyan-200"
+                  : "border-slate-700 bg-slate-800/80 text-slate-300 hover:bg-slate-700"
+              }`}
+            >
+              {showIgnored ? (
+                <Eye className="h-3 w-3 text-cyan-300" />
+              ) : (
+                <EyeOff className="h-3 w-3 text-slate-400" />
+              )}
+              <span>Show Ignored ({report.ignored_count ?? 0})</span>
+            </button>
+
             <span className="text-[11px] text-slate-400">
               {filteredFindings.length} / {report.findings.length} shown
             </span>
@@ -512,7 +564,9 @@ export function ScriptImpactPanel({
                   key={finding.finding_id}
                   finding={finding}
                   expanded={Boolean(expandedIds[finding.finding_id])}
+                  ignoring={ignoringId === finding.finding_id}
                   onToggle={() => toggleExpanded(finding.finding_id)}
+                  onToggleIgnore={() => void handleToggleIgnore(finding)}
                   onInspectMod={onInspectMod}
                   onJumpToConflicts={onJumpToConflicts}
                 />
@@ -528,21 +582,30 @@ export function ScriptImpactPanel({
 function ScriptImpactFindingRow({
   finding,
   expanded,
+  ignoring,
   onToggle,
+  onToggleIgnore,
   onInspectMod,
   onJumpToConflicts,
 }: {
   finding: ScriptImpactFindingDto;
   expanded: boolean;
+  ignoring: boolean;
   onToggle: () => void;
+  onToggleIgnore: () => void;
   onInspectMod: (registryId: string) => void;
   onJumpToConflicts: (registryId?: string) => void;
 }) {
   const sev = severityBadge(finding.severity);
   const kind = kindBadge(finding.kind);
+  const isIgnored = Boolean(finding.ignored);
 
   return (
-    <div className="rounded-lg border border-slate-800 bg-slate-900/60 text-xs">
+    <div
+      className={`rounded-lg border border-slate-800 bg-slate-900/60 text-xs ${
+        isIgnored ? "opacity-65" : ""
+      }`}
+    >
       <div className="flex flex-wrap items-start justify-between gap-2 p-3">
         <div className="min-w-0 flex-1 space-y-1.5">
           <div className="flex flex-wrap items-center gap-1.5">
@@ -581,6 +644,12 @@ function ScriptImpactFindingRow({
             <span className="rounded-full bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-slate-300">
               {finding.call_site_count} {finding.call_site_count === 1 ? "call site" : "call sites"}
             </span>
+
+            {isIgnored && (
+              <span className="rounded border border-slate-600 bg-slate-800 px-1.5 py-0.5 text-[10px] font-medium text-slate-300">
+                Ignored
+              </span>
+            )}
           </div>
 
           <div className="font-semibold text-slate-100">{finding.title}</div>
@@ -622,6 +691,28 @@ function ScriptImpactFindingRow({
               View Conflicts
             </button>
           )}
+          <button
+            type="button"
+            disabled={ignoring}
+            onClick={onToggleIgnore}
+            className={`inline-flex items-center gap-1 rounded border px-2 py-1 text-[11px] font-medium transition disabled:opacity-40 ${
+              isIgnored
+                ? "border-amber-500/40 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20"
+                : "border-slate-700 bg-slate-800/80 text-slate-300 hover:bg-slate-700"
+            }`}
+          >
+            {isIgnored ? (
+              <>
+                <RotateCcw className="h-3 w-3" />
+                Un-ignore
+              </>
+            ) : (
+              <>
+                <EyeOff className="h-3 w-3" />
+                Ignore
+              </>
+            )}
+          </button>
         </div>
       </div>
 

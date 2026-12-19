@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import re
 import shutil
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -20,7 +21,7 @@ _UGC_RE = re.compile(r"ugc_(\d+)\.mod$", re.IGNORECASE)
 MAX_SNAPSHOTS_PER_PLAYSET = 25
 AUTO_EDIT_COALESCE_SECONDS = 10.0
 
-SnapshotReason = Literal["auto_edit", "manual", "pre_restore", "pre_fix_deps"]
+SnapshotReason = Literal["auto_edit", "manual", "pre_restore", "pre_fix_deps", "pre_reorder_conflict"]
 
 
 @dataclass
@@ -114,6 +115,26 @@ def _parse_utc(ts: str) -> datetime:
 
 def _items_equal(a: list[PlaysetItem], b: list[PlaysetItem]) -> bool:
     return [asdict(item) for item in a] == [asdict(item) for item in b]
+
+
+def find_duplicate_mod_registry_ids(items: Sequence[PlaysetItem]) -> list[str]:
+    """Return duplicate non-empty `registry_id`s across `item.type == 'mod'` items in encounter order."""
+    seen: set[str] = set()
+    dups: list[str] = []
+    dup_set: set[str] = set()
+    for item in items:
+        if item.type != "mod" or not item.registry_id:
+            continue
+        reg = str(item.registry_id).strip()
+        if not reg:
+            continue
+        if reg in seen:
+            if reg not in dup_set:
+                dup_set.add(reg)
+                dups.append(reg)
+        else:
+            seen.add(reg)
+    return dups
 
 
 class PlaysetStore:

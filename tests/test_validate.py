@@ -1111,3 +1111,607 @@ def test_whatif_excludes_identical_conflicts_from_deltas(tmp_path: Path):
     )
     assert report.summary["resolved_conflicts_count"] == 0
     assert report.summary["new_conflicts_count"] == 0
+
+
+def test_directed_mutual_dependency_finding_ids_are_unique_and_duplicate_playset_mods_deduped(
+    tmp_path: Path,
+):
+    from stellaris_codex.index.cache import LayerManifest
+    from stellaris_codex.index.resolver import WorldIndex
+    from stellaris_codex.index.vfs import VfsLayerInput
+    from stellaris_codex.model.types import FileEntry, Playset, PlaysetItem
+    from stellaris_codex.validate.baseline import audit_baseline
+
+    alpha_dir = tmp_path / "alpha"
+    beta_dir = tmp_path / "beta"
+    alpha_dir.mkdir()
+    beta_dir.mkdir()
+
+    descriptors = {
+        "mod/alpha.mod": ModDescriptor(
+            registry_id="mod/alpha.mod",
+            name="Mod Alpha",
+            path=alpha_dir,
+            supported_version="v4.4.*",
+            dependencies=["Mod Beta [4.5]", "Uninstalled Optional Mod"],
+        ),
+        "mod/beta.mod": ModDescriptor(
+            registry_id="mod/beta.mod",
+            name="Mod Beta",
+            path=beta_dir,
+            supported_version="v4.5.*",
+            dependencies=["Mod Alpha (4.5)"],
+        ),
+    }
+
+    # Include a duplicate enabled PlaysetItem for mod/alpha.mod to ensure audit_baseline
+    # deduplicates enabled_regs on first occurrence and emits zero duplicate finding_ids.
+    playset = Playset(
+        slug="mutual",
+        name="Mutual",
+        source="manual",
+        updated_at="2026-12-19T00:00:00Z",
+        items=[
+            PlaysetItem(type="mod", registry_id="mod/alpha.mod", enabled=True),
+            PlaysetItem(type="mod", registry_id="mod/beta.mod", enabled=True),
+            PlaysetItem(type="mod", registry_id="mod/alpha.mod", enabled=True),
+        ],
+    )
+
+    fe_a = FileEntry("common/a.txt", "common/a.txt", 1, 1, "ha")
+    fe_b = FileEntry("common/b.txt", "common/b.txt", 1, 1, "hb")
+    wi = WorldIndex(
+        layers=[
+            VfsLayerInput(0, "vanilla", "Vanilla", None, None, (), LayerManifest("vanilla", "dir")),
+            VfsLayerInput(
+                1,
+                "mod/alpha.mod",
+                "Mod Alpha",
+                alpha_dir,
+                None,
+                (),
+                LayerManifest("mod/alpha.mod", "dir", files={"common/a.txt": fe_a}),
+            ),
+            VfsLayerInput(
+                2,
+                "mod/beta.mod",
+                "Mod Beta",
+                beta_dir,
+                None,
+                (),
+                LayerManifest("mod/beta.mod", "dir", files={"common/b.txt": fe_b}),
+            ),
+        ],
+        active_files={"common/a.txt": (1, fe_a), "common/b.txt": (2, fe_b)},
+        conflicts=[],
+    )
+
+    gv = GameVersionInfo(
+        version="Cygnus v4.5.4", raw_version="4.5.4", mods_compatibility_version="4.5"
+    )
+    report, _ = audit_baseline(
+        playset=playset,
+        world_index=wi,
+        descriptors=descriptors,
+        steam_items={},
+        game_version=gv,
+        user_dir=None,
+        include_error_log=False,
+    )
+
+    mismatches = [f for f in report.findings if f.code == "dependency_name_mismatch"]
+    assert len(mismatches) == 2
+    assert mismatches[0].finding_id != mismatches[1].finding_id
+    assert {f.registry_ids for f in mismatches} == {
+        ("mod/alpha.mod", "mod/beta.mod"),
+        ("mod/beta.mod", "mod/alpha.mod"),
+    }
+
+    late = [f for f in report.findings if f.code == "late_dependency"]
+    assert len(late) == 1
+    assert late[0].registry_ids == ("mod/alpha.mod", "mod/beta.mod")
+
+    # Zero duplicate finding_ids even with duplicate playset mod items
+    all_ids = [f.finding_id for f in report.findings]
+    assert len(all_ids) == len(set(all_ids))
+    assert len([f for f in report.findings if f.code == "minor_version_older"]) == 1
+    assert len([f for f in report.findings if f.code == "missing_dependency"]) == 1
+
+
+def test_baseline_overlay_evidence_hash_resurfaces_on_growth_but_ignores_layer_shift(
+    tmp_path: Path,
+):
+    from stellaris_codex.index.cache import LayerManifest
+    from stellaris_codex.index.resolver import WorldIndex
+    from stellaris_codex.index.vfs import VfsLayerInput
+    from stellaris_codex.model.types import FileEntry, Playset, PlaysetItem
+    from stellaris_codex.validate.baseline import audit_baseline, overlay_baseline_triage
+
+    mod_zero_dir = tmp_path / "mod_zero"
+    mod_a_dir = tmp_path / "mod_a"
+    mod_b_dir = tmp_path / "mod_b"
+    for d in (mod_zero_dir, mod_a_dir, mod_b_dir):
+        d.mkdir()
+
+    logs_dir = tmp_path / "user" / "logs"
+    logs_dir.mkdir(parents=True)
+    error_log = logs_dir / "error.log"
+    error_log.write_text(
+        '[12:00:00][trigger.cpp:10]: Bad trigger in file: "common/buildings/01_a.txt" line 1\n',
+        encoding="utf-8",
+    )
+
+    descriptors = {
+        "mod/zero.mod": ModDescriptor(
+            registry_id="mod/zero.mod",
+            name="Mod Zero",
+            path=mod_zero_dir,
+            supported_version="v4.5.*",
+        ),
+        "mod/a.mod": ModDescriptor(
+            registry_id="mod/a.mod",
+            name="Mod A",
+            path=mod_a_dir,
+            supported_version="v4.5.*",
+            dependencies=["Mod B", "Missing Opt 1"],
+        ),
+        "mod/b.mod": ModDescriptor(
+            registry_id="mod/b.mod",
+            name="Mod B",
+            path=mod_b_dir,
+            supported_version="v3.14.*",
+        ),
+    }
+
+    fe_z = FileEntry("common/z.txt", "common/z.txt", 1, 1, "hz")
+    fe_a = FileEntry("common/buildings/01_a.txt", "common/buildings/01_a.txt", 1, 1, "ha")
+    fe_b = FileEntry("common/buildings/02_b.txt", "common/buildings/02_b.txt", 1, 1, "hb")
+
+    playset_v1 = Playset(
+        slug="main",
+        name="Main",
+        source="manual",
+        updated_at="2026-12-19T00:00:00Z",
+        items=[
+            PlaysetItem(type="mod", registry_id="mod/a.mod", enabled=True),
+            PlaysetItem(type="mod", registry_id="mod/b.mod", enabled=True),
+        ],
+    )
+    wi_v1 = WorldIndex(
+        layers=[
+            VfsLayerInput(0, "vanilla", "Vanilla", None, None, (), LayerManifest("vanilla", "dir")),
+            VfsLayerInput(
+                1,
+                "mod/a.mod",
+                "Mod A",
+                mod_a_dir,
+                None,
+                (),
+                LayerManifest("mod/a.mod", "dir", files={"common/buildings/01_a.txt": fe_a}),
+            ),
+            VfsLayerInput(
+                2,
+                "mod/b.mod",
+                "Mod B",
+                mod_b_dir,
+                None,
+                (),
+                LayerManifest("mod/b.mod", "dir", files={"common/buildings/02_b.txt": fe_b}),
+            ),
+        ],
+        active_files={
+            "common/buildings/01_a.txt": (1, fe_a),
+            "common/buildings/02_b.txt": (2, fe_b),
+        },
+        conflicts=[],
+    )
+
+    gv_45 = GameVersionInfo("Cygnus v4.5.4", "4.5.4", "4.5")
+    report_v1, _ = audit_baseline(
+        playset=playset_v1,
+        world_index=wi_v1,
+        descriptors=descriptors,
+        steam_items={},
+        game_version=gv_45,
+        user_dir=tmp_path / "user",
+        include_error_log=True,
+    )
+    codes_v1 = {f.code for f in report_v1.findings}
+    assert {"late_dependency", "engine_log_errors", "missing_dependency", "major_version_older"} <= codes_v1
+
+    ignored_map = {
+        f"baseline:{f.finding_id}": {
+            "source": "baseline",
+            "finding_id": f.finding_id,
+            "evidence_hash": f.evidence_hash,
+            "code": f.code,
+            "ignored_at": "2026-12-19T09:00:00Z",
+        }
+        for f in report_v1.findings
+    }
+
+    overlaid_hidden = overlay_baseline_triage(report_v1, ignored_map, include_ignored=False)
+    assert overlaid_hidden["findings"] == []
+    assert overlaid_hidden["ignored_count"] == len(report_v1.findings)
+    assert overlaid_hidden["summary"] == {
+        "errors": 0,
+        "warnings": 0,
+        "infos": 0,
+        "total_findings": 0,
+        "health_score": 100,
+    }
+    assert overlaid_hidden["counts_by_code"] == {}
+
+    overlaid_shown = overlay_baseline_triage(report_v1, ignored_map, include_ignored=True)
+    assert len(overlaid_shown["findings"]) == len(report_v1.findings)
+    assert all(
+        item["ignored"] is True and item["ignored_at"] == "2026-12-19T09:00:00Z"
+        for item in overlaid_shown["findings"]
+    )
+    assert overlaid_shown["summary"]["total_findings"] == 0
+    assert overlaid_shown["summary"]["health_score"] == 100
+
+    # Shift numeric layer indices by inserting Mod Zero at layer 1 -> late_dependency stays ignored!
+    playset_shifted = Playset(
+        slug="main",
+        name="Main",
+        source="manual",
+        updated_at="2026-12-19T01:00:00Z",
+        items=[
+            PlaysetItem(type="mod", registry_id="mod/zero.mod", enabled=True),
+            PlaysetItem(type="mod", registry_id="mod/a.mod", enabled=True),
+            PlaysetItem(type="mod", registry_id="mod/b.mod", enabled=True),
+        ],
+    )
+    wi_shifted = WorldIndex(
+        layers=[
+            VfsLayerInput(0, "vanilla", "Vanilla", None, None, (), LayerManifest("vanilla", "dir")),
+            VfsLayerInput(
+                1,
+                "mod/zero.mod",
+                "Mod Zero",
+                mod_zero_dir,
+                None,
+                (),
+                LayerManifest("mod/zero.mod", "dir", files={"common/z.txt": fe_z}),
+            ),
+            VfsLayerInput(
+                2,
+                "mod/a.mod",
+                "Mod A",
+                mod_a_dir,
+                None,
+                (),
+                LayerManifest("mod/a.mod", "dir", files={"common/buildings/01_a.txt": fe_a}),
+            ),
+            VfsLayerInput(
+                3,
+                "mod/b.mod",
+                "Mod B",
+                mod_b_dir,
+                None,
+                (),
+                LayerManifest("mod/b.mod", "dir", files={"common/buildings/02_b.txt": fe_b}),
+            ),
+        ],
+        active_files={
+            "common/z.txt": (1, fe_z),
+            "common/buildings/01_a.txt": (2, fe_a),
+            "common/buildings/02_b.txt": (3, fe_b),
+        },
+        conflicts=[],
+    )
+    report_shifted, _ = audit_baseline(
+        playset=playset_shifted,
+        world_index=wi_shifted,
+        descriptors=descriptors,
+        steam_items={},
+        game_version=gv_45,
+        user_dir=tmp_path / "user",
+        include_error_log=True,
+    )
+    overlaid_shifted = overlay_baseline_triage(report_shifted, ignored_map, include_ignored=False)
+    assert overlaid_shifted["findings"] == []
+    assert overlaid_shifted["ignored_count"] == len(report_v1.findings)
+
+    # Now grow error.log hits, add another missing dependency, and bump target game version -> resurface!
+    error_log.write_text(
+        '[12:00:00][trigger.cpp:10]: Bad trigger in file: "common/buildings/01_a.txt" line 1\n'
+        '[12:01:00][trigger.cpp:20]: Second error in file: "common/buildings/01_a.txt" line 5\n',
+        encoding="utf-8",
+    )
+    descriptors["mod/a.mod"].dependencies.append("Missing Opt 2")
+    gv_46 = GameVersionInfo("Next v4.6.0", "4.6.0", "4.6")
+
+    report_grown, _ = audit_baseline(
+        playset=playset_shifted,
+        world_index=wi_shifted,
+        descriptors=descriptors,
+        steam_items={},
+        game_version=gv_46,
+        user_dir=tmp_path / "user",
+        include_error_log=True,
+    )
+    overlaid_grown = overlay_baseline_triage(report_grown, ignored_map, include_ignored=False)
+    resurfaced_codes = {item["code"] for item in overlaid_grown["findings"]}
+    assert "engine_log_errors" in resurfaced_codes
+    assert "missing_dependency" in resurfaced_codes
+    assert "major_version_older" in resurfaced_codes
+    # late_dependency did NOT grow or change mods, so it stays ignored
+    assert "late_dependency" not in resurfaced_codes
+    assert overlaid_grown["ignored_count"] == 1
+
+    # Also verify replace_path_clobber and vanilla_wins_fios evidence_hash growth re-surfaces
+    from stellaris_codex.model.types import ConflictRecord, ProvenanceEntry
+
+    def _make_wi_with_clobber_and_fios(extra: bool) -> WorldIndex:
+        conflicts = [
+            ConflictRecord(
+                conflict_id="rp1",
+                tier="file",
+                scope="mod_conflict",
+                rule="REPLACE_PATH",
+                category="common/buildings",
+                key="common/buildings/01_a.txt",
+                resolution_reason="replace_path",
+                identical=False,
+                winner_layer=3,
+                losing_layers=(2,),
+                timeline=(
+                    ProvenanceEntry(2, "Mod A", "mod/a.mod", "common/buildings/01_a.txt", None, None, "suppressed_by_replace_path"),
+                    ProvenanceEntry(3, "Mod B", "mod/b.mod", "common/buildings", None, None, "winner"),
+                ),
+            ),
+            ConflictRecord(
+                conflict_id="fios1",
+                tier="object",
+                scope="vanilla_wins",
+                rule="FIOS",
+                category="common/pop_categories",
+                key="pop_cat_1",
+                resolution_reason="FIOS",
+                identical=False,
+                winner_layer=0,
+                losing_layers=(2,),
+                timeline=(
+                    ProvenanceEntry(0, "Vanilla", "vanilla", "common/pop_categories/00_van.txt", 1, 5, "winner"),
+                    ProvenanceEntry(2, "Mod A", "mod/a.mod", "common/pop_categories/zz_a.txt", 1, 5, "overridden"),
+                ),
+            ),
+        ]
+        if extra:
+            conflicts.append(
+                ConflictRecord(
+                    conflict_id="fios2",
+                    tier="object",
+                    scope="vanilla_wins",
+                    rule="FIOS",
+                    category="common/pop_categories",
+                    key="pop_cat_2",
+                    resolution_reason="FIOS",
+                    identical=False,
+                    winner_layer=0,
+                    losing_layers=(2,),
+                    timeline=(
+                        ProvenanceEntry(0, "Vanilla", "vanilla", "common/pop_categories/00_van.txt", 6, 10, "winner"),
+                        ProvenanceEntry(2, "Mod A", "mod/a.mod", "common/pop_categories/zz_a.txt", 6, 10, "overridden"),
+                    ),
+                )
+            )
+        return WorldIndex(
+            layers=wi_shifted.layers,
+            active_files=wi_shifted.active_files,
+            conflicts=conflicts,
+        )
+
+    rep_cf1, _ = audit_baseline(
+        playset=playset_shifted,
+        world_index=_make_wi_with_clobber_and_fios(False),
+        descriptors=descriptors,
+        steam_items={},
+        game_version=gv_45,
+        user_dir=None,
+        include_error_log=False,
+    )
+    ig_cf = {
+        f"baseline:{f.finding_id}": {
+            "source": "baseline",
+            "finding_id": f.finding_id,
+            "evidence_hash": f.evidence_hash,
+        }
+        for f in rep_cf1.findings
+        if f.code in ("replace_path_clobber", "vanilla_wins_fios")
+    }
+    assert len(ig_cf) == 2
+    rep_cf2, _ = audit_baseline(
+        playset=playset_shifted,
+        world_index=_make_wi_with_clobber_and_fios(True),
+        descriptors=descriptors,
+        steam_items={},
+        game_version=gv_45,
+        user_dir=None,
+        include_error_log=False,
+    )
+    ov_cf2 = overlay_baseline_triage(rep_cf2, ig_cf, include_ignored=False)
+    ov_cf2_codes = {item["code"] for item in ov_cf2["findings"]}
+    assert "replace_path_clobber" not in ov_cf2_codes
+    assert "vanilla_wins_fios" in ov_cf2_codes
+
+
+def test_script_impact_overlay_backfills_and_recomputes_exactly_under_500_cap():
+    from stellaris_codex.validate.script_impact import (
+        ScriptCallSite,
+        ScriptImpactFinding,
+        ScriptImpactReport,
+        _build_override_groups,
+        overlay_script_impact_triage,
+        script_impact_evidence_hash,
+    )
+
+    site = ScriptCallSite(relpath="common/scripted_effects/00_test.txt", line=10, context="x = yes")
+    synthetic: list[ScriptImpactFinding] = []
+
+    # 5 missing_reference errors on mod/err.mod (appear in top 500)
+    for i in range(5):
+        synthetic.append(
+            ScriptImpactFinding(
+                finding_id=f"err_fid_{i:04d}_abcd",
+                kind="missing_reference",
+                severity="error",
+                tier="script",
+                rule="MISSING_REF",
+                affected_layer=1,
+                affected_mod="Mod Err",
+                affected_registry_id="mod/err.mod",
+                winning_layer=0,
+                winning_mod="",
+                winning_registry_id="",
+                category="common/technology",
+                symbol=f"tech_missing_{i}",
+                conflict_id=None,
+                source_relpath=site.relpath,
+                title=f"Missing technology tech_missing_{i}",
+                detail="Missing tech",
+                call_site_count=3,
+                sample_call_sites=[site],
+            )
+        )
+
+    # 500 overridden_dependency info findings on mod/a.mod -> mod/b.mod (indices 5..504)
+    for i in range(500):
+        synthetic.append(
+            ScriptImpactFinding(
+                finding_id=f"ovr_fid_{i:04d}_abcd",
+                kind="overridden_dependency",
+                severity="info",
+                tier="object",
+                rule="LIOS",
+                affected_layer=2,
+                affected_mod="Mod A",
+                affected_registry_id="mod/a.mod",
+                winning_layer=3,
+                winning_mod="Mod B",
+                winning_registry_id="mod/b.mod",
+                category="common/buildings",
+                symbol=f"b_shared_{i:03d}",
+                conflict_id=f"cid_{i:04d}",
+                source_relpath="common/buildings/00_a.txt",
+                title=f"Overridden building b_shared_{i:03d}",
+                detail="Overridden",
+                call_site_count=1,
+                sample_call_sites=[site],
+            )
+        )
+
+    assert len(synthetic) == 505
+    report = ScriptImpactReport(
+        scanned=True,
+        playset_slug="default",
+        generated_at="2026-12-19T09:00:00Z",
+        elapsed_ms=42,
+        affected_mod_count=2,
+        scanned_file_count=12,
+        truncated=True,
+        total_findings=505,
+        summary={
+            "total": 505,
+            "errors": 5,
+            "warnings": 0,
+            "infos": 500,
+            "missing_reference": 5,
+            "broken_reference": 0,
+            "dropped_producer": 0,
+            "overridden_dependency": 500,
+        },
+        override_groups=_build_override_groups(synthetic),
+        findings=synthetic[:500],
+        all_findings=tuple(synthetic),
+    )
+
+    # Ignore 10 findings in the top 500 (all 5 errors on mod/err.mod + first 5 overrides on mod/a.mod)
+    to_ignore = synthetic[:10]
+    ignored_map = {
+        f"script_impact:{f.finding_id}": {
+            "source": "script_impact",
+            "finding_id": f.finding_id,
+            "evidence_hash": script_impact_evidence_hash(f),
+            "ignored_at": "2026-12-19T09:05:00Z",
+        }
+        for f in to_ignore
+    }
+
+    overlaid = overlay_script_impact_triage(report, ignored_map, include_ignored=False)
+    assert "all_findings" not in overlaid
+    assert overlaid["total_findings"] == 495
+    assert len(overlaid["findings"]) == 495
+    assert overlaid["truncated"] is False
+    assert overlaid["ignored_count"] == 10
+    assert overlaid["affected_mod_count"] == 1
+    assert overlaid["summary"] == {
+        "total": 495,
+        "errors": 0,
+        "warnings": 0,
+        "infos": 495,
+        "missing_reference": 0,
+        "broken_reference": 0,
+        "dropped_producer": 0,
+        "overridden_dependency": 495,
+    }
+    assert len(overlaid["override_groups"]) == 1
+    assert overlaid["override_groups"][0]["finding_count"] == 495
+    # Verify findings 500..504 backfilled into the visible list
+    visible_ids = {item["finding_id"] for item in overlaid["findings"]}
+    for backfilled in synthetic[500:]:
+        assert backfilled.finding_id in visible_ids
+    assert all(item["ignored"] is False and item["ignored_at"] is None for item in overlaid["findings"])
+
+    # With include_ignored=True, visible pool is 505 -> capped at 500 with truncated=True,
+    # while summary/total_findings/affected_mod_count/override_groups stay active-only!
+    overlaid_all = overlay_script_impact_triage(report, ignored_map, include_ignored=True)
+    assert "all_findings" not in overlaid_all
+    assert len(overlaid_all["findings"]) == 500
+    assert overlaid_all["truncated"] is True
+    assert overlaid_all["ignored_count"] == 10
+    assert overlaid_all["total_findings"] == 495
+    assert overlaid_all["affected_mod_count"] == 1
+    assert overlaid_all["summary"] == overlaid["summary"]
+    assert overlaid_all["override_groups"] == overlaid["override_groups"]
+    assert sum(1 for item in overlaid_all["findings"] if item["ignored"]) == 10
+
+    # Unscanned report omits all_findings and includes ignored_count == 0
+    unscanned = ScriptImpactReport(
+        scanned=False,
+        playset_slug="default",
+        generated_at="",
+        elapsed_ms=0,
+        affected_mod_count=0,
+        scanned_file_count=0,
+        truncated=False,
+        total_findings=0,
+        summary={"total": 0},
+        override_groups=[],
+        findings=[],
+    )
+    overlaid_unscanned = overlay_script_impact_triage(unscanned, ignored_map)
+    assert overlaid_unscanned["scanned"] is False
+    assert overlaid_unscanned["ignored_count"] == 0
+    assert "all_findings" not in overlaid_unscanned
+
+    # Growing call_site_count invalidates script_impact_evidence_hash and resurfaces the finding
+    grown_err = ScriptImpactFinding(
+        **{**synthetic[0].__dict__, "call_site_count": synthetic[0].call_site_count + 1}
+    )
+    grown_report = ScriptImpactReport(
+        **{
+            **report.__dict__,
+            "findings": [grown_err, *synthetic[1:500]],
+            "all_findings": (grown_err, *synthetic[1:]),
+        }
+    )
+    overlaid_grown = overlay_script_impact_triage(grown_report, ignored_map, include_ignored=False)
+    assert overlaid_grown["ignored_count"] == 9
+    assert overlaid_grown["total_findings"] == 496
+    assert overlaid_grown["summary"]["errors"] == 1
+    assert overlaid_grown["findings"][0]["finding_id"] == grown_err.finding_id
+
+
