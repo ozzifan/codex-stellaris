@@ -11,11 +11,13 @@ class CreatePlaysetRequest(BaseModel):
     name: str
     slug: str | None = None
     clone_from: str | None = None
+    items: list[Any] | None = None
+    activate: bool = False
 
 
 class UpdatePlaysetRequest(BaseModel):
     name: str | None = None
-    items: list[dict[str, Any]] | None = None
+    items: list[Any] | None = None
 
 
 class ImportParadoxRequest(BaseModel):

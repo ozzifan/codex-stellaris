@@ -3215,3 +3215,198 @@ def test_delete_playset_keeps_playset_when_triage_sidecar_cannot_be_removed(tmp_
     assert client.get("/api/status").json()["active_playset_slug"] == "flip-pack"
 
     assert client.delete("/api/playsets/no-such-pack").status_code == 404
+
+
+def test_create_playset_with_custom_items_triage_copy_and_activate(tmp_path: Path):
+    game, user, data = _setup_fixture_env(tmp_path)
+    mod_a = "mod/ugc_683230077.mod"
+    mod_b = "mod/ugc_999999999.mod"
+
+    app = create_app(paths=discover_paths(game_dir=game, user_dir=user), data_root=data)
+    client = TestClient(app, base_url="http://127.0.0.1:8765", headers={"X-Codex-Request": "1"})
+
+    assert client.post("/api/playsets", json={"name": "Base Pack", "slug": "base-pack"}).status_code == 200
+    assert (
+        client.put(
+            "/api/playsets/base-pack",
+            json={"items": [{"type": "mod", "registry_id": mod_a, "enabled": True}]},
+        ).status_code
+        == 200
+    )
+
+    app.state.codex.triage_store.accept_conflicts("base-pack", {"fp_base_12345678": {"conflict_id": "c-1"}})
+    app.state.codex.triage_store.ignore_findings(
+        "base-pack",
+        {"baseline:demo_fid": {"evidence_hash": "eh-1"}},
+    )
+
+    res = client.post(
+        "/api/playsets",
+        json={
+            "name": "Merged Pack",
+            "clone_from": "base-pack",
+            "items": [
+                {"type": "separator", "title": "Core"},
+                {"type": "mod", "registry_id": mod_a, "enabled": True},
+                {"type": "mod", "registry_id": mod_b, "enabled": True},
+            ],
+            "activate": True,
+        },
+    )
+    assert res.status_code == 200
+    resp = res.json()
+    assert resp["slug"] == "merged-pack"
+    assert resp["activated"] is True
+    assert resp["source"] == "merge:base-pack"
+    assert "triage_warning" not in resp
+    assert resp["items"][0]["id"].startswith("sep-")
+    assert [i["registry_id"] for i in resp["items"] if i["type"] == "mod"] == [mod_a, mod_b]
+    assert app.state.codex.active_slug == "merged-pack"
+    assert [layer.registry_id for layer in app.state.codex.world_index.layers if layer.layer_index > 0] == [
+        mod_a,
+        mod_b,
+    ]
+    assert app.state.codex.store.list_snapshots("merged-pack") == []
+
+    inherited_triage = app.state.codex.triage_store.get_triage("merged-pack")
+    assert "fp_base_12345678" in inherited_triage["accepted_conflicts"]
+    assert "baseline:demo_fid" in inherited_triage["ignored_findings"]
+
+
+def test_playset_item_validation_rejects_malformed_types_and_duplicates_without_writing_files(tmp_path: Path):
+    game, user, data = _setup_fixture_env(tmp_path)
+    mod_a = "mod/ugc_683230077.mod"
+
+    app = create_app(paths=discover_paths(game_dir=game, user_dir=user), data_root=data)
+    client = TestClient(app, base_url="http://127.0.0.1:8765", headers={"X-Codex-Request": "1"})
+
+    assert client.post("/api/playsets", json={"name": "Existing Pack", "slug": "existing-pack"}).status_code == 200
+    assert (
+        client.put(
+            "/api/playsets/existing-pack",
+            json={"items": [{"type": "mod", "registry_id": mod_a, "enabled": True}]},
+        ).status_code
+        == 200
+    )
+    app.state.codex.triage_store.accept_conflicts("existing-pack", {"fp_exist_123456": {"conflict_id": "c-1"}})
+    existing_json_path = app.state.codex.playsets_dir / "existing-pack.json"
+    existing_before = existing_json_path.read_text(encoding="utf-8")
+
+    bad_post_items_payloads = [
+        ["not-a-dict"],
+        [{"type": "mod", "registry_id": mod_a}, {"type": "mod", "registry_id": mod_a}],
+        [{"type": "mod", "registry_id": mod_a}, {"type": "mod", "registry_id": f"  {mod_a}  "}],
+        [{"type": "mod", "registry_id": "   "}],
+        [{"type": "mod", "registry_id": ["list"]}],
+        [{"type": "folder", "title": "Core"}],
+        [{"type": 123, "registry_id": mod_a}],
+        [{"type": "mod", "registry_id": mod_a, "enabled": "yes"}],
+        [{"type": "mod", "registry_id": mod_a, "enabled": 1}],
+        [{"type": "mod", "registry_id": mod_a, "note": 99}],
+        [{"type": "separator", "title": {"bad": 1}}],
+        [{"type": "separator", "title": "Core", "color": 42}],
+        [{"type": "separator", "id": 42, "title": "Core"}],
+        [{"type": "separator", "title": "Core", "collapsed": "no"}],
+        [],
+        [{"type": "separator", "title": "Only Sep"}],
+    ]
+
+    for bad_items in bad_post_items_payloads:
+        r = client.post(
+            "/api/playsets",
+            json={
+                "name": "Bad Pack",
+                "slug": "bad-pack",
+                "clone_from": "existing-pack",
+                "items": bad_items,
+                "activate": True,
+            },
+        )
+        assert r.status_code == 400, f"Expected 400 for {bad_items!r}, got {r.status_code}: {r.text}"
+        assert (app.state.codex.playsets_dir / "bad-pack.json").exists() is False
+        assert (app.state.codex.playsets_dir / ".triage" / "bad-pack.json").exists() is False
+
+    for bad_put_items in (
+        [{"type": "mod", "registry_id": ["list"]}],
+        [{"type": "unknown", "registry_id": mod_a}],
+        ["bad"],
+    ):
+        r_put = client.put("/api/playsets/existing-pack", json={"items": bad_put_items})
+        assert r_put.status_code == 400, f"Expected 400 for PUT {bad_put_items!r}, got {r_put.status_code}"
+        assert existing_json_path.read_text(encoding="utf-8") == existing_before
+
+    sep_res = client.post(
+        "/api/playsets",
+        json={
+            "name": "Sep Pack",
+            "slug": "sep-pack",
+            "items": [
+                {"type": "separator", "id": "dup"},
+                {"type": "separator", "id": "dup"},
+                {"type": "separator", "id": ""},
+            ],
+            "activate": False,
+        },
+    )
+    assert sep_res.status_code == 200
+    sep_body = sep_res.json()
+    assert sep_body["activated"] is False
+    sep_ids = [item["id"] for item in sep_body["items"]]
+    assert len(sep_ids) == 3
+    assert all(isinstance(sid, str) and bool(sid.strip()) for sid in sep_ids)
+    assert len(set(sep_ids)) == 3
+    assert sep_ids[0] == "dup"
+    assert sep_ids[1].startswith("sep-")
+    assert sep_ids[2].startswith("sep-")
+
+    import pytest
+    from stellaris_codex.playsets.store import parse_and_validate_playset_items
+
+    for non_seq in ("not-a-list", b"bytes", 123):
+        with pytest.raises(ValueError):
+            parse_and_validate_playset_items(non_seq)  # type: ignore[arg-type]
+
+    defaulted = parse_and_validate_playset_items([{"registry_id": f"  {mod_a}  "}])
+    assert len(defaulted) == 1
+    assert defaulted[0].type == "mod"
+    assert defaulted[0].registry_id == mod_a
+    assert defaulted[0].enabled is True
+    assert defaulted[0].note == ""
+
+
+def test_create_playset_copy_triage_oserror_activates_with_warning(tmp_path: Path, monkeypatch):
+    game, user, data = _setup_fixture_env(tmp_path)
+    mod_a = "mod/ugc_683230077.mod"
+    mod_b = "mod/ugc_999999999.mod"
+
+    app = create_app(paths=discover_paths(game_dir=game, user_dir=user), data_root=data)
+    client = TestClient(app, base_url="http://127.0.0.1:8765", headers={"X-Codex-Request": "1"})
+
+    assert client.post("/api/playsets", json={"name": "Src Pack", "slug": "src-pack"}).status_code == 200
+    assert (
+        client.put(
+            "/api/playsets/src-pack",
+            json={"items": [{"type": "mod", "registry_id": mod_a, "enabled": True}]},
+        ).status_code
+        == 200
+    )
+
+    def fail_copy_triage(src_slug: str, dst_slug: str) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(app.state.codex.triage_store, "copy_triage", fail_copy_triage)
+
+    res = client.post(
+        "/api/playsets",
+        json={
+            "name": "Warn Pack",
+            "clone_from": "src-pack",
+            "items": [{"type": "mod", "registry_id": mod_b, "enabled": True}],
+            "activate": True,
+        },
+    )
+    assert res.status_code == 200
+    resp = res.json()
+    assert resp["activated"] is True
+    assert "disk full" in resp["triage_warning"]
+    assert app.state.codex.active_slug == resp["slug"]
