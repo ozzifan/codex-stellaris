@@ -3326,6 +3326,16 @@ def test_playset_item_validation_rejects_malformed_types_and_duplicates_without_
         assert (app.state.codex.playsets_dir / "bad-pack.json").exists() is False
         assert (app.state.codex.playsets_dir / ".triage" / "bad-pack.json").exists() is False
 
+    # activate=True without items (or cloning an empty playset) must also reject 0-mod activation
+    assert client.post("/api/playsets", json={"name": "Empty Src", "slug": "empty-src"}).status_code == 200
+    for empty_activate_payload in (
+        {"name": "Bad Empty", "slug": "bad-empty", "activate": True},
+        {"name": "Bad Clone Empty", "slug": "bad-clone-empty", "clone_from": "empty-src", "activate": True},
+    ):
+        r_empty = client.post("/api/playsets", json=empty_activate_payload)
+        assert r_empty.status_code == 400
+        assert (app.state.codex.playsets_dir / f"{empty_activate_payload['slug']}.json").exists() is False
+
     for bad_put_items in (
         [{"type": "mod", "registry_id": ["list"]}],
         [{"type": "unknown", "registry_id": mod_a}],

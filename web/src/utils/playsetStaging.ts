@@ -390,11 +390,13 @@ export function computeStageComparison(params: {
   const baseMods = extractModRecords(baseRightItems);
   const stagedMods = extractModRecords(stagedRightItems);
 
-  // 1. LIS across all mods shared between leftItems and stagedRightItems (in Left order)
+  // 1. LIS across pre-existing shared mods (present in Left, Base Right, and Staged Right, in Left order)
+  // Excluding newly staged (!inBase) mods from the LIS prevents appending missing mods at the tail
+  // from pushing untouched pre-existing shared mods into "Order Differs".
   const sharedLeftStage: Array<{ regId: string; stagedPos: number }> = [];
   for (const lMod of leftMods.list) {
     const sMod = stagedMods.byId.get(lMod.regId);
-    if (sMod) {
+    if (sMod && baseMods.byId.has(lMod.regId)) {
       sharedLeftStage.push({ regId: lMod.regId, stagedPos: sMod.pos });
     }
   }
@@ -716,10 +718,9 @@ export function insertOrMoveModsIntoStage(
         break;
       }
     }
-    insertIdx =
-      nextSepIdx !== -1
-        ? nextSepIdx
-        : Math.max(remSeparatorIdx + 1, findDefaultTailInsertIndex(remaining));
+    const sectionEndIdx = nextSepIdx !== -1 ? nextSepIdx : remaining.length;
+    const tailIdx = findDefaultTailInsertIndex(remaining);
+    insertIdx = Math.max(remSeparatorIdx + 1, Math.min(sectionEndIdx, tailIdx));
   } else {
     insertIdx = findDefaultTailInsertIndex(remaining);
   }
@@ -781,10 +782,20 @@ export function stageMissingMods(params: {
     return stagedItems.map(cloneStageItem);
   }
 
-  const dropTarget = resolvePinnedSectionTarget(stagedItems, targetSeparatorId) ?? {
-    kind: "end",
-  };
-  return insertOrMoveModsIntoStage(stagedItems, modsToPlace, dropTarget);
+  const regularMods = modsToPlace.filter((m) => !CODEX_PATCH_ID_RE.test(m.registry_id));
+  const patchMods = modsToPlace.filter((m) => CODEX_PATCH_ID_RE.test(m.registry_id));
+
+  let current = stagedItems.map(cloneStageItem);
+  if (regularMods.length > 0) {
+    const dropTarget = resolvePinnedSectionTarget(current, targetSeparatorId) ?? {
+      kind: "end",
+    };
+    current = insertOrMoveModsIntoStage(current, regularMods, dropTarget);
+  }
+  if (patchMods.length > 0) {
+    current = insertOrMoveModsIntoStage(current, patchMods, { kind: "end" });
+  }
+  return current;
 }
 
 export function stageSingleLeftMod(params: {
@@ -823,20 +834,27 @@ export function stageSingleLeftMod(params: {
     note: leftItem && typeof leftItem.note === "string" ? leftItem.note : "",
   };
 
+  // Codex patch mods always stage at the tail ({ kind: "end" }) even when a section is pinned
+  if (CODEX_PATCH_ID_RE.test(regId)) {
+    return insertOrMoveModsIntoStage(stagedItems, [entry], { kind: "end" });
+  }
+
   const pinnedTarget = resolvePinnedSectionTarget(stagedItems, targetSeparatorId);
   if (pinnedTarget) {
     return insertOrMoveModsIntoStage(stagedItems, [entry], pinnedTarget);
   }
 
-  if (CODEX_PATCH_ID_RE.test(regId)) {
-    return insertOrMoveModsIntoStage(stagedItems, [entry], { kind: "end" });
-  }
-
+  const tailIdx = findDefaultTailInsertIndex(stagedItems);
   for (let i = leftModIndex - 1; i >= 0; i -= 1) {
     const cand = leftItems[i];
     if (cand.type !== "mod" || typeof cand.registry_id !== "string") continue;
-    const neighborIdx = stagedIndexByModId.get(cand.registry_id.trim());
+    const candId = cand.registry_id.trim();
+    if (!candId || CODEX_PATCH_ID_RE.test(candId)) continue;
+    const neighborIdx = stagedIndexByModId.get(candId);
     if (neighborIdx !== undefined) {
+      if (neighborIdx + 1 > tailIdx) {
+        return insertOrMoveModsIntoStage(stagedItems, [entry], { kind: "end" });
+      }
       return insertOrMoveModsIntoStage(stagedItems, [entry], {
         kind: "after",
         itemIndex: neighborIdx,
@@ -851,12 +869,22 @@ export function alignSharedModToLeftNeighbor(params: {
   leftItems: PlaysetItemDto[];
   stagedItems: PlaysetItemDto[];
   registryId: string;
+  baseRightItems?: PlaysetItemDto[];
 }): PlaysetItemDto[] {
-  const { leftItems, stagedItems, registryId } = params;
+  const { leftItems, stagedItems, registryId, baseRightItems } = params;
   const regId = registryId.trim();
   if (!regId) {
     return stagedItems.map(cloneStageItem);
   }
+
+  const baseModIds: Set<string> | null = baseRightItems
+    ? new Set(
+        baseRightItems
+          .filter((i) => i.type === "mod" && typeof i.registry_id === "string")
+          .map((i) => i.registry_id!.trim())
+          .filter(Boolean),
+      )
+    : null;
 
   const stagedByModId = new Map<string, { itemIndex: number; pos: number }>();
   let modPos = 0;
@@ -875,7 +903,8 @@ export function alignSharedModToLeftNeighbor(params: {
     return stagedItems.map(cloneStageItem);
   }
 
-  // Build shared Left/Stage sequence and anchor strictly on LIS members (mods already in relative order)
+  // Build shared Left/Stage sequence (filtering to pre-existing baseRightItems mods when provided,
+  // matching computeStageComparison's LIS) and anchor strictly on LIS members.
   const shared: Array<{ regId: string; itemIndex: number; pos: number }> = [];
   const seenLeft = new Set<string>();
   let targetSharedIdx = -1;
@@ -885,6 +914,7 @@ export function alignSharedModToLeftNeighbor(params: {
     const id = lItem.registry_id.trim();
     if (!id || seenLeft.has(id)) continue;
     seenLeft.add(id);
+    if (baseModIds && !baseModIds.has(id) && id !== regId) continue;
     const stagedInfo = stagedByModId.get(id);
     if (!stagedInfo) continue;
     if (id === regId) {

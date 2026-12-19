@@ -160,10 +160,12 @@ export function PlaysetCompareModal({
   const [nameManuallyEdited, setNameManuallyEdited] = useState(false);
 
   const [leftLoading, setLeftLoading] = useState(false);
+  const [leftError, setLeftError] = useState<string | null>(null);
   const [rightLoading, setRightLoading] = useState(false);
   const [rightError, setRightError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const stageLocked = creating || rightLoading || rightError !== null;
 
   const dragPayloadRef = useRef<CompareDragPayload | null>(null);
   const wasOpenRef = useRef(false);
@@ -211,12 +213,13 @@ export function PlaysetCompareModal({
     setBaseRightItems([]);
     setStagedState({ items: [], undoStack: [] });
     setRightLoading(Boolean(resolvedRight));
+    setLeftError(null);
     setRightError(null);
+    setSubmitError(null);
     setNameManuallyEdited(false);
     const rightName =
       currentPlaysets.find((p) => p.slug === resolvedRight)?.name ?? (resolvedRight || "Playset");
     setNewPlaysetName(suggestMergedPlaysetName(rightName, currentPlaysets));
-    setErrorMsg(null);
   }, [
     open,
     currentSlug,
@@ -270,11 +273,12 @@ export function PlaysetCompareModal({
   useEffect(() => {
     if (!open || !leftSlug) {
       setLeftItems([]);
+      setLeftError(null);
       return;
     }
     let cancelled = false;
     setLeftLoading(true);
-    setErrorMsg(null);
+    setLeftError(null);
 
     const loadLeft = async () => {
       if (!leftSnapshot) {
@@ -294,7 +298,7 @@ export function PlaysetCompareModal({
       .catch((err) => {
         if (!cancelled) {
           setLeftItems([]);
-          setErrorMsg(err instanceof ApiError ? err.detail : "Failed to load source playset.");
+          setLeftError(err instanceof ApiError ? err.detail : "Failed to load source playset.");
         }
       })
       .finally(() => {
@@ -318,7 +322,6 @@ export function PlaysetCompareModal({
     let cancelled = false;
     setRightLoading(true);
     setRightError(null);
-    setErrorMsg(null);
 
     const loadRight = async () => {
       let rawItems: PlaysetItemDto[];
@@ -347,7 +350,6 @@ export function PlaysetCompareModal({
           setBaseRightItems([]);
           setStagedState({ items: [], undoStack: [] });
           setRightError(detail);
-          setErrorMsg(detail);
         }
       })
       .finally(() => {
@@ -396,7 +398,7 @@ export function PlaysetCompareModal({
 
   const applyStageMutation = useCallback(
     (computeNext: (prev: PlaysetItemDto[]) => PlaysetItemDto[]) => {
-      if (creating) return;
+      if (stageLocked) return;
       setStagedState((prev) => {
         const next = computeNext(prev.items);
         if (areStageItemsEqual(prev.items, next)) {
@@ -410,11 +412,11 @@ export function PlaysetCompareModal({
         return { items: next, undoStack: nextStack };
       });
     },
-    [creating],
+    [stageLocked],
   );
 
   const handleUndo = useCallback(() => {
-    if (creating || undoStack.length === 0) return;
+    if (stageLocked || undoStack.length === 0) return;
     const restored = undoStack[undoStack.length - 1];
     setStagedState((prev) => {
       if (prev.undoStack.length === 0) return prev;
@@ -425,13 +427,13 @@ export function PlaysetCompareModal({
       };
     });
     setRightSelectedIds((prev) => pruneSelectedModIds(prev, restored));
-  }, [creating, undoStack]);
+  }, [stageLocked, undoStack]);
 
   const handleReset = useCallback(() => {
-    if (creating || !comparison.stageDelta.isDirty) return;
+    if (stageLocked || !comparison.stageDelta.isDirty) return;
     applyStageMutation(() => cloneItems(baseRightItems));
     setRightSelectedIds((prev) => pruneSelectedModIds(prev, baseRightItems));
-  }, [creating, comparison.stageDelta.isDirty, applyStageMutation, baseRightItems]);
+  }, [stageLocked, comparison.stageDelta.isDirty, applyStageMutation, baseRightItems]);
 
   useEffect(() => {
     if (!open) return;
@@ -536,34 +538,39 @@ export function PlaysetCompareModal({
 
   const handleCreateAndActivate = async () => {
     const trimmedName = newPlaysetName.trim();
-    if (
-      !trimmedName ||
-      creating ||
-      rightLoading ||
-      rightError !== null ||
-      comparison.stageDelta.totalMods === 0
-    ) {
+    if (!trimmedName || stageLocked || comparison.stageDelta.totalMods === 0) {
       return;
     }
     setCreating(true);
-    setErrorMsg(null);
+    setSubmitError(null);
+    let created: CreatePlaysetResponse;
     try {
-      const created = await api.createPlayset({
+      created = await api.createPlayset({
         name: trimmedName,
         clone_from: rightSlug || undefined,
         items: stagedRightItems,
         activate: true,
       });
-      await onActivatedPlayset?.(created);
-      onClose();
     } catch (err) {
-      setErrorMsg(
+      setSubmitError(
         err instanceof ApiError ? err.detail : "Failed to create and activate staged playset.",
       );
+      setCreating(false);
+      return;
+    }
+    try {
+      await onActivatedPlayset?.(created);
+    } catch {
+      // Playset was already created and activated on the server; close rather than inviting a duplicate retry.
     } finally {
       setCreating(false);
     }
+    onClose();
   };
+
+  const activeErrors = [leftError, rightError, submitError].filter(
+    (msg): msg is string => Boolean(msg),
+  );
 
   const { stageDelta } = comparison;
   const trimmedNewNameLower = newPlaysetName.trim().toLowerCase();
@@ -729,10 +736,14 @@ export function PlaysetCompareModal({
         </div>
       </div>
 
-      {errorMsg && (
-        <div className="mx-5 mt-2.5 flex items-start gap-2 rounded-md border border-rose-500/40 bg-rose-500/10 p-2.5 text-xs text-rose-200">
-          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
-          <span>{errorMsg}</span>
+      {activeErrors.length > 0 && (
+        <div className="mx-5 mt-2.5 space-y-1 rounded-md border border-rose-500/40 bg-rose-500/10 p-2.5 text-xs text-rose-200">
+          {activeErrors.map((msg, idx) => (
+            <div key={`${idx}-${msg}`} className="flex items-start gap-2">
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+              <span>{msg}</span>
+            </div>
+          ))}
         </div>
       )}
 
@@ -751,9 +762,10 @@ export function PlaysetCompareModal({
             pinnedSectionTitle={pinnedSectionTitle}
             loading={leftLoading}
             disabled={creating}
+            stageDisabled={stageLocked}
             dragPayloadRef={dragPayloadRef}
             onStageSingleMod={(regId) => {
-              if (creating) return;
+              if (stageLocked) return;
               applyStageMutation((prev) =>
                 stageSingleLeftMod({
                   leftItems,
@@ -765,21 +777,19 @@ export function PlaysetCompareModal({
               setLeftSelectedIds((prev) => removeIdsFromSet(prev, [regId]));
             }}
             onAlignMod={(regId) => {
-              if (creating) return;
+              if (stageLocked) return;
               applyStageMutation((prev) =>
                 alignSharedModToLeftNeighbor({
                   leftItems,
                   stagedItems: prev,
                   registryId: regId,
+                  baseRightItems,
                 }),
               );
               setLeftSelectedIds((prev) => removeIdsFromSet(prev, [regId]));
             }}
             onStageMissing={() => {
-              if (creating) return;
-              const stagedIds = [...leftSelectedIds].filter(
-                (id) => comparison.leftByRegId.get(id)?.status === "only_left",
-              );
+              if (stageLocked) return;
               applyStageMutation((prev) =>
                 stageMissingMods({
                   leftItems,
@@ -788,9 +798,7 @@ export function PlaysetCompareModal({
                   targetSeparatorId: pinnedSeparatorId,
                 }),
               );
-              if (stagedIds.length > 0) {
-                setLeftSelectedIds((prev) => removeIdsFromSet(prev, stagedIds));
-              }
+              setLeftSelectedIds(new Set());
             }}
           />
 
@@ -802,15 +810,15 @@ export function PlaysetCompareModal({
             onSelectedIdsChange={setRightSelectedIds}
             pinnedSeparatorId={pinnedSeparatorId}
             onTogglePinSeparator={(sepId) => {
-              if (creating) return;
+              if (stageLocked) return;
               setPinnedSeparatorId((prev) => (prev === sepId ? null : sepId));
             }}
             undoCount={undoStack.length}
             loading={rightLoading}
-            disabled={creating}
+            disabled={stageLocked}
             dragPayloadRef={dragPayloadRef}
             onDropMods={(entries: StageModEntry[], target: StageDropTarget) => {
-              if (creating) return;
+              if (stageLocked) return;
               const placedIds = entries.map((e) => e.registry_id);
               applyStageMutation((prev) => insertOrMoveModsIntoStage(prev, entries, target));
               setLeftSelectedIds((prev) => removeIdsFromSet(prev, placedIds));
@@ -823,7 +831,7 @@ export function PlaysetCompareModal({
               )
             }
             onRemoveItem={(idx) => {
-              if (creating) return;
+              if (stageLocked) return;
               const removed = stagedRightItems[idx];
               if (removed?.type === "separator" && removed.id === pinnedSeparatorId) {
                 setPinnedSeparatorId(null);
@@ -837,7 +845,7 @@ export function PlaysetCompareModal({
               );
             }}
             onRemoveSelectedMods={() => {
-              if (creating || rightSelectedIds.size === 0) return;
+              if (stageLocked || rightSelectedIds.size === 0) return;
               const toDrop = new Set(rightSelectedIds);
               setRightSelectedIds(new Set());
               applyStageMutation((prev) =>
@@ -858,9 +866,9 @@ export function PlaysetCompareModal({
           <CompareDiffSummary
             diff={comparison.diffSummary}
             loading={leftLoading || rightLoading}
-            disabled={creating}
+            disabled={stageLocked}
             onStageMod={(regId) => {
-              if (creating) return;
+              if (stageLocked) return;
               applyStageMutation((prev) =>
                 stageSingleLeftMod({
                   leftItems,
@@ -901,8 +909,15 @@ export function PlaysetCompareModal({
 
           {duplicatePlaysetName && (
             <span className="inline-flex items-center gap-1 rounded border border-amber-500/40 bg-amber-950/50 px-2 py-0.5 text-[11px] font-medium text-amber-200">
-              <AlertTriangle className="h-3 w-3 text-amber-400" />
-              Name already exists (Apply to Paradox matches launcher playsets by name)
+              <AlertTriangle className="h-3 w-3 shrink-0 text-amber-400" />
+              A playset named &ldquo;{newPlaysetName.trim()}&rdquo; already exists — Apply to
+              Paradox matches launcher playsets by name and will overwrite that launcher playset.
+            </span>
+          )}
+
+          {rightSnapshot && (
+            <span className="rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-[11px] text-slate-300">
+              Triage choices inherit from current playset
             </span>
           )}
 

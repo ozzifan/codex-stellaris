@@ -1144,4 +1144,166 @@ describe("PlaysetCompareModal — Side-by-Side Staging Builder", () => {
       items: [],
     });
   });
+
+  it("clears selection across all remaining placement paths (+ Stage, Stage Missing incl. shared selection, Align, Diff Summary Stage in Right) and skips Not Installed mods on Shift+Click", async () => {
+    render(
+      <PlaysetCompareModal
+        open={true}
+        currentSlug="active"
+        playsets={PLAYSETS}
+        mods={INSTALLED_MODS}
+        onClose={vi.fn()}
+      />,
+    );
+
+    await screen.findByTestId("left-mod-row-mod_ui");
+    const sourcePane = screen.getByTestId("compare-source-pane");
+
+    // 1. Shift+Click from mod_events (#4) to mod_music (#6) skips Not Installed ugc_999999.mod (#5)
+    fireEvent.click(within(screen.getByTestId("left-mod-row-mod_events")).getByRole("checkbox"));
+    fireEvent.click(within(screen.getByTestId("left-mod-row-mod_music")).getByRole("checkbox"), {
+      shiftKey: true,
+    });
+    expect(
+      within(screen.getByTestId("left-mod-row-ugc_999999.mod")).getByRole("checkbox"),
+    ).not.toBeChecked();
+    expect(within(sourcePane).getByText("2 selected")).toBeInTheDocument();
+    fireEvent.click(within(sourcePane).getByRole("button", { name: /^Clear$/i }));
+
+    // 2. "+ Stage" on a checked Left row clears that mod from Left selection
+    fireEvent.click(within(screen.getByTestId("left-mod-row-mod_ui")).getByRole("checkbox"));
+    expect(within(sourcePane).getByText("1 selected")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "+ Stage UI Overhaul" }));
+    expect(within(sourcePane).getByText("0 selected")).toBeInTheDocument();
+
+    // 3. "Align ->" on a checked Order Differs row (mod_ships) clears that mod from Left selection
+    fireEvent.click(within(screen.getByTestId("left-mod-row-mod_ships")).getByRole("checkbox"));
+    expect(within(sourcePane).getByText("1 selected")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Align Shipset Alpha" }));
+    expect(within(sourcePane).getByText("0 selected")).toBeInTheDocument();
+
+    // 4. "Diff Summary -> + Stage in Right" on a checked Left row clears that mod from Left selection
+    fireEvent.click(within(screen.getByTestId("left-mod-row-mod_events")).getByRole("checkbox"));
+    expect(within(sourcePane).getByText("1 selected")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Diff Summary/i }));
+    const summaryPane = await screen.findByTestId("compare-diff-summary");
+    fireEvent.click(within(summaryPane).getByRole("button", { name: /^Removed/i }));
+    fireEvent.click(
+      within(summaryPane).getByRole("button", { name: "Stage Extra Events in Right" }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Side-by-Side Builder/i }));
+    expect(
+      within(screen.getByTestId("compare-source-pane")).getByText("0 selected"),
+    ).toBeInTheDocument();
+
+    // 5. "Select Visible" under All (selects shared + remaining missing mod_music), then "Stage Missing"
+    // clears the ENTIRE Left selection so shared mods do not stay invisibly selected for the next drag!
+    fireEvent.click(screen.getByLabelText("Select visible left mods"));
+    expect(
+      within(screen.getByTestId("compare-source-pane")).getByText("5 selected"),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Stage Missing \(1\)/i }));
+    expect(
+      within(screen.getByTestId("compare-source-pane")).getByText("0 selected"),
+    ).toBeInTheDocument();
+  });
+
+  it("blocks staging while Right is loading or errored, keeps Right error visible across Left reloads, closes after create even if onActivatedPlayset throws, and notes snapshot triage inheritance", async () => {
+    let rejectRight!: (err: Error) => void;
+    vi.mocked(api.listPlaysetSnapshots).mockImplementation(async (slug) => ({
+      slug,
+      snapshots:
+        slug === "active"
+          ? [
+              {
+                snapshot_id: "snap-1",
+                slug: "active",
+                name: "My Curated",
+                created_at: "2026-12-19T11:00:00Z",
+                reason: "manual",
+                label: "Checkpoint 1",
+                mod_count: 3,
+                enabled_count: 3,
+                items: PLAYSET_DETAILS.active.items,
+              },
+            ]
+          : [],
+    }));
+
+    const onClose = vi.fn();
+    render(
+      <PlaysetCompareModal
+        open={true}
+        currentSlug="active"
+        playsets={PLAYSETS}
+        mods={INSTALLED_MODS}
+        onActivatedPlayset={() => {
+          throw new Error("post-create refresh hiccup");
+        }}
+        onClose={onClose}
+      />,
+    );
+
+    await screen.findByTestId("left-mod-row-mod_ui");
+
+    // 1. Selecting a Right snapshot displays the triage inheritance note (Minor #12)
+    const rightSnapSelect = screen.getByLabelText("Right snapshot");
+    await waitFor(() => {
+      expect(within(rightSnapSelect).getByText(/Checkpoint 1/i)).toBeInTheDocument();
+    });
+    fireEvent.change(rightSnapSelect, { target: { value: "snap-1" } });
+    expect(
+      await screen.findByText(/Triage choices inherit from current playset/i),
+    ).toBeInTheDocument();
+
+    // 2. Duplicate name warning explicitly explains launcher overwrite (Minor #11)
+    const nameInput = screen.getByLabelText("New playset name");
+    fireEvent.change(nameInput, { target: { value: "Workshop Collection" } });
+    expect(screen.getByText(/overwrite that launcher playset/i)).toBeInTheDocument();
+    fireEvent.change(nameInput, { target: { value: "My Curated (Merged)" } });
+
+    // 3. Switch Right playset to a deferred failing promise: while loading AND after error,
+    // "+ Stage" button is disabled so staging edits cannot be silently lost (Should Fix #3),
+    // and changing Left playset does NOT erase the visible Right error banner (Minor #6)!
+    vi.mocked(api.getPlayset).mockImplementation((slug) => {
+      if (slug === "older_ref") {
+        return new Promise((_res, rej) => {
+          rejectRight = rej;
+        });
+      }
+      return Promise.resolve(PLAYSET_DETAILS[slug] ?? PLAYSET_DETAILS.active);
+    });
+
+    fireEvent.change(screen.getByLabelText("Right playset"), { target: { value: "older_ref" } });
+    expect(screen.getByRole("button", { name: "+ Stage UI Overhaul" })).toBeDisabled();
+
+    const ApiErrCtor = (await import("../api/client")).ApiError;
+    rejectRight(new ApiErrCtor(500, "Right target failed to load"));
+    expect(await screen.findByText("Right target failed to load")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "+ Stage UI Overhaul" })).toBeDisabled();
+
+    // Reload Left playset -> Right error MUST stay visible!
+    fireEvent.change(screen.getByLabelText("Left playset"), { target: { value: "active" } });
+    await screen.findByTestId("left-mod-row-mod_ships");
+    expect(screen.getByText("Right target failed to load")).toBeInTheDocument();
+
+    // 4. Recover Right playset, stage a mod, and submit when onActivatedPlayset throws (Minor #7):
+    // createPlayset already succeeded, so modal closes instead of inviting a duplicate retry!
+    vi.mocked(api.createPlayset).mockResolvedValue({
+      slug: "my-curated-merged",
+      name: "My Curated (Merged)",
+      source: "merge:active",
+      updated_at: "2026-12-19T16:00:00Z",
+      items: PLAYSET_DETAILS.active.items,
+      activated: true,
+    });
+    fireEvent.change(screen.getByLabelText("Left playset"), { target: { value: "workshop_ref" } });
+    fireEvent.change(screen.getByLabelText("Right playset"), { target: { value: "active" } });
+    const stageUi = await screen.findByRole("button", { name: "+ Stage UI Overhaul" });
+    await waitFor(() => expect(stageUi).not.toBeDisabled());
+    fireEvent.click(stageUi);
+
+    fireEvent.click(screen.getByRole("button", { name: /Create & Load Playset/i }));
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+  });
 });

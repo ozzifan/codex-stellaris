@@ -102,11 +102,6 @@ def create_playset(
                 items = parse_and_validate_playset_items(req.items)
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
-            if req.activate and not any(i.type == "mod" for i in items):
-                raise HTTPException(
-                    status_code=400,
-                    detail="Cannot activate a staged playset with zero mods.",
-                )
             source = f"merge:{src_slug}" if src_slug is not None else "manual"
         elif src_ps is not None and src_slug is not None:
             items = [PlaysetItem(**asdict(i)) for i in src_ps.items]
@@ -114,6 +109,12 @@ def create_playset(
         else:
             items = []
             source = "manual"
+
+        if req.activate and not any(i.type == "mod" for i in items):
+            raise HTTPException(
+                status_code=400,
+                detail="Cannot activate a playset with zero mods.",
+            )
 
         ps = Playset(
             slug=slug,

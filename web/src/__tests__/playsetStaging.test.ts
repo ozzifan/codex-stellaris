@@ -716,6 +716,130 @@ describe("playsetStaging utilities", () => {
         "mod/codex_patch_left.mod",
         "mod/codex_patch_right.mod",
       ]);
+
+      // Should Fix #1: "+ Stage" on a regular mod whose preceding Left neighbor is a trailing Codex patch
+      // must skip the patch neighbor and never place the regular mod after trailing Codex patches.
+      const leftPatchBeforeB = [
+        makeModItemDto("mod/a.mod"),
+        makeModItemDto("mod/codex_patch_x.mod"),
+        makeModItemDto("mod/b.mod"),
+      ];
+      const rightWithPatchX = [
+        makeModItemDto("mod/a.mod"),
+        makeModItemDto("mod/c.mod"),
+        makeModItemDto("mod/codex_patch_x.mod"),
+      ];
+      const stagedBAfterA = stageSingleLeftMod({
+        leftItems: leftPatchBeforeB,
+        stagedItems: rightWithPatchX,
+        registryId: "mod/b.mod",
+        targetSeparatorId: null,
+      });
+      expect(stagedBAfterA.map((i) => i.registry_id)).toEqual([
+        "mod/a.mod",
+        "mod/b.mod",
+        "mod/c.mod",
+        "mod/codex_patch_x.mod",
+      ]);
+
+      // Should Fix #2: Section drop or pinned section when a section contains a trailing Codex patch
+      // followed by another trailing separator must insert BEFORE the Codex patch, not after it.
+      const sectionWithTrailingPatchAndSep = [
+        makeSeparatorItemDto("Section A", "sep-a"),
+        makeModItemDto("mod/a1.mod"),
+        makeModItemDto("mod/codex_patch_1.mod"),
+        makeSeparatorItemDto("Section T", "sep-t"),
+      ];
+      const droppedOnSecA = insertOrMoveModsIntoStage(
+        sectionWithTrailingPatchAndSep,
+        [{ registry_id: "mod/new_in_a.mod" }],
+        { kind: "section", separatorIndex: 0 },
+      );
+      expect(droppedOnSecA.map((i) => i.registry_id ?? i.id)).toEqual([
+        "sep-a",
+        "mod/a1.mod",
+        "mod/new_in_a.mod",
+        "mod/codex_patch_1.mod",
+        "sep-t",
+      ]);
+
+      // Minor #5: "+ Stage" on a Codex patch ignores a mid-list pinned section and goes to tail,
+      // and "Stage Missing" partitions Codex patches after regular mods rather than interleaving mid-list.
+      const midPinnedStage = [
+        makeSeparatorItemDto("Core", "sep-core"),
+        makeModItemDto("mod/a.mod"),
+        makeSeparatorItemDto("Extras", "sep-extra"),
+        makeModItemDto("mod/b.mod"),
+        makeModItemDto("mod/codex_patch_right.mod"),
+      ];
+      const patchStagedWhileCorePinned = stageSingleLeftMod({
+        leftItems: [makeModItemDto("mod/a.mod"), makeModItemDto("mod/codex_patch_left.mod")],
+        stagedItems: midPinnedStage,
+        registryId: "mod/codex_patch_left.mod",
+        targetSeparatorId: "sep-core",
+      });
+      expect(patchStagedWhileCorePinned.map((i) => i.registry_id ?? i.id)).toEqual([
+        "sep-core",
+        "mod/a.mod",
+        "sep-extra",
+        "mod/b.mod",
+        "mod/codex_patch_left.mod",
+        "mod/codex_patch_right.mod",
+      ]);
+
+      const mixedMissingBatch = stageMissingMods({
+        leftItems: [
+          makeModItemDto("mod/reg1.mod"),
+          makeModItemDto("mod/codex_patch_mid.mod"),
+          makeModItemDto("mod/reg2.mod"),
+        ],
+        stagedItems: midPinnedStage,
+        selectedRegistryIds: new Set([
+          "mod/reg1.mod",
+          "mod/codex_patch_mid.mod",
+          "mod/reg2.mod",
+        ]),
+        targetSeparatorId: "sep-core",
+      });
+      expect(mixedMissingBatch.map((i) => i.registry_id ?? i.id)).toEqual([
+        "sep-core",
+        "mod/a.mod",
+        "mod/reg1.mod",
+        "mod/reg2.mod",
+        "sep-extra",
+        "mod/b.mod",
+        "mod/codex_patch_mid.mod",
+        "mod/codex_patch_right.mod",
+      ]);
+
+      // Minor #9: Newly staged mods appended at the end do NOT push untouched pre-existing shared mods into "Order Differs"
+      const leftWithLeadingMissing = [
+        makeModItemDto("mod/x1.mod"),
+        makeModItemDto("mod/x2.mod"),
+        makeModItemDto("mod/x3.mod"),
+        makeModItemDto("mod/x4.mod"),
+        makeModItemDto("mod/x5.mod"),
+        makeModItemDto("mod/a.mod"),
+        makeModItemDto("mod/b.mod"),
+      ];
+      const baseAB = [makeModItemDto("mod/a.mod"), makeModItemDto("mod/b.mod")];
+      const stagedABThenX = [
+        ...baseAB,
+        makeModItemDto("mod/x1.mod"),
+        makeModItemDto("mod/x2.mod"),
+        makeModItemDto("mod/x3.mod"),
+        makeModItemDto("mod/x4.mod"),
+        makeModItemDto("mod/x5.mod"),
+      ];
+      const cmpUntouchedAB = computeStageComparison({
+        leftItems: leftWithLeadingMissing,
+        baseRightItems: baseAB,
+        stagedRightItems: stagedABThenX,
+        modsById: new Map(),
+      });
+      expect(cmpUntouchedAB.leftCounts.reordered).toBe(0);
+      expect(cmpUntouchedAB.leftByRegId.get("mod/a.mod")?.status).toBe("in_both_same");
+      expect(cmpUntouchedAB.leftByRegId.get("mod/b.mod")?.status).toBe("in_both_same");
     });
 
     it("alignSharedModToLeftNeighbor moves an out-of-order shared mod after its preceding shared neighbor or before the first shared neighbor", () => {

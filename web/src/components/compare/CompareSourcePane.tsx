@@ -23,6 +23,7 @@ interface CompareSourcePaneProps {
   pinnedSectionTitle: string | null;
   loading: boolean;
   disabled?: boolean;
+  stageDisabled?: boolean;
   dragPayloadRef: MutableRefObject<CompareDragPayload | null>;
   onStageSingleMod: (registryId: string) => void;
   onAlignMod: (registryId: string) => void;
@@ -42,20 +43,13 @@ function renderLeftStatusPill(ann: LeftRowAnnotation) {
   return <span className="rounded border border-slate-700 bg-slate-800/80 px-1.5 py-0.5 font-mono text-[10px] text-slate-400">In Right #{ann.stagedPos}</span>;
 }
 
-export function CompareSourcePane({
-  leftItems,
-  modsById,
-  comparison,
-  selectedIds,
-  onSelectedIdsChange,
-  pinnedSectionTitle,
-  loading,
-  disabled = false,
-  dragPayloadRef,
-  onStageSingleMod,
-  onAlignMod,
-  onStageMissing,
-}: CompareSourcePaneProps) {
+export function CompareSourcePane(props: CompareSourcePaneProps) {
+  const {
+    leftItems, modsById, comparison, selectedIds, onSelectedIdsChange,
+    pinnedSectionTitle, loading, disabled = false, stageDisabled = false,
+    dragPayloadRef, onStageSingleMod, onAlignMod, onStageMissing,
+  } = props;
+  const actionDisabled = disabled || stageDisabled;
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<LeftFilter>("all");
   const [draggingCount, setDraggingCount] = useState(0);
@@ -133,7 +127,10 @@ export function CompareSourcePane({
       const aIdx = visibleModIds.indexOf(anchorRegIdRef.current);
       const bIdx = visibleModIds.indexOf(regId);
       if (aIdx !== -1 && bIdx !== -1) {
-        for (let i = Math.min(aIdx, bIdx); i <= Math.max(aIdx, bIdx); i += 1) next.add(visibleModIds[i]);
+        for (let i = Math.min(aIdx, bIdx); i <= Math.max(aIdx, bIdx); i += 1) {
+          const id = visibleModIds[i];
+          if (comparison.leftByRegId.get(id)?.installed || id === regId) next.add(id);
+        }
         onSelectedIdsChange(next);
         return;
       }
@@ -220,7 +217,7 @@ export function CompareSourcePane({
         </div>
         <button
           type="button"
-          disabled={disabled || selectedMissingCount === 0}
+          disabled={actionDisabled || selectedMissingCount === 0}
           title={stageMissingTitle}
           onClick={onStageMissing}
           className="inline-flex items-center gap-1 rounded-md bg-cyan-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-cyan-500 disabled:cursor-not-allowed disabled:opacity-40"
@@ -270,9 +267,9 @@ export function CompareSourcePane({
               <div
                 key={`left-${regId}`}
                 data-testid={`left-mod-row-${regId}`}
-                draggable={!disabled}
+                draggable={!actionDisabled}
                 onDragStart={(e) => {
-                  if (disabled) { e.preventDefault(); return; }
+                  if (actionDisabled) { e.preventDefault(); return; }
                   const modsToDrag = buildDragEntries(regId, item);
                   const payload: CompareDragPayload = { source: "left", mods: modsToDrag };
                   dragPayloadRef.current = payload;
@@ -316,7 +313,7 @@ export function CompareSourcePane({
                   {ann.status === "only_left" && (
                     <button
                       type="button"
-                      disabled={disabled}
+                      disabled={actionDisabled}
                       aria-label={`+ Stage ${displayName}`}
                       onClick={(e) => { e.stopPropagation(); onStageSingleMod(regId); }}
                       className="inline-flex items-center gap-0.5 rounded border border-cyan-500/50 bg-cyan-500/15 px-2 py-0.5 text-[11px] font-semibold text-cyan-200 hover:bg-cyan-500/25 disabled:opacity-40"
@@ -327,7 +324,7 @@ export function CompareSourcePane({
                   {ann.status === "in_both_reordered" && (
                     <button
                       type="button"
-                      disabled={disabled}
+                      disabled={actionDisabled}
                       aria-label={`Align ${displayName}`}
                       onClick={(e) => { e.stopPropagation(); onAlignMod(regId); }}
                       className="inline-flex items-center gap-0.5 rounded border border-amber-500/50 bg-amber-500/15 px-2 py-0.5 text-[11px] font-semibold text-amber-200 hover:bg-amber-500/25 disabled:opacity-40"
