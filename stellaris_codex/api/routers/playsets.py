@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
@@ -30,7 +31,8 @@ from stellaris_codex.api.state import CodexState
 from stellaris_codex.formats.workshop_sync import sync_workshop_descriptors
 from stellaris_codex.index.cache import LayerManifest, build_or_load_layer_manifest
 from stellaris_codex.index.resolver import VfsLayerInput, WorldIndex, resolve_world_index
-from stellaris_codex.model.types import ConflictRecord, Playset, PlaysetItem
+from stellaris_codex.index.vfs import DigestCache
+from stellaris_codex.model.types import ConflictRecord, ModDescriptor, Playset, PlaysetItem
 from stellaris_codex.playsets.diff import diff_playsets
 from stellaris_codex.playsets.paradox_sync import (
     ParadoxRunningError,
@@ -315,9 +317,21 @@ def update_playset(
 def delete_playset(slug: str, state: CodexState = Depends(get_codex_state)) -> dict[str, Any]:
     with state._lock:
         valid = _validate_slug_or_400(slug)
+        if not (state.playsets_dir / f"{valid}.json").is_file():
+            raise HTTPException(status_code=404, detail=f"Playset not found: {valid}")
+        # Remove the triage sidecar first: if that fails, nothing has been deleted yet and the
+        # request can simply be retried. Deleting the playset first would leave it gone, the
+        # active slug stale and an orphaned sidecar that a new playset with this slug would inherit.
+        try:
+            state.triage_store.delete_triage(valid)
+        except OSError as exc:
+            status = 403 if state.triage_store.read_only else 500
+            raise HTTPException(
+                status_code=status,
+                detail=f"Could not remove the triage data for playset '{valid}', so it was not deleted: {exc}",
+            ) from exc
         if not state.store.delete_playset(valid):
             raise HTTPException(status_code=404, detail=f"Playset not found: {valid}")
-        state.triage_store.delete_triage(valid)
         if state.active_slug == valid:
             remaining = state.store.list_playsets()
             next_slug = remaining[0].slug if remaining else None
@@ -506,28 +520,63 @@ def _is_codex_patch_registry_id(reg_id: str) -> bool:
     return low.startswith(f"mod/{CODEX_PATCH_PREFIX}") or low.startswith(CODEX_PATCH_PREFIX)
 
 
-def _resolve_playset_world_index_unlocked(state: CodexState, playset: Playset) -> WorldIndex:
-    vanilla_manifest = state.vanilla_manifest
+@dataclass
+class _ReorderResolveInputs:
+    """Copies of the shared state a reorder preview needs, taken under `state._lock`.
+
+    The preview resolves world indexes outside the lock from these copies, so a
+    dry run never mutates `state.vanilla_manifest` / `state.mod_manifests` and
+    does not block other requests while large playsets are resolved.
+    """
+
+    game_dir: Path | None
+    cache_dir: Path
+    read_only: bool
+    compat_version: str | None
+    vanilla_manifest: LayerManifest | None
+    mod_manifests: dict[str, LayerManifest]
+    descriptor_map: dict[str, ModDescriptor]
+    digest_cache: DigestCache
+
+
+def _snapshot_reorder_inputs(state: CodexState) -> _ReorderResolveInputs:
+    return _ReorderResolveInputs(
+        game_dir=state.paths.game_dir,
+        cache_dir=state.cache_dir,
+        read_only=state.read_only,
+        compat_version=state._compat_version(),
+        vanilla_manifest=state.vanilla_manifest,
+        mod_manifests=dict(state.mod_manifests),
+        descriptor_map=dict(state.descriptor_map),
+        digest_cache=state._digest_cache,
+    )
+
+
+def _resolve_playset_world_index(inputs: _ReorderResolveInputs, playset: Playset) -> WorldIndex:
+    """Resolve `playset` from snapshotted inputs. Newly built manifests stay in `inputs` only."""
+    # On-disk layer caches are Codex-owned and safe to write (skipped in read-only mode);
+    # only the in-memory shared state is left untouched.
+    cache_kwargs: dict[str, Any] = {"write_cache": False} if inputs.read_only else {}
+    vanilla_manifest = inputs.vanilla_manifest
     if vanilla_manifest is None:
-        if state.paths.game_dir is not None and state.paths.game_dir.is_dir():
+        if inputs.game_dir is not None and inputs.game_dir.is_dir():
             vanilla_manifest, _ = build_or_load_layer_manifest(
-                state.cache_dir,
+                inputs.cache_dir,
                 layer_key="vanilla",
-                root_path=state.paths.game_dir,
+                root_path=inputs.game_dir,
                 archive_path=None,
-                **({"write_cache": False} if state.read_only else {}),
+                **cache_kwargs,
             )
-            state.vanilla_manifest = vanilla_manifest
         else:
             vanilla_manifest = LayerManifest(layer_key="vanilla", source_kind="dir")
-            state.vanilla_manifest = vanilla_manifest
+        inputs.vanilla_manifest = vanilla_manifest
 
     layers: list[VfsLayerInput] = [
         VfsLayerInput(
             layer_index=0,
             registry_id="vanilla",
             mod_name="Vanilla",
-            root_path=state.paths.game_dir,
+            root_path=inputs.game_dir,
             archive_path=None,
             replace_paths=(),
             manifest=vanilla_manifest,
@@ -538,21 +587,21 @@ def _resolve_playset_world_index_unlocked(state: CodexState, playset: Playset) -
     for item in playset.items:
         if item.type != "mod" or not item.enabled or not item.registry_id:
             continue
-        desc = state.descriptor_map.get(item.registry_id)
+        desc = inputs.descriptor_map.get(item.registry_id)
         if desc is not None:
             enabled_descs.append(desc)
 
     for layer_idx, desc in enumerate(enabled_descs, start=1):
-        manifest = state.mod_manifests.get(desc.registry_id)
+        manifest = inputs.mod_manifests.get(desc.registry_id)
         if manifest is None:
             manifest, _ = build_or_load_layer_manifest(
-                state.cache_dir,
+                inputs.cache_dir,
                 layer_key=desc.registry_id,
                 root_path=desc.path,
                 archive_path=desc.archive,
-                **({"write_cache": False} if state.read_only else {}),
+                **cache_kwargs,
             )
-            state.mod_manifests[desc.registry_id] = manifest
+            inputs.mod_manifests[desc.registry_id] = manifest
         layers.append(
             VfsLayerInput(
                 layer_index=layer_idx,
@@ -567,8 +616,8 @@ def _resolve_playset_world_index_unlocked(state: CodexState, playset: Playset) -
 
     return resolve_world_index(
         layers,
-        compat_version=state._compat_version(),
-        digest_cache=state._digest_cache,
+        compat_version=inputs.compat_version,
+        digest_cache=inputs.digest_cache,
     )
 
 
@@ -690,199 +739,211 @@ def reorder_playset_relative(
             items=sim_items,
         )
 
-        base_wi = (
-            state.world_index
-            if valid == state.active_slug
-            else _resolve_playset_world_index_unlocked(state, ps)
-        )
-        sim_wi = _resolve_playset_world_index_unlocked(state, sim_ps)
-
-        base_reg_map = build_layer_reg_map(base_wi.layers)
-        sim_reg_map = build_layer_reg_map(sim_wi.layers)
-        name_by_reg: dict[str, str] = {"vanilla": "Vanilla"}
-        for desc in state.descriptors:
-            name_by_reg[desc.registry_id] = desc.name
-        for layer in (*base_wi.layers, *sim_wi.layers):
-            if layer.layer_index > 0:
-                name_by_reg[layer.registry_id] = layer.mod_name
-
-        moved_name = name_by_reg.get(moved_reg, moved_reg)
-        target_name = name_by_reg.get(target_reg, target_reg)
-        pair_set = {moved_reg, target_reg}
-
-        # 1. Pair conflicts flipped & Tier-2 collateral object winner changes
-        base_conflicts = {c.conflict_id: c for c in base_wi.conflicts}
-        sim_conflicts = {c.conflict_id: c for c in sim_wi.conflicts}
-        pair_conflicts_flipped = 0
-        collateral_object_winner_changes = 0
-
-        for cid in sorted(set(base_conflicts) | set(sim_conflicts)):
-            bc = base_conflicts.get(cid)
-            sc = sim_conflicts.get(cid)
-            ref = sc or bc
-            if ref is None or ref.rule in ("MERGE", "DUPL"):
-                continue
-
-            if bc is not None:
-                b_win, b_part = _conflict_winner_and_participants(bc, base_reg_map)
-            else:
-                b_wo = base_wi.winning_objects.get((ref.category, ref.key)) if ref.tier == "object" else None
-                b_win = b_wo.winner_registry_id if b_wo is not None else ""
-                b_part = {b_win} if b_win else set()
-
-            if sc is not None:
-                s_win, s_part = _conflict_winner_and_participants(sc, sim_reg_map)
-            else:
-                s_wo = sim_wi.winning_objects.get((ref.category, ref.key)) if ref.tier == "object" else None
-                s_win = s_wo.winner_registry_id if s_wo is not None else ""
-                s_part = {s_win} if s_win else set()
-
-            if b_win == s_win:
-                continue
-
-            combined_part = b_part | s_part
-            if pair_set.issubset(combined_part):
-                pair_conflicts_flipped += 1
-
-            if ref.tier == "object" and {b_win, s_win} != pair_set and bool(
-                (combined_part - {"vanilla"} - pair_set)
-            ):
-                collateral_object_winner_changes += 1
-
-        # 2. Tier-1 collateral active file winner changes (+ up to 10 samples)
-        collateral_file_winner_changes = 0
-        collateral_file_samples: list[dict[str, str]] = []
-        for relpath in sorted(set(base_wi.active_files) | set(sim_wi.active_files)):
-            b_af = base_wi.active_files.get(relpath)
-            s_af = sim_wi.active_files.get(relpath)
-            old_win_reg = base_reg_map.get(b_af[0], "vanilla") if b_af is not None else None
-            new_win_reg = sim_reg_map.get(s_af[0], "vanilla") if s_af is not None else None
-            if old_win_reg != new_win_reg and {old_win_reg, new_win_reg} != pair_set:
-                collateral_file_winner_changes += 1
-                if len(collateral_file_samples) < 10:
-                    display_rel = (
-                        s_af[1].display_path
-                        if s_af is not None
-                        else (b_af[1].display_path if b_af is not None else relpath)
-                    )
-                    before_label = (
-                        name_by_reg.get(old_win_reg, old_win_reg)
-                        if old_win_reg is not None
-                        else "(suppressed)"
-                    )
-                    after_label = (
-                        name_by_reg.get(new_win_reg, new_win_reg)
-                        if new_win_reg is not None
-                        else "(suppressed)"
-                    )
-                    collateral_file_samples.append(
-                        {
-                            "relpath": display_rel,
-                            "before_mod": before_label,
-                            "after_mod": after_label,
-                        }
-                    )
-
-        # 3. Resurfaced accepted conflicts
+        inputs = _snapshot_reorder_inputs(state)
+        active_base_wi = state.world_index if valid == state.active_slug else None
+        descriptor_names = {desc.registry_id: desc.name for desc in state.descriptors}
         accepted_map = state.triage_store.accepted_conflicts_map(valid)
-        if accepted_map:
-            base_acc_fps = {
-                fp
-                for c in base_wi.conflicts
-                if (fp := compute_conflict_fingerprint(c, base_reg_map)) in accepted_map
-            }
-            sim_acc_fps = {
-                fp
-                for c in sim_wi.conflicts
-                if (fp := compute_conflict_fingerprint(c, sim_reg_map)) in accepted_map
-            }
-            resurfaced_accepted_conflicts = len(base_acc_fps - sim_acc_fps)
-        else:
-            resurfaced_accepted_conflicts = 0
-
-        # 4. New late_dependency violations across the full playset (including third-mod intermediaries)
         eff_gv = state.effective_game_version()
-        base_audit, _ = audit_baseline(
-            playset=ps,
-            world_index=base_wi,
-            descriptors=state.descriptor_map,
-            steam_items={},
-            game_version=eff_gv,
-            user_dir=None,
-            patch_workspace=None,
-            include_error_log=False,
-        )
-        sim_audit, _ = audit_baseline(
-            playset=sim_ps,
-            world_index=sim_wi,
-            descriptors=state.descriptor_map,
-            steam_items={},
-            game_version=eff_gv,
-            user_dir=None,
-            patch_workspace=None,
-            include_error_log=False,
-        )
-        base_late_pairs = {
-            (f.registry_ids[0], f.registry_ids[1])
-            for f in base_audit.findings
-            if f.code == "late_dependency" and len(f.registry_ids) >= 2
-        }
-        new_late_dependencies: list[dict[str, str]] = []
-        seen_new_late: set[tuple[str, str]] = set()
-        for f in sim_audit.findings:
-            if f.code != "late_dependency" or len(f.registry_ids) < 2:
-                continue
-            pair = (f.registry_ids[0], f.registry_ids[1])
-            if pair not in base_late_pairs and pair not in seen_new_late:
-                seen_new_late.add(pair)
-                dep_reg, req_reg = pair
-                new_late_dependencies.append(
+        previewed_items = [asdict(i) for i in ps.items]
+
+    # Heavy resolution runs outside the lock so other requests are not blocked.
+    base_wi = active_base_wi or _resolve_playset_world_index(inputs, ps)
+    sim_wi = _resolve_playset_world_index(inputs, sim_ps)
+
+    base_reg_map = build_layer_reg_map(base_wi.layers)
+    sim_reg_map = build_layer_reg_map(sim_wi.layers)
+    name_by_reg: dict[str, str] = {"vanilla": "Vanilla"}
+    name_by_reg.update(descriptor_names)
+    for layer in (*base_wi.layers, *sim_wi.layers):
+        if layer.layer_index > 0:
+            name_by_reg[layer.registry_id] = layer.mod_name
+
+    moved_name = name_by_reg.get(moved_reg, moved_reg)
+    target_name = name_by_reg.get(target_reg, target_reg)
+    pair_set = {moved_reg, target_reg}
+
+    # 1. Pair conflicts flipped & Tier-2 collateral object winner changes
+    base_conflicts = {c.conflict_id: c for c in base_wi.conflicts}
+    sim_conflicts = {c.conflict_id: c for c in sim_wi.conflicts}
+    pair_conflicts_flipped = 0
+    collateral_object_winner_changes = 0
+
+    for cid in sorted(set(base_conflicts) | set(sim_conflicts)):
+        bc = base_conflicts.get(cid)
+        sc = sim_conflicts.get(cid)
+        ref = sc or bc
+        if ref is None or ref.rule in ("MERGE", "DUPL"):
+            continue
+
+        if bc is not None:
+            b_win, b_part = _conflict_winner_and_participants(bc, base_reg_map)
+        else:
+            b_wo = base_wi.winning_objects.get((ref.category, ref.key)) if ref.tier == "object" else None
+            b_win = b_wo.winner_registry_id if b_wo is not None else ""
+            b_part = {b_win} if b_win else set()
+
+        if sc is not None:
+            s_win, s_part = _conflict_winner_and_participants(sc, sim_reg_map)
+        else:
+            s_wo = sim_wi.winning_objects.get((ref.category, ref.key)) if ref.tier == "object" else None
+            s_win = s_wo.winner_registry_id if s_wo is not None else ""
+            s_part = {s_win} if s_win else set()
+
+        if b_win == s_win:
+            continue
+
+        combined_part = b_part | s_part
+        if pair_set.issubset(combined_part):
+            pair_conflicts_flipped += 1
+
+        if ref.tier == "object" and {b_win, s_win} != pair_set and bool(
+            (combined_part - {"vanilla"} - pair_set)
+        ):
+            collateral_object_winner_changes += 1
+
+    # 2. Tier-1 collateral active file winner changes (+ up to 10 samples)
+    collateral_file_winner_changes = 0
+    collateral_file_samples: list[dict[str, str]] = []
+    for relpath in sorted(set(base_wi.active_files) | set(sim_wi.active_files)):
+        b_af = base_wi.active_files.get(relpath)
+        s_af = sim_wi.active_files.get(relpath)
+        old_win_reg = base_reg_map.get(b_af[0], "vanilla") if b_af is not None else None
+        new_win_reg = sim_reg_map.get(s_af[0], "vanilla") if s_af is not None else None
+        if old_win_reg != new_win_reg and {old_win_reg, new_win_reg} != pair_set:
+            collateral_file_winner_changes += 1
+            if len(collateral_file_samples) < 10:
+                display_rel = (
+                    s_af[1].display_path
+                    if s_af is not None
+                    else (b_af[1].display_path if b_af is not None else relpath)
+                )
+                before_label = (
+                    name_by_reg.get(old_win_reg, old_win_reg)
+                    if old_win_reg is not None
+                    else "(suppressed)"
+                )
+                after_label = (
+                    name_by_reg.get(new_win_reg, new_win_reg)
+                    if new_win_reg is not None
+                    else "(suppressed)"
+                )
+                collateral_file_samples.append(
                     {
-                        "mod": name_by_reg.get(dep_reg, dep_reg),
-                        "registry_id": dep_reg,
-                        "depends_on": name_by_reg.get(req_reg, req_reg),
-                        "depends_on_registry_id": req_reg,
+                        "relpath": display_rel,
+                        "before_mod": before_label,
+                        "after_mod": after_label,
                     }
                 )
 
-        # 5. REPLACE_PATH crossings
-        base_rp = _replace_path_state(base_wi, base_reg_map)
-        sim_rp = _replace_path_state(sim_wi, sim_reg_map)
-        replace_path_crossings = sum(
-            1 for rel in (set(base_rp) | set(sim_rp)) if base_rp.get(rel) != sim_rp.get(rel)
-        )
-
-        preview_payload: dict[str, Any] = {
-            "applied": False,
-            "slug": valid,
-            "moved": moved_reg,
-            "moved_name": moved_name,
-            "relation": req.relation,
-            "target": target_reg,
-            "target_name": target_name,
-            "snapshot_id": None,
-            "pair_conflicts_flipped": pair_conflicts_flipped,
-            "collateral_file_winner_changes": collateral_file_winner_changes,
-            "collateral_file_samples": collateral_file_samples,
-            "collateral_object_winner_changes": collateral_object_winner_changes,
-            "resurfaced_accepted_conflicts": resurfaced_accepted_conflicts,
-            "new_late_dependencies": new_late_dependencies,
-            "replace_path_crossings": replace_path_crossings,
-            "invalidates_caches": True,
+    # 3. Resurfaced accepted conflicts
+    if accepted_map:
+        base_acc_fps = {
+            fp
+            for c in base_wi.conflicts
+            if (fp := compute_conflict_fingerprint(c, base_reg_map)) in accepted_map
         }
+        sim_acc_fps = {
+            fp
+            for c in sim_wi.conflicts
+            if (fp := compute_conflict_fingerprint(c, sim_reg_map)) in accepted_map
+        }
+        resurfaced_accepted_conflicts = len(base_acc_fps - sim_acc_fps)
+    else:
+        resurfaced_accepted_conflicts = 0
 
-        if req.dry_run:
-            return preview_payload
-
-        if (new_late_dependencies or replace_path_crossings > 0) and not req.allow_dependency_violation:
-            raise HTTPException(
-                status_code=409,
-                detail={
-                    "reason": "Reorder introduces dependency or replace_path violations.",
-                    "preview": preview_payload,
-                },
+    # 4. New late_dependency violations across the full playset (including third-mod intermediaries)
+    base_audit, _ = audit_baseline(
+        playset=ps,
+        world_index=base_wi,
+        descriptors=inputs.descriptor_map,
+        steam_items={},
+        game_version=eff_gv,
+        user_dir=None,
+        patch_workspace=None,
+        include_error_log=False,
+    )
+    sim_audit, _ = audit_baseline(
+        playset=sim_ps,
+        world_index=sim_wi,
+        descriptors=inputs.descriptor_map,
+        steam_items={},
+        game_version=eff_gv,
+        user_dir=None,
+        patch_workspace=None,
+        include_error_log=False,
+    )
+    base_late_pairs = {
+        (f.registry_ids[0], f.registry_ids[1])
+        for f in base_audit.findings
+        if f.code == "late_dependency" and len(f.registry_ids) >= 2
+    }
+    new_late_dependencies: list[dict[str, str]] = []
+    seen_new_late: set[tuple[str, str]] = set()
+    for f in sim_audit.findings:
+        if f.code != "late_dependency" or len(f.registry_ids) < 2:
+            continue
+        pair = (f.registry_ids[0], f.registry_ids[1])
+        if pair not in base_late_pairs and pair not in seen_new_late:
+            seen_new_late.add(pair)
+            dep_reg, req_reg = pair
+            new_late_dependencies.append(
+                {
+                    "mod": name_by_reg.get(dep_reg, dep_reg),
+                    "registry_id": dep_reg,
+                    "depends_on": name_by_reg.get(req_reg, req_reg),
+                    "depends_on_registry_id": req_reg,
+                }
             )
 
+    # 5. REPLACE_PATH crossings
+    base_rp = _replace_path_state(base_wi, base_reg_map)
+    sim_rp = _replace_path_state(sim_wi, sim_reg_map)
+    replace_path_crossings = sum(
+        1 for rel in (set(base_rp) | set(sim_rp)) if base_rp.get(rel) != sim_rp.get(rel)
+    )
+
+    preview_payload: dict[str, Any] = {
+        "applied": False,
+        "slug": valid,
+        "moved": moved_reg,
+        "moved_name": moved_name,
+        "relation": req.relation,
+        "target": target_reg,
+        "target_name": target_name,
+        "snapshot_id": None,
+        "pair_conflicts_flipped": pair_conflicts_flipped,
+        "collateral_file_winner_changes": collateral_file_winner_changes,
+        "collateral_file_samples": collateral_file_samples,
+        "collateral_object_winner_changes": collateral_object_winner_changes,
+        "resurfaced_accepted_conflicts": resurfaced_accepted_conflicts,
+        "new_late_dependencies": new_late_dependencies,
+        "replace_path_crossings": replace_path_crossings,
+        "invalidates_caches": True,
+    }
+
+    if req.dry_run:
+        return preview_payload
+
+    if (new_late_dependencies or replace_path_crossings > 0) and not req.allow_dependency_violation:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "reason": "Reorder introduces dependency or replace_path violations.",
+                "preview": preview_payload,
+            },
+        )
+
+    with state._lock:
+        try:
+            current = state.store.get_playset(valid)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        if [asdict(i) for i in current.items] != previewed_items:
+            raise HTTPException(
+                status_code=409,
+                detail="The playset changed while the reorder was being checked. Preview it again.",
+            )
+        ps = current
         snap = state.store.create_snapshot(
             valid,
             reason="pre_reorder_conflict",

@@ -3107,3 +3107,111 @@ def test_validate_ignore_unignore_endpoints(tmp_path: Path):
 
 
 
+
+
+def _two_mod_reorder_app(tmp_path: Path):
+    """Two enabled mods sharing one file, in an active playset 'flip-pack' plus inactive 'other-pack'."""
+    game, user, data = _setup_fixture_env(tmp_path)
+    mods = {}
+    for wid, name in (("100000001", "Flip A"), ("100000002", "Flip B")):
+        root = tmp_path / "ws" / wid
+        (root / "gfx").mkdir(parents=True, exist_ok=True)
+        (root / "gfx" / "shared.gui").write_text(f"guiTypes = {{ x = {wid} }}\n", encoding="utf-8")
+        (user / "mod" / f"ugc_{wid}.mod").write_text(
+            f'name="{name}"\npath="{root.as_posix()}"\nremote_file_id="{wid}"\nsupported_version="v4.5.*"\n',
+            encoding="utf-8",
+        )
+        mods[name] = f"mod/ugc_{wid}.mod"
+    app = create_app(paths=discover_paths(game_dir=game, user_dir=user), data_root=data)
+    client = TestClient(app, base_url="http://127.0.0.1:8765", headers={"X-Codex-Request": "1"})
+    items = [{"type": "mod", "registry_id": mods[n], "enabled": True} for n in ("Flip A", "Flip B")]
+    for slug in ("flip-pack", "other-pack"):
+        client.post("/api/playsets", json={"name": slug, "slug": slug})
+        client.put(f"/api/playsets/{slug}", json={"items": items})
+    client.post("/api/playsets/flip-pack/activate")
+    body = {"registry_id": mods["Flip A"], "relation": "after", "target_registry_id": mods["Flip B"]}
+    return app, client, body, data
+
+
+def test_reorder_preview_does_not_mutate_shared_state_or_hold_the_lock(tmp_path: Path, monkeypatch):
+    import threading
+
+    from stellaris_codex.api.routers import playsets as playsets_router
+
+    app, client, body, _data = _two_mod_reorder_app(tmp_path)
+    state = app.state.codex
+
+    # Start from empty shared caches so any write-back by the preview would be visible.
+    state.mod_manifests.clear()
+    vanilla_before = state.vanilla_manifest
+
+    lock_free_during_resolve: list[bool] = []
+    real_resolve = playsets_router.resolve_world_index
+
+    def spy_resolve(*args, **kwargs):
+        result: list[bool] = []
+
+        def probe() -> None:
+            got = state._lock.acquire(blocking=False)
+            if got:
+                state._lock.release()
+            result.append(got)
+
+        t = threading.Thread(target=probe)
+        t.start()
+        t.join()
+        lock_free_during_resolve.extend(result)
+        return real_resolve(*args, **kwargs)
+
+    monkeypatch.setattr(playsets_router, "resolve_world_index", spy_resolve)
+
+    # Inactive playset: both the base and the simulated order are resolved by the preview.
+    res = client.post("/api/playsets/other-pack/reorder-relative", json={**body, "dry_run": True})
+    assert res.status_code == 200
+    assert res.json()["pair_conflicts_flipped"] == 1
+    assert lock_free_during_resolve and all(lock_free_during_resolve)
+    assert state.mod_manifests == {}
+    assert state.vanilla_manifest is vanilla_before
+
+
+def test_reorder_apply_refuses_when_playset_changed_during_check(tmp_path: Path, monkeypatch):
+    from stellaris_codex.api.routers import playsets as playsets_router
+
+    app, client, body, _data = _two_mod_reorder_app(tmp_path)
+    state = app.state.codex
+    real_resolve = playsets_router.resolve_world_index
+    changed = {"done": False}
+
+    def resolve_and_edit(*args, **kwargs):
+        # Simulate another request editing the playset while the reorder is being checked.
+        if not changed["done"]:
+            changed["done"] = True
+            ps = state.store.get_playset("other-pack")
+            ps.items[0].enabled = False
+            state.store.save_playset(ps)
+        return real_resolve(*args, **kwargs)
+
+    monkeypatch.setattr(playsets_router, "resolve_world_index", resolve_and_edit)
+    res = client.post("/api/playsets/other-pack/reorder-relative", json={**body, "dry_run": False})
+    assert res.status_code == 409
+    assert "Preview it again" in res.json()["detail"]
+    saved = client.get("/api/playsets/other-pack").json()
+    assert saved["items"][0]["registry_id"] == body["registry_id"]  # order untouched
+    assert saved["items"][0]["enabled"] is False  # the concurrent edit survives
+
+
+def test_delete_playset_keeps_playset_when_triage_sidecar_cannot_be_removed(tmp_path: Path, monkeypatch):
+    app, client, _body, data = _two_mod_reorder_app(tmp_path)
+    state = app.state.codex
+
+    def fail_delete(slug: str) -> None:
+        raise OSError("disk says no")
+
+    monkeypatch.setattr(state.triage_store, "delete_triage", fail_delete)
+    res = client.delete("/api/playsets/flip-pack")
+    assert res.status_code == 500
+    assert "was not deleted" in res.json()["detail"]
+    assert (data / "playsets" / "flip-pack.json").is_file()
+    assert client.get("/api/status").json()["active_playset_slug"] == "flip-pack"
+
+    assert client.delete("/api/playsets/no-such-pack").status_code == 404

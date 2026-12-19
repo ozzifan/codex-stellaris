@@ -386,7 +386,7 @@ export function ConflictsView({
   };
 
   const handleAcceptAllFiltered = async () => {
-    if (unacceptedCount === 0 || isFilterPending) return;
+    if (unacceptedCount === 0 || isFilterPending || loading) return;
     if (
       unacceptedCount > 25 &&
       !window.confirm(`Accept all ${unacceptedCount} matching conflicts?`)
@@ -415,7 +415,7 @@ export function ConflictsView({
   };
 
   const handleUnacceptAllFiltered = async () => {
-    if (acceptedCount === 0 || isFilterPending) return;
+    if (acceptedCount === 0 || isFilterPending || loading) return;
     if (
       acceptedCount > 25 &&
       !window.confirm(`Unaccept all ${acceptedCount} matching accepted conflicts?`)
@@ -564,7 +564,8 @@ export function ConflictsView({
           acceptedCount={acceptedCount}
           includeAccepted={includeAccepted}
           busy={triageBusy}
-          filterPending={isFilterPending}
+          // Counts shown on the bulk buttons are stale until the list reloads for the current filter.
+          filterPending={isFilterPending || loading}
           onAcceptSelected={() => void handleAcceptSelected()}
           onUnacceptSelected={() => void handleUnacceptSelected()}
           onClearSelection={clearSelection}

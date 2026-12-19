@@ -49,6 +49,9 @@ export function ReorderPreviewModal({
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [applying, setApplying] = useState(false);
   const [applyError, setApplyError] = useState<string | null>(null);
+  // Bumped when Apply is refused (409) so the preview is recomputed against the current playset.
+  const [previewNonce, setPreviewNonce] = useState(0);
+  const [refreshNotice, setRefreshNotice] = useState<string | null>(null);
 
   const reqSeqRef = useRef(0);
 
@@ -105,7 +108,13 @@ export function ReorderPreviewModal({
     return () => {
       cancelled = true;
     };
-  }, [activePlaysetSlug, movePayload.registry_id, movePayload.relation, movePayload.target_registry_id]);
+  }, [
+    activePlaysetSlug,
+    movePayload.registry_id,
+    movePayload.relation,
+    movePayload.target_registry_id,
+    previewNonce,
+  ]);
 
   const hasViolations = Boolean(
     preview &&
@@ -115,18 +124,21 @@ export function ReorderPreviewModal({
   const handleSelectLoser = (nextReg: string) => {
     setSelectedLoserReg(nextReg);
     setOverrideChecked(false);
+    setRefreshNotice(null);
   };
 
   const handleSelectDirection = (nextDir: MoveDirection) => {
     if (nextDir === direction) return;
     setDirection(nextDir);
     setOverrideChecked(false);
+    setRefreshNotice(null);
   };
 
   const handleApply = async () => {
     if (!preview) return;
     setApplying(true);
     setApplyError(null);
+    setRefreshNotice(null);
     try {
       const res = await api.reorderPlaysetRelative(activePlaysetSlug, {
         registry_id: movePayload.registry_id,
@@ -138,7 +150,17 @@ export function ReorderPreviewModal({
       await onApplied(res);
       onClose();
     } catch (err) {
-      setApplyError(err instanceof ApiError ? err.detail : "Failed to apply load-order move.");
+      if (err instanceof ApiError && err.status === 409) {
+        // The playset or its warnings changed since the preview: refresh it so the user sees
+        // the current impact (and the override checkbox if it is now needed) before retrying.
+        setOverrideChecked(false);
+        setRefreshNotice(
+          "The load order changed since this preview, so it has been refreshed. Check it and apply again.",
+        );
+        setPreviewNonce((n) => n + 1);
+      } else {
+        setApplyError(err instanceof ApiError ? err.detail : "Failed to apply load-order move.");
+      }
     } finally {
       setApplying(false);
     }
@@ -388,7 +410,7 @@ export function ReorderPreviewModal({
                     disabled={applying}
                     className="h-3.5 w-3.5 rounded border-rose-400/60 bg-slate-950 text-rose-500 focus:ring-rose-500"
                   />
-                  <span>Override declared dependency warning</span>
+                  <span>Override dependency / replace_path warning</span>
                 </label>
               </div>
             )}
@@ -404,6 +426,13 @@ export function ReorderPreviewModal({
             )}
           </div>
         ) : null}
+
+        {refreshNotice && !applyError && (
+          <div className="flex items-center gap-2 rounded-lg border border-amber-500/40 bg-amber-950/40 px-3.5 py-2 text-amber-200">
+            <AlertCircle className="h-4 w-4 shrink-0 text-amber-400" />
+            <span>{refreshNotice}</span>
+          </div>
+        )}
 
         {applyError && (
           <div className="flex items-center gap-2 rounded-lg border border-rose-500/40 bg-rose-950/40 px-3.5 py-2 text-rose-200">

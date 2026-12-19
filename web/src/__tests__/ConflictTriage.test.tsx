@@ -15,6 +15,7 @@ import { ConflictDiffDrawer } from "../components/ConflictDiffDrawer";
 import { ScriptImpactPanel } from "../components/ScriptImpactPanel";
 import { TopBar } from "../components/TopBar";
 import { BaselineAuditPanel } from "../components/validate/BaselineAuditPanel";
+import { ReorderPreviewModal } from "../components/conflicts/ReorderPreviewModal";
 import { ConflictsView } from "../views/ConflictsView";
 
 vi.mock("../api/client", () => {
@@ -171,6 +172,111 @@ describe("Conflict triage, filtering, guarded Flip Order modal, and Validate ign
     // Individual spies restore themselves before unmount cleanup
   });
 
+  it("refreshes the Flip Order preview when Apply is refused because the playset changed", async () => {
+    const conflict = makeLoadOrderConflict();
+    const [loserEntry, winnerEntry] = conflict.timeline;
+    let dryRuns = 0;
+    vi.mocked(api.reorderPlaysetRelative).mockImplementation(async (_slug, req) => {
+      if (!req.dry_run) {
+        throw new ApiError(409, "The playset changed while the reorder was being checked. Preview it again.");
+      }
+      dryRuns += 1;
+      return {
+        applied: false,
+        slug: "default",
+        moved: req.registry_id,
+        moved_name: "Alpha Overhaul",
+        relation: req.relation,
+        target: req.target_registry_id,
+        target_name: "Beta Balance",
+        snapshot_id: null,
+        pair_conflicts_flipped: 1,
+        collateral_file_winner_changes: 0,
+        collateral_file_samples: [],
+        collateral_object_winner_changes: 0,
+        resurfaced_accepted_conflicts: 0,
+        // The second (refreshed) preview now reports a replace_path crossing.
+        new_late_dependencies: [],
+        replace_path_crossings: dryRuns > 1 ? 1 : 0,
+        invalidates_caches: true,
+      };
+    });
+    const onApplied = vi.fn();
+
+    render(
+      <ReorderPreviewModal
+        conflict={conflict}
+        activePlaysetSlug="default"
+        winner={winnerEntry}
+        eligibleLosers={[loserEntry]}
+        onClose={vi.fn()}
+        onApplied={onApplied}
+      />,
+    );
+
+    const applyBtn = await screen.findByRole("button", { name: /Apply Load-Order Move/i });
+    await waitFor(() => expect(applyBtn).not.toBeDisabled());
+    fireEvent.click(applyBtn);
+
+    expect(await screen.findByText(/has been refreshed\. Check it and apply again/i)).toBeInTheDocument();
+    await waitFor(() => expect(dryRuns).toBe(2));
+    expect(
+      await screen.findByRole("checkbox", { name: /Override dependency \/ replace_path warning/i }),
+    ).not.toBeChecked();
+    expect(screen.getByRole("button", { name: /Apply Load-Order Move/i })).toBeDisabled();
+    expect(onApplied).not.toHaveBeenCalled();
+  });
+
+  it("disables Accept All Matching Filter while the list reloads for a changed filter", async () => {
+    const c1 = makeLoadOrderConflict();
+    let release: (() => void) | null = null;
+    let calls = 0;
+    vi.mocked(api.listConflicts).mockImplementation(async (params) => {
+      calls += 1;
+      if (calls > 1) {
+        // Hold the reload so the stale count stays on screen.
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+      }
+      return {
+        total: 1,
+        limit: params.limit ?? 50,
+        offset: params.offset ?? 0,
+        accepted_count: 0,
+        unaccepted_count: calls > 1 ? 400 : 12,
+        category_counts: [],
+        items: [c1],
+      };
+    });
+
+    render(
+      <ConflictsView
+        mods={SAMPLE_MODS}
+        modFilter={null}
+        onModFilterChange={vi.fn()}
+        onSelectConflict={vi.fn()}
+        activePlaysetSlug="default"
+        onToast={vi.fn()}
+        onTriageChanged={vi.fn()}
+      />,
+    );
+
+    const acceptAll = await screen.findByRole("button", { name: /Accept All Matching Filter \(12\)/i });
+    expect(acceptAll).not.toBeDisabled();
+
+    fireEvent.change(screen.getByLabelText("Tier"), { target: { value: "file" } });
+    await waitFor(() => expect(calls).toBe(2));
+    expect(screen.getByRole("button", { name: /Accept All Matching Filter/i })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: /Accept All Matching Filter/i }));
+    expect(api.acceptConflicts).not.toHaveBeenCalled();
+
+    (release as (() => void) | null)?.();
+    expect(
+      await screen.findByRole("button", { name: /Accept All Matching Filter \(400\)/i }),
+    ).not.toBeDisabled();
+  });
+
   it("supports row checkboxes, select-all, Accept Selected, Accept All Matching Filter (>25 confirm) + toast Undo, Show Accepted + Unaccept All, and clears selection on filter change", async () => {
     const c1 = makeLoadOrderConflict();
     const c2 = makeObjectConflict();
@@ -275,6 +381,8 @@ describe("Conflict triage, filtering, guarded Flip Order modal, and Validate ign
     const acceptAllBtn = screen.getByRole("button", {
       name: /Accept All Matching Filter \(28\)/i,
     });
+    // The bulk button stays disabled until the list has reloaded for the new Rule filter.
+    await waitFor(() => expect(acceptAllBtn).not.toBeDisabled());
     fireEvent.click(acceptAllBtn);
     expect(confirmSpy).toHaveBeenCalledWith("Accept all 28 matching conflicts?");
     expect(api.acceptConflicts).not.toHaveBeenCalled();
@@ -433,7 +541,7 @@ describe("Conflict triage, filtering, guarded Flip Order modal, and Validate ign
     });
   });
 
-  it("shows Flip Order… only on eligible Tier-1 LOAD_ORDER rows and gates Apply behind Override declared dependency warning when violations exist", async () => {
+  it("shows Flip Order… only on eligible Tier-1 LOAD_ORDER rows and gates Apply behind the dependency / replace_path override when violations exist", async () => {
     const eligibleLoadOrder = makeLoadOrderConflict({
       conflict_id: "c_eligible",
       key: "common/defines/00_eligible.txt",
@@ -614,7 +722,7 @@ describe("Conflict triage, filtering, guarded Flip Order modal, and Validate ign
     expect(applyBtn).toBeDisabled();
 
     const overrideCheckbox = within(dialog).getByRole("checkbox", {
-      name: /Override declared dependency warning/i,
+      name: /Override dependency \/ replace_path warning/i,
     });
     fireEvent.click(overrideCheckbox);
     expect(applyBtn).not.toBeDisabled();
@@ -634,13 +742,13 @@ describe("Conflict triage, filtering, guarded Flip Order modal, and Validate ign
       });
     });
     expect(
-      within(dialog).getByRole("checkbox", { name: /Override declared dependency warning/i }),
+      within(dialog).getByRole("checkbox", { name: /Override dependency \/ replace_path warning/i }),
     ).not.toBeChecked();
     expect(within(dialog).getByRole("button", { name: /Apply Load-Order Move/i })).toBeDisabled();
 
     // Re-check override and apply
     fireEvent.click(
-      within(dialog).getByRole("checkbox", { name: /Override declared dependency warning/i }),
+      within(dialog).getByRole("checkbox", { name: /Override dependency \/ replace_path warning/i }),
     );
     fireEvent.click(within(dialog).getByRole("button", { name: /Apply Load-Order Move/i }));
 
