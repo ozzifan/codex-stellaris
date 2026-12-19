@@ -26,24 +26,26 @@ from stellaris_codex.api.state import CodexState
 from stellaris_codex.env import STELLARIS_APP_ID
 
 router = APIRouter()
-_WORKSHOP_ID_RE = re.compile(r"^[1-9]\d{0,19}$")
+_WORKSHOP_ID_RE = re.compile(r"^[1-9][0-9]{0,19}$")
 
 
 def _open_steam_uri(uri: str) -> None:
-    """Open a validated `steam://` URI directly via the OS protocol handler."""
+    """Open a validated `steam://` URI directly via the OS protocol handler.
+
+    Note: on macOS (`open`) and Linux (`xdg-open`), `Popen` launches the helper
+    asynchronously—missing binary errors raise `FileNotFoundError` immediately,
+    while unregistered-scheme errors inside the helper exit after returning.
+    """
     if sys.platform == "win32":
         os.startfile(uri)  # type: ignore[attr-defined]
     elif sys.platform == "darwin":
         subprocess.Popen(["open", uri], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     else:
-        try:
-            subprocess.Popen(
-                ["xdg-open", uri],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-        except FileNotFoundError:
-            webbrowser.open(uri)
+        subprocess.Popen(
+            ["xdg-open", uri],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
 
 
 @router.get("/api/status", response_model=StatusResponse)

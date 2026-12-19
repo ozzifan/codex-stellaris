@@ -2071,7 +2071,7 @@ describe("Views smoke tests", () => {
       />,
     );
 
-    // 1. Inline row "Open in Steam Workshop" icon link prevents browser navigation
+    // 1. Inline row "Open in Steam Workshop" icon link prevents browser navigation on click and middle-click
     const rowIconLink = screen.getByTitle("Open in Steam Workshop");
     const rowClick = new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 });
     fireEvent(rowIconLink, rowClick);
@@ -2080,6 +2080,15 @@ describe("Views smoke tests", () => {
       expect(
         (api as unknown as { openSteamWorkshop: ReturnType<typeof vi.fn> }).openSteamWorkshop,
       ).toHaveBeenCalledWith("1121692237");
+    });
+
+    const rowAuxClick = new MouseEvent("auxclick", { bubbles: true, cancelable: true, button: 1 });
+    fireEvent(rowIconLink, rowAuxClick);
+    expect(rowAuxClick.defaultPrevented).toBe(true);
+    await waitFor(() => {
+      expect(
+        (api as unknown as { openSteamWorkshop: ReturnType<typeof vi.fn> }).openSteamWorkshop,
+      ).toHaveBeenCalledTimes(2);
     });
 
     // 2. Context menu "Open in Steam" item prevents browser navigation (both click and middle-click) and closes menu
@@ -2141,5 +2150,26 @@ describe("Views smoke tests", () => {
     const missingClick = new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 });
     fireEvent(missingDrawerLink, missingClick);
     expect(missingClick.defaultPrevented).toBe(true);
+
+    // 4. LoadOrderView without onNotify falls back to inline toolError banner when openSteamWorkshop rejects
+    (
+      api as unknown as {
+        openSteamWorkshop: ReturnType<typeof vi.fn>;
+      }
+    ).openSteamWorkshop.mockRejectedValueOnce(new ApiError(500, "No Steam URI handler registered"));
+    render(
+      <LoadOrderView
+        playset={playset}
+        mods={[steamMod]}
+        busyAction={null}
+        onUpdateItems={vi.fn().mockResolvedValue(undefined)}
+        onOpenImport={vi.fn()}
+        onRefreshSteam={vi.fn().mockResolvedValue(undefined)}
+        onInspectMod={vi.fn()}
+        onViewConflicts={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByTitle("Open in Steam Workshop"));
+    expect(await screen.findByText("No Steam URI handler registered")).toBeInTheDocument();
   });
 });

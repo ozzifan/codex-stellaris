@@ -67,7 +67,7 @@ def create_app(
         if path.startswith("/api/"):
             exempt = (
                 (request.method == "GET" and path in ("/api/status", "/api/system/paradox-status"))
-                or (request.method == "POST" and path == "/api/reindex")
+                or (request.method == "POST" and path in ("/api/reindex", "/api/steam/open-workshop"))
             )
             if not exempt:
                 if state.is_indexing():

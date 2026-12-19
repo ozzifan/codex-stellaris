@@ -46,8 +46,8 @@ import { ModContextMenu } from "../components/ModContextMenu";
 import { PlaysetCompareModal } from "../components/PlaysetCompareModal";
 import { PlaysetHistoryModal } from "../components/PlaysetHistoryModal";
 import {
-  openSteamWorkshopInClient,
   resolveSteamWorkshopId,
+  steamClientLinkHandlers,
   steamClientWorkshopUrl,
 } from "../utils/steamUrl";
 
@@ -1351,22 +1351,10 @@ export function LoadOrderView({
                       <a
                         href={steamClientWorkshopUrl(workshopId)}
                         title="Open in Steam Workshop"
-                        onClick={(e) => {
-                          e.preventDefault();
-                          void openSteamWorkshopInClient(workshopId, (detail) => {
-                            if (onNotify) onNotify("err", detail);
-                            else setToolError(detail);
-                          });
-                        }}
-                        onAuxClick={(e) => {
-                          if (e.button === 1) {
-                            e.preventDefault();
-                            void openSteamWorkshopInClient(workshopId, (detail) => {
-                              if (onNotify) onNotify("err", detail);
-                              else setToolError(detail);
-                            });
-                          }
-                        }}
+                        {...steamClientLinkHandlers(workshopId, (detail) => {
+                          if (onNotify) onNotify("err", detail);
+                          else setToolError(detail);
+                        })}
                         className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-cyan-300"
                       >
                         <ExternalLink className="h-3.5 w-3.5" />

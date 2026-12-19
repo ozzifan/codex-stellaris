@@ -1,3 +1,4 @@
+import type { MouseEvent as ReactMouseEvent } from "react";
 import { api, ApiError } from "../api/client";
 import type { ModSummary } from "../api/types";
 
@@ -65,4 +66,32 @@ export async function openSteamWorkshopInClient(
     }
     return false;
   }
+}
+
+/**
+ * Shared `onClick` + middle-click `onAuxClick` handlers for `<a href="steam://...">` links.
+ * Prevents browser tab navigation while preserving `href` for right-click "Copy link address".
+ */
+export function steamClientLinkHandlers(
+  workshopId: string,
+  onError?: (detail: string) => void,
+  onBefore?: () => void,
+): {
+  onClick: (e: ReactMouseEvent<HTMLAnchorElement>) => void;
+  onAuxClick: (e: ReactMouseEvent<HTMLAnchorElement>) => void;
+} {
+  return {
+    onClick: (e) => {
+      e.preventDefault();
+      onBefore?.();
+      void openSteamWorkshopInClient(workshopId, onError);
+    },
+    onAuxClick: (e) => {
+      if (e.button === 1) {
+        e.preventDefault();
+        onBefore?.();
+        void openSteamWorkshopInClient(workshopId, onError);
+      }
+    },
+  };
 }

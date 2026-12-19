@@ -15,8 +15,8 @@ import {
 } from "lucide-react";
 import type { ModSummary } from "../api/types";
 import {
-  openSteamWorkshopInClient,
   resolveSteamWorkshopId,
+  steamClientLinkHandlers,
   steamClientWorkshopUrl,
   steamWebWorkshopUrl,
 } from "../utils/steamUrl";
@@ -278,18 +278,7 @@ export function ModContextMenu({
           <a
             role="menuitem"
             href={steamClientWorkshopUrl(workshopId)}
-            onClick={(e) => {
-              e.preventDefault();
-              onClose();
-              void openSteamWorkshopInClient(workshopId, onSteamOpenError);
-            }}
-            onAuxClick={(e) => {
-              if (e.button === 1) {
-                e.preventDefault();
-                onClose();
-                void openSteamWorkshopInClient(workshopId, onSteamOpenError);
-              }
-            }}
+            {...steamClientLinkHandlers(workshopId, onSteamOpenError, onClose)}
             className={ITEM_CLASS}
           >
             <ExternalLink className="h-3.5 w-3.5 shrink-0 text-cyan-400" />

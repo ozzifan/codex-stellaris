@@ -3634,8 +3634,17 @@ def test_open_steam_workshop_validates_id_and_launches_os_handler(tmp_path: Path
     assert raw_client.post("/api/steam/open-workshop", json={"workshop_id": "1121692237"}).status_code == 403
     assert opened_uris == []
 
-    # Invalid Workshop IDs are rejected with HTTP 400 without touching the OS launcher
-    for bad_id in ("", "   ", "0", "-42", "abc", "12345/../evil", "steam://rungameid/281990"):
+    # Invalid Workshop IDs (including non-ASCII Unicode digits) are rejected with HTTP 400
+    for bad_id in (
+        "",
+        "   ",
+        "0",
+        "-42",
+        "abc",
+        "1\u0663",
+        "12345/../evil",
+        "steam://rungameid/281990",
+    ):
         res = client.post("/api/steam/open-workshop", json={"workshop_id": bad_id})
         assert res.status_code == 400, f"Expected 400 for {bad_id!r}, got {res.status_code}"
     assert opened_uris == []
@@ -3650,13 +3659,49 @@ def test_open_steam_workshop_validates_id_and_launches_os_handler(tmp_path: Path
     }
     assert opened_uris == ["steam://url/CommunityFilePage/1121692237"]
 
-    # OSError from OS protocol handler surfaces as HTTP 500
-    def fail_open(_uri: str) -> None:
-        raise OSError("No application is associated with steam://")
+    # Works even while Codex is actively indexing or in an indexing-error state (exempt from _readiness_gate)
+    monkeypatch.setattr(app.state.codex, "is_indexing", lambda: True)
+    while_indexing = client.post("/api/steam/open-workshop", json={"workshop_id": "1121692237"})
+    assert while_indexing.status_code == 200
+    assert len(opened_uris) == 2
 
-    monkeypatch.setattr(system_router, "_open_steam_uri", fail_open, raising=False)
-    err = client.post("/api/steam/open-workshop", json={"workshop_id": "1121692237"})
+    monkeypatch.setattr(app.state.codex, "is_indexing", lambda: False)
+    monkeypatch.setattr(
+        app.state.codex,
+        "indexing_payload",
+        lambda: {
+            "state": "error",
+            "phase": "error",
+            "completed_layers": 0,
+            "total_layers": 0,
+            "current_layer_name": "",
+            "elapsed_ms": 0,
+            "error": "boom",
+        },
+    )
+    monkeypatch.setattr(app.state.codex, "has_ready_index", lambda: False)
+    while_errored = client.post("/api/steam/open-workshop", json={"workshop_id": "1121692237"})
+    assert while_errored.status_code == 200
+    assert len(opened_uris) == 3
+
+    # On Linux, missing xdg-open raises OSError -> HTTP 500 instead of falling back to webbrowser.open
+    import subprocess as sp
+    import webbrowser as wb
+
+    monkeypatch.undo()
+    app2 = create_app(paths=discover_paths(game_dir=game, user_dir=user), data_root=data)
+    client2 = TestClient(app2, base_url="http://127.0.0.1:8765", headers={"X-Codex-Request": "1"})
+    browser_calls: list[str] = []
+    monkeypatch.setattr(system_router.sys, "platform", "linux")
+    monkeypatch.setattr(wb, "open", lambda u: browser_calls.append(u))
+
+    def missing_xdg_open(*_a, **_kw):
+        raise FileNotFoundError("xdg-open not installed")
+
+    monkeypatch.setattr(sp, "Popen", missing_xdg_open)
+    err = client2.post("/api/steam/open-workshop", json={"workshop_id": "1121692237"})
     assert err.status_code == 500
     assert "1121692237" in err.json()["detail"]
+    assert browser_calls == []
 
 
