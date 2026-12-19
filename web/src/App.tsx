@@ -389,7 +389,8 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
       const created = await api.createPlayset({ name, clone_from: cloneFrom });
       await api.activatePlayset(created.slug);
       await refreshAll();
-      showToast("ok", `Created playset "${created.name}".`);
+      const warn = created.triage_warning ? ` (${created.triage_warning})` : "";
+      showToast("ok", `Created playset "${created.name}".${warn}`);
     } catch (err) {
       showToast("err", err instanceof ApiError ? err.detail : "Failed to create playset.");
     } finally {

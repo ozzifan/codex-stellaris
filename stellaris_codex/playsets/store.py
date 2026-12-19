@@ -137,6 +137,117 @@ def find_duplicate_mod_registry_ids(items: Sequence[PlaysetItem]) -> list[str]:
     return dups
 
 
+def parse_and_validate_playset_items(raw_items: Sequence[Any]) -> list[PlaysetItem]:
+    """Strictly parse and validate an incoming playset items sequence before persisting."""
+    if isinstance(raw_items, (str, bytes, bytearray)) or not isinstance(raw_items, Sequence):
+        raise ValueError("Playset items must be a list of item objects.")
+
+    items: list[PlaysetItem] = []
+    seen_sep_ids: set[str] = set()
+
+    for idx, raw in enumerate(raw_items):
+        if not isinstance(raw, dict):
+            raise ValueError(f"Playset item at index {idx} must be an object.")
+
+        raw_type = raw.get("type")
+        if raw_type is None:
+            item_type = "mod"
+        elif isinstance(raw_type, str) and raw_type in ("mod", "separator"):
+            item_type = raw_type
+        else:
+            raise ValueError(
+                f"Playset item at index {idx} has invalid type {raw_type!r}; expected 'mod' or 'separator'."
+            )
+
+        if item_type == "mod":
+            raw_reg = raw.get("registry_id")
+            if not isinstance(raw_reg, str) or not raw_reg.strip():
+                raise ValueError(f"Mod item at index {idx} requires a non-empty string registry_id.")
+            reg_id = raw_reg.strip()
+
+            raw_enabled = raw.get("enabled")
+            if raw_enabled is None:
+                enabled = True
+            elif isinstance(raw_enabled, bool):
+                enabled = raw_enabled
+            else:
+                raise ValueError(
+                    f"Mod item at index {idx} requires boolean enabled, got {type(raw_enabled).__name__}."
+                )
+
+            raw_note = raw.get("note")
+            if raw_note is None:
+                note = ""
+            elif isinstance(raw_note, str):
+                note = raw_note
+            else:
+                raise ValueError(
+                    f"Mod item at index {idx} requires string note, got {type(raw_note).__name__}."
+                )
+
+            items.append(
+                PlaysetItem(
+                    type="mod",
+                    registry_id=reg_id,
+                    enabled=enabled,
+                    note=note,
+                )
+            )
+        else:
+            raw_id = raw.get("id")
+            if raw_id is not None and not isinstance(raw_id, str):
+                raise ValueError(
+                    f"Separator item at index {idx} requires string id, got {type(raw_id).__name__}."
+                )
+
+            raw_title = raw.get("title")
+            if raw_title is None:
+                title = ""
+            elif isinstance(raw_title, str):
+                title = raw_title
+            else:
+                raise ValueError(
+                    f"Separator item at index {idx} requires string title, got {type(raw_title).__name__}."
+                )
+
+            raw_color = raw.get("color")
+            if raw_color is not None and not isinstance(raw_color, str):
+                raise ValueError(
+                    f"Separator item at index {idx} requires string color, got {type(raw_color).__name__}."
+                )
+
+            raw_collapsed = raw.get("collapsed")
+            if raw_collapsed is None:
+                collapsed = False
+            elif isinstance(raw_collapsed, bool):
+                collapsed = raw_collapsed
+            else:
+                raise ValueError(
+                    f"Separator item at index {idx} requires boolean collapsed, got {type(raw_collapsed).__name__}."
+                )
+
+            sep_id = raw_id.strip() if isinstance(raw_id, str) else ""
+            while not sep_id or sep_id in seen_sep_ids:
+                sep_id = f"sep-{uuid4().hex[:8]}"
+            seen_sep_ids.add(sep_id)
+
+            items.append(
+                PlaysetItem(
+                    type="separator",
+                    id=sep_id,
+                    title=title,
+                    collapsed=collapsed,
+                    color=raw_color,
+                )
+            )
+
+    dups = find_duplicate_mod_registry_ids(items)
+    if dups:
+        raise ValueError(f"Duplicate mod registry_id in playset: {dups[0]}")
+
+    return items
+
+
 class PlaysetStore:
     """JSON-backed storage for Codex playsets."""
 

@@ -101,6 +101,11 @@ export interface PlaysetDetail {
   items: PlaysetItemDto[];
 }
 
+export interface CreatePlaysetResponse extends PlaysetDetail {
+  activated?: boolean;
+  triage_warning?: string;
+}
+
 export interface SqlitePlaysetSummary {
   id: string;
   name: string;

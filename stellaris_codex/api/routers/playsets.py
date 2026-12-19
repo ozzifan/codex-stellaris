@@ -44,7 +44,10 @@ from stellaris_codex.playsets.paradox_sync import (
 )
 from stellaris_codex.playsets.sorter import build_whatif_reorders, plan_dependency_fix
 from stellaris_codex.playsets.steam_api import extract_collection_id
-from stellaris_codex.playsets.store import _item_from_dict, find_duplicate_mod_registry_ids
+from stellaris_codex.playsets.store import (
+    find_duplicate_mod_registry_ids,
+    parse_and_validate_playset_items,
+)
 from stellaris_codex.playsets.triage import (
     _resolve_layer_registry_id,
     build_layer_reg_map,
@@ -85,17 +88,33 @@ def create_playset(
         if (state.playsets_dir / f"{slug}.json").is_file():
             raise HTTPException(status_code=409, detail=f"Playset already exists: {slug}")
 
-        items: list[PlaysetItem] = []
-        source = "manual"
         src_slug: str | None = None
+        src_ps: Playset | None = None
         if req.clone_from is not None:
             src_slug = _validate_slug_or_400(req.clone_from)
             try:
                 src_ps = state.store.get_playset(src_slug)
             except FileNotFoundError as exc:
                 raise HTTPException(status_code=404, detail=f"Source playset not found: {src_slug}") from exc
+
+        if req.items is not None:
+            try:
+                items = parse_and_validate_playset_items(req.items)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            source = f"merge:{src_slug}" if src_slug is not None else "manual"
+        elif src_ps is not None and src_slug is not None:
             items = [PlaysetItem(**asdict(i)) for i in src_ps.items]
             source = f"clone:{src_slug}"
+        else:
+            items = []
+            source = "manual"
+
+        if req.activate and not any(i.type == "mod" for i in items):
+            raise HTTPException(
+                status_code=400,
+                detail="Cannot activate a playset with zero mods.",
+            )
 
         ps = Playset(
             slug=slug,
@@ -104,13 +123,37 @@ def create_playset(
             updated_at=_utc_now_iso(),
             items=items,
         )
-        state.store.save_playset(ps)
+        prev_active_slug = state.active_slug
+        state.store.save_playset(ps, create_auto_snapshot=False)
+
+        triage_warning: str | None = None
         if src_slug is not None:
-            state.triage_store.copy_triage(src_slug, ps.slug)
-        if state.active_slug is None:
+            try:
+                state.triage_store.copy_triage(src_slug, ps.slug)
+            except OSError as exc:
+                triage_warning = f"Could not copy triage sidecar from '{src_slug}': {exc}"
+
+        if req.activate or state.active_slug is None:
             state._save_active_slug(ps.slug)
-            state.resolve_active()
-        return asdict(ps)
+            try:
+                state.resolve_active()
+            except Exception:
+                try:
+                    state.triage_store.delete_triage(ps.slug)
+                except OSError:
+                    pass
+                try:
+                    state.store.delete_playset(ps.slug)
+                except OSError:
+                    pass
+                state._save_active_slug(prev_active_slug)
+                raise
+
+        return {
+            **asdict(ps),
+            "activated": state.active_slug == ps.slug,
+            **({"triage_warning": triage_warning} if triage_warning else {}),
+        }
 
 
 # Registered BEFORE /api/playsets/{slug}
@@ -296,14 +339,17 @@ def update_playset(
         if req.name is not None:
             ps.name = req.name.strip() or ps.name
         if req.items is not None:
-            ps.items = [_item_from_dict(item) for item in req.items]
-
-        dups = find_duplicate_mod_registry_ids(ps.items)
-        if dups:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Duplicate mod registry_id in playset: {dups[0]}",
-            )
+            try:
+                ps.items = parse_and_validate_playset_items(req.items)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+        else:
+            dups = find_duplicate_mod_registry_ids(ps.items)
+            if dups:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Duplicate mod registry_id in playset: {dups[0]}",
+                )
 
         ps.updated_at = _utc_now_iso()
         state.store.save_playset(ps)

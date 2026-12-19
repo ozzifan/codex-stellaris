@@ -59,6 +59,8 @@ vi.mock("../api/client", () => {
       createPlaysetSnapshot: vi.fn(),
       restorePlaysetSnapshot: vi.fn(),
       comparePlaysets: vi.fn(),
+      getPlayset: vi.fn(),
+      createPlayset: vi.fn(),
       previewFixDependencies: vi.fn(),
       applyFixDependencies: vi.fn(),
     },
@@ -827,73 +829,81 @@ describe("Views smoke tests", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it("PlaysetCompareModal renders summary counts and Moved, Added, Removed, Toggled tabs", async () => {
+  it("PlaysetCompareModal opens in Side-by-Side Builder mode and renders Diff Summary counts and tabs", async () => {
     const playsets: PlaysetSummary[] = [
       {
         slug: "default",
         name: "Default",
         source: "manual",
         updated_at: "2026-12-15T00:00:00Z",
-        mod_count: 104,
-        enabled_count: 100,
+        mod_count: 5,
+        enabled_count: 5,
       },
       {
         slug: "alt",
         name: "Alt Playset",
         source: "manual",
-        updated_at: "2026-12-15T00:00:00Z",
-        mod_count: 104,
-        enabled_count: 101,
+        updated_at: "2026-12-16T00:00:00Z",
+        mod_count: 5,
+        enabled_count: 3,
       },
     ];
 
-    vi.mocked(api.listPlaysetSnapshots).mockResolvedValue({ slug: "default", snapshots: [] });
-    vi.mocked(api.comparePlaysets).mockResolvedValue({
-      left_label: "Default",
-      right_label: "Alt Playset",
-      moved: [
-        {
-          registry_id: "mod_alpha",
-          mod_name: "Alpha Overhaul",
-          left_pos: 111,
-          right_pos: 9,
-          delta: -102,
-        },
-      ],
-      added: [
-        {
-          registry_id: "mod_beta",
-          mod_name: "Beta Expansion",
-          right_pos: 10,
-          enabled: true,
-        },
-      ],
-      removed: [
-        {
-          registry_id: "mod_gamma",
-          mod_name: "Gamma Patch",
-          left_pos: 5,
-          enabled: false,
-        },
-      ],
-      toggled: [
-        {
-          registry_id: "mod_delta",
-          mod_name: "Delta UI",
-          left_enabled: false,
-          right_enabled: true,
-          left_pos: 2,
-          right_pos: 2,
-        },
-      ],
-      unchanged_count: 100,
-      summary: {
-        added: 1,
-        removed: 1,
-        toggled: 1,
-        moved: 1,
-        unchanged: 100,
-      },
+    const mkItem = (registry_id: string, enabled = true) => ({
+      type: "mod" as const,
+      registry_id,
+      enabled,
+      note: "",
+      id: null,
+      title: null,
+      collapsed: false,
+      color: null,
+    });
+
+    const compareMods: ModSummary[] = [
+      { ...SAMPLE_MODS[0], registry_id: "mod_common_1", name: "Common One" },
+      { ...SAMPLE_MODS[0], registry_id: "mod_delta", name: "Delta UI" },
+      { ...SAMPLE_MODS[0], registry_id: "mod_common_2", name: "Common Two" },
+      { ...SAMPLE_MODS[0], registry_id: "mod_alpha", name: "Alpha Overhaul" },
+      { ...SAMPLE_MODS[0], registry_id: "mod_beta", name: "Beta Expansion" },
+      { ...SAMPLE_MODS[0], registry_id: "mod_gamma", name: "Gamma Patch" },
+    ];
+
+    vi.mocked(api.listPlaysetSnapshots).mockImplementation(async (slug: string) => ({
+      slug,
+      snapshots: [],
+    }));
+    vi.mocked(api.getPlayset).mockImplementation(async (slug: string) => {
+      if (slug === "alt") {
+        // Left (Source): mod_common_1 (#1), mod_delta (#2, disabled), mod_common_2 (#3), mod_gamma (#4, disabled, only in Left), mod_alpha (#5)
+        return {
+          slug: "alt",
+          name: "Alt Playset",
+          source: "manual",
+          updated_at: "2026-12-16T00:00:00Z",
+          items: [
+            mkItem("mod_common_1", true),
+            mkItem("mod_delta", false),
+            mkItem("mod_common_2", true),
+            mkItem("mod_gamma", false),
+            mkItem("mod_alpha", true),
+          ],
+        };
+      }
+      // Right (Target "default"): mod_common_1 (#1), mod_delta (#2, enabled -> Toggled), mod_common_2 (#3), mod_alpha (#4 -> Moved from #5), mod_beta (#5 -> Added in Right)
+      return {
+        slug: "default",
+        name: "Default",
+        source: "manual",
+        updated_at: "2026-12-15T00:00:00Z",
+        items: [
+          mkItem("mod_common_1", true),
+          mkItem("mod_delta", true),
+          mkItem("mod_common_2", true),
+          mkItem("mod_alpha", true),
+          mkItem("mod_beta", true),
+        ],
+      };
     });
 
     render(
@@ -901,23 +911,36 @@ describe("Views smoke tests", () => {
         open={true}
         currentSlug="default"
         playsets={playsets}
+        mods={compareMods}
         onClose={vi.fn()}
       />,
     );
 
-    expect(await screen.findByText("100 unchanged")).toBeInTheDocument();
+    const builderBtn = await screen.findByRole("button", { name: /Side-by-Side Builder/i });
+    expect(builderBtn).toHaveAttribute("aria-pressed", "true");
+    await waitFor(() => {
+      expect(screen.getByLabelText("Left playset")).toHaveValue("alt");
+      expect(screen.getByLabelText("Right playset")).toHaveValue("default");
+    });
+
+    expect(await screen.findByTestId("left-mod-row-mod_gamma")).toBeInTheDocument();
+    expect(await screen.findByTestId("right-mod-row-mod_beta")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Diff Summary/i }));
+
+    expect(await screen.findByText("2 unchanged")).toBeInTheDocument();
     expect(screen.getByText("Alpha Overhaul")).toBeInTheDocument();
-    expect(screen.getByText("#111")).toBeInTheDocument();
-    expect(screen.getByText("#9")).toBeInTheDocument();
-    expect(screen.getByText("-102")).toBeInTheDocument();
+    expect(screen.getByText("#5")).toBeInTheDocument();
+    expect(screen.getByText("#4")).toBeInTheDocument();
+    expect(screen.getByText("-1")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /Added/i }));
     expect(screen.getByText("Beta Expansion")).toBeInTheDocument();
-    expect(screen.getByText("#10")).toBeInTheDocument();
+    expect(screen.getByText("#5")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /Removed/i }));
     expect(screen.getByText("Gamma Patch")).toBeInTheDocument();
-    expect(screen.getByText("was #5")).toBeInTheDocument();
+    expect(screen.getByText("was #4")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /Toggled/i }));
     expect(screen.getByText("Delta UI")).toBeInTheDocument();
