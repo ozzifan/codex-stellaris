@@ -48,6 +48,10 @@ export interface StatusResponse {
   file_count: number;
   object_count: number;
   mod_conflicts: number;
+  non_identical_mod_conflicts?: number;
+  accepted_mod_conflicts?: number;
+  unreviewed_mod_conflicts?: number;
+  accepted_conflicts_total?: number;
   vanilla_overrides: number;
   vanilla_wins: number;
   additive_merges: number;
@@ -214,12 +218,23 @@ export interface ConflictRecordDto {
   losing_layers: number[];
   timeline: ProvenanceEntryDto[];
   patched_by?: PatchedByBadge[];
+  resolution_fingerprint?: string;
+  accepted?: boolean;
+  accepted_at?: string | null;
+}
+
+export interface CategoryCountDto {
+  category: string;
+  count: number;
 }
 
 export interface ConflictListResponse {
   total: number;
   limit: number;
   offset: number;
+  accepted_count?: number;
+  unaccepted_count?: number;
+  category_counts?: CategoryCountDto[];
   items: ConflictRecordDto[];
 }
 
@@ -230,6 +245,94 @@ export interface ConflictDiffResponse {
   left_text: string;
   right_text: string;
   timeline: ProvenanceEntryDto[];
+  resolution_fingerprint?: string;
+  accepted?: boolean;
+  accepted_at?: string | null;
+}
+
+export interface ConflictFilterPayload {
+  scope?: string | null;
+  tier?: string | null;
+  rule?: string | null;
+  category?: string | null;
+  mod?: string | null;
+  winner_mod?: string | null;
+  loser_mod?: string | null;
+  search?: string | null;
+  hide_identical?: boolean;
+  hide_patched?: boolean;
+}
+
+export type AcceptConflictsRequest =
+  | { conflict_ids: string[]; accept_filtered?: false; filters?: undefined }
+  | { accept_filtered: true; filters: ConflictFilterPayload; conflict_ids?: undefined };
+
+export interface AcceptConflictsResponse {
+  playset_slug: string;
+  accepted_added: number;
+  total_accepted: number;
+  added_fingerprints: string[];
+}
+
+export type UnacceptConflictsRequest =
+  | {
+      conflict_ids: string[];
+      fingerprints?: string[];
+      playset_slug?: string | null;
+      unaccept_filtered?: false;
+      filters?: undefined;
+    }
+  | {
+      fingerprints: string[];
+      conflict_ids?: string[];
+      playset_slug?: string | null;
+      unaccept_filtered?: false;
+      filters?: undefined;
+    }
+  | {
+      unaccept_filtered: true;
+      filters: ConflictFilterPayload;
+      playset_slug?: string | null;
+      conflict_ids?: undefined;
+      fingerprints?: undefined;
+    };
+
+export interface UnacceptConflictsResponse {
+  playset_slug: string;
+  unaccepted_removed: number;
+  total_accepted: number;
+}
+
+export interface RelativeReorderRequest {
+  registry_id: string;
+  relation: "before" | "after";
+  target_registry_id: string;
+  dry_run?: boolean;
+  allow_dependency_violation?: boolean;
+}
+
+export interface RelativeReorderResponse {
+  applied: boolean;
+  slug: string;
+  moved: string;
+  moved_name: string;
+  relation: "before" | "after";
+  target: string;
+  target_name: string;
+  snapshot_id: string | null;
+  pair_conflicts_flipped: number;
+  collateral_file_winner_changes: number;
+  collateral_file_samples: { relpath: string; before_mod: string; after_mod: string }[];
+  collateral_object_winner_changes: number;
+  resurfaced_accepted_conflicts: number;
+  new_late_dependencies: {
+    mod: string;
+    registry_id: string;
+    depends_on: string;
+    depends_on_registry_id: string;
+  }[];
+  replace_path_crossings: number;
+  invalidates_caches: boolean;
 }
 
 export type MergeFieldStatus =
@@ -409,6 +512,9 @@ export interface AuditFinding {
   detail: string;
   registry_ids: string[];
   suggested_action: string;
+  evidence_hash?: string;
+  ignored?: boolean;
+  ignored_at?: string | null;
 }
 
 export interface BaselineReport {
@@ -422,6 +528,7 @@ export interface BaselineReport {
   counts_by_code: Record<string, number>;
   findings: AuditFinding[];
   error_log_mtime: number | null;
+  ignored_count?: number;
 }
 
 export interface CandidateScore {
@@ -683,6 +790,8 @@ export interface ScriptImpactFindingDto {
   detail: string;
   call_site_count: number;
   sample_call_sites: ScriptCallSiteDto[];
+  ignored?: boolean;
+  ignored_at?: string | null;
 }
 
 export interface OverrideImpactGroupDto {
@@ -703,12 +812,30 @@ export interface ScriptImpactReportDto {
   scanned_file_count: number;
   truncated: boolean;
   total_findings: number;
+  ignored_count?: number;
   summary: Record<string, number>;
   override_groups: OverrideImpactGroupDto[];
   findings: ScriptImpactFindingDto[];
 }
 
-export type SnapshotReason = "auto_edit" | "manual" | "pre_restore" | "pre_fix_deps";
+export interface ValidateIgnoreRequest {
+  source: "baseline" | "script_impact";
+  finding_ids: string[];
+}
+
+export interface ValidateIgnoreResponse {
+  playset_slug: string;
+  source: "baseline" | "script_impact";
+  changed: number;
+  ignored_count: number;
+}
+
+export type SnapshotReason =
+  | "auto_edit"
+  | "manual"
+  | "pre_restore"
+  | "pre_fix_deps"
+  | "pre_reorder_conflict";
 
 export interface PlaysetSnapshotDto {
   snapshot_id: string;
@@ -827,4 +954,9 @@ export interface DependencyFixApplyResponse {
   applied: boolean;
   plan: DependencyFixPlanDto;
   playset: PlaysetDetail;
+}
+
+export interface ToastAction {
+  label: string;
+  onClick: () => void | Promise<void>;
 }

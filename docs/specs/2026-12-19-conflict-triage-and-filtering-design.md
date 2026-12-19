@@ -1,7 +1,7 @@
 # Conflict Acceptance, Inline Resolution & Validation Triage — Design Specification
 
 **Date:** 2026-12-19
-**Status:** Approved (2026-12-19)
+**Status:** Implemented (2026-12-19)
 **Parent Project:** Codex: Stellaris
 
 ---

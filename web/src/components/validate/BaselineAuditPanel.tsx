@@ -1,4 +1,17 @@
-import { Info, Loader2, RefreshCw, Search, ShieldCheck, Swords, Wrench } from "lucide-react";
+import { useState } from "react";
+import {
+  Eye,
+  EyeOff,
+  Info,
+  Loader2,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  ShieldCheck,
+  Swords,
+  Wrench,
+} from "lucide-react";
+import { api } from "../../api/client";
 import type { AuditFinding, BaselineReport, ModSummary } from "../../api/types";
 
 const SEVERITY_OPTIONS = [
@@ -45,6 +58,8 @@ interface BaselineAuditPanelProps {
   onInspectMod: (registryId: string) => void;
   onJumpToConflicts: (registryId?: string) => void;
   onJumpToPatchBuilder: () => void;
+  showIgnored?: boolean;
+  onToggleShowIgnored?: (next: boolean) => void;
 }
 
 export function BaselineAuditPanel({
@@ -63,7 +78,35 @@ export function BaselineAuditPanel({
   onInspectMod,
   onJumpToConflicts,
   onJumpToPatchBuilder,
+  showIgnored = false,
+  onToggleShowIgnored,
 }: BaselineAuditPanelProps) {
+  const [ignoringId, setIgnoringId] = useState<string | null>(null);
+  const ignoredCount = baselineReport?.ignored_count ?? 0;
+
+  const handleToggleIgnore = async (finding: AuditFinding) => {
+    setIgnoringId(finding.finding_id);
+    try {
+      if (finding.ignored) {
+        await api.unignoreFindings({
+          source: "baseline",
+          finding_ids: [finding.finding_id],
+        });
+      } else {
+        await api.ignoreFindings({
+          source: "baseline",
+          finding_ids: [finding.finding_id],
+        });
+      }
+      onRefreshBaseline();
+    } catch {
+      // Refresh anyway so state stays accurate
+      onRefreshBaseline();
+    } finally {
+      setIgnoringId(null);
+    }
+  };
+
   return (
     <div className="space-y-4">
       {/* KPI Strip */}
@@ -125,6 +168,24 @@ export function BaselineAuditPanel({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            aria-pressed={showIgnored}
+            onClick={() => onToggleShowIgnored?.(!showIgnored)}
+            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition ${
+              showIgnored
+                ? "border-cyan-500/50 bg-cyan-500/20 text-cyan-200"
+                : "border-slate-700 bg-slate-800/80 text-slate-300 hover:bg-slate-700"
+            }`}
+          >
+            {showIgnored ? (
+              <Eye className="h-3 w-3 text-cyan-300" />
+            ) : (
+              <EyeOff className="h-3 w-3 text-slate-400" />
+            )}
+            <span>Show Ignored ({ignoredCount})</span>
+          </button>
+
           <select
             value={categoryFilter}
             onChange={(e) => onCategoryFilterChange(e.target.value)}
@@ -162,7 +223,9 @@ export function BaselineAuditPanel({
           <div className="text-sm font-semibold text-slate-200">No matching findings</div>
           <div className="text-xs text-slate-400">
             {baselineReport?.summary.total_findings === 0
-              ? "Your active playset passed all baseline health checks."
+              ? ignoredCount > 0 && !showIgnored
+                ? `Active playset passed (${ignoredCount} ignored finding(s) hidden).`
+                : "Your active playset passed all baseline health checks."
               : "Try clearing your severity, category, or search filters."}
           </div>
         </div>
@@ -170,6 +233,8 @@ export function BaselineAuditPanel({
         <div className="space-y-2">
           {filteredFindings.map((finding) => {
             const sev = severityBadge(finding.severity);
+            const isIgnored = Boolean(finding.ignored);
+            const isBusy = ignoringId === finding.finding_id;
             const showConflictsLink =
               finding.category === "conflicts" || finding.category === "files";
             const showPatchLink = finding.category === "patches";
@@ -177,7 +242,9 @@ export function BaselineAuditPanel({
             return (
               <div
                 key={finding.finding_id}
-                className="rounded-lg border border-slate-800 bg-slate-900/60 p-3.5 transition hover:border-slate-700"
+                className={`rounded-lg border border-slate-800 bg-slate-900/60 p-3.5 transition hover:border-slate-700 ${
+                  isIgnored ? "opacity-65" : ""
+                }`}
               >
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2">
@@ -190,6 +257,11 @@ export function BaselineAuditPanel({
                       {finding.category}
                     </span>
                     <span className="font-mono text-[11px] text-slate-400">{finding.code}</span>
+                    {isIgnored && (
+                      <span className="rounded border border-slate-600 bg-slate-800 px-1.5 py-0.5 text-[10px] font-medium text-slate-300">
+                        Ignored
+                      </span>
+                    )}
                   </div>
 
                   <div className="flex items-center gap-2">
@@ -213,6 +285,28 @@ export function BaselineAuditPanel({
                         Open Patch Builder
                       </button>
                     )}
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => void handleToggleIgnore(finding)}
+                      className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-medium transition disabled:opacity-40 ${
+                        isIgnored
+                          ? "border-amber-500/40 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20"
+                          : "border-slate-700 bg-slate-800 text-slate-300 hover:bg-slate-700"
+                      }`}
+                    >
+                      {isIgnored ? (
+                        <>
+                          <RotateCcw className="h-3 w-3" />
+                          Un-ignore
+                        </>
+                      ) : (
+                        <>
+                          <EyeOff className="h-3 w-3" />
+                          Ignore
+                        </>
+                      )}
+                    </button>
                   </div>
                 </div>
 

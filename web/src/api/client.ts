@@ -1,4 +1,6 @@
 import type {
+  AcceptConflictsRequest,
+  AcceptConflictsResponse,
   ApplyPlaysetResponse,
   BaselineReport,
   CandidatesReport,
@@ -29,6 +31,8 @@ import type {
   PlaysetListResponse,
   PlaysetSnapshotDto,
   PlaysetSnapshotsResponse,
+  RelativeReorderRequest,
+  RelativeReorderResponse,
   ResolveConflictRequest,
   RestorePlaysetSnapshotResponse,
   RevertPatchResponse,
@@ -41,8 +45,12 @@ import type {
   TechLayoutResponse,
   TechSubgraphResponse,
   TechTreeResponse,
+  UnacceptConflictsRequest,
+  UnacceptConflictsResponse,
   UndeployPatchResponse,
   UpdatePatchEntryRequest,
+  ValidateIgnoreRequest,
+  ValidateIgnoreResponse,
   WhatIfReport,
   WhatIfRequest,
 } from "./types";
@@ -188,9 +196,23 @@ export const api = {
     );
   },
 
-  exportPlaysetJson(slug: string): Promise<ExportPlaysetResponse> {
+  exportPlaysetJson(slug: string, includeTriage = false): Promise<ExportPlaysetResponse> {
+    const qs = includeTriage ? "?include_triage=true" : "";
     return requestJson<ExportPlaysetResponse>(
-      `/api/playsets/${encodeURIComponent(slug)}/export/json`,
+      `/api/playsets/${encodeURIComponent(slug)}/export/json${qs}`,
+    );
+  },
+
+  reorderPlaysetRelative(
+    slug: string,
+    payload: RelativeReorderRequest,
+  ): Promise<RelativeReorderResponse> {
+    return requestJson<RelativeReorderResponse>(
+      `/api/playsets/${encodeURIComponent(slug)}/reorder-relative`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      },
     );
   },
 
@@ -268,9 +290,12 @@ export const api = {
     rule?: string;
     category?: string;
     mod?: string;
+    winner_mod?: string;
+    loser_mod?: string;
     search?: string;
     hide_identical?: boolean;
     hide_patched?: boolean;
+    include_accepted?: boolean;
     limit?: number;
     offset?: number;
   }): Promise<ConflictListResponse> {
@@ -280,6 +305,8 @@ export const api = {
     if (params.rule) qs.set("rule", params.rule);
     if (params.category) qs.set("category", params.category);
     if (params.mod) qs.set("mod", params.mod);
+    if (params.winner_mod) qs.set("winner_mod", params.winner_mod);
+    if (params.loser_mod) qs.set("loser_mod", params.loser_mod);
     if (params.search) qs.set("search", params.search);
     if (params.hide_identical !== undefined) {
       qs.set("hide_identical", params.hide_identical ? "true" : "false");
@@ -287,9 +314,26 @@ export const api = {
     if (params.hide_patched !== undefined) {
       qs.set("hide_patched", params.hide_patched ? "true" : "false");
     }
+    if (params.include_accepted !== undefined) {
+      qs.set("include_accepted", params.include_accepted ? "true" : "false");
+    }
     if (params.limit !== undefined) qs.set("limit", String(params.limit));
     if (params.offset !== undefined) qs.set("offset", String(params.offset));
     return requestJson<ConflictListResponse>(`/api/conflicts?${qs.toString()}`);
+  },
+
+  acceptConflicts(payload: AcceptConflictsRequest): Promise<AcceptConflictsResponse> {
+    return requestJson<AcceptConflictsResponse>("/api/conflicts/accept", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  unacceptConflicts(payload: UnacceptConflictsRequest): Promise<UnacceptConflictsResponse> {
+    return requestJson<UnacceptConflictsResponse>("/api/conflicts/unaccept", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
   },
 
   getConflictDiff(
@@ -470,8 +514,13 @@ export const api = {
     );
   },
 
-  fetchValidateBaseline(): Promise<BaselineReport> {
-    return requestJson<BaselineReport>("/api/validate/baseline");
+  fetchValidateBaseline(includeIgnored = false): Promise<BaselineReport> {
+    const qs = includeIgnored ? "?include_ignored=true" : "";
+    return requestJson<BaselineReport>(`/api/validate/baseline${qs}`);
+  },
+
+  getBaselineReport(includeIgnored = false): Promise<BaselineReport> {
+    return this.fetchValidateBaseline(includeIgnored);
   },
 
   fetchValidateCandidates(): Promise<CandidatesReport> {
@@ -491,13 +540,29 @@ export const api = {
     });
   },
 
-  fetchScriptImpact(): Promise<ScriptImpactReportDto> {
-    return requestJson<ScriptImpactReportDto>("/api/validate/script-impact");
+  fetchScriptImpact(includeIgnored = false): Promise<ScriptImpactReportDto> {
+    const qs = includeIgnored ? "?include_ignored=true" : "";
+    return requestJson<ScriptImpactReportDto>(`/api/validate/script-impact${qs}`);
   },
 
-  scanScriptImpact(): Promise<ScriptImpactReportDto> {
-    return requestJson<ScriptImpactReportDto>("/api/validate/script-impact/scan", {
+  scanScriptImpact(includeIgnored = false): Promise<ScriptImpactReportDto> {
+    const qs = includeIgnored ? "?include_ignored=true" : "";
+    return requestJson<ScriptImpactReportDto>(`/api/validate/script-impact/scan${qs}`, {
       method: "POST",
+    });
+  },
+
+  ignoreFindings(payload: ValidateIgnoreRequest): Promise<ValidateIgnoreResponse> {
+    return requestJson<ValidateIgnoreResponse>("/api/validate/ignore", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  unignoreFindings(payload: ValidateIgnoreRequest): Promise<ValidateIgnoreResponse> {
+    return requestJson<ValidateIgnoreResponse>("/api/validate/unignore", {
+      method: "POST",
+      body: JSON.stringify(payload),
     });
   },
 
@@ -644,9 +709,10 @@ export const api = {
   },
 };
 
-export const fetchValidateBaseline = () => api.fetchValidateBaseline();
+export const fetchValidateBaseline = (includeIgnored = false) =>
+  api.fetchValidateBaseline(includeIgnored);
 export const fetchValidateCandidates = () => api.fetchValidateCandidates();
 export const scanValidateCandidates = () => api.scanValidateCandidates();
 export const runWhatIfSimulation = (req: WhatIfRequest) => api.runWhatIfSimulation(req);
-export const fetchScriptImpact = () => api.fetchScriptImpact();
-export const scanScriptImpact = () => api.scanScriptImpact();
+export const fetchScriptImpact = (includeIgnored = false) => api.fetchScriptImpact(includeIgnored);
+export const scanScriptImpact = (includeIgnored = false) => api.scanScriptImpact(includeIgnored);

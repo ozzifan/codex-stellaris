@@ -29,6 +29,7 @@ interface ConflictDiffDrawerProps {
   patches: PatchSummary[];
   onClose: () => void;
   onResolved: (message: string) => Promise<void> | void;
+  onAcceptanceChanged?: () => Promise<void> | void;
 }
 
 type DiffMode = "side-by-side" | "unified";
@@ -220,6 +221,7 @@ export function ConflictDiffDrawer({
   patches,
   onClose,
   onResolved,
+  onAcceptanceChanged,
 }: ConflictDiffDrawerProps) {
   const [leftLayer, setLeftLayer] = useState<number>(0);
   const [rightLayer, setRightLayer] = useState<number>(0);
@@ -227,6 +229,8 @@ export function ConflictDiffDrawer({
   const [diffData, setDiffData] = useState<ConflictDiffResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [isAccepted, setIsAccepted] = useState<boolean>(Boolean(conflict?.accepted));
+  const [togglingAccept, setTogglingAccept] = useState<boolean>(false);
 
   // Resolve-to-patch state
   const [targetPatchSlug, setTargetPatchSlug] = useState<string>("");
@@ -249,11 +253,13 @@ export function ConflictDiffDrawer({
       setResolveError(null);
       setResolveBlockingRelpath(null);
       setManualMergeOpen(false);
+      setIsAccepted(false);
       return;
     }
     const defaults = pickDefaultLayers(conflict);
     setLeftLayer(defaults.left);
     setRightLayer(defaults.right);
+    setIsAccepted(Boolean(conflict.accepted));
     setResolveError(null);
     setResolveBlockingRelpath(null);
   }, [conflict]);
@@ -284,7 +290,12 @@ export function ConflictDiffDrawer({
     api
       .getConflictDiff(conflict.conflict_id, leftLayer, rightLayer)
       .then((res) => {
-        if (!cancelled) setDiffData(res);
+        if (!cancelled) {
+          setDiffData(res);
+          if (res.accepted !== undefined) {
+            setIsAccepted(Boolean(res.accepted));
+          }
+        }
       })
       .catch((err) => {
         if (!cancelled) {
@@ -379,6 +390,27 @@ export function ConflictDiffDrawer({
     }
   };
 
+  const handleToggleAcceptance = async () => {
+    setTogglingAccept(true);
+    setResolveError(null);
+    try {
+      if (isAccepted) {
+        await api.unacceptConflicts({ conflict_ids: [conflict.conflict_id] });
+        setIsAccepted(false);
+      } else {
+        await api.acceptConflicts({ conflict_ids: [conflict.conflict_id] });
+        setIsAccepted(true);
+      }
+      await onAcceptanceChanged?.();
+    } catch (err) {
+      setResolveError(
+        err instanceof ApiError ? err.detail : "Failed to update conflict acceptance.",
+      );
+    } finally {
+      setTogglingAccept(false);
+    }
+  };
+
   return (
     <>
       <ModalShell
@@ -407,20 +439,44 @@ export function ConflictDiffDrawer({
                   Identical content
                 </span>
               )}
+              {isAccepted && (
+                <span className="rounded border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-300">
+                  Accepted
+                </span>
+              )}
             </div>
             <h2 className="truncate font-mono text-sm font-semibold text-slate-100">
               {conflict.key}
             </h2>
             <p className="text-xs text-slate-400">{conflict.resolution_reason}</p>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-md p-1.5 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
-            title="Close diff drawer"
-          >
-            <X className="h-4 w-4" />
-          </button>
+          <div className="flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              disabled={togglingAccept}
+              onClick={() => void handleToggleAcceptance()}
+              className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-semibold transition disabled:opacity-40 ${
+                isAccepted
+                  ? "border-emerald-500/50 bg-emerald-500/20 text-emerald-200 hover:bg-emerald-500/30"
+                  : "border-slate-700 bg-slate-800 text-slate-200 hover:border-emerald-500/50 hover:text-emerald-200"
+              }`}
+            >
+              {togglingAccept ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Check className="h-3.5 w-3.5" />
+              )}
+              {isAccepted ? "Accepted (Unaccept)" : "Accept Resolution"}
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-md p-1.5 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+              title="Close diff drawer"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
         </div>
 
         {/* Resolve to Patch Bar */}

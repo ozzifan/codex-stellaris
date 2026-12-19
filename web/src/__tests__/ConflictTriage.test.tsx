@@ -1,0 +1,955 @@
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { useState } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { api } from "../api/client";
+import type {
+  AuditFinding,
+  BaselineReport,
+  ConflictDiffResponse,
+  ConflictRecordDto,
+  ModSummary,
+  PatchSummary,
+  ScriptImpactReportDto,
+} from "../api/types";
+import { ConflictDiffDrawer } from "../components/ConflictDiffDrawer";
+import { ScriptImpactPanel } from "../components/ScriptImpactPanel";
+import { TopBar } from "../components/TopBar";
+import { BaselineAuditPanel } from "../components/validate/BaselineAuditPanel";
+import { ConflictsView } from "../views/ConflictsView";
+
+vi.mock("../api/client", () => {
+  class MockApiError extends Error {
+    status: number;
+    detail: string;
+    blockingRelpath: string | null;
+
+    constructor(status: number, detail: string, blockingRelpath: string | null = null) {
+      super(detail);
+      this.name = "ApiError";
+      this.status = status;
+      this.detail = detail;
+      this.blockingRelpath = blockingRelpath;
+    }
+  }
+
+  return {
+    ApiError: MockApiError,
+    api: {
+      listConflicts: vi.fn(),
+      acceptConflicts: vi.fn(),
+      unacceptConflicts: vi.fn(),
+      reorderPlaysetRelative: vi.fn(),
+      getConflictDiff: vi.fn(),
+      getConflictMergePreview: vi.fn(),
+      resolveConflictToPatch: vi.fn(),
+      createPatch: vi.fn(),
+      fetchValidateBaseline: vi.fn(),
+      fetchScriptImpact: vi.fn(),
+      scanScriptImpact: vi.fn(),
+      ignoreFindings: vi.fn(),
+      unignoreFindings: vi.fn(),
+    },
+  };
+});
+
+const MOD_ALPHA: ModSummary = {
+  registry_id: "mod/ugc_101.mod",
+  name: "Alpha Overhaul",
+  supported_version: "4.5.*",
+  version_status: "compatible",
+  remote_file_id: "101",
+  tags: [],
+  picture: null,
+  version: "1.0",
+  path: "/mods/alpha",
+  archive: null,
+  is_archive: false,
+  replace_path: [],
+  dependencies: [],
+  parse_warnings: [],
+  steam: null,
+  is_outdated: false,
+  win_count: 3,
+  loss_count: 1,
+};
+
+const MOD_BETA: ModSummary = {
+  ...MOD_ALPHA,
+  registry_id: "mod/ugc_202.mod",
+  name: "Beta Balance",
+  remote_file_id: "202",
+};
+
+const SAMPLE_MODS: ModSummary[] = [MOD_ALPHA, MOD_BETA];
+
+function makeLoadOrderConflict(overrides: Partial<ConflictRecordDto> = {}): ConflictRecordDto {
+  return {
+    conflict_id: "c_load_1",
+    tier: "file",
+    scope: "mod_conflict",
+    rule: "LOAD_ORDER",
+    category: "common/defines",
+    key: "common/defines/00_defines.txt",
+    resolution_reason: "Later load order layer overrides earlier file",
+    identical: false,
+    winner_layer: 2,
+    losing_layers: [1],
+    accepted: false,
+    resolution_fingerprint: "fp_load_1",
+    timeline: [
+      {
+        layer_index: 1,
+        mod_name: "Alpha Overhaul",
+        registry_id: "mod/ugc_101.mod",
+        relpath: "common/defines/00_defines.txt",
+        start_line: null,
+        end_line: null,
+        status: "overridden",
+        normalized_hash: "h1",
+      },
+      {
+        layer_index: 2,
+        mod_name: "Beta Balance",
+        registry_id: "mod/ugc_202.mod",
+        relpath: "common/defines/00_defines.txt",
+        start_line: null,
+        end_line: null,
+        status: "winner",
+        normalized_hash: "h2",
+      },
+    ],
+    ...overrides,
+  };
+}
+
+function makeObjectConflict(overrides: Partial<ConflictRecordDto> = {}): ConflictRecordDto {
+  return {
+    conflict_id: "c_lios_1",
+    tier: "object",
+    scope: "mod_conflict",
+    rule: "LIOS",
+    category: "common/technology",
+    key: "tech_lasers_1",
+    resolution_reason: "ASCII filename sorting (LIOS)",
+    identical: false,
+    winner_layer: 2,
+    losing_layers: [1],
+    accepted: false,
+    resolution_fingerprint: "fp_lios_1",
+    timeline: [
+      {
+        layer_index: 1,
+        mod_name: "Alpha Overhaul",
+        registry_id: "mod/ugc_101.mod",
+        relpath: "common/technology/01_alpha.txt",
+        start_line: 1,
+        end_line: 12,
+        status: "overridden",
+        normalized_hash: "ha",
+      },
+      {
+        layer_index: 2,
+        mod_name: "Beta Balance",
+        registry_id: "mod/ugc_202.mod",
+        relpath: "common/technology/99_beta.txt",
+        start_line: 1,
+        end_line: 12,
+        status: "winner",
+        normalized_hash: "hb",
+      },
+    ],
+    ...overrides,
+  };
+}
+
+describe("Conflict triage, filtering, guarded Flip Order modal, and Validate ignore UI", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    // Individual spies restore themselves before unmount cleanup
+  });
+
+  it("supports row checkboxes, select-all, Accept Selected, Accept All Matching Filter (>25 confirm) + toast Undo, Show Accepted + Unaccept All, and clears selection on filter change", async () => {
+    const c1 = makeLoadOrderConflict();
+    const c2 = makeObjectConflict();
+    const cAccepted = makeObjectConflict({
+      conflict_id: "c_acc_1",
+      key: "tech_shields_1",
+      accepted: true,
+      resolution_fingerprint: "fp_acc_1",
+    });
+
+    vi.mocked(api.listConflicts).mockImplementation(async (params) => {
+      const items = params.include_accepted ? [c1, c2, cAccepted] : [c1, c2];
+      return {
+        total: items.length,
+        limit: params.limit ?? 50,
+        offset: params.offset ?? 0,
+        accepted_count: 30,
+        unaccepted_count: 28,
+        category_counts: [
+          { category: "common/technology", count: 2 },
+          { category: "common/defines", count: 1 },
+        ],
+        items,
+      };
+    });
+
+    vi.mocked(api.acceptConflicts).mockResolvedValue({
+      playset_slug: "default",
+      accepted_added: 1,
+      total_accepted: 31,
+      added_fingerprints: ["fp_load_1"],
+    });
+    vi.mocked(api.unacceptConflicts).mockResolvedValue({
+      playset_slug: "default",
+      unaccepted_removed: 1,
+      total_accepted: 30,
+    });
+
+    const onToast = vi.fn();
+    const onTriageChanged = vi.fn();
+
+    render(
+      <ConflictsView
+        mods={SAMPLE_MODS}
+        modFilter={null}
+        onModFilterChange={vi.fn()}
+        onSelectConflict={vi.fn()}
+        activePlaysetSlug="default"
+        onToast={onToast}
+        onTriageChanged={onTriageChanged}
+      />,
+    );
+
+    expect(await screen.findByText("common/defines/00_defines.txt")).toBeInTheDocument();
+
+    // Select single row checkbox -> Accept Selected (1)
+    const row1Checkbox = screen.getByRole("checkbox", {
+      name: "Select conflict common/defines/00_defines.txt",
+    });
+    fireEvent.click(row1Checkbox);
+    expect(screen.getByText("1 selected")).toBeInTheDocument();
+
+    const acceptSelectedBtn = screen.getByRole("button", { name: /Accept Selected \(1\)/i });
+    expect(acceptSelectedBtn).not.toBeDisabled();
+    fireEvent.click(acceptSelectedBtn);
+
+    await waitFor(() => {
+      expect(api.acceptConflicts).toHaveBeenCalledWith({
+        conflict_ids: ["c_load_1"],
+      });
+    });
+
+    // Toast includes Undo callback that calls unacceptConflicts with fingerprints + playset_slug
+    expect(onToast).toHaveBeenCalledWith(
+      "ok",
+      "Accepted 1 conflict(s).",
+      expect.objectContaining({ label: "Undo", onClick: expect.any(Function) }),
+    );
+    const toastAction = onToast.mock.calls[0][2] as { label: string; onClick: () => Promise<void> };
+    await toastAction.onClick();
+    expect(api.unacceptConflicts).toHaveBeenCalledWith({
+      fingerprints: ["fp_load_1"],
+      playset_slug: "default",
+    });
+
+    // Select all on page, then verify changing a filter clears selection
+    const selectAllCheckbox = screen.getByRole("checkbox", {
+      name: "Select all conflicts on page",
+    });
+    fireEvent.click(selectAllCheckbox);
+    expect(screen.getByText("2 selected")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByRole("combobox", { name: "Rule" }), {
+      target: { value: "LIOS" },
+    });
+    expect(screen.getByText("0 selected")).toBeInTheDocument();
+
+    // Accept All Matching Filter (28) prompts window.confirm because 28 > 25
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+    vi.mocked(api.acceptConflicts).mockClear();
+
+    const acceptAllBtn = screen.getByRole("button", {
+      name: /Accept All Matching Filter \(28\)/i,
+    });
+    fireEvent.click(acceptAllBtn);
+    expect(confirmSpy).toHaveBeenCalledWith("Accept all 28 matching conflicts?");
+    expect(api.acceptConflicts).not.toHaveBeenCalled();
+
+    fireEvent.click(acceptAllBtn);
+    await waitFor(() => {
+      expect(api.acceptConflicts).toHaveBeenCalledWith({
+        accept_filtered: true,
+        filters: expect.objectContaining({
+          scope: "mod_conflict",
+          rule: "LIOS",
+          hide_identical: true,
+        }),
+      });
+    });
+
+    // Toggle Show Accepted (30) -> renders Accepted row badge and Unaccept All Matching Filter (30)
+    const showAcceptedBtn = screen.getByRole("button", { name: /Show Accepted \(30\)/i });
+    fireEvent.click(showAcceptedBtn);
+
+    expect(await screen.findByText("tech_shields_1")).toBeInTheDocument();
+    expect(screen.getByText("Accepted")).toBeInTheDocument();
+
+    confirmSpy.mockReturnValueOnce(true);
+    const unacceptAllBtn = screen.getByRole("button", {
+      name: /Unaccept All Matching Filter \(30\)/i,
+    });
+    fireEvent.click(unacceptAllBtn);
+    expect(confirmSpy).toHaveBeenCalled();
+    await waitFor(() => {
+      expect(api.unacceptConflicts).toHaveBeenCalledWith({
+        unaccept_filtered: true,
+        filters: expect.objectContaining({
+          scope: "mod_conflict",
+          rule: "LIOS",
+        }),
+      });
+    });
+    await waitFor(() => {
+      expect(onToast).toHaveBeenLastCalledWith("ok", "Unaccepted 1 conflict(s).");
+    });
+    confirmSpy.mockRestore();
+  });
+
+  it("passes Winning Mod, Overridden Mod, Page Size, and Category Chips filters to api.listConflicts", async () => {
+    vi.mocked(api.listConflicts).mockResolvedValue({
+      total: 1,
+      limit: 50,
+      offset: 0,
+      accepted_count: 0,
+      unaccepted_count: 1,
+      category_counts: [
+        { category: "common/technology", count: 14 },
+        { category: "events", count: 5 },
+      ],
+      items: [makeObjectConflict()],
+    });
+
+    const onModFilterChange = vi.fn();
+
+    render(
+      <ConflictsView
+        mods={SAMPLE_MODS}
+        modFilter="mod/ugc_101.mod"
+        onModFilterChange={onModFilterChange}
+        onSelectConflict={vi.fn()}
+        activePlaysetSlug="default"
+      />,
+    );
+
+    expect(await screen.findByText("tech_lasers_1")).toBeInTheDocument();
+
+    // Selecting Winning Mod clears external modFilter and passes winner_mod
+    fireEvent.change(screen.getByRole("combobox", { name: "Winning Mod" }), {
+      target: { value: "mod/ugc_202.mod" },
+    });
+    expect(onModFilterChange).toHaveBeenCalledWith(null);
+    await waitFor(() => {
+      expect(api.listConflicts).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          winner_mod: "mod/ugc_202.mod",
+        }),
+      );
+    });
+
+    // Selecting Overridden Mod passes loser_mod (including "vanilla")
+    fireEvent.change(screen.getByRole("combobox", { name: "Overridden Mod" }), {
+      target: { value: "vanilla" },
+    });
+    await waitFor(() => {
+      expect(api.listConflicts).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          winner_mod: "mod/ugc_202.mod",
+          loser_mod: "vanilla",
+        }),
+      );
+    });
+
+    // Changing Page Size passes limit: 100
+    fireEvent.change(screen.getByRole("combobox", { name: "Page Size" }), {
+      target: { value: "100" },
+    });
+    await waitFor(() => {
+      expect(api.listConflicts).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          limit: 100,
+        }),
+      );
+    });
+
+    // Clicking a Category Chip filters by that category; clicking it again clears category
+    const techChip = screen.getByRole("button", { name: /common\/technology \(14\)/i });
+    fireEvent.click(techChip);
+    await waitFor(() => {
+      expect(api.listConflicts).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          category: "common/technology",
+        }),
+      );
+    });
+
+    fireEvent.click(techChip);
+    await waitFor(() => {
+      expect(api.listConflicts).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          category: undefined,
+        }),
+      );
+    });
+  });
+
+  it("shows Flip Order… only on eligible Tier-1 LOAD_ORDER rows and gates Apply behind Override declared dependency warning when violations exist", async () => {
+    const eligibleLoadOrder = makeLoadOrderConflict({
+      conflict_id: "c_eligible",
+      key: "common/defines/00_eligible.txt",
+    });
+    const liosObject = makeObjectConflict({
+      conflict_id: "c_lios",
+      key: "tech_lios_row",
+      rule: "LIOS",
+    });
+    const fiosObject = makeObjectConflict({
+      conflict_id: "c_fios",
+      key: "event_fios_row",
+      rule: "FIOS",
+    });
+    const replacePathRow = makeLoadOrderConflict({
+      conflict_id: "c_rp",
+      key: "common/buildings/00_rp.txt",
+      rule: "REPLACE_PATH",
+    });
+    const vanillaLoserOnly = makeLoadOrderConflict({
+      conflict_id: "c_vanilla",
+      key: "common/defines/00_vanilla_only.txt",
+      winner_layer: 1,
+      losing_layers: [0],
+      timeline: [
+        {
+          layer_index: 0,
+          mod_name: "Vanilla",
+          registry_id: "vanilla",
+          relpath: "common/defines/00_vanilla_only.txt",
+          start_line: null,
+          end_line: null,
+          status: "overridden",
+          normalized_hash: "hv",
+        },
+        {
+          layer_index: 1,
+          mod_name: "Alpha Overhaul",
+          registry_id: "mod/ugc_101.mod",
+          relpath: "common/defines/00_vanilla_only.txt",
+          start_line: null,
+          end_line: null,
+          status: "winner",
+          normalized_hash: "ha",
+        },
+      ],
+    });
+    const codexPatchWinner = makeLoadOrderConflict({
+      conflict_id: "c_patch",
+      key: "common/defines/00_patch_win.txt",
+      winner_layer: 3,
+      losing_layers: [1],
+      timeline: [
+        {
+          layer_index: 1,
+          mod_name: "Alpha Overhaul",
+          registry_id: "mod/ugc_101.mod",
+          relpath: "common/defines/00_patch_win.txt",
+          start_line: null,
+          end_line: null,
+          status: "overridden",
+          normalized_hash: "ha",
+        },
+        {
+          layer_index: 3,
+          mod_name: "Codex Patch",
+          registry_id: "mod/codex_patch_main.mod",
+          relpath: "common/defines/00_patch_win.txt",
+          start_line: null,
+          end_line: null,
+          status: "winner",
+          normalized_hash: "hp",
+        },
+      ],
+    });
+
+    vi.mocked(api.listConflicts).mockResolvedValue({
+      total: 6,
+      limit: 50,
+      offset: 0,
+      accepted_count: 0,
+      unaccepted_count: 6,
+      category_counts: [],
+      items: [
+        eligibleLoadOrder,
+        liosObject,
+        fiosObject,
+        replacePathRow,
+        vanillaLoserOnly,
+        codexPatchWinner,
+      ],
+    });
+
+    vi.mocked(api.reorderPlaysetRelative).mockImplementation(async (_slug, req) => {
+      const isWinnerBeforeLoser = req.relation === "before";
+      return {
+        applied: !req.dry_run,
+        slug: "default",
+        moved: req.registry_id,
+        moved_name: isWinnerBeforeLoser ? "Beta Balance" : "Alpha Overhaul",
+        relation: req.relation,
+        target: req.target_registry_id,
+        target_name: isWinnerBeforeLoser ? "Alpha Overhaul" : "Beta Balance",
+        snapshot_id: req.dry_run ? null : "20261219T100000Z_pre_reorder_conflict",
+        pair_conflicts_flipped: 3,
+        collateral_file_winner_changes: 1,
+        collateral_file_samples: [
+          {
+            relpath: "common/armies/00_armies.txt",
+            before_mod: "Third Mod",
+            after_mod: "Alpha Overhaul",
+          },
+        ],
+        collateral_object_winner_changes: 0,
+        resurfaced_accepted_conflicts: 2,
+        new_late_dependencies: [
+          {
+            mod: "Beta Balance",
+            registry_id: "mod/ugc_202.mod",
+            depends_on: "Alpha Overhaul",
+            depends_on_registry_id: "mod/ugc_101.mod",
+          },
+        ],
+        replace_path_crossings: 0,
+        invalidates_caches: true,
+      };
+    });
+
+    const onReordered = vi.fn();
+    const onToast = vi.fn();
+
+    render(
+      <ConflictsView
+        mods={SAMPLE_MODS}
+        modFilter={null}
+        onModFilterChange={vi.fn()}
+        onSelectConflict={vi.fn()}
+        activePlaysetSlug="default"
+        onReordered={onReordered}
+        onToast={onToast}
+      />,
+    );
+
+    expect(await screen.findByText("common/defines/00_eligible.txt")).toBeInTheDocument();
+
+    // Exactly ONE Flip Order… button across all 6 rows, inside the eligible LOAD_ORDER row
+    const flipButtons = screen.getAllByRole("button", { name: /Flip Order…/i });
+    expect(flipButtons).toHaveLength(1);
+    const eligibleRow = screen.getByText("common/defines/00_eligible.txt").closest("tr")!;
+    expect(within(eligibleRow).getByRole("button", { name: /Flip Order…/i })).toBeInTheDocument();
+
+    // REPLACE_PATH row gets "Inspect Diff", whereas LIOS gets "Inspect / Patch"
+    const rpRow = screen.getByText("common/buildings/00_rp.txt").closest("tr")!;
+    expect(within(rpRow).getByRole("button", { name: "Inspect Diff" })).toBeInTheDocument();
+    const liosRow = screen.getByText("tech_lios_row").closest("tr")!;
+    expect(within(liosRow).getByRole("button", { name: "Inspect / Patch" })).toBeInTheDocument();
+
+    // Open ReorderPreviewModal
+    fireEvent.click(flipButtons[0]);
+    const dialog = await screen.findByRole("dialog");
+
+    // Default move: Move "Alpha Overhaul" after "Beta Balance" (dry_run: true)
+    await waitFor(() => {
+      expect(api.reorderPlaysetRelative).toHaveBeenCalledWith("default", {
+        registry_id: "mod/ugc_101.mod",
+        relation: "after",
+        target_registry_id: "mod/ugc_202.mod",
+        dry_run: true,
+      });
+    });
+
+    // Dependency violation warning is displayed and Apply is disabled until checked
+    expect(
+      await within(dialog).findByText(/"Beta Balance" declares dependency on "Alpha Overhaul"/i),
+    ).toBeInTheDocument();
+
+    const applyBtn = within(dialog).getByRole("button", { name: /Apply Load-Order Move/i });
+    expect(applyBtn).toBeDisabled();
+
+    const overrideCheckbox = within(dialog).getByRole("checkbox", {
+      name: /Override declared dependency warning/i,
+    });
+    fireEvent.click(overrideCheckbox);
+    expect(applyBtn).not.toBeDisabled();
+
+    // Switching move direction resets overrideChecked back to false and fetches new dry_run preview
+    fireEvent.click(
+      within(dialog).getByRole("button", {
+        name: /Move "Beta Balance" before "Alpha Overhaul"/i,
+      }),
+    );
+    await waitFor(() => {
+      expect(api.reorderPlaysetRelative).toHaveBeenCalledWith("default", {
+        registry_id: "mod/ugc_202.mod",
+        relation: "before",
+        target_registry_id: "mod/ugc_101.mod",
+        dry_run: true,
+      });
+    });
+    expect(
+      within(dialog).getByRole("checkbox", { name: /Override declared dependency warning/i }),
+    ).not.toBeChecked();
+    expect(within(dialog).getByRole("button", { name: /Apply Load-Order Move/i })).toBeDisabled();
+
+    // Re-check override and apply
+    fireEvent.click(
+      within(dialog).getByRole("checkbox", { name: /Override declared dependency warning/i }),
+    );
+    fireEvent.click(within(dialog).getByRole("button", { name: /Apply Load-Order Move/i }));
+
+    await waitFor(() => {
+      expect(api.reorderPlaysetRelative).toHaveBeenCalledWith("default", {
+        registry_id: "mod/ugc_202.mod",
+        relation: "before",
+        target_registry_id: "mod/ugc_101.mod",
+        dry_run: false,
+        allow_dependency_violation: true,
+      });
+    });
+    expect(onReordered).toHaveBeenCalledTimes(1);
+    expect(onToast).toHaveBeenCalledWith("ok", expect.stringMatching(/Undo snapshot/i));
+  });
+
+  it("ConflictDiffDrawer toggles Accept Resolution and Accepted (Unaccept) in place without closing", async () => {
+    const conflict = makeObjectConflict({ accepted: false });
+    const diffResp: ConflictDiffResponse = {
+      conflict_id: conflict.conflict_id,
+      left_layer: 1,
+      right_layer: 2,
+      left_text: "tech_lasers_1 = { cost = 1000 }",
+      right_text: "tech_lasers_1 = { cost = 1200 }",
+      timeline: conflict.timeline,
+      accepted: false,
+      resolution_fingerprint: "fp_lios_1",
+    };
+    const patches: PatchSummary[] = [];
+
+    vi.mocked(api.getConflictDiff).mockResolvedValue(diffResp);
+    vi.mocked(api.acceptConflicts).mockResolvedValue({
+      playset_slug: "default",
+      accepted_added: 1,
+      total_accepted: 1,
+      added_fingerprints: ["fp_lios_1"],
+    });
+    vi.mocked(api.unacceptConflicts).mockResolvedValue({
+      playset_slug: "default",
+      unaccepted_removed: 1,
+      total_accepted: 0,
+    });
+
+    const onClose = vi.fn();
+    const onAcceptanceChanged = vi.fn();
+
+    render(
+      <ConflictDiffDrawer
+        conflict={conflict}
+        patches={patches}
+        onClose={onClose}
+        onResolved={vi.fn()}
+        onAcceptanceChanged={onAcceptanceChanged}
+      />,
+    );
+
+    const acceptBtn = await screen.findByRole("button", { name: "Accept Resolution" });
+    fireEvent.click(acceptBtn);
+
+    await waitFor(() => {
+      expect(api.acceptConflicts).toHaveBeenCalledWith({
+        conflict_ids: [conflict.conflict_id],
+      });
+    });
+    expect(onAcceptanceChanged).toHaveBeenCalledTimes(1);
+    expect(onClose).not.toHaveBeenCalled();
+
+    const unacceptBtn = await screen.findByRole("button", { name: "Accepted (Unaccept)" });
+    fireEvent.click(unacceptBtn);
+
+    await waitFor(() => {
+      expect(api.unacceptConflicts).toHaveBeenCalledWith({
+        conflict_ids: [conflict.conflict_id],
+      });
+    });
+    expect(await screen.findByRole("button", { name: "Accept Resolution" })).toBeInTheDocument();
+    expect(onAcceptanceChanged).toHaveBeenCalledTimes(2);
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("BaselineAuditPanel and ScriptImpactPanel support Ignore, Un-ignore, and Show Ignored (N)", async () => {
+    // 1. BaselineAuditPanel
+    const activeFinding: AuditFinding = {
+      finding_id: "bf_1",
+      code: "late_dependency",
+      severity: "warning",
+      category: "dependencies",
+      title: "Late dependency order",
+      detail: "Beta loads before Alpha.",
+      registry_ids: ["mod/ugc_202.mod"],
+      suggested_action: "Reorder mods.",
+      ignored: false,
+    };
+    const ignoredFinding: AuditFinding = {
+      finding_id: "bf_2",
+      code: "engine_log_errors",
+      severity: "info",
+      category: "logs",
+      title: "Known benign log entry",
+      detail: "1 line in error.log.",
+      registry_ids: [],
+      suggested_action: "",
+      ignored: true,
+    };
+
+    vi.mocked(api.ignoreFindings).mockResolvedValue({
+      playset_slug: "default",
+      source: "baseline",
+      changed: 1,
+      ignored_count: 2,
+    });
+    vi.mocked(api.unignoreFindings).mockResolvedValue({
+      playset_slug: "default",
+      source: "baseline",
+      changed: 1,
+      ignored_count: 0,
+    });
+
+    const onRefreshBaseline = vi.fn();
+    function BaselineHarness() {
+      const [showIgnored, setShowIgnored] = useState(false);
+      const findings = showIgnored ? [activeFinding, ignoredFinding] : [activeFinding];
+      const report: BaselineReport = {
+        summary: { errors: 0, warnings: 1, infos: 0, total_findings: 1, health_score: 95 },
+        counts_by_code: { late_dependency: 1 },
+        findings,
+        error_log_mtime: null,
+        ignored_count: 1,
+      };
+      return (
+        <BaselineAuditPanel
+          baselineReport={report}
+          baselineLoading={false}
+          healthColor="text-emerald-300"
+          severityFilter="all"
+          onSeverityFilterChange={vi.fn()}
+          categoryFilter="all"
+          onCategoryFilterChange={vi.fn()}
+          baselineSearch=""
+          onBaselineSearchChange={vi.fn()}
+          filteredFindings={findings}
+          modNameMap={new Map()}
+          onRefreshBaseline={onRefreshBaseline}
+          onInspectMod={vi.fn()}
+          onJumpToConflicts={vi.fn()}
+          onJumpToPatchBuilder={vi.fn()}
+          showIgnored={showIgnored}
+          onToggleShowIgnored={setShowIgnored}
+        />
+      );
+    }
+
+    const { unmount } = render(<BaselineHarness />);
+
+    expect(screen.getByText("Late dependency order")).toBeInTheDocument();
+    expect(screen.queryByText("Known benign log entry")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Ignore" }));
+    await waitFor(() => {
+      expect(api.ignoreFindings).toHaveBeenCalledWith({
+        source: "baseline",
+        finding_ids: ["bf_1"],
+      });
+    });
+    expect(onRefreshBaseline).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole("button", { name: /Show Ignored \(1\)/i }));
+    expect(await screen.findByText("Known benign log entry")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Un-ignore" }));
+    await waitFor(() => {
+      expect(api.unignoreFindings).toHaveBeenCalledWith({
+        source: "baseline",
+        finding_ids: ["bf_2"],
+      });
+    });
+
+    unmount();
+
+    // 2. ScriptImpactPanel
+    const siActive: ScriptImpactReportDto = {
+      scanned: true,
+      playset_slug: "default",
+      generated_at: "2026-12-19T10:00:00Z",
+      elapsed_ms: 15,
+      affected_mod_count: 1,
+      scanned_file_count: 8,
+      truncated: false,
+      total_findings: 1,
+      ignored_count: 1,
+      summary: { missing_reference: 1 },
+      override_groups: [],
+      findings: [
+        {
+          finding_id: "si_1",
+          kind: "missing_reference",
+          severity: "error",
+          tier: "script",
+          rule: "REF",
+          affected_layer: 1,
+          affected_mod: "Alpha Overhaul",
+          affected_registry_id: "mod/ugc_101.mod",
+          winning_layer: 2,
+          winning_mod: "Beta Balance",
+          winning_registry_id: "mod/ugc_202.mod",
+          category: "common/technology",
+          symbol: "tech_missing_x",
+          conflict_id: null,
+          source_relpath: "common/technology/01_alpha.txt",
+          title: "Missing tech_missing_x",
+          detail: "Missing technology.",
+          call_site_count: 1,
+          sample_call_sites: [],
+          ignored: false,
+        },
+      ],
+    };
+
+    const siWithIgnored: ScriptImpactReportDto = {
+      ...siActive,
+      findings: [
+        ...siActive.findings,
+        {
+          ...siActive.findings[0],
+          finding_id: "si_2",
+          symbol: "tech_ignored_y",
+          title: "Ignored tech_ignored_y",
+          ignored: true,
+        },
+      ],
+    };
+
+    vi.mocked(api.fetchScriptImpact).mockImplementation(async (includeIgnored?: boolean) =>
+      includeIgnored ? siWithIgnored : siActive,
+    );
+    vi.mocked(api.ignoreFindings).mockResolvedValue({
+      playset_slug: "default",
+      source: "script_impact",
+      changed: 1,
+      ignored_count: 2,
+    });
+    vi.mocked(api.unignoreFindings).mockResolvedValue({
+      playset_slug: "default",
+      source: "script_impact",
+      changed: 1,
+      ignored_count: 0,
+    });
+
+    render(
+      <ScriptImpactPanel
+        activePlaysetSlug="default"
+        onInspectMod={vi.fn()}
+        onJumpToConflicts={vi.fn()}
+      />,
+    );
+
+    expect(await screen.findByText("Missing tech_missing_x")).toBeInTheDocument();
+    expect(screen.queryByText("Ignored tech_ignored_y")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Ignore" }));
+    await waitFor(() => {
+      expect(api.ignoreFindings).toHaveBeenCalledWith({
+        source: "script_impact",
+        finding_ids: ["si_1"],
+      });
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Show Ignored \(1\)/i }));
+    await waitFor(() => {
+      expect(api.fetchScriptImpact).toHaveBeenCalledWith(true);
+    });
+    expect(await screen.findByText("Ignored tech_ignored_y")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Un-ignore" }));
+    await waitFor(() => {
+      expect(api.unignoreFindings).toHaveBeenCalledWith({
+        source: "script_impact",
+        finding_ids: ["si_2"],
+      });
+    });
+  });
+
+  it("TopBar displays unreviewed_mod_conflicts count with full triage breakdown tooltip", () => {
+    const noopAsync = vi.fn().mockResolvedValue(undefined);
+    render(
+      <TopBar
+        status={{
+          paths: {
+            game_dir: "/game",
+            user_dir: "/user",
+            workshop_dir: "/workshop",
+            appworkshop_acf: null,
+            errors: [],
+          },
+          game_version: null,
+          active_playset_slug: "default",
+          active_playset_name: "Default",
+          has_unapplied_changes: false,
+          active_mods: 12,
+          total_mods: 15,
+          layer_count: 13,
+          file_count: 100,
+          object_count: 250,
+          mod_conflicts: 40,
+          non_identical_mod_conflicts: 35,
+          accepted_mod_conflicts: 20,
+          unreviewed_mod_conflicts: 15,
+          accepted_conflicts_total: 22,
+          vanilla_overrides: 5,
+          vanilla_wins: 0,
+          additive_merges: 0,
+          duplicate_ok: 0,
+          parse_warnings: [],
+        }}
+        paradoxStatus={{
+          stellaris_running: false,
+          launcher_running: false,
+          blocked_apply: false,
+        }}
+        playsets={[]}
+        activeSlug="default"
+        busyAction={null}
+        onSelectPlayset={vi.fn()}
+        onCreatePlayset={noopAsync}
+        onDeletePlayset={noopAsync}
+        onExportPlayset={noopAsync}
+        onReindex={noopAsync}
+        onApplyToParadox={noopAsync}
+        onLaunch={noopAsync}
+      />,
+    );
+
+    const pill = screen.getByTitle(
+      "15 unreviewed of 35 non-identical mod conflicts (20 accepted, 40 total incl. identical)",
+    );
+    expect(pill).toHaveTextContent("Mod Conflicts");
+    expect(pill).toHaveTextContent("15");
+  });
+});

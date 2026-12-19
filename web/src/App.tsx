@@ -20,6 +20,7 @@ import type {
   PlaysetItemDto,
   PlaysetSummary,
   StatusResponse,
+  ToastAction,
 } from "./api/types";
 import { ConflictDiffDrawer } from "./components/ConflictDiffDrawer";
 import {
@@ -221,9 +222,15 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
   const [patches, setPatches] = useState<PatchSummary[]>([]);
   const [baselineReport, setBaselineReport] = useState<BaselineReport | null>(null);
   const [baselineLoading, setBaselineLoading] = useState(false);
+  const [baselineIncludeIgnored, setBaselineIncludeIgnored] = useState(false);
+  const baselineIncludeIgnoredRef = useRef(false);
 
   const [busyAction, setBusyAction] = useState<string | null>(null);
-  const [toast, setToast] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+  const [toast, setToast] = useState<{
+    kind: "ok" | "err";
+    text: string;
+    action?: ToastAction;
+  } | null>(null);
   const lastNotifiedWorkshopSyncRef = useRef<string | null>(null);
 
   const [importOpen, setImportOpen] = useState(false);
@@ -233,19 +240,40 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
   const [selectedConflict, setSelectedConflict] = useState<ConflictRecordDto | null>(null);
   const [conflictRefreshToken, setConflictRefreshToken] = useState(0);
 
-  const showToast = useCallback((kind: "ok" | "err", text: string) => {
-    setToast({ kind, text });
+  const showToast = useCallback((kind: "ok" | "err", text: string, action?: ToastAction) => {
+    setToast({ kind, text, action });
   }, []);
 
-  const refreshBaseline = useCallback(async () => {
+  const refreshBaseline = useCallback(async (includeIgnored?: boolean) => {
+    const inc = includeIgnored ?? baselineIncludeIgnoredRef.current;
     setBaselineLoading(true);
     try {
-      const report = await api.fetchValidateBaseline();
+      const report = inc
+        ? await api.fetchValidateBaseline(true)
+        : await api.fetchValidateBaseline();
       setBaselineReport(report);
     } catch {
       // Keep previous baseline report if transient error occurs
     } finally {
       setBaselineLoading(false);
+    }
+  }, []);
+
+  const handleToggleBaselineIncludeIgnored = useCallback(
+    (next: boolean) => {
+      baselineIncludeIgnoredRef.current = next;
+      setBaselineIncludeIgnored(next);
+      void refreshBaseline(next);
+    },
+    [refreshBaseline],
+  );
+
+  const refreshTriageStatus = useCallback(async () => {
+    try {
+      const statusRes = await api.getStatus();
+      setStatus(statusRes);
+    } catch {
+      // Ignore transient status refresh error
     }
   }, []);
 
@@ -256,7 +284,10 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
         api.listPlaysets(),
         api.listMods(),
         api.listPatches().catch(() => ({ patches: [] as PatchSummary[] })),
-        api.fetchValidateBaseline().catch(() => null),
+        (baselineIncludeIgnoredRef.current
+          ? api.fetchValidateBaseline(true)
+          : api.fetchValidateBaseline()
+        ).catch(() => null),
       ]);
       setStatus(statusRes);
       setPlaysets(listRes.playsets);
@@ -614,6 +645,13 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
   const baselineWarnings = baselineReport?.summary.warnings ?? 0;
   const baselineIssueCount = baselineErrors + baselineWarnings;
 
+  const unreviewedConflicts = status
+    ? (status.unreviewed_mod_conflicts ?? status.mod_conflicts)
+    : 0;
+  const conflictsTitle = status
+    ? `${unreviewedConflicts} unreviewed of ${status.non_identical_mod_conflicts ?? status.mod_conflicts} non-identical mod conflicts (${status.accepted_mod_conflicts ?? 0} accepted, ${status.mod_conflicts} total incl. identical)`
+    : undefined;
+
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100">
       <TopBar
@@ -652,13 +690,28 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
               )}
               <span>{toast.text}</span>
             </div>
-            <button
-              type="button"
-              onClick={() => setToast(null)}
-              className="rounded p-0.5 hover:bg-slate-800/70"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
+            <div className="flex items-center gap-2">
+              {toast.action && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const act = toast.action;
+                    setToast(null);
+                    if (act) void act.onClick();
+                  }}
+                  className="rounded border border-current/40 bg-slate-900/60 px-2.5 py-1 text-[11px] font-semibold hover:bg-slate-900"
+                >
+                  {toast.action.label}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setToast(null)}
+                className="rounded p-0.5 hover:bg-slate-800/70"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
           </div>
         )}
 
@@ -694,8 +747,11 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
               <Swords className="h-3.5 w-3.5" />
               Conflicts &amp; Overrides
               {status && (
-                <span className="rounded-full bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-amber-300">
-                  {status.mod_conflicts}
+                <span
+                  title={conflictsTitle}
+                  className="rounded-full bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-amber-300"
+                >
+                  {unreviewedConflicts}
                 </span>
               )}
             </button>
@@ -813,6 +869,10 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
             onModFilterChange={setConflictModFilter}
             onSelectConflict={(conflict) => setSelectedConflict(conflict)}
             refreshToken={conflictRefreshToken}
+            activePlaysetSlug={status?.active_playset_slug ?? activePlayset?.slug ?? null}
+            onTriageChanged={refreshTriageStatus}
+            onReordered={refreshAll}
+            onToast={showToast}
           />
         ) : activeTab === "patches" ? (
           <PatchBuilderView
@@ -833,6 +893,8 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
             mods={mods}
             baselineReport={baselineReport}
             baselineLoading={baselineLoading}
+            baselineShowIgnored={baselineIncludeIgnored}
+            onToggleBaselineShowIgnored={handleToggleBaselineIncludeIgnored}
             busyAction={busyAction}
             onRefreshBaseline={() => void refreshBaseline()}
             onInspectMod={(regId) => setInspectedModId(regId)}
@@ -875,6 +937,10 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
         onResolved={async (msg) => {
           await refreshAll();
           showToast("ok", msg);
+        }}
+        onAcceptanceChanged={async () => {
+          await refreshTriageStatus();
+          setConflictRefreshToken((n) => n + 1);
         }}
       />
 
