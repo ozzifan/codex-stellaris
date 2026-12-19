@@ -391,4 +391,81 @@ describe("App smoke tests", () => {
     expect(toast).toHaveTextContent('Created playset "Cloned Pack".');
     expect(toast).toHaveTextContent("Could not copy triage sidecar from 'default': permission denied");
   });
+
+  it("ignores a slower Baseline Show Ignored response when toggled rapidly back off", async () => {
+    const activeOnlyReport: BaselineReport = {
+      summary: {
+        errors: 0,
+        warnings: 1,
+        infos: 0,
+        total_findings: 1,
+        health_score: 98,
+      },
+      ignored_count: 1,
+      counts_by_code: { minor_version_older: 1 },
+      findings: [
+        {
+          finding_id: "f_active",
+          code: "minor_version_older",
+          severity: "warning",
+          category: "versions",
+          title: "Active version warning",
+          detail: "Targets older minor version.",
+          registry_ids: ["mod_1"],
+          suggested_action: "",
+          ignored: false,
+        },
+      ],
+      error_log_mtime: null,
+    };
+    const withIgnoredReport: BaselineReport = {
+      ...activeOnlyReport,
+      findings: [
+        ...activeOnlyReport.findings,
+        {
+          finding_id: "f_ignored",
+          code: "workshop_delisted",
+          severity: "info",
+          category: "launcher",
+          title: "Stale ignored delisted finding",
+          detail: "Delisted item.",
+          registry_ids: ["mod_1"],
+          suggested_action: "",
+          ignored: true,
+        },
+      ],
+    };
+
+    let resolveSlowBaselineOn: (val: BaselineReport) => void = () => {};
+    vi.mocked(api.getStatus).mockResolvedValue(makeStatus());
+    vi.mocked(api.fetchValidateBaseline).mockImplementation((includeIgnored?: boolean) => {
+      if (includeIgnored) {
+        return new Promise<BaselineReport>((resolve) => {
+          resolveSlowBaselineOn = resolve;
+        });
+      }
+      return Promise.resolve(activeOnlyReport);
+    });
+
+    render(<App />);
+    expect(await screen.findByText("Alpha Mod")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("tab", { name: /Validate/i }));
+    expect(await screen.findByText("Active version warning")).toBeInTheDocument();
+
+    const toggleBtn = screen.getByRole("button", { name: /Show Ignored \(1\)/i });
+    // Toggle ON (slow request 1) then immediately OFF (fast request 2)
+    fireEvent.click(toggleBtn);
+    fireEvent.click(toggleBtn);
+
+    await waitFor(() => {
+      expect(toggleBtn).toHaveAttribute("aria-pressed", "false");
+    });
+
+    // Late resolution of request 1 must NOT overwrite the newer OFF state
+    resolveSlowBaselineOn?.(withIgnoredReport);
+    await new Promise((r) => setTimeout(r, 30));
+
+    expect(screen.queryByText("Stale ignored delisted finding")).not.toBeInTheDocument();
+  });
 });

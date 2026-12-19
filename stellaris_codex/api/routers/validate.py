@@ -32,6 +32,49 @@ from stellaris_codex.validate.whatif import (
 router = APIRouter()
 
 
+def _audit_baseline_locked(state: CodexState, playset: Any) -> Any:
+    steam_items = state.steam_client._load_cache().get("items", {})
+    report, updated_cache = audit_baseline(
+        playset=playset,
+        world_index=state.world_index,
+        descriptors=state.descriptor_map,
+        steam_items=steam_items,
+        game_version=state.effective_game_version(),
+        user_dir=state.paths.user_dir,
+        patch_workspace=state.workspace,
+        include_error_log=True,
+        error_log_cache=state.error_log_cache,
+    )
+    state.error_log_cache = updated_cache
+    return report
+
+
+def _live_ignored_count_locked(
+    state: CodexState,
+    playset: Any,
+    source: str,
+    *,
+    baseline_report: Any | None = None,
+) -> int:
+    ignored_map = state.triage_store.ignored_findings_map(playset.slug, source=source)
+    if source == "baseline":
+        report = (
+            baseline_report
+            if baseline_report is not None
+            else _audit_baseline_locked(state, playset)
+        )
+        return int(overlay_baseline_triage(report, ignored_map, include_ignored=False)["ignored_count"])
+    if state.script_impact_report is None or not state.script_impact_report.scanned:
+        return 0
+    return int(
+        overlay_script_impact_triage(
+            state.script_impact_report,
+            ignored_map,
+            include_ignored=False,
+        )["ignored_count"]
+    )
+
+
 @router.get("/api/validate/baseline")
 def validate_baseline(
     include_ignored: bool = Query(default=False),
@@ -39,19 +82,7 @@ def validate_baseline(
 ) -> dict[str, Any]:
     with state._lock:
         ps = state.get_active_playset()
-        steam_items = state.steam_client._load_cache().get("items", {})
-        report, updated_cache = audit_baseline(
-            playset=ps,
-            world_index=state.world_index,
-            descriptors=state.descriptor_map,
-            steam_items=steam_items,
-            game_version=state.effective_game_version(),
-            user_dir=state.paths.user_dir,
-            patch_workspace=state.workspace,
-            include_error_log=True,
-            error_log_cache=state.error_log_cache,
-        )
-        state.error_log_cache = updated_cache
+        report = _audit_baseline_locked(state, ps)
         ignored_map = (
             state.triage_store.ignored_findings_map(ps.slug, source="baseline")
             if ps is not None
@@ -295,21 +326,10 @@ def validate_ignore_findings(
             raise HTTPException(status_code=400, detail="finding_ids must not be empty.")
 
         entries: dict[str, dict[str, Any]] = {}
+        baseline_report: Any | None = None
         if req.source == "baseline":
-            steam_items = state.steam_client._load_cache().get("items", {})
-            report, updated_cache = audit_baseline(
-                playset=ps,
-                world_index=state.world_index,
-                descriptors=state.descriptor_map,
-                steam_items=steam_items,
-                game_version=state.effective_game_version(),
-                user_dir=state.paths.user_dir,
-                patch_workspace=state.workspace,
-                include_error_log=True,
-                error_log_cache=state.error_log_cache,
-            )
-            state.error_log_cache = updated_cache
-            by_id = {f.finding_id: f for f in report.findings}
+            baseline_report = _audit_baseline_locked(state, ps)
+            by_id = {f.finding_id: f for f in baseline_report.findings}
             for fid in norm_ids:
                 if fid not in by_id:
                     raise HTTPException(
@@ -353,7 +373,7 @@ def validate_ignore_findings(
                 }
 
         try:
-            changed, ignored_total = state.triage_store.ignore_findings(
+            changed, _ = state.triage_store.ignore_findings(
                 ps.slug,
                 entries,
                 source=req.source,
@@ -361,11 +381,17 @@ def validate_ignore_findings(
         except PermissionError as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
 
+        ignored_count = _live_ignored_count_locked(
+            state,
+            ps,
+            req.source,
+            baseline_report=baseline_report,
+        )
         return {
             "playset_slug": ps.slug,
             "source": req.source,
             "changed": changed,
-            "ignored_count": ignored_total,
+            "ignored_count": ignored_count,
         }
 
 
@@ -387,7 +413,7 @@ def validate_unignore_findings(
         keys = [fid if fid.startswith(prefix) else f"{prefix}{fid}" for fid in cleaned]
 
         try:
-            removed, ignored_total = state.triage_store.unignore_findings(
+            removed, _ = state.triage_store.unignore_findings(
                 ps.slug,
                 keys,
                 source=req.source,
@@ -395,9 +421,10 @@ def validate_unignore_findings(
         except PermissionError as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
 
+        ignored_count = _live_ignored_count_locked(state, ps, req.source)
         return {
             "playset_slug": ps.slug,
             "source": req.source,
             "changed": removed,
-            "ignored_count": ignored_total,
+            "ignored_count": ignored_count,
         }

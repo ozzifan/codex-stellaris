@@ -224,6 +224,7 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
   const [baselineLoading, setBaselineLoading] = useState(false);
   const [baselineIncludeIgnored, setBaselineIncludeIgnored] = useState(false);
   const baselineIncludeIgnoredRef = useRef(false);
+  const baselineReqSeqRef = useRef(0);
 
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [toast, setToast] = useState<{
@@ -246,16 +247,21 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
 
   const refreshBaseline = useCallback(async (includeIgnored?: boolean) => {
     const inc = includeIgnored ?? baselineIncludeIgnoredRef.current;
+    const seq = ++baselineReqSeqRef.current;
     setBaselineLoading(true);
     try {
       const report = inc
         ? await api.fetchValidateBaseline(true)
         : await api.fetchValidateBaseline();
-      setBaselineReport(report);
+      if (seq === baselineReqSeqRef.current) {
+        setBaselineReport(report);
+      }
     } catch {
       // Keep previous baseline report if transient error occurs
     } finally {
-      setBaselineLoading(false);
+      if (seq === baselineReqSeqRef.current) {
+        setBaselineLoading(false);
+      }
     }
   }, []);
 
@@ -278,6 +284,7 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
   }, []);
 
   const refreshAll = useCallback(async () => {
+    const baselineSeq = ++baselineReqSeqRef.current;
     try {
       const [statusRes, listRes, modsRes, patchesRes, baselineRes] = await Promise.all([
         api.getStatus(),
@@ -293,7 +300,7 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
       setPlaysets(listRes.playsets);
       setMods(modsRes.mods);
       setPatches(patchesRes.patches);
-      if (baselineRes) {
+      if (baselineSeq === baselineReqSeqRef.current && baselineRes) {
         setBaselineReport(baselineRes);
       }
 
@@ -307,6 +314,10 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
     } catch (err) {
       const msg = err instanceof ApiError ? err.detail : "Failed to load Codex state.";
       showToast("err", msg);
+    } finally {
+      if (baselineSeq === baselineReqSeqRef.current) {
+        setBaselineLoading(false);
+      }
     }
   }, [showToast]);
 

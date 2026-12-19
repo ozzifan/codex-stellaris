@@ -129,7 +129,7 @@ def _add_finding(
     registry_ids: tuple[str, ...],
     suggested_action: str = "",
     directed: bool = False,
-    evidence_hash: str | None = None,
+    evidence_hash: str,
 ) -> None:
     fid = make_finding_id(code, registry_ids, directed=directed)
     findings.append(
@@ -142,9 +142,33 @@ def _add_finding(
             detail=detail,
             registry_ids=registry_ids,
             suggested_action=suggested_action,
-            evidence_hash=evidence_hash if evidence_hash is not None else fid,
+            evidence_hash=evidence_hash,
         )
     )
+
+
+def _dead_mod_shadow_evidence(
+    layer: Any,
+    world_index: WorldIndex,
+    layer_by_idx: dict[int, Any],
+) -> list[tuple[str, str, str]]:
+    """Build layer-index-independent `(relpath, file_digest, winner_id)` tuples for `dead_mod`."""
+    shadowed: list[tuple[str, str, str]] = []
+    for relpath, fe in layer.manifest.files.items():
+        file_token = fe.sha256 or f"{fe.size}:{fe.mtime_ns}"
+        active_hit = world_index.active_files.get(relpath)
+        if active_hit is None:
+            winner_id = "replace_path"
+        else:
+            win_idx, _ = active_hit
+            if win_idx == 0:
+                winner_id = "vanilla"
+            else:
+                win_layer = layer_by_idx.get(win_idx)
+                winner_id = str(win_layer.registry_id) if win_layer is not None else f"layer:{win_idx}"
+        shadowed.append((relpath, file_token, winner_id))
+    shadowed.sort()
+    return shadowed
 
 
 def _check_dependencies(
@@ -251,7 +275,9 @@ def _check_dependencies(
                 registry_ids=(reg_id, target_id),
                 suggested_action=f"Move '{target_label}' above '{desc.name}' in load order.",
                 directed=True,
-                evidence_hash=make_evidence_hash("late_dependency", reg_id, target_id),
+                evidence_hash=make_evidence_hash(
+                    "late_dependency", reg_id, target_id, sorted(dep_names)
+                ),
             )
 
 
@@ -302,7 +328,7 @@ def _audit_error_log_findings(
             detail=f"error.log attributed {total_hits} error(s) to {layer.mod_name}: {top_paths}.",
             registry_ids=(layer.registry_id,),
             evidence_hash=make_evidence_hash(
-                "engine_log_errors", layer.registry_id, sorted(path_counts.items())
+                "engine_log_errors", layer.registry_id, sorted(path_counts.keys())
             ),
         )
     return error_log_mtime, out_cache
@@ -354,6 +380,7 @@ def audit_baseline(
     for reg_id in enabled_regs:
         desc = descriptors.get(reg_id)
         if desc is None:
+            # No .mod file exists on disk, so reg_id is the entire evidence (matches finding_id).
             _add_finding(
                 findings,
                 code="missing_descriptor",
@@ -363,6 +390,7 @@ def audit_baseline(
                 detail=f"Enabled playset entry '{reg_id}' has no .mod descriptor on disk.",
                 registry_ids=(reg_id,),
                 suggested_action="Remove the missing entry from the playset or restore its .mod file.",
+                evidence_hash=make_finding_id("missing_descriptor", (reg_id,)),
             )
             continue
 
@@ -382,6 +410,14 @@ def audit_baseline(
                 detail=f"Mod '{desc.name}' ({reg_id}) points to missing path/archive: {target}.",
                 registry_ids=(reg_id,),
                 suggested_action="Verify Steam Workshop downloads or fix the .mod path/archive.",
+                evidence_hash=make_evidence_hash(
+                    "missing_mod_files",
+                    reg_id,
+                    desc.path.as_posix() if desc.path is not None else "",
+                    desc.archive.as_posix() if desc.archive is not None else "",
+                    desc.version or "",
+                    desc.supported_version or "",
+                ),
             )
 
     active_reg_set = set(active_regs)
@@ -412,6 +448,11 @@ def audit_baseline(
                 detail=f"Multiple active mods share Workshop ID {wid}: {names}.",
                 registry_ids=tuple(sorted(reg_ids)),
                 suggested_action="Disable duplicate copies so only one remains active.",
+                evidence_hash=make_evidence_hash(
+                    "duplicate_workshop_id",
+                    wid,
+                    sorted((r, descriptors[r].name) for r in reg_ids),
+                ),
             )
 
     for norm_name, reg_ids in by_norm_name.items():
@@ -425,6 +466,11 @@ def audit_baseline(
                 detail=f"Multiple active mods share the normalized name '{norm_name}'.",
                 registry_ids=tuple(sorted(reg_ids)),
                 suggested_action="Check whether duplicate or forked versions are enabled together.",
+                evidence_hash=make_evidence_hash(
+                    "duplicate_mod_name",
+                    norm_name,
+                    sorted((r, descriptors[r].name) for r in reg_ids),
+                ),
             )
 
     # Dead mods (had >= 1 manifest file, 0 surviving active files)
@@ -446,6 +492,11 @@ def audit_baseline(
                 detail=f"{layer.mod_name} contains {manifest_count} file(s), but 0 survive in the resolved WorldIndex.",
                 registry_ids=(layer.registry_id,),
                 suggested_action="Check load order or replace_path rules shadowing this mod.",
+                evidence_hash=make_evidence_hash(
+                    "dead_mod",
+                    layer.registry_id,
+                    _dead_mod_shadow_evidence(layer, world_index, layer_by_idx),
+                ),
             )
 
     # replace_path clobbers and vanilla_wins FIOS losses
@@ -564,6 +615,15 @@ def audit_baseline(
                 title=f"Workshop item delisted: {desc.name}",
                 detail=f"Cached Steam metadata for {desc.name} (Workshop ID {desc.remote_file_id}) returned result=9 (delisted/unavailable).",
                 registry_ids=(reg_id,),
+                evidence_hash=make_evidence_hash(
+                    "workshop_delisted",
+                    reg_id,
+                    desc.remote_file_id or "",
+                    steam_entry.get("result") if isinstance(steam_entry, dict) else None,
+                    sig.steam_updated_at,
+                    desc.version or "",
+                    desc.supported_version or "",
+                ),
             )
 
     # Error log attribution
@@ -592,8 +652,17 @@ def audit_baseline(
                     detail=f"Codex patch '{patch_name}' has commits newer than its deployed copy.",
                     registry_ids=(reg_id,),
                     suggested_action="Deploy the patch in Patch Builder so the game uses the latest changes.",
+                    evidence_hash=make_evidence_hash(
+                        "patch_needs_deploy",
+                        reg_id,
+                        str(patch.get("latest_sha") or ""),
+                        str(patch.get("last_deployed_sha") or ""),
+                    ),
                 )
             if patch.get("deployed") and reg_id not in active_reg_set:
+                in_playset_disabled = playset is not None and any(
+                    it.type == "mod" and it.registry_id == reg_id for it in playset.items
+                )
                 _add_finding(
                     findings,
                     code="patch_not_in_playset",
@@ -603,6 +672,12 @@ def audit_baseline(
                     detail=f"Deployed Codex patch '{reg_id}' is disabled or absent from the active playset.",
                     registry_ids=(reg_id,),
                     suggested_action="Add and enable the patch at the bottom of your playset.",
+                    evidence_hash=make_evidence_hash(
+                        "patch_not_in_playset",
+                        reg_id,
+                        str(patch.get("last_deployed_sha") or ""),
+                        in_playset_disabled,
+                    ),
                 )
 
     # Unregistered local mods in launcher-v2.sqlite
@@ -620,6 +695,15 @@ def audit_baseline(
                     detail=f"Active local mod '{desc.name}' ({reg_id}) has no row in launcher-v2.sqlite yet.",
                     registry_ids=(reg_id,),
                     suggested_action="Open Paradox Launcher once or apply playset so the launcher registers the mod.",
+                    evidence_hash=make_evidence_hash(
+                        "unregistered_local_mod",
+                        reg_id,
+                        desc.name,
+                        desc.path.as_posix() if desc.path is not None else "",
+                        desc.archive.as_posix() if desc.archive is not None else "",
+                        desc.version or "",
+                        desc.supported_version or "",
+                    ),
                 )
 
     findings.sort(key=lambda f: (_SEVERITY_RANK[f.severity], f.code, f.title))

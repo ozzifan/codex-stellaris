@@ -14,7 +14,7 @@ Today, while **Codex: Stellaris** lets users slice the conflict table transientl
 1. Mark single or bulk conflicts as **accepted** ("the current winning resolution is intended") so the remaining list and badges act as a true unreviewed work queue—and undo or bulk-unaccept those decisions cleanly.
 2. Preview and apply a Tier 1 (`LOAD_ORDER`) mod-order flip directly from a conflict row—seeing collateral winner changes and dependency warnings upfront—without hunting through a 150+ mod list.
 3. Filter conflicts separately by **Winning Mod** vs. **Overridden Mod**, click category count chips, or run multi-token searches across mod names alongside object keys and file paths.
-4. Dismiss known/harmless warnings in the **Validate** tab (Baseline Health Audit and Script Impact) with content-bound keys that automatically re-surface if underlying error counts or missing items grow.
+4. Dismiss known/harmless warnings in the **Validate** tab (Baseline Health Audit and Script Impact) with evidence-bound keys that automatically re-surface when underlying affected files, dependencies, versions, or patch deploy states change.
 
 This specification adds per-playset, fingerprint-bound conflict acceptance (single, checkbox multi-select, and bulk-filtered with full UI inverse/undo), guarded Tier-1 relative-reorder preview & apply, richer conflict filtering, and Validate finding ignore/unignore triage.
 
@@ -96,16 +96,23 @@ Given a `ConflictRecord` and layer-to-`registry_id` map (`0 -> "vanilla"`, `laye
   - Extend `make_finding_id(code: str, registry_ids: tuple[str, ...] | list[str], *, directed: bool = False) -> str`: when `directed=True` (used for `dependency_name_mismatch`, `disabled_dependency`, and `late_dependency` where `(dependent_reg_id, target_reg_id)` is ordered), preserve `(reg_id, target_id)` order instead of sorting, eliminating mutual-dependency ID collisions while keeping single-mod and symmetric multi-mod IDs unchanged.
 - **Canonical `evidence_hash` on `AuditFinding`:**
   - Add `evidence_hash: str = ""` to `AuditFinding` (`sha256` 16-char hex of canonical, layer-index-independent evidence):
-    - `engine_log_errors`: sorted `(norm_relpath, hit_count)` pairs
+    - `engine_log_errors`: sorted affected `norm_relpath`s *(excludes per-path hit counts so repeated runtime lines for an already-errored file keep the ignore intact, while any new failing file path resurfaces it)*
     - `missing_dependency`: sorted `missing_deps`
     - `disabled_dependency`: `(reg_id, target_id, sorted(dep_names))`
     - `dependency_name_mismatch`: `(reg_id, target_id, sorted(dep_names_and_kinds))`
-    - `late_dependency`: `(reg_id, target_id)` *(excludes numeric layer indices so unrelated load-order shifts above both mods do not invalidate the ignore)*
+    - `late_dependency`: `(reg_id, target_id, sorted(dep_names))` *(excludes numeric layer indices so unrelated load-order shifts above both mods do not invalidate the ignore, while descriptor dependency-name changes do)*
     - `replace_path_clobber`: sorted clobbered `relpath`s
     - `vanilla_wins_fios`: sorted beaten object keys
-    - `major_version_older` / `minor_version_older` / `version_invalid` / `version_unknown`: `(supported_version, compat_version)`
-    - All other single-fact codes (`dead_mod`, `missing_descriptor`, `missing_mod_files`, `workshop_delisted`, `patch_needs_deploy`, `patch_not_in_playset`, `unregistered_local_mod`, `duplicate_workshop_id`, `duplicate_mod_name`): `finding_id` itself.
-  - An ignored Baseline finding (`key = f"baseline:{finding.finding_id}"`) counts as actively ignored **only while** `stored_record["evidence_hash"] == finding.evidence_hash`. If new `error.log` hits, newly clobbered files, or a new target game version change `evidence_hash`, the finding automatically re-surfaces as unignored!
+    - `major_version_older` / `minor_version_older` / `version_invalid` / `version_newer`: `(supported_version, compat_version)`
+    - `dead_mod`: sorted `(relpath, file_digest, shadowing_winner_reg_or_replace_path)` tuples
+    - `missing_mod_files`: `(reg_id, path, archive, version, supported_version)`
+    - `workshop_delisted`: `(reg_id, remote_file_id, steam_result, steam_updated_at, version, supported_version)`
+    - `patch_needs_deploy`: `(reg_id, latest_sha, last_deployed_sha)`
+    - `patch_not_in_playset`: `(reg_id, last_deployed_sha, in_playset_disabled)`
+    - `unregistered_local_mod`: `(reg_id, name, path, archive, version, supported_version)`
+    - `duplicate_workshop_id` / `duplicate_mod_name`: shared identifier + sorted `(reg_id, name)` pairs
+    - `missing_descriptor`: `finding_id` *(no `.mod` file exists on disk beyond `reg_id`)*
+  - An ignored Baseline finding (`key = f"baseline:{finding.finding_id}"`) counts as actively ignored **only while** `stored_record["evidence_hash"] == finding.evidence_hash`. If newly affected `error.log` file paths, newly clobbered files, new patch commits, or a changed target game version change `evidence_hash`, the finding automatically re-surfaces as unignored!
 - **Script Impact finding key:**
   - `key = f"script_impact:{finding.finding_id}"`, with `evidence_hash = sha256(f"{finding.finding_id}|{finding.call_site_count}")[:16]` (re-surfaces if new broken call sites appear for that symbol).
 

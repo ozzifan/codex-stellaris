@@ -2989,9 +2989,13 @@ def test_reorder_relative_catches_third_mod_intermediary_dependency_violation(tm
 def test_validate_ignore_unignore_endpoints(tmp_path: Path):
     game, user, data = _setup_fixture_env(tmp_path)
     mod1_root = tmp_path / "ws" / "683230077"
-    # Give Mod 1 a missing technology reference for Script Impact AND an error.log hit for Baseline
+    # Give Mod 1 a missing technology reference for Script Impact AND two files for error.log Baseline tests
     (mod1_root / "common" / "buildings" / "zz_b.txt").write_text(
         'b_1 = { cost = 200 prerequisites = { "tech_nonexistent_1" } }\n',
+        encoding="utf-8",
+    )
+    (mod1_root / "common" / "buildings" / "zz_b_extra.txt").write_text(
+        "b_extra = { cost = 100 }\n",
         encoding="utf-8",
     )
     (user / "logs").mkdir(parents=True, exist_ok=True)
@@ -3037,10 +3041,20 @@ def test_validate_ignore_unignore_endpoints(tmp_path: Path):
     assert ig_item["ignored"] is True
     assert ig_item["ignored_at"].endswith("Z")
 
-    # Growing error.log changes evidence_hash -> finding automatically re-surfaces!
+    # Repeated error.log line on the SAME path keeps engine_log_errors ignored.
     error_log.write_text(
         '[12:00:00][effect_impl.cpp:42]: Error in file: "common/buildings/zz_b.txt" line: 1\n'
         '[12:00:01][effect_impl.cpp:43]: Second error in file: "common/buildings/zz_b.txt" line: 1\n',
+        encoding="utf-8",
+    )
+    b_same_path = client.get("/api/validate/baseline").json()
+    assert b_same_path["ignored_count"] == 1
+    assert all(f["finding_id"] != fid_log for f in b_same_path["findings"])
+
+    # A NEW affected path in error.log changes evidence_hash -> finding automatically re-surfaces!
+    error_log.write_text(
+        '[12:00:00][effect_impl.cpp:42]: Error in file: "common/buildings/zz_b.txt" line: 1\n'
+        '[12:00:02][effect_impl.cpp:44]: New file error in file: "common/buildings/zz_b_extra.txt" line: 1\n',
         encoding="utf-8",
     )
     b_resurfaced = client.get("/api/validate/baseline").json()
@@ -3515,3 +3529,91 @@ def test_create_playset_rolls_back_file_triage_and_active_slug_if_resolve_active
     assert not (state.playsets_dir / ".triage" / "merged-2.json").exists()
     with pytest.raises(FileNotFoundError):
         state.store.get_playset("merged")
+
+
+def test_validate_ignore_and_unignore_exclude_stale_sidecar_records_from_ignored_count(
+    tmp_path: Path,
+):
+    game, user, data = _setup_fixture_env(tmp_path)
+    mod1_root = tmp_path / "ws" / "683230077"
+    (mod1_root / "common" / "buildings" / "zz_b.txt").write_text(
+        'b_1 = { cost = 200 prerequisites = { "tech_nonexistent_1" } }\n',
+        encoding="utf-8",
+    )
+    (user / "logs").mkdir(parents=True, exist_ok=True)
+    (user / "logs" / "error.log").write_text(
+        '[12:00:00][effect_impl.cpp:42]: Error in file: "common/buildings/zz_b.txt" line: 1\n',
+        encoding="utf-8",
+    )
+
+    app = create_app(paths=discover_paths(game_dir=game, user_dir=user), data_root=data)
+    client = TestClient(app, base_url="http://127.0.0.1:8765", headers={"X-Codex-Request": "1"})
+    state = app.state.codex
+    slug = state.active_slug
+    assert slug is not None
+
+    # Seed stale sidecar ignore entries whose evidence_hash/finding_id no longer match any active finding
+    state.triage_store.ignore_findings(
+        slug,
+        {
+            "baseline:deadbeef00000001": {
+                "source": "baseline",
+                "finding_id": "deadbeef00000001",
+                "evidence_hash": "outdated_hash_1",
+                "code": "engine_log_errors",
+                "title": "Stale baseline entry",
+            }
+        },
+        source="baseline",
+    )
+    state.triage_store.ignore_findings(
+        slug,
+        {
+            "script_impact:deadbeef00000002": {
+                "source": "script_impact",
+                "finding_id": "deadbeef00000002",
+                "evidence_hash": "outdated_hash_2",
+                "code": "missing_reference",
+                "title": "Stale script impact entry",
+            }
+        },
+        source="script_impact",
+    )
+
+    # Baseline GET ignores the stale sidecar entry -> ignored_count == 0
+    b0 = client.get("/api/validate/baseline").json()
+    assert b0["ignored_count"] == 0
+    fid_log = next(f["finding_id"] for f in b0["findings"] if f["code"] == "engine_log_errors")
+
+    # POST /api/validate/ignore and /unignore must return the live overlay ignored_count (1 then 0), not raw sidecar total (2 then 1)
+    ig_b = client.post("/api/validate/ignore", json={"source": "baseline", "finding_ids": [fid_log]})
+    assert ig_b.status_code == 200
+    assert ig_b.json()["ignored_count"] == 1
+    assert client.get("/api/validate/baseline").json()["ignored_count"] == 1
+
+    unig_b = client.post(
+        "/api/validate/unignore", json={"source": "baseline", "finding_ids": [fid_log]}
+    )
+    assert unig_b.status_code == 200
+    assert unig_b.json()["ignored_count"] == 0
+    assert client.get("/api/validate/baseline").json()["ignored_count"] == 0
+
+    # Same contract for Script Impact
+    si0 = client.post("/api/validate/script-impact/scan").json()
+    assert si0["ignored_count"] == 0
+    si_fid = si0["findings"][0]["finding_id"]
+
+    ig_si = client.post(
+        "/api/validate/ignore", json={"source": "script_impact", "finding_ids": [si_fid]}
+    )
+    assert ig_si.status_code == 200
+    assert ig_si.json()["ignored_count"] == 1
+    assert client.get("/api/validate/script-impact").json()["ignored_count"] == 1
+
+    unig_si = client.post(
+        "/api/validate/unignore", json={"source": "script_impact", "finding_ids": [si_fid]}
+    )
+    assert unig_si.status_code == 200
+    assert unig_si.json()["ignored_count"] == 0
+    assert client.get("/api/validate/script-impact").json()["ignored_count"] == 0
+
