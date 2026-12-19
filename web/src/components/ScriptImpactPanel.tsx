@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   AlertTriangle,
@@ -101,40 +101,81 @@ export function ScriptImpactPanel({
   const [overrideSummaryOpen, setOverrideSummaryOpen] = useState(true);
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
   const [showIgnored, setShowIgnored] = useState(false);
+  const showIgnoredRef = useRef(false);
+  const activePlaysetSlugRef = useRef(activePlaysetSlug);
+  const loadSeqRef = useRef(0);
+  const scanSeqRef = useRef(0);
+  const reportEpochRef = useRef(0);
   const [ignoringId, setIgnoringId] = useState<string | null>(null);
 
+  useEffect(() => {
+    activePlaysetSlugRef.current = activePlaysetSlug;
+  }, [activePlaysetSlug]);
+
   const loadCached = useCallback(async (includeIgnored = false) => {
+    const loadSeq = ++loadSeqRef.current;
+    const epoch = ++reportEpochRef.current;
     setLoading(true);
     setError(null);
     try {
       const data = includeIgnored
         ? await api.fetchScriptImpact(true)
         : await api.fetchScriptImpact();
-      setReport(data);
+      if (loadSeq === loadSeqRef.current && epoch === reportEpochRef.current) {
+        setReport(data);
+      }
     } catch (err) {
-      setError(err instanceof ApiError ? err.detail : "Failed to load script impact report.");
+      if (loadSeq === loadSeqRef.current && epoch === reportEpochRef.current) {
+        setError(err instanceof ApiError ? err.detail : "Failed to load script impact report.");
+      }
     } finally {
-      setLoading(false);
+      if (loadSeq === loadSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, []);
 
   useEffect(() => {
-    void loadCached(showIgnored);
-  }, [loadCached, showIgnored, activePlaysetSlug]);
+    // Invalidate any in-flight scan from a previous playset when activePlaysetSlug changes
+    scanSeqRef.current += 1;
+    setScanning(false);
+    void loadCached(showIgnoredRef.current);
+  }, [loadCached, activePlaysetSlug]);
+
+  const handleToggleShowIgnored = () => {
+    const next = !showIgnoredRef.current;
+    showIgnoredRef.current = next;
+    setShowIgnored(next);
+    void loadCached(next);
+  };
 
   const handleScan = async () => {
+    const scanSeq = ++scanSeqRef.current;
+    const scanSlug = activePlaysetSlugRef.current;
+    const requestedIncludeIgnored = showIgnoredRef.current;
     setScanning(true);
     setError(null);
     try {
-      const data = showIgnored
+      const data = requestedIncludeIgnored
         ? await api.scanScriptImpact(true)
         : await api.scanScriptImpact();
-      setReport(data);
-      setExpandedIds({});
+      if (scanSeq === scanSeqRef.current && activePlaysetSlugRef.current === scanSlug) {
+        reportEpochRef.current += 1;
+        setExpandedIds({});
+        if (showIgnoredRef.current === requestedIncludeIgnored) {
+          setReport(data);
+        } else {
+          await loadCached(showIgnoredRef.current);
+        }
+      }
     } catch (err) {
-      setError(err instanceof ApiError ? err.detail : "Failed to scan script impact.");
+      if (scanSeq === scanSeqRef.current && activePlaysetSlugRef.current === scanSlug) {
+        setError(err instanceof ApiError ? err.detail : "Failed to scan script impact.");
+      }
     } finally {
-      setScanning(false);
+      if (scanSeq === scanSeqRef.current) {
+        setScanning(false);
+      }
     }
   };
 
@@ -153,7 +194,7 @@ export function ScriptImpactPanel({
           finding_ids: [finding.finding_id],
         });
       }
-      await loadCached(showIgnored);
+      await loadCached(showIgnoredRef.current);
     } catch (err) {
       setError(
         err instanceof ApiError ? err.detail : "Failed to update script impact ignore state.",
@@ -305,7 +346,7 @@ export function ScriptImpactPanel({
           </p>
           <button
             type="button"
-            disabled={scanning}
+            disabled={scanning || loading}
             onClick={() => void handleScan()}
             className="mt-4 inline-flex items-center gap-1.5 rounded-md border border-cyan-500/40 bg-cyan-500/15 px-3.5 py-1.5 text-xs font-semibold text-cyan-200 transition hover:bg-cyan-500/25 disabled:opacity-50"
           >
@@ -527,7 +568,7 @@ export function ScriptImpactPanel({
             <button
               type="button"
               aria-pressed={showIgnored}
-              onClick={() => setShowIgnored((prev) => !prev)}
+              onClick={handleToggleShowIgnored}
               className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition ${
                 showIgnored
                   ? "border-cyan-500/50 bg-cyan-500/20 text-cyan-200"

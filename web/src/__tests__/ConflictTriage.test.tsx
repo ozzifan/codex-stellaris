@@ -1100,4 +1100,403 @@ describe("Conflict triage, filtering, guarded Flip Order modal, and Validate ign
     expect(pill).toHaveTextContent("Mod Conflicts");
     expect(pill).toHaveTextContent("15");
   });
+
+  it("ConflictDiffDrawer never applies an in-flight accept response or previous conflict's Accepted badge onto a newly opened conflict", async () => {
+    const conflictA = makeObjectConflict({
+      conflict_id: "c_lios_1",
+      key: "tech_lasers_1",
+      accepted: false,
+      resolution_fingerprint: "fp_lios_1",
+    });
+    const conflictB = makeObjectConflict({
+      conflict_id: "c_lios_2",
+      key: "tech_shields_2",
+      accepted: false,
+      resolution_fingerprint: "fp_lios_2",
+    });
+
+    const makeDiff = (c: ConflictRecordDto, accepted: boolean): ConflictDiffResponse => ({
+      conflict_id: c.conflict_id,
+      left_layer: 1,
+      right_layer: 2,
+      left_text: "cost = 100",
+      right_text: "cost = 200",
+      timeline: c.timeline,
+      accepted,
+      resolution_fingerprint: c.resolution_fingerprint ?? "",
+    });
+
+    vi.mocked(api.getConflictDiff).mockImplementation(async (conflictId) =>
+      conflictId === "c_lios_1" ? makeDiff(conflictA, false) : makeDiff(conflictB, false),
+    );
+
+    let resolveAcceptA: (val: {
+      playset_slug: string;
+      accepted_added: number;
+      total_accepted: number;
+      added_fingerprints: string[];
+    }) => void = () => {};
+    vi.mocked(api.acceptConflicts).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveAcceptA = resolve;
+        }),
+    );
+
+    const samplePatches: PatchSummary[] = [];
+    const { rerender } = render(
+      <ConflictDiffDrawer
+        conflict={conflictA}
+        patches={samplePatches}
+        onClose={vi.fn()}
+        onResolved={vi.fn()}
+        onAcceptanceChanged={vi.fn()}
+      />,
+    );
+
+    const acceptBtnA = await screen.findByRole("button", { name: /Accept Resolution/i });
+    fireEvent.click(acceptBtnA);
+    expect(api.acceptConflicts).toHaveBeenCalledWith({ conflict_ids: ["c_lios_1"] });
+
+    // Switch drawer to unaccepted conflict B while conflict A's accept request is still in flight
+    rerender(
+      <ConflictDiffDrawer
+        conflict={conflictB}
+        patches={samplePatches}
+        onClose={vi.fn()}
+        onResolved={vi.fn()}
+        onAcceptanceChanged={vi.fn()}
+      />,
+    );
+
+    expect(await screen.findByText("tech_shields_2")).toBeInTheDocument();
+    // Conflict B's Accept button should be enabled immediately, not locked by A's in-flight toggle
+    expect(screen.getByRole("button", { name: /Accept Resolution/i })).not.toBeDisabled();
+
+    // Now conflict A's delayed accept request finishes -> must NOT flip conflict B to Accepted!
+    resolveAcceptA?.({
+      playset_slug: "default",
+      accepted_added: 1,
+      total_accepted: 1,
+      added_fingerprints: ["fp_lios_1"],
+    });
+
+    await new Promise((r) => setTimeout(r, 30));
+    expect(screen.queryByText("Accepted")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Accept Resolution/i })).toBeInTheDocument();
+
+    // Switching from an accepted conflict C to an unaccepted conflict D (whose diff is still loading)
+    // must also immediately clear the Accepted badge with no stale render flash.
+    const conflictC = makeObjectConflict({
+      conflict_id: "c_lios_3",
+      key: "tech_accepted_3",
+      accepted: true,
+      resolution_fingerprint: "fp_lios_3",
+    });
+    const conflictD = makeObjectConflict({
+      conflict_id: "c_lios_4",
+      key: "tech_unaccepted_4",
+      accepted: false,
+      resolution_fingerprint: "fp_lios_4",
+    });
+    vi.mocked(api.getConflictDiff).mockImplementation((conflictId) => {
+      if (conflictId === "c_lios_3") {
+        return Promise.resolve(makeDiff(conflictC, true));
+      }
+      return new Promise<ConflictDiffResponse>(() => {
+        // Keep conflict D's diff pending to inspect immediate post-switch state
+      });
+    });
+
+    rerender(
+      <ConflictDiffDrawer
+        conflict={conflictC}
+        patches={samplePatches}
+        onClose={vi.fn()}
+        onResolved={vi.fn()}
+        onAcceptanceChanged={vi.fn()}
+      />,
+    );
+    expect(await screen.findByText("Accepted")).toBeInTheDocument();
+
+    rerender(
+      <ConflictDiffDrawer
+        conflict={conflictD}
+        patches={samplePatches}
+        onClose={vi.fn()}
+        onResolved={vi.fn()}
+        onAcceptanceChanged={vi.fn()}
+      />,
+    );
+    expect(screen.getByText("tech_unaccepted_4")).toBeInTheDocument();
+    expect(screen.queryByText("Accepted")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Accept Resolution/i })).toBeInTheDocument();
+  });
+
+  it("ConflictDiffDrawer clears previous diffData/resolveError and disables Manual Merge while a newly opened conflict is loading", async () => {
+    const samplePatch: PatchSummary = {
+      slug: "my-patch",
+      name: "My Patch",
+      description: "",
+      supported_version: "4.5.*",
+      tags: [],
+      entry_count: 0,
+      corrupt_entries: [],
+      latest_sha: "abc123",
+      last_deployed_sha: null,
+      deployed: false,
+      needs_deploy: false,
+      registry_id: "mod/codex_patch_my-patch.mod",
+    };
+    const conflictA = makeObjectConflict({
+      conflict_id: "c_merge_a",
+      key: "tech_merge_a",
+      resolution_fingerprint: "fp_merge_a",
+    });
+    const conflictB = makeObjectConflict({
+      conflict_id: "c_merge_b",
+      key: "tech_merge_b",
+      resolution_fingerprint: "fp_merge_b",
+    });
+
+    vi.mocked(api.getConflictDiff).mockImplementation((conflictId) => {
+      if (conflictId === "c_merge_a") {
+        return Promise.resolve({
+          conflict_id: "c_merge_a",
+          left_layer: 1,
+          right_layer: 2,
+          left_text: "unique_left_text_from_conflict_a = 1",
+          right_text: "unique_right_text_from_conflict_a = 2",
+          timeline: conflictA.timeline,
+          accepted: false,
+          resolution_fingerprint: "fp_merge_a",
+        });
+      }
+      return new Promise<ConflictDiffResponse>(() => {
+        // Keep conflict B loading
+      });
+    });
+    vi.mocked(api.resolveConflictToPatch).mockRejectedValueOnce(
+      new ApiError(409, "Patch collision on conflict A"),
+    );
+
+    const { rerender } = render(
+      <ConflictDiffDrawer
+        conflict={conflictA}
+        patches={[samplePatch]}
+        onClose={vi.fn()}
+        onResolved={vi.fn()}
+      />,
+    );
+
+    expect(await screen.findByText(/unique_left_text_from_conflict_a/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Manual Merge \/ Edit/i })).not.toBeDisabled();
+
+    fireEvent.click(screen.getByRole("button", { name: /Take Right/i }));
+    expect(await screen.findByText("Patch collision on conflict A")).toBeInTheDocument();
+
+    // Switch directly to conflict B (whose diff is still loading)
+    rerender(
+      <ConflictDiffDrawer
+        conflict={conflictB}
+        patches={[samplePatch]}
+        onClose={vi.fn()}
+        onResolved={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("tech_merge_b")).toBeInTheDocument();
+    expect(screen.queryByText("Patch collision on conflict A")).not.toBeInTheDocument();
+    expect(screen.queryByText(/unique_left_text_from_conflict_a/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Manual Merge \/ Edit/i })).toBeDisabled();
+  });
+
+  it("ScriptImpactPanel does not strand Scanning state or drop scan results if Show Ignored is toggled mid-scan", async () => {
+    const initialCached: ScriptImpactReportDto = {
+      scanned: true,
+      playset_slug: "default",
+      generated_at: "2026-12-20T00:00:00Z",
+      elapsed_ms: 5,
+      affected_mod_count: 1,
+      scanned_file_count: 2,
+      truncated: false,
+      total_findings: 0,
+      ignored_count: 1,
+      summary: { total: 0 },
+      override_groups: [],
+      findings: [],
+    };
+    const freshScannedActiveOnly: ScriptImpactReportDto = {
+      ...initialCached,
+      total_findings: 1,
+      summary: { total: 1, missing_reference: 1 },
+      findings: [
+        {
+          finding_id: "si_fresh",
+          kind: "missing_reference",
+          severity: "error",
+          tier: "script",
+          rule: "REF",
+          affected_layer: 1,
+          affected_mod: "Alpha Overhaul",
+          affected_registry_id: "mod/ugc_101.mod",
+          winning_layer: 2,
+          winning_mod: "Beta Balance",
+          winning_registry_id: "mod/ugc_202.mod",
+          category: "common/technology",
+          symbol: "tech_fresh_scan_hit",
+          conflict_id: null,
+          source_relpath: "common/technology/01_alpha.txt",
+          title: "Fresh scan missing tech",
+          detail: "Found by scan.",
+          call_site_count: 1,
+          sample_call_sites: [],
+          ignored: false,
+        },
+      ],
+    };
+    const freshScannedWithIgnored: ScriptImpactReportDto = {
+      ...freshScannedActiveOnly,
+      findings: [
+        ...freshScannedActiveOnly.findings,
+        {
+          ...freshScannedActiveOnly.findings[0],
+          finding_id: "si_ig_1",
+          symbol: "tech_fresh_ignored",
+          title: "Fresh scan ignored tech",
+          ignored: true,
+        },
+      ],
+    };
+
+    let scanDone = false;
+    let resolveScan: (val: ScriptImpactReportDto) => void = () => {};
+    vi.mocked(api.fetchScriptImpact).mockImplementation(async (includeIgnored?: boolean) => {
+      if (!scanDone) {
+        return initialCached;
+      }
+      return includeIgnored ? freshScannedWithIgnored : freshScannedActiveOnly;
+    });
+    vi.mocked(api.scanScriptImpact).mockImplementation(
+      () =>
+        new Promise<ScriptImpactReportDto>((resolve) => {
+          resolveScan = (val) => {
+            scanDone = true;
+            resolve(val);
+          };
+        }),
+    );
+
+    render(
+      <ScriptImpactPanel
+        activePlaysetSlug="default"
+        onInspectMod={vi.fn()}
+        onJumpToConflicts={vi.fn()}
+      />,
+    );
+
+    const rescanBtn = await screen.findByRole("button", { name: /Re-scan Script Impact/i });
+    fireEvent.click(rescanBtn);
+    expect(screen.getByRole("button", { name: /Scanning/i })).toBeDisabled();
+
+    // User clicks Show Ignored while scan is still running
+    fireEvent.click(screen.getByRole("button", { name: /Show Ignored \(1\)/i }));
+
+    // Now the scan completes -> must NOT leave Scanning stuck disabled, and must show fresh scan results (including ignored since Show Ignored is now ON)!
+    resolveScan(freshScannedActiveOnly);
+
+    expect(
+      await screen.findByRole("button", { name: /Re-scan Script Impact/i }),
+    ).not.toBeDisabled();
+    expect(await screen.findByText("Fresh scan missing tech")).toBeInTheDocument();
+    expect(await screen.findByText("Fresh scan ignored tech")).toBeInTheDocument();
+  });
+
+  it("ScriptImpactPanel ignores a slower Show Ignored response when toggled rapidly back off", async () => {
+    const siActive: ScriptImpactReportDto = {
+      scanned: true,
+      playset_slug: "default",
+      generated_at: "2026-12-20T00:00:00Z",
+      elapsed_ms: 10,
+      affected_mod_count: 1,
+      scanned_file_count: 4,
+      truncated: false,
+      total_findings: 1,
+      ignored_count: 1,
+      summary: { missing_reference: 1 },
+      override_groups: [],
+      findings: [
+        {
+          finding_id: "si_active",
+          kind: "missing_reference",
+          severity: "error",
+          tier: "script",
+          rule: "REF",
+          affected_layer: 1,
+          affected_mod: "Alpha Overhaul",
+          affected_registry_id: "mod/ugc_101.mod",
+          winning_layer: 2,
+          winning_mod: "Beta Balance",
+          winning_registry_id: "mod/ugc_202.mod",
+          category: "common/technology",
+          symbol: "tech_active_only",
+          conflict_id: null,
+          source_relpath: "common/technology/01_alpha.txt",
+          title: "Active missing tech",
+          detail: "Missing technology.",
+          call_site_count: 1,
+          sample_call_sites: [],
+          ignored: false,
+        },
+      ],
+    };
+    const siWithIgnored: ScriptImpactReportDto = {
+      ...siActive,
+      findings: [
+        ...siActive.findings,
+        {
+          ...siActive.findings[0],
+          finding_id: "si_ignored",
+          symbol: "tech_stale_ignored",
+          title: "Stale ignored tech",
+          ignored: true,
+        },
+      ],
+    };
+
+    let resolveSlowShowIgnored: (val: ScriptImpactReportDto) => void = () => {};
+    vi.mocked(api.fetchScriptImpact).mockImplementation((includeIgnored?: boolean) => {
+      if (includeIgnored) {
+        return new Promise<ScriptImpactReportDto>((resolve) => {
+          resolveSlowShowIgnored = resolve;
+        });
+      }
+      return Promise.resolve(siActive);
+    });
+
+    render(
+      <ScriptImpactPanel
+        activePlaysetSlug="default"
+        onInspectMod={vi.fn()}
+        onJumpToConflicts={vi.fn()}
+      />,
+    );
+
+    expect(await screen.findByText("Active missing tech")).toBeInTheDocument();
+
+    const toggleBtn = screen.getByRole("button", { name: /Show Ignored \(1\)/i });
+    // Toggle ON (starts slow fetchScriptImpact(true)), then immediately toggle OFF (fast fetchScriptImpact())
+    fireEvent.click(toggleBtn);
+    fireEvent.click(toggleBtn);
+
+    await waitFor(() => {
+      expect(toggleBtn).toHaveAttribute("aria-pressed", "false");
+    });
+
+    // Resolve the slower earlier include_ignored=true request AFTER the OFF request already settled
+    resolveSlowShowIgnored?.(siWithIgnored);
+    await new Promise((r) => setTimeout(r, 30));
+
+    expect(screen.queryByText("Stale ignored tech")).not.toBeInTheDocument();
+  });
 });

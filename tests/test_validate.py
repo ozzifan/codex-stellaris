@@ -1265,6 +1265,7 @@ def test_baseline_overlay_evidence_hash_resurfaces_on_growth_but_ignores_layer_s
 
     fe_z = FileEntry("common/z.txt", "common/z.txt", 1, 1, "hz")
     fe_a = FileEntry("common/buildings/01_a.txt", "common/buildings/01_a.txt", 1, 1, "ha")
+    fe_a2 = FileEntry("common/buildings/01_a_extra.txt", "common/buildings/01_a_extra.txt", 1, 1, "ha2")
     fe_b = FileEntry("common/buildings/02_b.txt", "common/buildings/02_b.txt", 1, 1, "hb")
 
     playset_v1 = Playset(
@@ -1287,7 +1288,14 @@ def test_baseline_overlay_evidence_hash_resurfaces_on_growth_but_ignores_layer_s
                 mod_a_dir,
                 None,
                 (),
-                LayerManifest("mod/a.mod", "dir", files={"common/buildings/01_a.txt": fe_a}),
+                LayerManifest(
+                    "mod/a.mod",
+                    "dir",
+                    files={
+                        "common/buildings/01_a.txt": fe_a,
+                        "common/buildings/01_a_extra.txt": fe_a2,
+                    },
+                ),
             ),
             VfsLayerInput(
                 2,
@@ -1301,6 +1309,7 @@ def test_baseline_overlay_evidence_hash_resurfaces_on_growth_but_ignores_layer_s
         ],
         active_files={
             "common/buildings/01_a.txt": (1, fe_a),
+            "common/buildings/01_a_extra.txt": (1, fe_a2),
             "common/buildings/02_b.txt": (2, fe_b),
         },
         conflicts=[],
@@ -1382,7 +1391,14 @@ def test_baseline_overlay_evidence_hash_resurfaces_on_growth_but_ignores_layer_s
                 mod_a_dir,
                 None,
                 (),
-                LayerManifest("mod/a.mod", "dir", files={"common/buildings/01_a.txt": fe_a}),
+                LayerManifest(
+                    "mod/a.mod",
+                    "dir",
+                    files={
+                        "common/buildings/01_a.txt": fe_a,
+                        "common/buildings/01_a_extra.txt": fe_a2,
+                    },
+                ),
             ),
             VfsLayerInput(
                 3,
@@ -1397,6 +1413,7 @@ def test_baseline_overlay_evidence_hash_resurfaces_on_growth_but_ignores_layer_s
         active_files={
             "common/z.txt": (1, fe_z),
             "common/buildings/01_a.txt": (2, fe_a),
+            "common/buildings/01_a_extra.txt": (2, fe_a2),
             "common/buildings/02_b.txt": (3, fe_b),
         },
         conflicts=[],
@@ -1414,10 +1431,31 @@ def test_baseline_overlay_evidence_hash_resurfaces_on_growth_but_ignores_layer_s
     assert overlaid_shifted["findings"] == []
     assert overlaid_shifted["ignored_count"] == len(report_v1.findings)
 
-    # Now grow error.log hits, add another missing dependency, and bump target game version -> resurface!
+    # Repeated error.log lines on the SAME affected path keep engine_log_errors ignored.
     error_log.write_text(
         '[12:00:00][trigger.cpp:10]: Bad trigger in file: "common/buildings/01_a.txt" line 1\n'
         '[12:01:00][trigger.cpp:20]: Second error in file: "common/buildings/01_a.txt" line 5\n',
+        encoding="utf-8",
+    )
+    report_same_path, _ = audit_baseline(
+        playset=playset_shifted,
+        world_index=wi_shifted,
+        descriptors=descriptors,
+        steam_items={},
+        game_version=gv_45,
+        user_dir=tmp_path / "user",
+        include_error_log=True,
+    )
+    overlaid_same_path = overlay_baseline_triage(
+        report_same_path, ignored_map, include_ignored=False
+    )
+    assert overlaid_same_path["findings"] == []
+    assert overlaid_same_path["ignored_count"] == len(report_v1.findings)
+
+    # Now add a NEW affected path in error.log, another missing dependency, and bump target game version -> resurface!
+    error_log.write_text(
+        '[12:00:00][trigger.cpp:10]: Bad trigger in file: "common/buildings/01_a.txt" line 1\n'
+        '[12:02:00][trigger.cpp:30]: New file error in file: "common/buildings/01_a_extra.txt" line 2\n',
         encoding="utf-8",
     )
     descriptors["mod/a.mod"].dependencies.append("Missing Opt 2")
@@ -1440,6 +1478,23 @@ def test_baseline_overlay_evidence_hash_resurfaces_on_growth_but_ignores_layer_s
     # late_dependency did NOT grow or change mods, so it stays ignored
     assert "late_dependency" not in resurfaced_codes
     assert overlaid_grown["ignored_count"] == 1
+
+    # Changing the dependency name in Mod A's descriptor (still matching Mod B) expires late_dependency ignore!
+    descriptors["mod/a.mod"].dependencies = ["Mod B [4.5]", "Missing Opt 1", "Missing Opt 2"]
+    report_dep_renamed, _ = audit_baseline(
+        playset=playset_shifted,
+        world_index=wi_shifted,
+        descriptors=descriptors,
+        steam_items={},
+        game_version=gv_46,
+        user_dir=tmp_path / "user",
+        include_error_log=True,
+    )
+    overlaid_dep_renamed = overlay_baseline_triage(
+        report_dep_renamed, ignored_map, include_ignored=False
+    )
+    assert "late_dependency" in {item["code"] for item in overlaid_dep_renamed["findings"]}
+    assert overlaid_dep_renamed["ignored_count"] == 0
 
     # Also verify replace_path_clobber and vanilla_wins_fios evidence_hash growth re-surfaces
     from stellaris_codex.model.types import ConflictRecord, ProvenanceEntry
@@ -1713,5 +1768,313 @@ def test_script_impact_overlay_backfills_and_recomputes_exactly_under_500_cap():
     assert overlaid_grown["total_findings"] == 496
     assert overlaid_grown["summary"]["errors"] == 1
     assert overlaid_grown["findings"][0]["finding_id"] == grown_err.finding_id
+
+
+def test_baseline_previously_static_ignores_expire_when_evidence_changes(tmp_path: Path):
+    import sqlite3
+    from stellaris_codex.index.cache import LayerManifest
+    from stellaris_codex.index.resolver import WorldIndex
+    from stellaris_codex.index.vfs import VfsLayerInput
+    from stellaris_codex.model.types import FileEntry, Playset, PlaysetItem
+    from stellaris_codex.patch.workspace import PatchWorkspace
+    from stellaris_codex.validate.baseline import audit_baseline, overlay_baseline_triage
+
+    # Launcher DB registers other active mods, leaving only mod/local.mod unregistered
+    db_path = tmp_path / "launcher-v2.sqlite"
+    con = sqlite3.connect(db_path)
+    con.execute("CREATE TABLE mods (id TEXT PRIMARY KEY, gameRegistryId TEXT)")
+    for idx, reg in enumerate(
+        (
+            "mod/missing.mod",
+            "mod/dead.mod",
+            "mod/win_a.mod",
+            "mod/win_b.mod",
+            "mod/codex_patch_stale_patch.mod",
+        ),
+        start=1,
+    ):
+        con.execute("INSERT INTO mods (id, gameRegistryId) VALUES (?, ?)", (f"m{idx}", reg))
+    con.commit()
+    con.close()
+
+    # PatchWorkspace with patch_needs_deploy + patch_not_in_playset
+    ws = PatchWorkspace(tmp_path / "codex_patches")
+    ws.create_patch("Stale Patch", slug="stale_patch")
+    sha_v1 = ws.get_patch_latest_sha("stale_patch")
+    ws.set_deploy_state("stale_patch", "1" * 40)
+
+    ws.create_patch("Unlisted Patch", slug="unlisted_patch")
+    unlisted_sha_v1 = ws.get_patch_latest_sha("unlisted_patch")
+    ws.set_deploy_state("unlisted_patch", unlisted_sha_v1)
+
+    for name in ("dead", "win_a", "win_b", "delisted", "local_v1", "local_v2", "shift", "dup1", "dup2"):
+        (tmp_path / name).mkdir()
+
+    descriptors = {
+        "mod/missing.mod": ModDescriptor(
+            registry_id="mod/missing.mod",
+            name="Missing Mod",
+            path=tmp_path / "missing_v1",
+            supported_version="v4.5.*",
+        ),
+        "mod/dead.mod": ModDescriptor(
+            registry_id="mod/dead.mod",
+            name="Dead Mod",
+            path=tmp_path / "dead",
+            supported_version="v4.5.*",
+        ),
+        "mod/win_a.mod": ModDescriptor(
+            registry_id="mod/win_a.mod",
+            name="Winner A",
+            path=tmp_path / "win_a",
+            supported_version="v4.5.*",
+        ),
+        "mod/win_b.mod": ModDescriptor(
+            registry_id="mod/win_b.mod",
+            name="Winner B",
+            path=tmp_path / "win_b",
+            supported_version="v4.5.*",
+        ),
+        "mod/delisted.mod": ModDescriptor(
+            registry_id="mod/delisted.mod",
+            name="Delisted Mod",
+            remote_file_id="555001",
+            path=tmp_path / "delisted",
+            version="1.0",
+            supported_version="v4.5.*",
+        ),
+        "mod/local.mod": ModDescriptor(
+            registry_id="mod/local.mod",
+            name="Local Unregistered",
+            path=tmp_path / "local_v1",
+            version="1.0",
+            supported_version="v4.5.*",
+        ),
+        "mod/dup1.mod": ModDescriptor(
+            registry_id="mod/dup1.mod",
+            name="Shared Title",
+            remote_file_id="777001",
+            path=tmp_path / "dup1",
+            supported_version="v4.5.*",
+        ),
+        "mod/dup2.mod": ModDescriptor(
+            registry_id="mod/dup2.mod",
+            name="  shared   title ",
+            remote_file_id="777001",
+            path=tmp_path / "dup2",
+            supported_version="v4.5.*",
+        ),
+        "mod/codex_patch_stale_patch.mod": ModDescriptor(
+            registry_id="mod/codex_patch_stale_patch.mod",
+            name="Stale Patch",
+            path=tmp_path / "win_a",
+            supported_version="v4.5.*",
+        ),
+    }
+
+    playset = Playset(
+        slug="default",
+        name="Default",
+        source="manual",
+        updated_at="2026-12-20T00:00:00Z",
+        items=[PlaysetItem(type="mod", registry_id=rid, enabled=True) for rid in descriptors],
+    )
+    fe_dead = FileEntry("common/x.txt", "common/x.txt", 10, 1, "sha_dead_1")
+    fe_win_a = FileEntry("common/x.txt", "common/x.txt", 12, 2, "sha_win_a")
+    fe_win_b = FileEntry("common/x.txt", "common/x.txt", 14, 3, "sha_win_b")
+    fe_shift = FileEntry("common/shift.txt", "common/shift.txt", 5, 1, "sha_shift")
+
+    wi_v1 = WorldIndex(
+        layers=[
+            VfsLayerInput(0, "vanilla", "Vanilla", None, None, (), LayerManifest("vanilla", "dir")),
+            VfsLayerInput(
+                1,
+                "mod/dead.mod",
+                "Dead Mod",
+                tmp_path / "dead",
+                None,
+                (),
+                LayerManifest("mod/dead.mod", "dir", files={"common/x.txt": fe_dead}),
+            ),
+            VfsLayerInput(
+                2,
+                "mod/win_a.mod",
+                "Winner A",
+                tmp_path / "win_a",
+                None,
+                (),
+                LayerManifest("mod/win_a.mod", "dir", files={"common/x.txt": fe_win_a}),
+            ),
+            VfsLayerInput(
+                3,
+                "mod/win_b.mod",
+                "Winner B",
+                tmp_path / "win_b",
+                None,
+                (),
+                LayerManifest("mod/win_b.mod", "dir"),
+            ),
+        ],
+        active_files={"common/x.txt": (2, fe_win_a)},
+        conflicts=[],
+    )
+    steam_v1 = {"555001": {"publishedfileid": "555001", "result": 9}}
+    gv = GameVersionInfo("Cygnus v4.5.4", "4.5.4", "4.5")
+
+    report_v1, _ = audit_baseline(
+        playset=playset,
+        world_index=wi_v1,
+        descriptors=descriptors,
+        steam_items=steam_v1,
+        game_version=gv,
+        user_dir=tmp_path,
+        patch_workspace=ws,
+        include_error_log=False,
+    )
+    target_codes = {
+        "patch_needs_deploy",
+        "patch_not_in_playset",
+        "workshop_delisted",
+        "dead_mod",
+        "missing_mod_files",
+        "unregistered_local_mod",
+        "duplicate_workshop_id",
+        "duplicate_mod_name",
+    }
+    by_code_v1 = {f.code: f for f in report_v1.findings if f.code in target_codes}
+    assert set(by_code_v1) == target_codes
+    # None of these findings may fall back to evidence_hash == finding_id!
+    for code, finding in by_code_v1.items():
+        assert finding.evidence_hash != finding.finding_id, f"{code} used static finding_id hash"
+
+    ignored_map = {
+        f"baseline:{f.finding_id}": {
+            "source": "baseline",
+            "finding_id": f.finding_id,
+            "evidence_hash": f.evidence_hash,
+            "code": f.code,
+            "ignored_at": "2026-12-20T00:00:00Z",
+        }
+        for f in by_code_v1.values()
+    }
+    assert (
+        overlay_baseline_triage(report_v1, ignored_map, include_ignored=False)["findings"] == []
+    )
+
+    # Shifting numeric layer indices with an unrelated earlier mod does NOT expire dead_mod ignore.
+    wi_shifted = WorldIndex(
+        layers=[
+            VfsLayerInput(0, "vanilla", "Vanilla", None, None, (), LayerManifest("vanilla", "dir")),
+            VfsLayerInput(
+                1,
+                "mod/shift.mod",
+                "Shift Mod",
+                tmp_path / "shift",
+                None,
+                (),
+                LayerManifest("mod/shift.mod", "dir", files={"common/shift.txt": fe_shift}),
+            ),
+            VfsLayerInput(
+                2,
+                "mod/dead.mod",
+                "Dead Mod",
+                tmp_path / "dead",
+                None,
+                (),
+                LayerManifest("mod/dead.mod", "dir", files={"common/x.txt": fe_dead}),
+            ),
+            VfsLayerInput(
+                3,
+                "mod/win_a.mod",
+                "Winner A",
+                tmp_path / "win_a",
+                None,
+                (),
+                LayerManifest("mod/win_a.mod", "dir", files={"common/x.txt": fe_win_a}),
+            ),
+        ],
+        active_files={
+            "common/shift.txt": (1, fe_shift),
+            "common/x.txt": (3, fe_win_a),
+        },
+        conflicts=[],
+    )
+    report_shifted, _ = audit_baseline(
+        playset=playset,
+        world_index=wi_shifted,
+        descriptors=descriptors,
+        steam_items=steam_v1,
+        game_version=gv,
+        user_dir=tmp_path,
+        patch_workspace=ws,
+        include_error_log=False,
+    )
+    assert (
+        overlay_baseline_triage(report_shifted, ignored_map, include_ignored=False)["findings"]
+        == []
+    )
+
+    # Now mutate the underlying evidence of every one of the 6 codes:
+    # 1. patch_needs_deploy: deploy sha_v1, then commit a new change so patch goes stale again
+    ws.set_deploy_state("stale_patch", sha_v1)
+    ws.update_patch_meta("stale_patch", description="updated after deploy")
+    # 2. patch_not_in_playset: new deployed commit sha for unlisted_patch
+    ws.update_patch_meta("unlisted_patch", description="redeployed revision")
+    ws.set_deploy_state("unlisted_patch", ws.get_patch_latest_sha("unlisted_patch"))
+    # 3. workshop_delisted: descriptor updated to a new Workshop ID (also delisted)
+    descriptors["mod/delisted.mod"].remote_file_id = "555002"
+    steam_v2 = {"555002": {"publishedfileid": "555002", "result": 9}}
+    # 4. dead_mod: now shadowed by Winner B instead of Winner A
+    wi_v2 = WorldIndex(
+        layers=[
+            VfsLayerInput(0, "vanilla", "Vanilla", None, None, (), LayerManifest("vanilla", "dir")),
+            VfsLayerInput(
+                1,
+                "mod/dead.mod",
+                "Dead Mod",
+                tmp_path / "dead",
+                None,
+                (),
+                LayerManifest("mod/dead.mod", "dir", files={"common/x.txt": fe_dead}),
+            ),
+            VfsLayerInput(
+                2,
+                "mod/win_b.mod",
+                "Winner B",
+                tmp_path / "win_b",
+                None,
+                (),
+                LayerManifest("mod/win_b.mod", "dir", files={"common/x.txt": fe_win_b}),
+            ),
+        ],
+        active_files={"common/x.txt": (2, fe_win_b)},
+        conflicts=[],
+    )
+    # 5. missing_mod_files: descriptor retargeted to a different missing directory
+    descriptors["mod/missing.mod"].path = tmp_path / "missing_v2"
+    # 6. unregistered_local_mod: local mod retargeted / version bumped
+    descriptors["mod/local.mod"].path = tmp_path / "local_v2"
+    descriptors["mod/local.mod"].version = "2.0"
+    # 7 & 8. duplicate_workshop_id and duplicate_mod_name: shared ID and shared display name change
+    descriptors["mod/dup1.mod"].remote_file_id = "777002"
+    descriptors["mod/dup2.mod"].remote_file_id = "777002"
+    descriptors["mod/dup1.mod"].name = "Renamed Shared Title"
+    descriptors["mod/dup2.mod"].name = "renamed shared title"
+
+    report_v2, _ = audit_baseline(
+        playset=playset,
+        world_index=wi_v2,
+        descriptors=descriptors,
+        steam_items=steam_v2,
+        game_version=gv,
+        user_dir=tmp_path,
+        patch_workspace=ws,
+        include_error_log=False,
+    )
+    overlaid_v2 = overlay_baseline_triage(report_v2, ignored_map, include_ignored=False)
+    resurfaced = {item["code"] for item in overlaid_v2["findings"]}
+    assert resurfaced == target_codes
+    assert overlaid_v2["ignored_count"] == 0
+
 
 

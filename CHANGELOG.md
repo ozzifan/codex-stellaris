@@ -4,6 +4,11 @@ All notable changes to **Codex: Stellaris** will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- **Baseline validation ignore expiry (`validate/baseline.py`):** Replaced static `finding_id` fallback hashes with evidence-bound digests for `patch_needs_deploy`, `patch_not_in_playset`, `workshop_delisted`, `dead_mod`, `missing_mod_files`, `unregistered_local_mod`, `duplicate_workshop_id`, and `duplicate_mod_name`, included matched `.mod` dependency names in `late_dependency` hashes, and hashed affected active file paths rather than per-path hit counts for `engine_log_errors` so repeated `error.log` lines on the same file no longer reset an ignore while newly failing files resurface it.
+- **Validation ignore/unignore counts (`POST /api/validate/ignore`, `POST /api/validate/unignore`):** Both endpoints now return the live overlay `ignored_count` (matching `GET /api/validate/baseline` and `GET /api/validate/script-impact`) instead of raw sidecar record totals that included expired ignores.
+- **Conflict drawer & `Show Ignored` async race guards (`ConflictDiffDrawer.tsx`, `App.tsx`, `ScriptImpactPanel.tsx`):** Keyed diff-drawer acceptance state to the active conflict and guarded Baseline Health Audit and Script Impact fetches with request sequence IDs so switching conflicts or rapidly toggling **Show Ignored** cannot flash or apply stale responses.
+
 ## [0.1.0-beta.4] - 2026-12-19
 
 Fourth public pre-release, for testing. Python package version `0.1.0b4`.

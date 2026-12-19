@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ModalShell } from "./ModalShell";
 import {
   AlertCircle,
@@ -226,20 +226,54 @@ export function ConflictDiffDrawer({
   const [leftLayer, setLeftLayer] = useState<number>(0);
   const [rightLayer, setRightLayer] = useState<number>(0);
   const [diffMode, setDiffMode] = useState<DiffMode>("side-by-side");
-  const [diffData, setDiffData] = useState<ConflictDiffResponse | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [isAccepted, setIsAccepted] = useState<boolean>(Boolean(conflict?.accepted));
-  const [togglingAccept, setTogglingAccept] = useState<boolean>(false);
+  const conflictKey = conflict
+    ? `${conflict.conflict_id}:${conflict.resolution_fingerprint ?? ""}`
+    : "";
+  const diffSliceKey = conflict ? `${conflictKey}:${leftLayer}:${rightLayer}` : "";
+  const [diffRecord, setDiffRecord] = useState<{
+    sliceKey: string;
+    data: ConflictDiffResponse | null;
+    error: string | null;
+  } | null>(null);
+  const [loadingSliceKey, setLoadingSliceKey] = useState<string | null>(null);
+  const [acceptedOverride, setAcceptedOverride] = useState<{
+    key: string;
+    accepted: boolean;
+  } | null>(null);
+  const [togglingKey, setTogglingKey] = useState<string | null>(null);
+  const activeConflictKeyRef = useRef(conflictKey);
 
   // Resolve-to-patch state
   const [targetPatchSlug, setTargetPatchSlug] = useState<string>("");
   const [creatingPatch, setCreatingPatch] = useState(false);
   const [newPatchName, setNewPatchName] = useState("");
-  const [resolvingSide, setResolvingSide] = useState<"left" | "right" | "create" | null>(null);
-  const [resolveError, setResolveError] = useState<string | null>(null);
-  const [resolveBlockingRelpath, setResolveBlockingRelpath] = useState<string | null>(null);
+  const [resolvingState, setResolvingState] = useState<{
+    key: string;
+    side: "left" | "right" | "create";
+  } | null>(null);
+  const [resolveIssue, setResolveIssue] = useState<{
+    key: string;
+    error: string;
+    blockingRelpath: string | null;
+  } | null>(null);
   const [manualMergeOpen, setManualMergeOpen] = useState(false);
+
+  const diffData =
+    diffSliceKey !== "" && diffRecord?.sliceKey === diffSliceKey ? diffRecord.data : null;
+  const error =
+    diffSliceKey !== "" && diffRecord?.sliceKey === diffSliceKey ? diffRecord.error : null;
+  const loading = diffSliceKey !== "" && loadingSliceKey === diffSliceKey;
+  const isAccepted =
+    conflictKey !== "" && acceptedOverride?.key === conflictKey
+      ? acceptedOverride.accepted
+      : Boolean(conflict?.accepted);
+  const togglingAccept = conflictKey !== "" && togglingKey === conflictKey;
+  const resolvingSide =
+    conflictKey !== "" && resolvingState?.key === conflictKey ? resolvingState.side : null;
+  const resolveError =
+    conflictKey !== "" && resolveIssue?.key === conflictKey ? resolveIssue.error : null;
+  const resolveBlockingRelpath =
+    conflictKey !== "" && resolveIssue?.key === conflictKey ? resolveIssue.blockingRelpath : null;
 
   const sortedTimeline = useMemo(() => {
     if (!conflict) return [];
@@ -247,21 +281,21 @@ export function ConflictDiffDrawer({
   }, [conflict]);
 
   useEffect(() => {
+    activeConflictKeyRef.current = conflictKey;
+    setManualMergeOpen(false);
+  }, [conflictKey]);
+
+  useEffect(() => {
     if (!conflict) {
-      setDiffData(null);
-      setError(null);
-      setResolveError(null);
-      setResolveBlockingRelpath(null);
+      setDiffRecord(null);
+      setResolveIssue(null);
       setManualMergeOpen(false);
-      setIsAccepted(false);
+      setAcceptedOverride(null);
       return;
     }
     const defaults = pickDefaultLayers(conflict);
     setLeftLayer(defaults.left);
     setRightLayer(defaults.right);
-    setIsAccepted(Boolean(conflict.accepted));
-    setResolveError(null);
-    setResolveBlockingRelpath(null);
   }, [conflict]);
 
   useEffect(() => {
@@ -284,33 +318,44 @@ export function ConflictDiffDrawer({
     if (!validLayers.has(leftLayer) || !validLayers.has(rightLayer)) return;
 
     let cancelled = false;
-    setLoading(true);
-    setError(null);
+    const reqKey = conflictKey;
+    const reqSliceKey = `${conflictKey}:${leftLayer}:${rightLayer}`;
+    const reqConflictId = conflict.conflict_id;
+    setLoadingSliceKey(reqSliceKey);
 
     api
-      .getConflictDiff(conflict.conflict_id, leftLayer, rightLayer)
+      .getConflictDiff(reqConflictId, leftLayer, rightLayer)
       .then((res) => {
-        if (!cancelled) {
-          setDiffData(res);
+        if (
+          !cancelled &&
+          activeConflictKeyRef.current === reqKey &&
+          res.conflict_id === reqConflictId
+        ) {
+          setDiffRecord({ sliceKey: reqSliceKey, data: res, error: null });
           if (res.accepted !== undefined) {
-            setIsAccepted(Boolean(res.accepted));
+            setAcceptedOverride({ key: reqKey, accepted: Boolean(res.accepted) });
           }
         }
       })
       .catch((err) => {
-        if (!cancelled) {
-          setError(err instanceof ApiError ? err.detail : "Failed to load conflict diff.");
-          setDiffData(null);
+        if (!cancelled && activeConflictKeyRef.current === reqKey) {
+          setDiffRecord({
+            sliceKey: reqSliceKey,
+            data: null,
+            error: err instanceof ApiError ? err.detail : "Failed to load conflict diff.",
+          });
         }
       })
       .finally(() => {
-        if (!cancelled) setLoading(false);
+        if (!cancelled) {
+          setLoadingSliceKey((prev) => (prev === reqSliceKey ? null : prev));
+        }
       });
 
     return () => {
       cancelled = true;
     };
-  }, [conflict, leftLayer, rightLayer]);
+  }, [conflict, conflictKey, leftLayer, rightLayer]);
 
   const diffResult = useMemo(() => {
     if (!diffData) return null;
@@ -344,70 +389,97 @@ export function ConflictDiffDrawer({
 
   const handleCreateInlinePatch = async () => {
     if (!newPatchName.trim()) return;
-    setResolvingSide("create");
-    setResolveError(null);
-    setResolveBlockingRelpath(null);
+    const reqKey = conflictKey;
+    setResolvingState({ key: reqKey, side: "create" });
+    setResolveIssue(null);
     try {
       const created = await api.createPatch({ name: newPatchName.trim() });
-      setNewPatchName("");
-      setCreatingPatch(false);
-      setTargetPatchSlug(created.meta.slug);
+      if (activeConflictKeyRef.current === reqKey) {
+        setNewPatchName("");
+        setCreatingPatch(false);
+        setTargetPatchSlug(created.meta.slug);
+      }
       await onResolved(`Created patch "${created.meta.name}".`);
     } catch (err) {
-      setResolveError(err instanceof ApiError ? err.detail : "Failed to create patch.");
+      if (activeConflictKeyRef.current === reqKey) {
+        setResolveIssue({
+          key: reqKey,
+          error: err instanceof ApiError ? err.detail : "Failed to create patch.",
+          blockingRelpath: null,
+        });
+      }
     } finally {
-      setResolvingSide(null);
+      setResolvingState((prev) => (prev?.key === reqKey && prev.side === "create" ? null : prev));
     }
   };
 
   const handleQuickResolve = async (side: "left" | "right") => {
     if (!selectedPatch) return;
+    const reqKey = conflictKey;
+    const reqConflictId = conflict.conflict_id;
+    const reqConflictLabel = conflict.key;
     const sourceLayer = side === "left" ? leftLayer : rightLayer;
     const sourceMod =
       side === "left"
         ? (leftEntry?.mod_name ?? `L${leftLayer}`)
         : (rightEntry?.mod_name ?? `L${rightLayer}`);
-    setResolvingSide(side);
-    setResolveError(null);
-    setResolveBlockingRelpath(null);
+    setResolvingState({ key: reqKey, side });
+    setResolveIssue(null);
     try {
       await api.resolveConflictToPatch(selectedPatch.slug, {
-        conflict_id: conflict.conflict_id,
+        conflict_id: reqConflictId,
         source_layer: sourceLayer,
       });
       await onResolved(
-        `Resolved "${conflict.key}" from ${sourceMod} into patch "${selectedPatch.name}".`,
+        `Resolved "${reqConflictLabel}" from ${sourceMod} into patch "${selectedPatch.name}".`,
       );
     } catch (err) {
-      if (err instanceof ApiError) {
-        setResolveError(err.detail);
-        setResolveBlockingRelpath(err.blockingRelpath);
-      } else {
-        setResolveError("Failed to resolve conflict to patch.");
+      if (activeConflictKeyRef.current === reqKey) {
+        if (err instanceof ApiError) {
+          setResolveIssue({
+            key: reqKey,
+            error: err.detail,
+            blockingRelpath: err.blockingRelpath,
+          });
+        } else {
+          setResolveIssue({
+            key: reqKey,
+            error: "Failed to resolve conflict to patch.",
+            blockingRelpath: null,
+          });
+        }
       }
     } finally {
-      setResolvingSide(null);
+      setResolvingState((prev) => (prev?.key === reqKey && prev.side === side ? null : prev));
     }
   };
 
   const handleToggleAcceptance = async () => {
-    setTogglingAccept(true);
-    setResolveError(null);
+    const reqKey = conflictKey;
+    const reqConflictId = conflict.conflict_id;
+    const wasAccepted = isAccepted;
+    setTogglingKey(reqKey);
+    setResolveIssue((prev) => (prev?.key === reqKey ? null : prev));
     try {
-      if (isAccepted) {
-        await api.unacceptConflicts({ conflict_ids: [conflict.conflict_id] });
-        setIsAccepted(false);
+      if (wasAccepted) {
+        await api.unacceptConflicts({ conflict_ids: [reqConflictId] });
       } else {
-        await api.acceptConflicts({ conflict_ids: [conflict.conflict_id] });
-        setIsAccepted(true);
+        await api.acceptConflicts({ conflict_ids: [reqConflictId] });
+      }
+      if (activeConflictKeyRef.current === reqKey) {
+        setAcceptedOverride({ key: reqKey, accepted: !wasAccepted });
       }
       await onAcceptanceChanged?.();
     } catch (err) {
-      setResolveError(
-        err instanceof ApiError ? err.detail : "Failed to update conflict acceptance.",
-      );
+      if (activeConflictKeyRef.current === reqKey) {
+        setResolveIssue({
+          key: reqKey,
+          error: err instanceof ApiError ? err.detail : "Failed to update conflict acceptance.",
+          blockingRelpath: null,
+        });
+      }
     } finally {
-      setTogglingAccept(false);
+      setTogglingKey((prev) => (prev === reqKey ? null : prev));
     }
   };
 
@@ -578,6 +650,7 @@ export function ConflictDiffDrawer({
                   !canResolveToSelectedPatch ||
                   isUnsupportedObjectRule ||
                   isBinaryTier1 ||
+                  loading ||
                   !diffData ||
                   resolvingSide !== null
                 }
