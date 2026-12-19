@@ -63,6 +63,18 @@ characters, and the release check refuses them.
 [/list]
 ```
 
+## [0.1.0-beta.4]
+
+```text
+[b]0.1.0-beta.4[/b]
+[list]
+[*][b]Side-by-side playset compare and builder.[/b] Compare any two playsets or snapshots in two panes, drag or stage mods from the left into the right, reorder, enable or disable, and undo. Then create and load the result as a new playset in one step.
+[*]Missing mods can be staged in one click, and [b]Align[/b] fixes a mod's order relative to its neighbours. Codex patches always stay last.
+[*]Saving a playset now rejects malformed entries instead of storing them.
+[*]Fixed the mod list sometimes showing the previous mods right after indexing finished.
+[/list]
+```
+
 ## [Unreleased]
 
 Nothing yet.

@@ -4,10 +4,15 @@ All notable changes to **Codex: Stellaris** will be documented in this file.
 
 ## [Unreleased]
 
+## [0.1.0-beta.4] - 2026-12-19
+
+Fourth public pre-release, for testing. Python package version `0.1.0b4`.
+
 ### Added
 - **Side-by-Side Playset Compare & Staging Merge Builder (`PlaysetCompareModal.tsx`, `web/src/components/compare/`, `web/src/utils/playsetStaging.ts`, `POST /api/playsets`):** Two-pane side-by-side playset and snapshot comparison workspace (`95vw × 90vh`) with Longest Increasing Subsequence (LIS) relative-order filtering (`All`, `Only in Left`, `Order Differs`, `Added to Stage`), multi-select (`Checkbox`, `Ctrl/Cmd+Click`, `Shift+Click`, `Select Visible`, `Select Section` skipping uninstalled mods), order-preserving cross-pane drag-and-drop (including into filtered Right views and MO2-style section separators), `Stage Missing →`, `+ Stage`, and `Align →` neighbor-aligned actions, inline Right-pane enable/disable/remove/pin-target editing with a 30-step Undo stack (`Ctrl+Z`) and Reset, live **Side-by-Side Builder** / **Diff Summary** mode toggle, and atomic **Create & Load Playset** (`POST /api/playsets` with `clone_from`, `items`, and `activate: true`) that inherits the target playset's conflict-acceptance and validation-ignore triage sidecar and resolves `WorldIndex` in a single pass.
 
-### Security & Hardening
+### Changed
+- Saving a playset (`PUT /api/playsets/{slug}`) now also fails with HTTP 400 for items it used to accept: a missing or blank mod `registry_id`, non-boolean `enabled`/`collapsed` flags, non-string separator fields, and unknown item `type` values. Existing playsets that contain such items can be saved again once they are fixed.
 - Enforced shared strict playset item validation (`parse_and_validate_playset_items` in `playsets/store.py`) across both `POST /api/playsets` and `PUT /api/playsets/{slug}` before any disk write—rejecting non-object items, unknown item `type` values, blank/non-string/duplicate mod `registry_id`s, non-boolean `enabled`/`collapsed` flags, non-string separator metadata, and zero-mod `activate=True` requests with `HTTP 400`, regenerating blank or duplicate separator IDs without collision, and handling triage sidecar copy `OSError`s non-fatally via `triage_warning`.
 
 ### Fixed
