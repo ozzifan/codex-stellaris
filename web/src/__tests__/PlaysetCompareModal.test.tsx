@@ -1,0 +1,627 @@
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { api } from "../api/client";
+import type { ModSummary, PlaysetDetail, PlaysetItemDto, PlaysetSummary } from "../api/types";
+import { PlaysetCompareModal } from "../components/PlaysetCompareModal";
+
+vi.mock("../api/client", () => {
+  class MockApiError extends Error {
+    status: number;
+    detail: string;
+    blockingRelpath: string | null;
+
+    constructor(status: number, detail: string, blockingRelpath: string | null = null) {
+      super(detail);
+      this.name = "ApiError";
+      this.status = status;
+      this.detail = detail;
+      this.blockingRelpath = blockingRelpath;
+    }
+  }
+
+  return {
+    ApiError: MockApiError,
+    api: {
+      getPlayset: vi.fn(),
+      listPlaysetSnapshots: vi.fn(),
+      createPlayset: vi.fn(),
+      comparePlaysets: vi.fn(),
+    },
+  };
+});
+
+function mkMod(registry_id: string, name: string): ModSummary {
+  return {
+    registry_id,
+    name,
+    supported_version: "4.6.*",
+    version_status: "compatible",
+    remote_file_id: null,
+    tags: [],
+    picture: null,
+    version: "1.0",
+    path: `/mods/${registry_id}`,
+    archive: null,
+    is_archive: false,
+    replace_path: [],
+    dependencies: [],
+    parse_warnings: [],
+    steam: null,
+    is_outdated: false,
+    win_count: 0,
+    loss_count: 0,
+  };
+}
+
+function modItem(registry_id: string, enabled = true, note = ""): PlaysetItemDto {
+  return {
+    type: "mod",
+    registry_id,
+    enabled,
+    note,
+    id: null,
+    title: null,
+    collapsed: false,
+    color: null,
+  };
+}
+
+function sepItem(id: string, title: string, color = "cyan"): PlaysetItemDto {
+  return {
+    type: "separator",
+    registry_id: null,
+    enabled: true,
+    note: "",
+    id,
+    title,
+    collapsed: false,
+    color,
+  };
+}
+
+const INSTALLED_MODS: ModSummary[] = [
+  mkMod("mod_core", "Core Framework"),
+  mkMod("mod_ui", "UI Overhaul"),
+  mkMod("mod_ships", "Shipset Alpha"),
+  mkMod("mod_events", "Extra Events"),
+  mkMod("mod_music", "Epic Music"),
+  mkMod("codex_patch_main", "Codex Main Patch"),
+];
+
+const PLAYSETS: PlaysetSummary[] = [
+  {
+    slug: "active",
+    name: "My Curated",
+    source: "manual",
+    updated_at: "2026-12-19T12:00:00Z",
+    mod_count: 4,
+    enabled_count: 4,
+  },
+  {
+    slug: "empty_stub",
+    name: "Empty Stub",
+    source: "manual",
+    updated_at: "2026-12-19T13:00:00Z",
+    mod_count: 0,
+    enabled_count: 0,
+  },
+  {
+    slug: "older_ref",
+    name: "Older Ref",
+    source: "manual",
+    updated_at: "2026-12-10T00:00:00Z",
+    mod_count: 2,
+    enabled_count: 2,
+  },
+  {
+    slug: "workshop_ref",
+    name: "Workshop Collection",
+    source: "collection",
+    updated_at: "2026-12-18T10:00:00Z",
+    mod_count: 6,
+    enabled_count: 5,
+  },
+];
+
+function getRightModOrder(): string[] {
+  const rows = screen.queryAllByTestId(/^right-mod-row-/);
+  return rows.map((el) => el.getAttribute("data-testid")!.replace("right-mod-row-", ""));
+}
+
+// JSDOM lacks DragEvent (where browsers subclass MouseEvent), so ensure clientY propagates in drag/drop tests.
+if (typeof window !== "undefined" && !("DragEvent" in window)) {
+  (window as unknown as { DragEvent: typeof MouseEvent }).DragEvent = MouseEvent;
+}
+
+describe("PlaysetCompareModal — Side-by-Side Staging Builder", () => {
+  const PLAYSET_DETAILS: Record<string, PlaysetDetail> = {
+    active: {
+      slug: "active",
+      name: "My Curated",
+      source: "manual",
+      updated_at: "2026-12-19T12:00:00Z",
+      items: [
+        sepItem("sep-core", "Core Section"),
+        modItem("mod_ships", true, "keep-note"),
+        modItem("mod_core", true),
+        sepItem("sep-extra", "Extras Section"),
+        modItem("codex_patch_main", true),
+      ],
+    },
+    workshop_ref: {
+      slug: "workshop_ref",
+      name: "Workshop Collection",
+      source: "collection",
+      updated_at: "2026-12-18T10:00:00Z",
+      items: [
+        sepItem("sep-left-1", "Reference Core"),
+        modItem("mod_core", true),
+        modItem("mod_ui", false, "left-disabled"),
+        modItem("mod_ships", true),
+        modItem("mod_events", true),
+        modItem("ugc_999999.mod", true),
+        sepItem("sep-left-2", "Reference Audio"),
+        modItem("mod_music", true),
+      ],
+    },
+    older_ref: {
+      slug: "older_ref",
+      name: "Older Ref",
+      source: "manual",
+      updated_at: "2026-12-10T00:00:00Z",
+      items: [modItem("mod_music", true), modItem("mod_core", true)],
+    },
+    empty_stub: {
+      slug: "empty_stub",
+      name: "Empty Stub",
+      source: "manual",
+      updated_at: "2026-12-19T13:00:00Z",
+      items: [],
+    },
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(api.listPlaysetSnapshots).mockImplementation(async (slug: string) => ({
+      slug,
+      snapshots: [],
+    }));
+    vi.mocked(api.getPlayset).mockImplementation(async (slug: string) => {
+      const found = PLAYSET_DETAILS[slug];
+      if (!found) throw new Error(`Unknown slug: ${slug}`);
+      return structuredClone(found);
+    });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("picks newest non-empty non-active playset as smart default Left source, skipping 0-mod playsets", async () => {
+    render(
+      <PlaysetCompareModal
+        open={true}
+        currentSlug="active"
+        playsets={PLAYSETS}
+        mods={INSTALLED_MODS}
+        onClose={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByLabelText("Right playset")).toHaveValue("active");
+      expect(screen.getByLabelText("Left playset")).toHaveValue("workshop_ref");
+    });
+
+    expect(await screen.findByTestId("left-mod-row-mod_ui")).toBeInTheDocument();
+    expect(await screen.findByTestId("right-mod-row-mod_core")).toBeInTheDocument();
+  });
+
+  it("badges Not Installed Left rows, excludes them from Select Visible and Select Section, and warns when manually staged", async () => {
+    render(
+      <PlaysetCompareModal
+        open={true}
+        currentSlug="active"
+        playsets={PLAYSETS}
+        mods={INSTALLED_MODS}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const ghostRow = await screen.findByTestId("left-mod-row-ugc_999999.mod");
+    expect(within(ghostRow).getByText("Not Installed")).toBeInTheDocument();
+
+    const ghostCheckbox = within(ghostRow).getByRole("checkbox");
+    expect(ghostCheckbox).not.toBeChecked();
+
+    // Select Section on "Reference Core" skips ugc_999999.mod
+    fireEvent.click(screen.getByRole("button", { name: /Select section Reference Core/i }));
+    expect(ghostCheckbox).not.toBeChecked();
+    expect(
+      within(screen.getByTestId("left-mod-row-mod_ui")).getByRole("checkbox"),
+    ).toBeChecked();
+
+    // Clear and test Select Visible also skips Not Installed
+    fireEvent.click(screen.getByRole("button", { name: /^Clear$/i }));
+    fireEvent.click(screen.getByLabelText("Select visible left mods"));
+    expect(ghostCheckbox).not.toBeChecked();
+    expect(
+      within(screen.getByTestId("left-mod-row-mod_music")).getByRole("checkbox"),
+    ).toBeChecked();
+
+    // Manually stage the Not Installed row -> footer shows "1 not installed" warning
+    fireEvent.click(within(ghostRow).getByRole("button", { name: /\+ Stage/i }));
+    expect(await screen.findByText(/1 not installed/i)).toBeInTheDocument();
+    expect(
+      within(screen.getByTestId("right-mod-row-ugc_999999.mod")).getByText("Not Installed"),
+    ).toBeInTheDocument();
+  });
+
+  it("supports Shift+Click multi-select and cross-pane drag-and-drop preserving Left order without duplicates (even while Right is filtered)", async () => {
+    render(
+      <PlaysetCompareModal
+        open={true}
+        currentSlug="active"
+        playsets={PLAYSETS}
+        mods={INSTALLED_MODS}
+        onClose={vi.fn()}
+      />,
+    );
+
+    // Wait for hydration; initial Right order is: mod_ships, mod_core, codex_patch_main
+    await screen.findByTestId("left-mod-row-mod_events");
+    expect(getRightModOrder()).toEqual(["mod_ships", "mod_core", "codex_patch_main"]);
+
+    // Click mod_events (#4 on Left) first, then Shift+Click mod_ui (#2 on Left)
+    // Range covers mod_ui (#2), mod_ships (#3, already on Right), mod_events (#4)
+    const eventsCb = within(screen.getByTestId("left-mod-row-mod_events")).getByRole("checkbox");
+    const uiCb = within(screen.getByTestId("left-mod-row-mod_ui")).getByRole("checkbox");
+    fireEvent.click(eventsCb);
+    fireEvent.click(uiCb, { shiftKey: true });
+
+    expect(uiCb).toBeChecked();
+    expect(
+      within(screen.getByTestId("left-mod-row-mod_ships")).getByRole("checkbox"),
+    ).toBeChecked();
+    expect(eventsCb).toBeChecked();
+
+    // Filter Right pane by search text "Core Framework" so only mod_core is visible
+    fireEvent.change(screen.getByLabelText("Search staged target playset"), {
+      target: { value: "Core Framework" },
+    });
+    expect(screen.queryByTestId("right-mod-row-mod_ships")).not.toBeInTheDocument();
+    const rightCoreRow = screen.getByTestId("right-mod-row-mod_core");
+
+    // Mock bottom-half drop ("after" mod_core)
+    vi.spyOn(rightCoreRow, "getBoundingClientRect").mockReturnValue({
+      x: 0,
+      y: 100,
+      top: 100,
+      bottom: 140,
+      left: 0,
+      right: 400,
+      width: 400,
+      height: 40,
+      toJSON: () => ({}),
+    });
+
+    const leftEventsRow = screen.getByTestId("left-mod-row-mod_events");
+    fireEvent.dragStart(leftEventsRow);
+    fireEvent.dragOver(rightCoreRow, { clientY: 135 });
+    fireEvent.drop(rightCoreRow, { clientY: 135 });
+    fireEvent.dragEnd(leftEventsRow);
+
+    // Clear Right search filter and verify exact staged order:
+    // mod_core stays first, followed by [mod_ui (disabled from Left), mod_ships (repositioned, no duplicate), mod_events], then codex_patch_main
+    fireEvent.change(screen.getByLabelText("Search staged target playset"), {
+      target: { value: "" },
+    });
+
+    expect(getRightModOrder()).toEqual([
+      "mod_core",
+      "mod_ui",
+      "mod_ships",
+      "mod_events",
+      "codex_patch_main",
+    ]);
+
+    // mod_ui carried over Left's disabled flag
+    expect(
+      within(screen.getByTestId("right-mod-row-mod_ui")).getByRole("button", {
+        name: /Toggle UI Overhaul enabled/i,
+      }),
+    ).toHaveTextContent("disabled");
+
+    // Also test dropping mod_music while Right is filtered to Changed
+    fireEvent.click(screen.getByRole("button", { name: /^Changed \(/i }));
+    const rightUiRow = screen.getByTestId("right-mod-row-mod_ui");
+    const leftMusicRow = screen.getByTestId("left-mod-row-mod_music");
+    fireEvent.dragStart(leftMusicRow);
+    fireEvent.dragOver(rightUiRow, { clientY: 0 });
+    fireEvent.drop(rightUiRow, { clientY: 0 });
+    fireEvent.dragEnd(leftMusicRow);
+
+    fireEvent.click(
+      within(screen.getByTestId("compare-target-pane")).getByRole("button", { name: /^All \(/i }),
+    );
+    expect(getRightModOrder()).toEqual([
+      "mod_core",
+      "mod_music",
+      "mod_ui",
+      "mod_ships",
+      "mod_events",
+      "codex_patch_main",
+    ]);
+  });
+
+  it("handles Stage Missing (M) ->, per-row + Stage (neighbor & pinned Target section), and Align -> on Order Differs rows", async () => {
+    render(
+      <PlaysetCompareModal
+        open={true}
+        currentSlug="active"
+        playsets={PLAYSETS}
+        mods={INSTALLED_MODS}
+        onClose={vi.fn()}
+      />,
+    );
+
+    await screen.findByTestId("left-mod-row-mod_ships");
+    // Initial Right: [sep-core, mod_ships, mod_core, sep-extra, codex_patch_main]
+    // On Left: mod_core is #1, mod_ships is #3 -> one is Order Differs with Align ->
+    const alignButtons = screen.getAllByRole("button", { name: /^Align /i });
+    expect(alignButtons.length).toBeGreaterThan(0);
+    fireEvent.click(alignButtons[0]);
+
+    // After Align ->, mod_core precedes mod_ships!
+    expect(getRightModOrder()).toEqual(["mod_core", "mod_ships", "codex_patch_main"]);
+
+    // Click + Stage on mod_ui (whose preceding shared Left neighbor is mod_core) -> inserts right after mod_core!
+    fireEvent.click(
+      within(screen.getByTestId("left-mod-row-mod_ui")).getByRole("button", { name: /Stage UI Overhaul/i }),
+    );
+    expect(getRightModOrder()).toEqual(["mod_core", "mod_ui", "mod_ships", "codex_patch_main"]);
+
+    // Pin "Core Section" as Target, then select mod_core (shared) + mod_events (missing) + mod_music (missing)
+    // Stage Missing (2) -> ignores shared mod_core and appends mod_events + mod_music at end of Core Section (before sep-extra / codex_patch_main)
+    fireEvent.click(screen.getByRole("button", { name: /Pin section Core Section as staging target/i }));
+    fireEvent.click(within(screen.getByTestId("left-mod-row-mod_core")).getByRole("checkbox"));
+    fireEvent.click(within(screen.getByTestId("left-mod-row-mod_events")).getByRole("checkbox"));
+    fireEvent.click(within(screen.getByTestId("left-mod-row-mod_music")).getByRole("checkbox"));
+
+    const stageMissingBtn = screen.getByRole("button", { name: /Stage Missing \(2\)/i });
+    fireEvent.click(stageMissingBtn);
+
+    expect(getRightModOrder()).toEqual([
+      "mod_core",
+      "mod_ui",
+      "mod_ships",
+      "mod_events",
+      "mod_music",
+      "codex_patch_main",
+    ]);
+  });
+
+  it("supports inline Right toggle, remove, Undo/Reset, preserves staged Right on Left switch, guards dirty close/swap/Right switch, and ignores stale Left getPlayset", async () => {
+    const confirmSpy = vi.spyOn(window, "confirm");
+    const onClose = vi.fn();
+
+    render(
+      <PlaysetCompareModal
+        open={true}
+        currentSlug="active"
+        playsets={PLAYSETS}
+        mods={INSTALLED_MODS}
+        onClose={onClose}
+      />,
+    );
+
+    await screen.findByTestId("right-mod-row-mod_core");
+
+    // 1. Toggle mod_core disabled on Right
+    const toggleBtn = within(screen.getByTestId("right-mod-row-mod_core")).getByRole("button", {
+      name: /Toggle Core Framework enabled/i,
+    });
+    fireEvent.click(toggleBtn);
+    expect(toggleBtn).toHaveTextContent("disabled");
+
+    // 2. Remove mod_ships from Right
+    fireEvent.click(
+      within(screen.getByTestId("right-mod-row-mod_ships")).getByRole("button", {
+        name: /Remove Shipset Alpha from stage/i,
+      }),
+    );
+    expect(getRightModOrder()).toEqual(["mod_core", "codex_patch_main"]);
+
+    // 3. Undo restores mod_ships
+    fireEvent.click(screen.getByRole("button", { name: /Undo staged change/i }));
+    expect(getRightModOrder()).toEqual(["mod_ships", "mod_core", "codex_patch_main"]);
+
+    // 4. Stage mod_ui from Left, then switch Left playset rapidly (testing out-of-order promise resolution + preservation of stagedRightItems)
+    fireEvent.click(
+      within(screen.getByTestId("left-mod-row-mod_ui")).getByRole("button", {
+        name: /Stage UI Overhaul/i,
+      }),
+    );
+    expect(getRightModOrder()).toEqual(["mod_ships", "mod_core", "mod_ui", "codex_patch_main"]);
+
+    let resolveSlowEmpty!: (val: PlaysetDetail) => void;
+    const slowEmptyPromise = new Promise<PlaysetDetail>((res) => {
+      resolveSlowEmpty = res;
+    });
+
+    vi.mocked(api.getPlayset).mockImplementation((slug: string) => {
+      if (slug === "empty_stub") return slowEmptyPromise;
+      return Promise.resolve(structuredClone(PLAYSET_DETAILS[slug]));
+    });
+
+    // Rapidly switch Left: empty_stub (slow) -> older_ref (fast)
+    fireEvent.change(screen.getByLabelText("Left playset"), { target: { value: "empty_stub" } });
+    fireEvent.change(screen.getByLabelText("Left playset"), { target: { value: "older_ref" } });
+
+    expect(await screen.findByTestId("left-mod-row-mod_music")).toBeInTheDocument();
+
+    // Now resolve the stale empty_stub response; Left must STILL render older_ref's mod_music!
+    resolveSlowEmpty(structuredClone(PLAYSET_DETAILS.empty_stub));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.getByTestId("left-mod-row-mod_music")).toBeInTheDocument();
+
+    // And stagedRightItems was preserved without any confirm prompt!
+    expect(confirmSpy).not.toHaveBeenCalled();
+    expect(getRightModOrder()).toEqual(["mod_ships", "mod_core", "mod_ui", "codex_patch_main"]);
+
+    // 5. Dirty guards on Close, Swap Sides, and Right playset change when user cancels confirm
+    confirmSpy.mockReturnValue(false);
+    fireEvent.click(screen.getByLabelText("Close compare modal"));
+    expect(confirmSpy).toHaveBeenCalledWith("Discard unsaved staged playset changes?");
+    expect(onClose).not.toHaveBeenCalled();
+
+    confirmSpy.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: /Swap Sides/i }));
+    expect(confirmSpy).toHaveBeenCalledWith("Discard unsaved staged playset changes?");
+    expect(screen.getByLabelText("Right playset")).toHaveValue("active");
+
+    confirmSpy.mockClear();
+    fireEvent.change(screen.getByLabelText("Right playset"), { target: { value: "older_ref" } });
+    expect(confirmSpy).toHaveBeenCalledWith("Discard unsaved staged playset changes?");
+    expect(screen.getByLabelText("Right playset")).toHaveValue("active");
+
+    // 6. Reset restores Right baseline cleanly so close no longer prompts
+    confirmSpy.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: /Reset staged changes/i }));
+    expect(getRightModOrder()).toEqual(["mod_ships", "mod_core", "codex_patch_main"]);
+
+    fireEvent.click(screen.getByLabelText("Close compare modal"));
+    expect(confirmSpy).not.toHaveBeenCalled();
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("disables Create & Load Playset when clean or 0 mods remain, and creates + activates staged playset without dirty confirm", async () => {
+    const confirmSpy = vi.spyOn(window, "confirm");
+    const onClose = vi.fn();
+    const onActivatedPlayset = vi.fn();
+
+    render(
+      <PlaysetCompareModal
+        open={true}
+        currentSlug="active"
+        playsets={PLAYSETS}
+        mods={INSTALLED_MODS}
+        onActivatedPlayset={onActivatedPlayset}
+        onClose={onClose}
+      />,
+    );
+
+    await screen.findByTestId("right-mod-row-mod_core");
+    const submitBtn = screen.getByRole("button", { name: /Create & Load Playset/i });
+
+    // Disabled initially when clean on Current State
+    expect(submitBtn).toBeDisabled();
+    expect(screen.getByLabelText("New playset name")).toHaveValue("My Curated (Merged)");
+
+    // Remove all 3 mods on Right -> dirty, 0 mods remain -> still disabled!
+    for (const name of ["Shipset Alpha", "Core Framework", "Codex Main Patch"]) {
+      fireEvent.click(screen.getByRole("button", { name: new RegExp(`Remove ${name} from stage`, "i") }));
+    }
+    expect(getRightModOrder()).toEqual([]);
+    expect(submitBtn).toBeDisabled();
+
+    // Reset, then stage mod_music (preceded on Left by shared mod_ships -> inserts right after mod_ships!) -> enabled!
+    fireEvent.click(screen.getByRole("button", { name: /Reset staged changes/i }));
+    fireEvent.click(
+      within(screen.getByTestId("left-mod-row-mod_music")).getByRole("button", {
+        name: /Stage Epic Music/i,
+      }),
+    );
+    expect(submitBtn).not.toBeDisabled();
+
+    fireEvent.change(screen.getByLabelText("New playset name"), {
+      target: { value: "My Curated v2" },
+    });
+
+    vi.mocked(api.createPlayset).mockResolvedValue({
+      slug: "my-curated-v2",
+      name: "My Curated v2",
+      source: "merge:active",
+      updated_at: "2026-12-19T14:00:00Z",
+      items: [],
+      activated: true,
+    });
+
+    fireEvent.click(submitBtn);
+
+    await waitFor(() => {
+      expect(api.createPlayset).toHaveBeenCalledTimes(1);
+    });
+
+    const callArg = vi.mocked(api.createPlayset).mock.calls[0][0];
+    expect(callArg.name).toBe("My Curated v2");
+    expect(callArg.clone_from).toBe("active");
+    expect(callArg.activate).toBe(true);
+    expect(
+      callArg.items?.filter((i) => i.type === "mod").map((i) => i.registry_id),
+    ).toEqual(["mod_ships", "mod_music", "mod_core", "codex_patch_main"]);
+
+    expect(onActivatedPlayset).toHaveBeenCalledTimes(1);
+    expect(confirmSpy).not.toHaveBeenCalled();
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("supports section-separator drop, internal separator drag-reorder, Ctrl+Z undo (outside inputs), and confirmed Swap Sides", async () => {
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true);
+
+    render(
+      <PlaysetCompareModal
+        open={true}
+        currentSlug="active"
+        playsets={PLAYSETS}
+        mods={INSTALLED_MODS}
+        onClose={vi.fn()}
+      />,
+    );
+
+    await screen.findByTestId("right-sep-row-sep-core");
+
+    // 1. Drop mod_events from Left onto Right's "Core Section" separator -> appends at end of Core Section
+    const leftEventsRow = screen.getByTestId("left-mod-row-mod_events");
+    const coreSepRow = screen.getByTestId("right-sep-row-sep-core");
+    fireEvent.dragStart(leftEventsRow);
+    fireEvent.dragOver(coreSepRow);
+    expect(within(coreSepRow).getByText(/Drop at end of/i)).toBeInTheDocument();
+    fireEvent.drop(coreSepRow);
+    fireEvent.dragEnd(leftEventsRow);
+
+    expect(getRightModOrder()).toEqual(["mod_ships", "mod_core", "mod_events", "codex_patch_main"]);
+
+    // 2. Ctrl+Z while focused inside New Playset Name <input> does NOT trigger stage undo
+    const nameInput = screen.getByLabelText("New playset name");
+    nameInput.focus();
+    fireEvent.keyDown(window, { key: "z", ctrlKey: true });
+    expect(getRightModOrder()).toEqual(["mod_ships", "mod_core", "mod_events", "codex_patch_main"]);
+
+    // 3. Blur input -> Ctrl+Z DOES undo staged mod_events!
+    nameInput.blur();
+    fireEvent.keyDown(window, { key: "z", ctrlKey: true });
+    expect(getRightModOrder()).toEqual(["mod_ships", "mod_core", "codex_patch_main"]);
+
+    // 4. Internal separator drag-reorder on Right ("Extras Section" dragged before "Core Section")
+    const extraSepRow = screen.getByTestId("right-sep-row-sep-extra");
+    fireEvent.dragStart(extraSepRow);
+    fireEvent.dragOver(coreSepRow, { clientY: 0 });
+    fireEvent.drop(coreSepRow, { clientY: 0 });
+    fireEvent.dragEnd(extraSepRow);
+
+    const sepOrder = screen
+      .getAllByTestId(/^right-sep-row-/)
+      .map((el) => el.getAttribute("data-testid"));
+    expect(sepOrder).toEqual(["right-sep-row-sep-extra", "right-sep-row-sep-core"]);
+
+    // 5. Confirmed Swap Sides swaps Left <-> Right and refreshes default merged name
+    fireEvent.click(screen.getByRole("button", { name: /Swap Sides/i }));
+    expect(confirmSpy).toHaveBeenCalledWith("Discard unsaved staged playset changes?");
+    await waitFor(() => {
+      expect(screen.getByLabelText("Right playset")).toHaveValue("workshop_ref");
+      expect(screen.getByLabelText("Left playset")).toHaveValue("active");
+    });
+    expect(screen.getByLabelText("New playset name")).toHaveValue("Workshop Collection (Merged)");
+  });
+});

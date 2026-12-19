@@ -1,23 +1,57 @@
-import { useEffect, useState } from "react";
-import { ModalShell } from "./ModalShell";
-import { AlertCircle, ArrowRight, GitCompare, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  AlertCircle,
+  AlertTriangle,
+  ArrowLeftRight,
+  GitCompare,
+  Loader2,
+  X,
+} from "lucide-react";
 import { api, ApiError } from "../api/client";
 import type {
-  PlaysetDiffResponse,
+  CreatePlaysetResponse,
+  ModSummary,
+  PlaysetItemDto,
   PlaysetSnapshotDto,
   PlaysetSummary,
 } from "../api/types";
+import {
+  alignSharedModToLeftNeighbor,
+  computeStageComparison,
+  findDefaultTailInsertIndex,
+  insertOrMoveModsIntoStage,
+  pickSmartDefaultLeftSlug,
+  sanitizeStageItems,
+  stageMissingMods,
+  stageSingleLeftMod,
+  suggestMergedPlaysetName,
+  type StageDropTarget,
+  type StageModEntry,
+} from "../utils/playsetStaging";
+import { CompareDiffSummary } from "./compare/CompareDiffSummary";
+import { CompareSourcePane, type CompareDragPayload } from "./compare/CompareSourcePane";
+import { CompareTargetPane } from "./compare/CompareTargetPane";
+import { ModalShell } from "./ModalShell";
 
-type DiffTab = "moved" | "added" | "removed" | "toggled";
+type CompareViewMode = "builder" | "summary";
+
+const MAX_UNDO_ENTRIES = 30;
+const DISCARD_CONFIRM_MSG = "Discard unsaved staged playset changes?";
+
+function cloneItems(items: PlaysetItemDto[]): PlaysetItemDto[] {
+  return items.map((item) => ({ ...item }));
+}
 
 interface PlaysetCompareModalProps {
   open: boolean;
   currentSlug: string | null;
   playsets: PlaysetSummary[];
+  mods?: ModSummary[];
   initialLeftSlug?: string;
   initialRightSlug?: string;
   initialLeftSnapshot?: string;
   initialRightSnapshot?: string;
+  onActivatedPlayset?: (created: CreatePlaysetResponse) => Promise<void> | void;
   onClose: () => void;
 }
 
@@ -25,44 +59,92 @@ export function PlaysetCompareModal({
   open,
   currentSlug,
   playsets,
+  mods = [],
   initialLeftSlug,
   initialRightSlug,
   initialLeftSnapshot,
   initialRightSnapshot,
+  onActivatedPlayset,
   onClose,
 }: PlaysetCompareModalProps) {
+  const [viewMode, setViewMode] = useState<CompareViewMode>("builder");
   const [leftSlug, setLeftSlug] = useState("");
   const [rightSlug, setRightSlug] = useState("");
   const [leftSnapshot, setLeftSnapshot] = useState("");
   const [rightSnapshot, setRightSnapshot] = useState("");
+  const [rightSeedEpoch, setRightSeedEpoch] = useState(0);
 
   const [leftSnapshots, setLeftSnapshots] = useState<PlaysetSnapshotDto[]>([]);
   const [rightSnapshots, setRightSnapshots] = useState<PlaysetSnapshotDto[]>([]);
 
-  const [activeTab, setActiveTab] = useState<DiffTab>("moved");
-  const [diff, setDiff] = useState<PlaysetDiffResponse | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [leftItems, setLeftItems] = useState<PlaysetItemDto[]>([]);
+  const [baseRightItems, setBaseRightItems] = useState<PlaysetItemDto[]>([]);
+  const [stagedRightItems, setStagedRightItems] = useState<PlaysetItemDto[]>([]);
+  const [undoStack, setUndoStack] = useState<PlaysetItemDto[][]>([]);
+
+  const [leftSelectedIds, setLeftSelectedIds] = useState<Set<string>>(() => new Set());
+  const [rightSelectedIds, setRightSelectedIds] = useState<Set<string>>(() => new Set());
+  const [pinnedSeparatorId, setPinnedSeparatorId] = useState<string | null>(null);
+
+  const [newPlaysetName, setNewPlaysetName] = useState("");
+  const [nameManuallyEdited, setNameManuallyEdited] = useState(false);
+
+  const [leftLoading, setLeftLoading] = useState(false);
+  const [rightLoading, setRightLoading] = useState(false);
+  const [creating, setCreating] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const dragPayloadRef = useRef<CompareDragPayload | null>(null);
+  const playsetsRef = useRef(playsets);
+  playsetsRef.current = playsets;
+
+  const modsById = useMemo(() => {
+    const map = new Map<string, ModSummary>();
+    for (const mod of mods) {
+      map.set(mod.registry_id, mod);
+    }
+    return map;
+  }, [mods]);
+
+  const resolvePlaysetName = useCallback((slug: string) => {
+    return playsetsRef.current.find((p) => p.slug === slug)?.name ?? (slug || "Playset");
+  }, []);
 
   useEffect(() => {
     if (!open) return;
-    const fallbackSlug = currentSlug ?? playsets[0]?.slug ?? "";
-    const otherSlug = playsets.find((p) => p.slug !== fallbackSlug)?.slug ?? fallbackSlug;
-    setLeftSlug(initialLeftSlug ?? fallbackSlug);
-    setRightSlug(initialRightSlug ?? (initialLeftSnapshot ? fallbackSlug : otherSlug));
-    setLeftSnapshot(initialLeftSnapshot ?? "");
+    const currentPlaysets = playsetsRef.current;
+    const fallbackSlug = currentSlug ?? currentPlaysets[0]?.slug ?? "";
+    const resolvedRight = initialRightSlug ?? fallbackSlug;
+    const resolvedLeft =
+      initialLeftSlug ??
+      (initialLeftSnapshot
+        ? fallbackSlug
+        : pickSmartDefaultLeftSlug(currentPlaysets, resolvedRight));
+
+    setViewMode("builder");
+    setRightSlug(resolvedRight);
+    setLeftSlug(resolvedLeft);
     setRightSnapshot(initialRightSnapshot ?? "");
+    setLeftSnapshot(initialLeftSnapshot ?? "");
+    setLeftSelectedIds(new Set());
+    setRightSelectedIds(new Set());
+    setPinnedSeparatorId(null);
+    setUndoStack([]);
+    setNameManuallyEdited(false);
+    const rightName =
+      currentPlaysets.find((p) => p.slug === resolvedRight)?.name ?? (resolvedRight || "Playset");
+    setNewPlaysetName(suggestMergedPlaysetName(rightName, currentPlaysets));
     setErrorMsg(null);
   }, [
     open,
     currentSlug,
-    playsets,
     initialLeftSlug,
     initialRightSlug,
     initialLeftSnapshot,
     initialRightSnapshot,
   ]);
 
+  // Snapshot dropdown options for Left
   useEffect(() => {
     if (!open || !leftSlug) {
       setLeftSnapshots([]);
@@ -82,6 +164,7 @@ export function PlaysetCompareModal({
     };
   }, [open, leftSlug]);
 
+  // Snapshot dropdown options for Right
   useEffect(() => {
     if (!open || !rightSlug) {
       setRightSnapshots([]);
@@ -101,84 +184,353 @@ export function PlaysetCompareModal({
     };
   }, [open, rightSlug]);
 
+  // Hydrate Left source items without touching stagedRightItems
   useEffect(() => {
-    if (!open || !leftSlug || !rightSlug) return;
+    if (!open || !leftSlug) {
+      setLeftItems([]);
+      return;
+    }
     let cancelled = false;
-    setLoading(true);
+    setLeftLoading(true);
     setErrorMsg(null);
-    api
-      .comparePlaysets(
-        leftSlug,
-        rightSlug,
-        leftSnapshot || undefined,
-        rightSnapshot || undefined,
-      )
-      .then((res) => {
-        if (cancelled) return;
-        setDiff(res);
-        if (res.moved.length > 0) setActiveTab("moved");
-        else if (res.added.length > 0) setActiveTab("added");
-        else if (res.removed.length > 0) setActiveTab("removed");
-        else if (res.toggled.length > 0) setActiveTab("toggled");
-      })
+
+    const loadLeft = async () => {
+      if (!leftSnapshot) {
+        const res = await api.getPlayset(leftSlug);
+        if (!cancelled) setLeftItems(sanitizeStageItems(res.items));
+      } else {
+        const res = await api.listPlaysetSnapshots(leftSlug);
+        if (!cancelled) {
+          setLeftSnapshots(res.snapshots);
+          const snap = res.snapshots.find((s) => s.snapshot_id === leftSnapshot);
+          setLeftItems(sanitizeStageItems(snap?.items ?? []));
+        }
+      }
+    };
+
+    loadLeft()
       .catch((err) => {
         if (!cancelled) {
-          setDiff(null);
-          setErrorMsg(err instanceof ApiError ? err.detail : "Failed to compare playsets.");
+          setLeftItems([]);
+          setErrorMsg(err instanceof ApiError ? err.detail : "Failed to load source playset.");
         }
       })
       .finally(() => {
-        if (!cancelled) setLoading(false);
+        if (!cancelled) setLeftLoading(false);
       });
+
     return () => {
       cancelled = true;
     };
-  }, [open, leftSlug, rightSlug, leftSnapshot, rightSnapshot]);
+  }, [open, leftSlug, leftSnapshot]);
+
+  // Hydrate Right baseline + staged items
+  useEffect(() => {
+    if (!open || !rightSlug) {
+      setBaseRightItems([]);
+      setStagedRightItems([]);
+      return;
+    }
+    let cancelled = false;
+    setRightLoading(true);
+    setErrorMsg(null);
+
+    const loadRight = async () => {
+      let rawItems: PlaysetItemDto[];
+      if (!rightSnapshot) {
+        const res = await api.getPlayset(rightSlug);
+        rawItems = res.items;
+      } else {
+        const res = await api.listPlaysetSnapshots(rightSlug);
+        if (!cancelled) setRightSnapshots(res.snapshots);
+        const snap = res.snapshots.find((s) => s.snapshot_id === rightSnapshot);
+        rawItems = snap?.items ?? [];
+      }
+      if (!cancelled) {
+        const clean = sanitizeStageItems(rawItems);
+        setBaseRightItems(clean);
+        setStagedRightItems(cloneItems(clean));
+        setUndoStack([]);
+        setRightSelectedIds(new Set());
+        setPinnedSeparatorId(null);
+      }
+    };
+
+    loadRight()
+      .catch((err) => {
+        if (!cancelled) {
+          setBaseRightItems([]);
+          setStagedRightItems([]);
+          setErrorMsg(err instanceof ApiError ? err.detail : "Failed to load target playset.");
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setRightLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [open, rightSlug, rightSnapshot, rightSeedEpoch]);
+
+  const leftLabel = useMemo(() => {
+    const base = playsets.find((p) => p.slug === leftSlug)?.name ?? leftSlug;
+    if (!leftSnapshot) return base;
+    const snap = leftSnapshots.find((s) => s.snapshot_id === leftSnapshot);
+    return `${base} @ ${snap?.label || leftSnapshot}`;
+  }, [playsets, leftSlug, leftSnapshot, leftSnapshots]);
+
+  const rightLabel = useMemo(() => {
+    const base = playsets.find((p) => p.slug === rightSlug)?.name ?? rightSlug;
+    if (!rightSnapshot) return base;
+    const snap = rightSnapshots.find((s) => s.snapshot_id === rightSnapshot);
+    return `${base} @ ${snap?.label || rightSnapshot}`;
+  }, [playsets, rightSlug, rightSnapshot, rightSnapshots]);
+
+  const comparison = useMemo(
+    () =>
+      computeStageComparison({
+        leftItems,
+        baseRightItems,
+        stagedRightItems,
+        modsById,
+        leftLabel,
+        rightLabel,
+      }),
+    [leftItems, baseRightItems, stagedRightItems, modsById, leftLabel, rightLabel],
+  );
+
+  const pinnedSectionTitle = useMemo(() => {
+    if (!pinnedSeparatorId) return null;
+    const found = stagedRightItems.find(
+      (i) => i.type === "separator" && i.id === pinnedSeparatorId,
+    );
+    return found ? found.title || "Untitled Section" : null;
+  }, [stagedRightItems, pinnedSeparatorId]);
+
+  const applyStageMutation = useCallback((computeNext: (prev: PlaysetItemDto[]) => PlaysetItemDto[]) => {
+    setStagedRightItems((prev) => {
+      const next = computeNext(prev);
+      setUndoStack((stack) => {
+        const snapshot = cloneItems(prev);
+        return stack.length >= MAX_UNDO_ENTRIES
+          ? [...stack.slice(stack.length - (MAX_UNDO_ENTRIES - 1)), snapshot]
+          : [...stack, snapshot];
+      });
+      return next;
+    });
+  }, []);
+
+  const handleUndo = useCallback(() => {
+    setUndoStack((stack) => {
+      if (stack.length === 0) return stack;
+      const previous = stack[stack.length - 1];
+      setStagedRightItems(cloneItems(previous));
+      return stack.slice(0, -1);
+    });
+  }, []);
+
+  const handleReset = useCallback(() => {
+    if (!comparison.stageDelta.isDirty) return;
+    applyStageMutation(() => cloneItems(baseRightItems));
+    setRightSelectedIds(new Set());
+  }, [comparison.stageDelta.isDirty, applyStageMutation, baseRightItems]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (creating) return;
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "z") {
+        const active = document.activeElement;
+        if (
+          active instanceof HTMLElement &&
+          (active.tagName === "INPUT" ||
+            active.tagName === "TEXTAREA" ||
+            active.tagName === "SELECT" ||
+            active.isContentEditable)
+        ) {
+          return;
+        }
+        if (undoStack.length > 0) {
+          e.preventDefault();
+          handleUndo();
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open, creating, undoStack.length, handleUndo]);
 
   if (!open) return null;
 
-  const tabs: Array<{ id: DiffTab; label: string; count: number }> = [
-    { id: "moved", label: "Moved", count: diff?.summary.moved ?? 0 },
-    { id: "added", label: "Added", count: diff?.summary.added ?? 0 },
-    { id: "removed", label: "Removed", count: diff?.summary.removed ?? 0 },
-    { id: "toggled", label: "Toggled", count: diff?.summary.toggled ?? 0 },
-  ];
+  const confirmDiscardIfDirty = (): boolean => {
+    if (!comparison.stageDelta.isDirty) return true;
+    return window.confirm(DISCARD_CONFIRM_MSG);
+  };
+
+  const handleRequestClose = () => {
+    if (creating) return;
+    if (!confirmDiscardIfDirty()) return;
+    onClose();
+  };
+
+  const handleSwapSides = () => {
+    if (creating) return;
+    if (!confirmDiscardIfDirty()) return;
+    const prevLeftSlug = leftSlug;
+    const prevLeftSnap = leftSnapshot;
+    const nextRightSlug = prevLeftSlug;
+    setLeftSlug(rightSlug);
+    setLeftSnapshot(rightSnapshot);
+    setRightSlug(nextRightSlug);
+    setRightSnapshot(prevLeftSnap);
+    setRightSeedEpoch((n) => n + 1);
+    setLeftSelectedIds(new Set());
+    if (!nameManuallyEdited) {
+      setNewPlaysetName(suggestMergedPlaysetName(resolvePlaysetName(nextRightSlug), playsets));
+    }
+  };
+
+  const handleChangeRightSlug = (nextSlug: string) => {
+    if (nextSlug === rightSlug) return;
+    if (!confirmDiscardIfDirty()) return;
+    setRightSlug(nextSlug);
+    setRightSnapshot("");
+    if (!nameManuallyEdited) {
+      setNewPlaysetName(suggestMergedPlaysetName(resolvePlaysetName(nextSlug), playsets));
+    }
+  };
+
+  const handleChangeRightSnapshot = (nextSnap: string) => {
+    if (nextSnap === rightSnapshot) return;
+    if (!confirmDiscardIfDirty()) return;
+    setRightSnapshot(nextSnap);
+  };
+
+  const handleMoveSeparator = (fromIndex: number, target: StageDropTarget) => {
+    applyStageMutation((prev) => {
+      const sep = prev[fromIndex];
+      if (!sep || sep.type !== "separator") return cloneItems(prev);
+      const rawBoundary =
+        target.kind === "before"
+          ? target.itemIndex
+          : target.kind === "after"
+            ? target.itemIndex + 1
+            : target.kind === "section"
+              ? target.separatorIndex + 1
+              : -1;
+      const remaining = prev.filter((_, idx) => idx !== fromIndex).map((i) => ({ ...i }));
+      const insertIdx =
+        rawBoundary === -1
+          ? findDefaultTailInsertIndex(remaining)
+          : Math.max(0, Math.min(fromIndex < rawBoundary ? rawBoundary - 1 : rawBoundary, remaining.length));
+      remaining.splice(insertIdx, 0, { ...sep });
+      return remaining;
+    });
+  };
+
+  const handleCreateAndActivate = async () => {
+    const trimmedName = newPlaysetName.trim();
+    if (!trimmedName || creating || comparison.stageDelta.totalMods === 0) return;
+    setCreating(true);
+    setErrorMsg(null);
+    try {
+      const created = await api.createPlayset({
+        name: trimmedName,
+        clone_from: rightSlug || undefined,
+        items: stagedRightItems,
+        activate: true,
+      });
+      await onActivatedPlayset?.(created);
+      onClose();
+    } catch (err) {
+      setErrorMsg(
+        err instanceof ApiError ? err.detail : "Failed to create and activate staged playset.",
+      );
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  const { stageDelta } = comparison;
+  const createDisabled =
+    creating ||
+    !newPlaysetName.trim() ||
+    stageDelta.totalMods === 0 ||
+    (!stageDelta.isDirty && !rightSnapshot);
 
   return (
     <ModalShell
       ariaLabel="Compare Playsets and Snapshots"
-      onClose={onClose}
-      backdropClassName="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-xs"
-      panelClassName="flex max-h-[88vh] w-full max-w-3xl flex-col rounded-xl border border-slate-700 bg-slate-900 shadow-2xl"
+      onClose={handleRequestClose}
+      closeDisabled={creating}
+      backdropClassName="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-3 backdrop-blur-xs"
+      panelClassName="flex h-[90vh] w-[95vw] max-w-[1760px] flex-col rounded-xl border border-slate-700 bg-slate-900 shadow-2xl"
     >
-        {/* Header */}
-        <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3.5">
-          <div className="flex items-center gap-2">
-            <GitCompare className="h-4 w-4 text-cyan-400" />
-            <h2 className="text-sm font-semibold text-slate-100">Compare Playsets &amp; Snapshots</h2>
+      {/* Header */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 px-5 py-3">
+        <div className="flex items-center gap-2">
+          <GitCompare className="h-4 w-4 text-cyan-400" />
+          <h2 className="text-sm font-semibold text-slate-100">
+            Compare Playsets &amp; Snapshots
+          </h2>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <div className="inline-flex rounded-lg border border-slate-700 bg-slate-950 p-0.5 text-xs">
+            <button
+              type="button"
+              aria-pressed={viewMode === "builder"}
+              onClick={() => setViewMode("builder")}
+              className={`rounded-md px-2.5 py-1 font-medium transition ${
+                viewMode === "builder"
+                  ? "bg-cyan-600/25 text-cyan-200 ring-1 ring-cyan-500/40"
+                  : "text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              Side-by-Side Builder
+            </button>
+            <button
+              type="button"
+              aria-pressed={viewMode === "summary"}
+              onClick={() => setViewMode("summary")}
+              className={`rounded-md px-2.5 py-1 font-medium transition ${
+                viewMode === "summary"
+                  ? "bg-cyan-600/25 text-cyan-200 ring-1 ring-cyan-500/40"
+                  : "text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              Diff Summary
+            </button>
           </div>
+
           <button
             type="button"
-            onClick={onClose}
+            disabled={creating}
+            onClick={handleRequestClose}
             aria-label="Close compare modal"
-            className="rounded-md p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+            className="rounded-md p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100 disabled:opacity-40"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
+      </div>
 
-        {/* Selectors */}
-        <div className="grid grid-cols-1 gap-3 border-b border-slate-800 bg-slate-950/50 px-5 py-3 sm:grid-cols-2">
-          <div className="space-y-1.5">
-            <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">
-              Left (Baseline)
-            </span>
+      {/* Selector Strip */}
+      <div className="grid grid-cols-1 items-end gap-3 border-b border-slate-800 bg-slate-950/60 px-5 py-2.5 lg:grid-cols-[1fr_auto_1fr]">
+        <div className="space-y-1">
+          <span className="text-[11px] font-semibold tracking-wide text-slate-400 uppercase">
+            Left (Read-Only Source)
+          </span>
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
             <select
               aria-label="Left playset"
+              disabled={creating}
               value={leftSlug}
               onChange={(e) => {
                 setLeftSlug(e.target.value);
                 setLeftSnapshot("");
+                setLeftSelectedIds(new Set());
               }}
               className="h-8 w-full rounded-md border border-slate-700 bg-slate-950 px-2.5 text-xs text-slate-100 focus:border-cyan-500 focus:outline-none"
             >
@@ -190,8 +542,12 @@ export function PlaysetCompareModal({
             </select>
             <select
               aria-label="Left snapshot"
+              disabled={creating}
               value={leftSnapshot}
-              onChange={(e) => setLeftSnapshot(e.target.value)}
+              onChange={(e) => {
+                setLeftSnapshot(e.target.value);
+                setLeftSelectedIds(new Set());
+              }}
               className="h-8 w-full rounded-md border border-slate-800 bg-slate-950 px-2.5 text-xs text-slate-300 focus:border-cyan-500 focus:outline-none"
             >
               <option value="">Current State</option>
@@ -202,18 +558,30 @@ export function PlaysetCompareModal({
               ))}
             </select>
           </div>
+        </div>
 
-          <div className="space-y-1.5">
-            <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">
-              Right (Target)
-            </span>
+        <div className="flex justify-center">
+          <button
+            type="button"
+            disabled={creating}
+            onClick={handleSwapSides}
+            className="inline-flex h-8 items-center gap-1.5 rounded-md border border-slate-700 bg-slate-800 px-3 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-40"
+          >
+            <ArrowLeftRight className="h-3.5 w-3.5 text-cyan-400" />
+            Swap Sides
+          </button>
+        </div>
+
+        <div className="space-y-1">
+          <span className="text-[11px] font-semibold tracking-wide text-cyan-300 uppercase">
+            Right (Staged Target)
+          </span>
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
             <select
               aria-label="Right playset"
+              disabled={creating}
               value={rightSlug}
-              onChange={(e) => {
-                setRightSlug(e.target.value);
-                setRightSnapshot("");
-              }}
+              onChange={(e) => handleChangeRightSlug(e.target.value)}
               className="h-8 w-full rounded-md border border-slate-700 bg-slate-950 px-2.5 text-xs text-slate-100 focus:border-cyan-500 focus:outline-none"
             >
               {playsets.map((p) => (
@@ -224,8 +592,9 @@ export function PlaysetCompareModal({
             </select>
             <select
               aria-label="Right snapshot"
+              disabled={creating}
               value={rightSnapshot}
-              onChange={(e) => setRightSnapshot(e.target.value)}
+              onChange={(e) => handleChangeRightSnapshot(e.target.value)}
               className="h-8 w-full rounded-md border border-slate-800 bg-slate-950 px-2.5 text-xs text-slate-300 focus:border-cyan-500 focus:outline-none"
             >
               <option value="">Current State</option>
@@ -237,153 +606,201 @@ export function PlaysetCompareModal({
             </select>
           </div>
         </div>
+      </div>
 
-        {/* Summary & Tabs */}
-        {diff && (
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-5 py-2.5">
-            <div className="flex flex-wrap items-center gap-1">
-              {tabs.map((tab) => (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setActiveTab(tab.id)}
-                  className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition ${
-                    activeTab === tab.id
-                      ? "bg-cyan-600/25 text-cyan-300 ring-1 ring-cyan-500/40"
-                      : "text-slate-400 hover:text-slate-200"
-                  }`}
-                >
-                  {tab.label}
-                  <span className="rounded-full bg-slate-800 px-1.5 py-0.5 font-mono text-[10px]">
-                    {tab.count}
-                  </span>
-                </button>
-              ))}
-            </div>
-            <span className="font-mono text-[11px] text-slate-400">
-              {diff.summary.unchanged} unchanged
-            </span>
-          </div>
-        )}
-
-        {/* Diff Content */}
-        <div className="flex-1 space-y-1.5 overflow-y-auto px-5 py-4">
-          {errorMsg && (
-            <div className="flex items-start gap-2 rounded-md border border-rose-500/40 bg-rose-500/10 p-2.5 text-xs text-rose-200">
-              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
-              <span>{errorMsg}</span>
-            </div>
-          )}
-
-          {loading ? (
-            <div className="py-10 text-center text-xs text-slate-400">Comparing playsets...</div>
-          ) : !diff ? null : activeTab === "moved" ? (
-            diff.moved.length === 0 ? (
-              <div className="py-8 text-center text-xs text-slate-400">No position changes.</div>
-            ) : (
-              diff.moved.map((m) => (
-                <div
-                  key={m.registry_id}
-                  className="flex items-center justify-between gap-3 rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2 text-xs"
-                >
-                  <div className="min-w-0">
-                    <div className="truncate font-medium text-slate-100">{m.mod_name}</div>
-                    <div className="truncate font-mono text-[11px] text-slate-500">
-                      {m.registry_id}
-                    </div>
-                  </div>
-                  <div className="flex shrink-0 items-center gap-2 font-mono text-[11px]">
-                    <span className="text-slate-300">#{m.left_pos}</span>
-                    <ArrowRight className="h-3 w-3 text-slate-500" />
-                    <span className="text-cyan-300">#{m.right_pos}</span>
-                    <span
-                      className={`rounded px-1.5 py-0.5 ${
-                        m.delta < 0
-                          ? "bg-emerald-500/15 text-emerald-300"
-                          : "bg-amber-500/15 text-amber-300"
-                      }`}
-                    >
-                      {m.delta > 0 ? `+${m.delta}` : m.delta}
-                    </span>
-                  </div>
-                </div>
-              ))
-            )
-          ) : activeTab === "added" ? (
-            diff.added.length === 0 ? (
-              <div className="py-8 text-center text-xs text-slate-400">No mods added.</div>
-            ) : (
-              diff.added.map((a) => (
-                <div
-                  key={a.registry_id}
-                  className="flex items-center justify-between gap-3 rounded-lg border border-emerald-500/25 bg-emerald-950/20 px-3 py-2 text-xs"
-                >
-                  <div className="min-w-0">
-                    <div className="truncate font-medium text-emerald-200">{a.mod_name}</div>
-                    <div className="truncate font-mono text-[11px] text-slate-400">
-                      {a.registry_id}
-                    </div>
-                  </div>
-                  <div className="flex shrink-0 items-center gap-2 font-mono text-[11px]">
-                    <span className="text-emerald-300">#{a.right_pos}</span>
-                    <span className="rounded bg-slate-800 px-1.5 py-0.5 text-slate-300">
-                      {a.enabled ? "enabled" : "disabled"}
-                    </span>
-                  </div>
-                </div>
-              ))
-            )
-          ) : activeTab === "removed" ? (
-            diff.removed.length === 0 ? (
-              <div className="py-8 text-center text-xs text-slate-400">No mods removed.</div>
-            ) : (
-              diff.removed.map((r) => (
-                <div
-                  key={r.registry_id}
-                  className="flex items-center justify-between gap-3 rounded-lg border border-rose-500/25 bg-rose-950/20 px-3 py-2 text-xs"
-                >
-                  <div className="min-w-0">
-                    <div className="truncate font-medium text-rose-200">{r.mod_name}</div>
-                    <div className="truncate font-mono text-[11px] text-slate-400">
-                      {r.registry_id}
-                    </div>
-                  </div>
-                  <div className="flex shrink-0 items-center gap-2 font-mono text-[11px]">
-                    <span className="text-rose-300">was #{r.left_pos}</span>
-                    <span className="rounded bg-slate-800 px-1.5 py-0.5 text-slate-300">
-                      {r.enabled ? "enabled" : "disabled"}
-                    </span>
-                  </div>
-                </div>
-              ))
-            )
-          ) : diff.toggled.length === 0 ? (
-            <div className="py-8 text-center text-xs text-slate-400">No enabled/disabled changes.</div>
-          ) : (
-            diff.toggled.map((t) => (
-              <div
-                key={t.registry_id}
-                className="flex items-center justify-between gap-3 rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2 text-xs"
-              >
-                <div className="min-w-0">
-                  <div className="truncate font-medium text-slate-100">{t.mod_name}</div>
-                  <div className="truncate font-mono text-[11px] text-slate-500">
-                    {t.registry_id}
-                  </div>
-                </div>
-                <div className="flex shrink-0 items-center gap-2 font-mono text-[11px]">
-                  <span className={t.left_enabled ? "text-emerald-300" : "text-slate-400"}>
-                    {t.left_enabled ? "enabled" : "disabled"}
-                  </span>
-                  <ArrowRight className="h-3 w-3 text-slate-500" />
-                  <span className={t.right_enabled ? "text-emerald-300" : "text-rose-300"}>
-                    {t.right_enabled ? "enabled" : "disabled"}
-                  </span>
-                </div>
-              </div>
-            ))
-          )}
+      {errorMsg && (
+        <div className="mx-5 mt-2.5 flex items-start gap-2 rounded-md border border-rose-500/40 bg-rose-500/10 p-2.5 text-xs text-rose-200">
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+          <span>{errorMsg}</span>
         </div>
+      )}
+
+      {/* Main Workspace */}
+      {viewMode === "builder" ? (
+        <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-2">
+          <CompareSourcePane
+            leftItems={leftItems}
+            modsById={modsById}
+            comparison={comparison}
+            selectedIds={leftSelectedIds}
+            onSelectedIdsChange={setLeftSelectedIds}
+            pinnedSectionTitle={pinnedSectionTitle}
+            loading={leftLoading}
+            dragPayloadRef={dragPayloadRef}
+            onStageSingleMod={(regId) =>
+              applyStageMutation((prev) =>
+                stageSingleLeftMod({
+                  leftItems,
+                  stagedItems: prev,
+                  registryId: regId,
+                  targetSeparatorId: pinnedSeparatorId,
+                }),
+              )
+            }
+            onAlignMod={(regId) =>
+              applyStageMutation((prev) =>
+                alignSharedModToLeftNeighbor({
+                  leftItems,
+                  stagedItems: prev,
+                  registryId: regId,
+                }),
+              )
+            }
+            onStageMissing={() =>
+              applyStageMutation((prev) =>
+                stageMissingMods({
+                  leftItems,
+                  stagedItems: prev,
+                  selectedRegistryIds: leftSelectedIds,
+                  targetSeparatorId: pinnedSeparatorId,
+                }),
+              )
+            }
+          />
+
+          <CompareTargetPane
+            stagedItems={stagedRightItems}
+            modsById={modsById}
+            comparison={comparison}
+            selectedIds={rightSelectedIds}
+            onSelectedIdsChange={setRightSelectedIds}
+            pinnedSeparatorId={pinnedSeparatorId}
+            onTogglePinSeparator={(sepId) =>
+              setPinnedSeparatorId((prev) => (prev === sepId ? null : sepId))
+            }
+            undoCount={undoStack.length}
+            loading={rightLoading}
+            dragPayloadRef={dragPayloadRef}
+            onDropMods={(entries: StageModEntry[], target: StageDropTarget) =>
+              applyStageMutation((prev) => insertOrMoveModsIntoStage(prev, entries, target))
+            }
+            onMoveSeparator={handleMoveSeparator}
+            onToggleModEnabled={(idx) =>
+              applyStageMutation((prev) =>
+                prev.map((it, i) => (i === idx ? { ...it, enabled: !it.enabled } : { ...it })),
+              )
+            }
+            onRemoveItem={(idx) => {
+              const removed = stagedRightItems[idx];
+              if (removed?.type === "separator" && removed.id === pinnedSeparatorId) {
+                setPinnedSeparatorId(null);
+              }
+              if (removed?.type === "mod" && removed.registry_id) {
+                const rId = removed.registry_id.trim();
+                setRightSelectedIds((prev) => {
+                  if (!prev.has(rId)) return prev;
+                  const next = new Set(prev);
+                  next.delete(rId);
+                  return next;
+                });
+              }
+              applyStageMutation((prev) =>
+                prev.filter((_, i) => i !== idx).map((it) => ({ ...it })),
+              );
+            }}
+            onRemoveSelectedMods={() => {
+              if (rightSelectedIds.size === 0) return;
+              const toDrop = new Set(rightSelectedIds);
+              setRightSelectedIds(new Set());
+              applyStageMutation((prev) =>
+                prev
+                  .filter((it) => it.type !== "mod" || !toDrop.has((it.registry_id ?? "").trim()))
+                  .map((it) => ({ ...it })),
+              );
+            }}
+            onUndo={handleUndo}
+            onReset={handleReset}
+          />
+        </div>
+      ) : (
+        <CompareDiffSummary
+          diff={comparison.diffSummary}
+          loading={leftLoading || rightLoading}
+          onStageMod={(regId) =>
+            applyStageMutation((prev) =>
+              stageSingleLeftMod({
+                leftItems,
+                stagedItems: prev,
+                registryId: regId,
+                targetSeparatorId: pinnedSeparatorId,
+              }),
+            )
+          }
+        />
+      )}
+
+      {/* Footer Create & Activate Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-800 bg-slate-950/80 px-5 py-3">
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="flex items-center gap-2">
+            <label
+              htmlFor="compare-new-playset-name"
+              className="text-xs font-medium text-slate-300"
+            >
+              New Playset Name
+            </label>
+            <input
+              id="compare-new-playset-name"
+              type="text"
+              aria-label="New playset name"
+              disabled={creating}
+              value={newPlaysetName}
+              onChange={(e) => {
+                setNewPlaysetName(e.target.value);
+                setNameManuallyEdited(true);
+              }}
+              className="h-8 w-56 rounded-md border border-slate-700 bg-slate-950 px-2.5 text-xs text-slate-100 focus:border-cyan-500 focus:outline-none"
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-slate-400">
+            <span>
+              {stageDelta.totalMods} mods · {stageDelta.enabledMods} enabled
+            </span>
+            <span className="text-slate-600">|</span>
+            {stageDelta.isDirty ? (
+              <span className="text-cyan-300">
+                +{stageDelta.added} added · ~{stageDelta.moved} moved · !{stageDelta.toggled}{" "}
+                toggled · -{stageDelta.removed} removed
+              </span>
+            ) : (
+              <span>No staged changes</span>
+            )}
+            {stageDelta.notInstalledStagedCount > 0 && (
+              <span className="inline-flex items-center gap-1 rounded border border-amber-500/40 bg-amber-950/50 px-1.5 py-0.5 font-sans text-[11px] font-medium text-amber-300">
+                <AlertTriangle className="h-3 w-3" />
+                {stageDelta.notInstalledStagedCount} not installed
+              </span>
+            )}
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            disabled={creating}
+            onClick={handleRequestClose}
+            className="h-8 rounded-md border border-slate-700 bg-slate-800 px-3 text-xs font-medium text-slate-300 hover:bg-slate-700 disabled:opacity-40"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            disabled={createDisabled}
+            onClick={() => void handleCreateAndActivate()}
+            className="inline-flex h-8 items-center gap-1.5 rounded-md bg-cyan-600 px-3.5 text-xs font-semibold text-white hover:bg-cyan-500 disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            {creating ? (
+              <>
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                Creating &amp; indexing…
+              </>
+            ) : (
+              "Create & Load Playset"
+            )}
+          </button>
+        </div>
+      </div>
     </ModalShell>
   );
 }

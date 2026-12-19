@@ -34,5 +34,5 @@ Browser UI (React, web/src)  ──HTTP──▶  FastAPI server (stellaris_code
 ## Frontend (`web/src/`)
 
 - Single React 19 + TypeScript + Tailwind v4 app built with Vite into `stellaris_codex/static/` so Python-only users do not need Node.js.
-- Modular view and triage components including `web/src/components/conflicts/` (`ConflictFilterBar.tsx`, `ConflictBulkBar.tsx`, `ConflictRow.tsx`, `ReorderPreviewModal.tsx`) and `web/src/components/validate/` (`BaselineAuditPanel.tsx`).
+- Modular view, staging, and triage components including `web/src/components/compare/` (`CompareSourcePane.tsx`, `CompareTargetPane.tsx`, `CompareDiffSummary.tsx`) backed by `web/src/utils/playsetStaging.ts`, `web/src/components/conflicts/` (`ConflictFilterBar.tsx`, `ConflictBulkBar.tsx`, `ConflictRow.tsx`, `ReorderPreviewModal.tsx`), and `web/src/components/validate/` (`BaselineAuditPanel.tsx`).
 - All HTTP requests go through `requestJson()` in `web/src/api/client.ts`.

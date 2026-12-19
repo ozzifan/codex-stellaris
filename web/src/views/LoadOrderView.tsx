@@ -1562,9 +1562,14 @@ export function LoadOrderView({
         open={compareOpen}
         currentSlug={playset?.slug ?? null}
         playsets={playsets}
+        mods={mods}
         initialLeftSlug={compareLeftSlug}
         initialRightSlug={compareRightSlug}
         initialLeftSnapshot={compareLeftSnapshot}
+        onActivatedPlayset={async (created) => {
+          const warn = created.triage_warning ? ` (${created.triage_warning})` : "";
+          await onPlaysetChanged?.(`Created and loaded playset "${created.name}".${warn}`);
+        }}
         onClose={() => setCompareOpen(false)}
       />
 

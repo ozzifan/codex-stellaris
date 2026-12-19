@@ -10,6 +10,7 @@ import type {
   ConflictDiffResponse,
   ConflictListResponse,
   CreatePatchEntryRequest,
+  CreatePlaysetResponse,
   DependencyFixApplyResponse,
   DependencyFixPreviewResponse,
   DependencyFixStrategy,
@@ -165,8 +166,10 @@ export const api = {
     name: string;
     slug?: string;
     clone_from?: string;
-  }): Promise<PlaysetDetail> {
-    return requestJson<PlaysetDetail>("/api/playsets", {
+    items?: PlaysetItemDto[];
+    activate?: boolean;
+  }): Promise<CreatePlaysetResponse> {
+    return requestJson<CreatePlaysetResponse>("/api/playsets", {
       method: "POST",
       body: JSON.stringify(payload),
     });
