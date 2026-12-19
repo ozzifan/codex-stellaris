@@ -646,6 +646,10 @@ class CodexState:
             return self.world_index
 
     def status_payload(self) -> dict[str, Any]:
+        # Read the indexing state BEFORE the world index. reindex() swaps in the new
+        # world index and only then marks itself "ready", so reading in this order
+        # means a "ready" status never comes with the previous (possibly empty) index.
+        indexing = self.indexing_payload()
         lock_acquired = self._lock.acquire(blocking=not self.is_indexing())
         try:
             active_ps = self.get_active_playset()
@@ -740,7 +744,7 @@ class CodexState:
             "additive_merges": scope_counts["additive_merge"],
             "duplicate_ok": scope_counts["duplicate_ok"],
             "parse_warnings": warnings,
-            "indexing": self.indexing_payload(),
+            "indexing": indexing,
             "last_workshop_sync": asdict(last_sync) if last_sync is not None else None,
         }
 
