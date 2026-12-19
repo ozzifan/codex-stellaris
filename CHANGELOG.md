@@ -4,6 +4,9 @@ All notable changes to **Codex: Stellaris** will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- Right after indexing finished, the status could briefly report the index as ready while still showing the previous mod list (for example 0 active mods) until the next refresh.
+
 ## [0.1.0-beta.3] - 2026-12-19
 
 Third public pre-release, for testing. Python package version `0.1.0b3`.
