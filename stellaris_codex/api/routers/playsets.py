@@ -122,6 +122,7 @@ def create_playset(
             updated_at=_utc_now_iso(),
             items=items,
         )
+        prev_active_slug = state.active_slug
         state.store.save_playset(ps, create_auto_snapshot=False)
 
         triage_warning: str | None = None
@@ -133,7 +134,19 @@ def create_playset(
 
         if req.activate or state.active_slug is None:
             state._save_active_slug(ps.slug)
-            state.resolve_active()
+            try:
+                state.resolve_active()
+            except Exception:
+                try:
+                    state.triage_store.delete_triage(ps.slug)
+                except OSError:
+                    pass
+                try:
+                    state.store.delete_playset(ps.slug)
+                except OSError:
+                    pass
+                state._save_active_slug(prev_active_slug)
+                raise
 
         return {
             **asdict(ps),

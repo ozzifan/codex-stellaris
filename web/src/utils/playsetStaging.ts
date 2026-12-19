@@ -828,6 +828,10 @@ export function stageSingleLeftMod(params: {
     return insertOrMoveModsIntoStage(stagedItems, [entry], pinnedTarget);
   }
 
+  if (CODEX_PATCH_ID_RE.test(regId)) {
+    return insertOrMoveModsIntoStage(stagedItems, [entry], { kind: "end" });
+  }
+
   for (let i = leftModIndex - 1; i >= 0; i -= 1) {
     const cand = leftItems[i];
     if (cand.type !== "mod" || typeof cand.registry_id !== "string") continue;
@@ -854,51 +858,64 @@ export function alignSharedModToLeftNeighbor(params: {
     return stagedItems.map(cloneStageItem);
   }
 
-  const leftModIndex = leftItems.findIndex(
-    (item) => item.type === "mod" && item.registry_id?.trim() === regId,
-  );
-  if (leftModIndex === -1) {
-    return stagedItems.map(cloneStageItem);
-  }
-
-  const stagedIndexByModId = new Map<string, number>();
-  let existsInStage = false;
+  const stagedByModId = new Map<string, { itemIndex: number; pos: number }>();
+  let modPos = 0;
   stagedItems.forEach((item, idx) => {
     if (item.type === "mod" && typeof item.registry_id === "string") {
       const id = item.registry_id.trim();
       if (!id) return;
-      if (id === regId) {
-        existsInStage = true;
-      } else if (!stagedIndexByModId.has(id)) {
-        stagedIndexByModId.set(id, idx);
+      modPos += 1;
+      if (!stagedByModId.has(id)) {
+        stagedByModId.set(id, { itemIndex: idx, pos: modPos });
       }
     }
   });
 
-  if (!existsInStage) {
+  if (!stagedByModId.has(regId)) {
     return stagedItems.map(cloneStageItem);
   }
 
-  for (let i = leftModIndex - 1; i >= 0; i -= 1) {
-    const cand = leftItems[i];
-    if (cand.type !== "mod" || typeof cand.registry_id !== "string") continue;
-    const neighborIdx = stagedIndexByModId.get(cand.registry_id.trim());
-    if (neighborIdx !== undefined) {
+  // Build shared Left/Stage sequence and anchor strictly on LIS members (mods already in relative order)
+  const shared: Array<{ regId: string; itemIndex: number; pos: number }> = [];
+  const seenLeft = new Set<string>();
+  let targetSharedIdx = -1;
+
+  for (const lItem of leftItems) {
+    if (lItem.type !== "mod" || typeof lItem.registry_id !== "string") continue;
+    const id = lItem.registry_id.trim();
+    if (!id || seenLeft.has(id)) continue;
+    seenLeft.add(id);
+    const stagedInfo = stagedByModId.get(id);
+    if (!stagedInfo) continue;
+    if (id === regId) {
+      targetSharedIdx = shared.length;
+    }
+    shared.push({ regId: id, itemIndex: stagedInfo.itemIndex, pos: stagedInfo.pos });
+  }
+
+  if (targetSharedIdx === -1) {
+    return stagedItems.map(cloneStageItem);
+  }
+
+  const lisIndexSet = computeLisIndexSet(shared.map((m) => m.pos));
+  if (lisIndexSet.has(targetSharedIdx)) {
+    return stagedItems.map(cloneStageItem);
+  }
+
+  for (let k = targetSharedIdx - 1; k >= 0; k -= 1) {
+    if (lisIndexSet.has(k)) {
       return insertOrMoveModsIntoStage(stagedItems, [{ registry_id: regId }], {
         kind: "after",
-        itemIndex: neighborIdx,
+        itemIndex: shared[k].itemIndex,
       });
     }
   }
 
-  for (let i = leftModIndex + 1; i < leftItems.length; i += 1) {
-    const cand = leftItems[i];
-    if (cand.type !== "mod" || typeof cand.registry_id !== "string") continue;
-    const nextSharedIdx = stagedIndexByModId.get(cand.registry_id.trim());
-    if (nextSharedIdx !== undefined) {
+  for (let k = targetSharedIdx + 1; k < shared.length; k += 1) {
+    if (lisIndexSet.has(k)) {
       return insertOrMoveModsIntoStage(stagedItems, [{ registry_id: regId }], {
         kind: "before",
-        itemIndex: nextSharedIdx,
+        itemIndex: shared[k].itemIndex,
       });
     }
   }

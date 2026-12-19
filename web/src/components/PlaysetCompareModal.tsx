@@ -63,6 +63,30 @@ function pruneSelectedModIds(prev: Set<string>, items: PlaysetItemDto[]): Set<st
   return next.size === prev.size ? prev : next;
 }
 
+function removeIdsFromSet(prev: Set<string>, ids: Iterable<string>): Set<string> {
+  if (prev.size === 0) return prev;
+  let changed = false;
+  const next = new Set(prev);
+  for (const rawId of ids) {
+    const id = rawId.trim();
+    if (id && next.delete(id)) {
+      changed = true;
+    }
+  }
+  return changed ? next : prev;
+}
+
+const NON_TEXT_INPUT_TYPES = new Set(["checkbox", "radio", "button", "submit", "reset"]);
+
+function isTextEntryElement(el: Element | null): boolean {
+  if (!(el instanceof HTMLElement)) return false;
+  if (el.isContentEditable || el instanceof HTMLTextAreaElement) return true;
+  if (el instanceof HTMLInputElement) {
+    return !NON_TEXT_INPUT_TYPES.has((el.type || "text").toLowerCase());
+  }
+  return false;
+}
+
 function areStageItemsEqual(a: PlaysetItemDto[], b: PlaysetItemDto[]): boolean {
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i += 1) {
@@ -372,6 +396,7 @@ export function PlaysetCompareModal({
 
   const applyStageMutation = useCallback(
     (computeNext: (prev: PlaysetItemDto[]) => PlaysetItemDto[]) => {
+      if (creating) return;
       setStagedState((prev) => {
         const next = computeNext(prev.items);
         if (areStageItemsEqual(prev.items, next)) {
@@ -385,11 +410,11 @@ export function PlaysetCompareModal({
         return { items: next, undoStack: nextStack };
       });
     },
-    [],
+    [creating],
   );
 
   const handleUndo = useCallback(() => {
-    if (undoStack.length === 0) return;
+    if (creating || undoStack.length === 0) return;
     const restored = undoStack[undoStack.length - 1];
     setStagedState((prev) => {
       if (prev.undoStack.length === 0) return prev;
@@ -400,27 +425,20 @@ export function PlaysetCompareModal({
       };
     });
     setRightSelectedIds((prev) => pruneSelectedModIds(prev, restored));
-  }, [undoStack]);
+  }, [creating, undoStack]);
 
   const handleReset = useCallback(() => {
-    if (!comparison.stageDelta.isDirty) return;
+    if (creating || !comparison.stageDelta.isDirty) return;
     applyStageMutation(() => cloneItems(baseRightItems));
     setRightSelectedIds((prev) => pruneSelectedModIds(prev, baseRightItems));
-  }, [comparison.stageDelta.isDirty, applyStageMutation, baseRightItems]);
+  }, [creating, comparison.stageDelta.isDirty, applyStageMutation, baseRightItems]);
 
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (creating) return;
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "z") {
-        const active = document.activeElement;
-        if (
-          active instanceof HTMLElement &&
-          (active.tagName === "INPUT" ||
-            active.tagName === "TEXTAREA" ||
-            active.tagName === "SELECT" ||
-            active.isContentEditable)
-        ) {
+        if (isTextEntryElement(document.activeElement)) {
           return;
         }
         if (undoStack.length > 0) {
@@ -548,6 +566,10 @@ export function PlaysetCompareModal({
   };
 
   const { stageDelta } = comparison;
+  const trimmedNewNameLower = newPlaysetName.trim().toLowerCase();
+  const duplicatePlaysetName =
+    trimmedNewNameLower.length > 0 &&
+    playsets.some((p) => p.name.trim().toLowerCase() === trimmedNewNameLower);
   const createDisabled =
     creating ||
     rightLoading ||
@@ -577,9 +599,10 @@ export function PlaysetCompareModal({
           <div className="inline-flex rounded-lg border border-slate-700 bg-slate-950 p-0.5 text-xs">
             <button
               type="button"
+              disabled={creating}
               aria-pressed={viewMode === "builder"}
               onClick={() => setViewMode("builder")}
-              className={`rounded-md px-2.5 py-1 font-medium transition ${
+              className={`rounded-md px-2.5 py-1 font-medium transition disabled:opacity-50 ${
                 viewMode === "builder"
                   ? "bg-cyan-600/25 text-cyan-200 ring-1 ring-cyan-500/40"
                   : "text-slate-400 hover:text-slate-200"
@@ -589,9 +612,10 @@ export function PlaysetCompareModal({
             </button>
             <button
               type="button"
+              disabled={creating}
               aria-pressed={viewMode === "summary"}
               onClick={() => setViewMode("summary")}
-              className={`rounded-md px-2.5 py-1 font-medium transition ${
+              className={`rounded-md px-2.5 py-1 font-medium transition disabled:opacity-50 ${
                 viewMode === "summary"
                   ? "bg-cyan-600/25 text-cyan-200 ring-1 ring-cyan-500/40"
                   : "text-slate-400 hover:text-slate-200"
@@ -714,7 +738,10 @@ export function PlaysetCompareModal({
 
       {/* Main Workspace */}
       {viewMode === "builder" ? (
-        <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-2">
+        <div
+          inert={creating || undefined}
+          className={`grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-2 ${creating ? "pointer-events-none opacity-60" : ""}`}
+        >
           <CompareSourcePane
             leftItems={leftItems}
             modsById={modsById}
@@ -723,8 +750,10 @@ export function PlaysetCompareModal({
             onSelectedIdsChange={setLeftSelectedIds}
             pinnedSectionTitle={pinnedSectionTitle}
             loading={leftLoading}
+            disabled={creating}
             dragPayloadRef={dragPayloadRef}
-            onStageSingleMod={(regId) =>
+            onStageSingleMod={(regId) => {
+              if (creating) return;
               applyStageMutation((prev) =>
                 stageSingleLeftMod({
                   leftItems,
@@ -732,18 +761,25 @@ export function PlaysetCompareModal({
                   registryId: regId,
                   targetSeparatorId: pinnedSeparatorId,
                 }),
-              )
-            }
-            onAlignMod={(regId) =>
+              );
+              setLeftSelectedIds((prev) => removeIdsFromSet(prev, [regId]));
+            }}
+            onAlignMod={(regId) => {
+              if (creating) return;
               applyStageMutation((prev) =>
                 alignSharedModToLeftNeighbor({
                   leftItems,
                   stagedItems: prev,
                   registryId: regId,
                 }),
-              )
-            }
-            onStageMissing={() =>
+              );
+              setLeftSelectedIds((prev) => removeIdsFromSet(prev, [regId]));
+            }}
+            onStageMissing={() => {
+              if (creating) return;
+              const stagedIds = [...leftSelectedIds].filter(
+                (id) => comparison.leftByRegId.get(id)?.status === "only_left",
+              );
               applyStageMutation((prev) =>
                 stageMissingMods({
                   leftItems,
@@ -751,8 +787,11 @@ export function PlaysetCompareModal({
                   selectedRegistryIds: leftSelectedIds,
                   targetSeparatorId: pinnedSeparatorId,
                 }),
-              )
-            }
+              );
+              if (stagedIds.length > 0) {
+                setLeftSelectedIds((prev) => removeIdsFromSet(prev, stagedIds));
+              }
+            }}
           />
 
           <CompareTargetPane
@@ -762,15 +801,21 @@ export function PlaysetCompareModal({
             selectedIds={rightSelectedIds}
             onSelectedIdsChange={setRightSelectedIds}
             pinnedSeparatorId={pinnedSeparatorId}
-            onTogglePinSeparator={(sepId) =>
-              setPinnedSeparatorId((prev) => (prev === sepId ? null : sepId))
-            }
+            onTogglePinSeparator={(sepId) => {
+              if (creating) return;
+              setPinnedSeparatorId((prev) => (prev === sepId ? null : sepId));
+            }}
             undoCount={undoStack.length}
             loading={rightLoading}
+            disabled={creating}
             dragPayloadRef={dragPayloadRef}
-            onDropMods={(entries: StageModEntry[], target: StageDropTarget) =>
-              applyStageMutation((prev) => insertOrMoveModsIntoStage(prev, entries, target))
-            }
+            onDropMods={(entries: StageModEntry[], target: StageDropTarget) => {
+              if (creating) return;
+              const placedIds = entries.map((e) => e.registry_id);
+              applyStageMutation((prev) => insertOrMoveModsIntoStage(prev, entries, target));
+              setLeftSelectedIds((prev) => removeIdsFromSet(prev, placedIds));
+              setRightSelectedIds((prev) => removeIdsFromSet(prev, placedIds));
+            }}
             onMoveSeparator={handleMoveSeparator}
             onToggleModEnabled={(idx) =>
               applyStageMutation((prev) =>
@@ -778,25 +823,21 @@ export function PlaysetCompareModal({
               )
             }
             onRemoveItem={(idx) => {
+              if (creating) return;
               const removed = stagedRightItems[idx];
               if (removed?.type === "separator" && removed.id === pinnedSeparatorId) {
                 setPinnedSeparatorId(null);
               }
               if (removed?.type === "mod" && removed.registry_id) {
                 const rId = removed.registry_id.trim();
-                setRightSelectedIds((prev) => {
-                  if (!prev.has(rId)) return prev;
-                  const next = new Set(prev);
-                  next.delete(rId);
-                  return next;
-                });
+                setRightSelectedIds((prev) => removeIdsFromSet(prev, [rId]));
               }
               applyStageMutation((prev) =>
                 prev.filter((_, i) => i !== idx).map((it) => ({ ...it })),
               );
             }}
             onRemoveSelectedMods={() => {
-              if (rightSelectedIds.size === 0) return;
+              if (creating || rightSelectedIds.size === 0) return;
               const toDrop = new Set(rightSelectedIds);
               setRightSelectedIds(new Set());
               applyStageMutation((prev) =>
@@ -810,20 +851,28 @@ export function PlaysetCompareModal({
           />
         </div>
       ) : (
-        <CompareDiffSummary
-          diff={comparison.diffSummary}
-          loading={leftLoading || rightLoading}
-          onStageMod={(regId) =>
-            applyStageMutation((prev) =>
-              stageSingleLeftMod({
-                leftItems,
-                stagedItems: prev,
-                registryId: regId,
-                targetSeparatorId: pinnedSeparatorId,
-              }),
-            )
-          }
-        />
+        <div
+          inert={creating || undefined}
+          className={`flex min-h-0 flex-1 flex-col ${creating ? "pointer-events-none opacity-60" : ""}`}
+        >
+          <CompareDiffSummary
+            diff={comparison.diffSummary}
+            loading={leftLoading || rightLoading}
+            disabled={creating}
+            onStageMod={(regId) => {
+              if (creating) return;
+              applyStageMutation((prev) =>
+                stageSingleLeftMod({
+                  leftItems,
+                  stagedItems: prev,
+                  registryId: regId,
+                  targetSeparatorId: pinnedSeparatorId,
+                }),
+              );
+              setLeftSelectedIds((prev) => removeIdsFromSet(prev, [regId]));
+            }}
+          />
+        </div>
       )}
 
       {/* Footer Create & Activate Bar */}
@@ -850,6 +899,13 @@ export function PlaysetCompareModal({
             />
           </div>
 
+          {duplicatePlaysetName && (
+            <span className="inline-flex items-center gap-1 rounded border border-amber-500/40 bg-amber-950/50 px-2 py-0.5 text-[11px] font-medium text-amber-200">
+              <AlertTriangle className="h-3 w-3 text-amber-400" />
+              Name already exists (Apply to Paradox matches launcher playsets by name)
+            </span>
+          )}
+
           <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-slate-400">
             <span>
               {stageDelta.totalMods} mods · {stageDelta.enabledMods} enabled
@@ -859,6 +915,7 @@ export function PlaysetCompareModal({
               <span className="text-cyan-300">
                 +{stageDelta.added} added · ~{stageDelta.moved} moved · !{stageDelta.toggled}{" "}
                 toggled · -{stageDelta.removed} removed
+                {stageDelta.separatorChanged ? " · sections edited" : ""}
               </span>
             ) : (
               <span>No staged changes</span>
@@ -873,6 +930,11 @@ export function PlaysetCompareModal({
         </div>
 
         <div className="flex items-center gap-2">
+          {creating && (
+            <span className="text-[11px] text-slate-400">
+              Indexing can take up to a minute for large playsets…
+            </span>
+          )}
           <button
             type="button"
             disabled={creating}

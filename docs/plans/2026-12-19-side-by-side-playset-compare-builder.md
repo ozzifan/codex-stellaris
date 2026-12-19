@@ -263,7 +263,7 @@ Expected: FAIL (`PlaysetCompareModal` still renders the old single-column diff v
    - In `CompareTargetPane.tsx`, compute `before` vs. `after` drop indicator from pointer `clientY` relative to row `getBoundingClientRect()` midpoint (defaulting to `"before"` when `height === 0` in JSDOM unless `data-drop-position` / bottom-half `clientY` is passed), and highlight section separator drops (`{ kind: "section", separatorIndex }`).
 3. Upgrade `web/src/components/PlaysetCompareModal.tsx`:
    - Guard async `api.getPlayset` / `api.listPlaysetSnapshots` effects with cleanup cancellation flags (`let cancelled = false`) per effect run so rapid Left/Right selector changes never apply stale responses.
-   - Push deep-cloned `stagedRightItems` onto a 30-entry `undoStack` before every staging mutation; support `Undo` button, `Ctrl+Z` / `Cmd+Z` (when `document.activeElement` is not an `INPUT`, `TEXTAREA`, or `SELECT`), and `Reset`.
+   - Push deep-cloned `stagedRightItems` onto a 30-entry `undoStack` before every staging mutation; support `Undo` button, `Ctrl+Z` / `Cmd+Z` (skipping text-entry inputs, `<textarea>`, and `contentEditable` elements while allowing checkboxes and `<select>` dropdowns), and `Reset`.
    - Wire `ModalShell` with `closeDisabled={creating}` and `onClose={handleRequestClose}` (`window.confirm("Discard unsaved staged playset changes?")` when `stageDelta.isDirty`).
 4. In `web/src/views/LoadOrderView.tsx:1561-1569`, pass `mods={mods}` and:
    ```tsx

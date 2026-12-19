@@ -23,11 +23,11 @@ This specification upgrades **Compare Playsets & Snapshots** (`PlaysetCompareMod
 - **Two-pane side-by-side workspace (`95vw × 90vh`, `max-w-[1760px]`) with mode toggle:** Default to **Side-by-Side Builder** mode with an instant header segmented switch to **Diff Summary** (`Moved / Added / Removed / Toggled`, computed live for `Left → Staged Right`).
 - **Multi-select & order-preserving cross-pane drag-and-drop:**
   - Select one or many mods on the Left via row checkboxes, `Ctrl/Cmd+Click`, `Shift+Click` range selection across visible rows, **Select Visible (N)**, or **Select Section** on a Left separator header (`Not Installed` mods without a local `.mod` descriptor are badged and excluded from `Select Visible` / `Select Section` bulk selectors so uninstalled Workshop ghosts are never pulled in by accident).
-  - Dragging any selected Left mod drags the entire Left selection **in Left's top-to-bottom load-order sequence** (preserving relative load order regardless of click order); dragging an unselected Left mod drags that single mod.
+  - Dragging any selected Left mod drags the entire Left selection **in Left's top-to-bottom load-order sequence** (preserving relative load order regardless of click order); dragging an unselected Left mod drags that single mod. Once mods are placed (via drag-and-drop, `Stage Missing →`, `+ Stage`, `Align →`, or `Diff Summary`), the placed mods are cleared from Left and Right selections so subsequent drags never move earlier placements.
   - Dropping between rows (`before` top half / `after` bottom half of any Right row, even while Right is search-filtered!) resolves against the true index in `stagedRightItems`; dropping onto a Right **Section Separator** appends to the bottom of that section.
   - Keyboard and no-drag actions with meaningful destinations:
     - Left toolbar **`Stage Missing (K) →`** bulk-inserts only the **Left-only** mods in the current selection (into a pinned Right target section, or before trailing Codex patches) so `Select Visible` under `All` never dumps already-shared mods to the tail.
-    - Per-row Left actions: `Only in Left` rows show **`+ Stage`** (into pinned Right section if set, otherwise immediately after the nearest preceding shared Left neighbor in `stagedRightItems`, or before trailing Codex patches if no shared neighbor exists); shared rows whose **relative order** differs show **`Align →`** (repositions the mod in `stagedRightItems` immediately after its nearest preceding shared Left neighbor, or before the first shared neighbor); shared rows already in matching relative order show no redundant move button.
+    - Per-row Left actions: `Only in Left` rows show **`+ Stage`** (into pinned Right section if set; otherwise at `{ kind: "end" }` when the mod itself matches `^(?:mod\/)?codex_patch_`, or immediately after the nearest preceding shared Left neighbor in `stagedRightItems`, falling back to `{ kind: "end" }`); shared rows whose **relative order** differs show **`Align →`** (anchoring strictly on **in-order LIS members**—immediately `after` the nearest preceding LIS member, or `before` the nearest following LIS member if none precedes it—so every click strictly reduces `Order Differs` by at least 1); shared rows already in matching relative order show no redundant move button.
 - **Duplicate-free staging & live Right-pane editing:**
   - Missing mods enter `stagedRightItems` preserving Left's `enabled` state (`enabled: leftItem.enabled`) and `note` with a `+ Added` badge (and flip to `Added → #K` on the Left so users immediately see what has already been pulled over).
   - Mods already present in `stagedRightItems` are **repositioned** on drop/align (preserving their existing Right `enabled` flag and `note`) with a `Moved (was #N)` badge—never creating duplicate `registry_id` entries.
@@ -40,7 +40,7 @@ This specification upgrades **Compare Playsets & Snapshots** (`PlaysetCompareMod
 
 ### Non-Goals
 - Mutating either the Left or Right playset in place from the Compare modal—output always creates and activates a **new** playset so original playsets remain untouched baselines.
-- Running full VFS/Clausewitz conflict resolution on every drag inside the modal—staging edits are instant in-memory operations; `WorldIndex` resolves once under `state._lock` when **Create & Load Playset** is clicked (~1–3.5s on 100+ mods, longer if newly staged mods have no cached manifest yet, during which the modal displays a busy state and disables close).
+- Running full VFS/Clausewitz conflict resolution on every drag inside the modal—staging edits are instant in-memory operations; `WorldIndex` resolves once under `state._lock` when **Create & Load Playset** is clicked (~1–45s depending on playset size and uncached manifests, during which the modal displays a busy notice, disables pane mutations with `inert`, and disables close).
 - Mutating Paradox Launcher files (`dlc_load.json` / `launcher-v2.sqlite`) during Compare save—users review the newly loaded playset in Codex and click **Apply to Paradox** when ready.
 
 ### Anti-Goals & Hard Constraints
@@ -111,7 +111,7 @@ Under `with state._lock:`:
 5. `triage_warning: str | None = None`: if `src_slug is not None`, call `state.triage_store.copy_triage(src_slug, ps.slug)` inside `try ... except OSError as exc:`—capturing `triage_warning = f"Could not copy triage sidecar from '{src_slug}': {exc}"` instead of failing with `HTTP 500` after saving `<slug>.json`.
 6. If `req.activate or state.active_slug is None`:
    - `state._save_active_slug(ps.slug)`
-   - `state.resolve_active()` *(runs synchronously under re-entrant `state._lock`, ~1–3.5s for 100–150 cached mods or longer if newly staged mods build manifests on first activation)*.
+   - Run `state.resolve_active()` synchronously under re-entrant `state._lock` (~1–45s depending on playset size and uncached manifests); if `resolve_active()` raises, delete the newly written `<slug>.json` and `.triage/<slug>.json` and restore `prev_active_slug` so retries never accumulate orphaned playsets.
 7. Build response `resp = {**asdict(ps), "activated": state.active_slug == ps.slug}` (plus `"triage_warning": triage_warning` when non-null) and return `resp`.
 
 ---
@@ -142,9 +142,9 @@ Under `with state._lock:`:
        - `{ kind: "end" }` (inserts at `findDefaultTailInsertIndex(stagedItems)`)
      - Maps any `registry_id` already in `stagedItems` to its existing `PlaysetItemDto` (preserving Right's `enabled` state and `note`), and builds `makeModItemDto(m.registry_id, m.enabled ?? true, m.note ?? "")` for newly added Left mods (carrying over Left's `enabled` flag!).
    - **Meaningful non-drag button destinations:**
-     - **Toolbar `Stage Missing (K) →`:** Filters the Left selection to `"only_left"` mods only and inserts them into the pinned Right target section (if set) or `{ kind: "end" }`. Shared mods in a bulk selection are never dumped to the tail by this button.
-     - **Per-row `+ Stage` (on `"only_left"` rows):** If a Right section is pinned as `Target`, inserts into that section; otherwise inserts immediately `after` the nearest preceding Left mod that already exists in `stagedRightItems` (or `{ kind: "end" }` if none exists).
-     - **Per-row `Align →` (on `"in_both_reordered"` rows):** Repositions that mod in `stagedRightItems` immediately `after` its nearest preceding shared Left neighbor (or `before` the first shared Left neighbor if none precedes it). `"in_both_same"` rows omit any move button.
+     - **Toolbar `Stage Missing (K) →`:** Filters the Left selection to `"only_left"` mods only and inserts them into the pinned Right target section (if set) or `{ kind: "end" }`, then clears those staged IDs from the Left selection. Shared mods in a bulk selection are never dumped to the tail by this button.
+     - **Per-row `+ Stage` (on `"only_left"` rows):** If a Right section is pinned as `Target`, inserts into that section; else if the mod matches `CODEX_PATCH_ID_RE`, inserts at `{ kind: "end" }`; otherwise inserts immediately `after` the nearest preceding Left mod that already exists in `stagedRightItems` (or `{ kind: "end" }` if none exists).
+     - **Per-row `Align →` (on `"in_both_reordered"` rows):** Anchors strictly on shared mods that are already members of the Left/Stage LIS (`"in_both_same"` / in-order shared mods): repositions the mod immediately `after` the nearest preceding LIS member, or `before` the nearest following LIS member when none precedes it. `"in_both_same"` rows omit any move button.
 
 ---
 
@@ -179,9 +179,9 @@ Under `with state._lock:`:
 - **Diff Summary Mode (`CompareDiffSummary.tsx`):**
   - Preserves the 4-tab compact view (`Moved`, `Added`, `Removed`, `Toggled` + `unchanged` count), explicitly labeled `Left (<Left Label>) vs. Staged Right (<Right Label>)`, with a 1-click **`+ Stage in Right`** button on `Removed` rows (`Only in Left`).
 - **Footer Create & Activate Bar:**
-  - **New Playset Name** input (defaulting to a unique `${rightName} (Merged)` name), **staged delta summary vs. Right baseline** (`N mods · E enabled` + `+A added · ~M moved · !T toggled · -R removed` or `No staged changes`, plus amber `⚠ U not installed` if `notInstalledStagedCount > 0`), `Cancel`, and **`Create & Load Playset`** button.
-  - Disabled guard & busy state: **`Create & Load Playset`** is disabled when `creating`, when `stagedModCount === 0`, or when `!isDirty && !rightSnapshot` (preventing accidental no-op clones of Current State or 0-mod playset activation). While `creating` is true, renders a spinner with `"Creating & indexing…"` and locks modal dismissal.
-  - On submit: calls `api.createPlayset({ name, clone_from: rightSlug || undefined, items: stagedRightItems, activate: true })`, awaits `onActivatedPlayset?.(created)` (`App.tsx` refreshes status, active playset, mods, and conflicts), shows toast `Created and loaded playset "${created.name}".` (appending `triage_warning` if present), and closes the modal.
+  - **New Playset Name** input (defaulting to a unique `${rightName} (Merged)` name, with an inline amber warning if a manually typed name matches an existing playset's name since Paradox Launcher sync matches playsets by name), **staged delta summary vs. Right baseline** (`N mods · E enabled` + `+A added · ~M moved · !T toggled · -R removed` + `· sections edited` when `separatorChanged` is true, or `No staged changes`, plus amber `⚠ U not installed` if `notInstalledStagedCount > 0`), `Cancel`, and **`Create & Load Playset`** button.
+  - Disabled guard & busy state: **`Create & Load Playset`** is disabled when `creating`, when `rightLoading` or `rightError !== null`, when `stagedModCount === 0`, or when `!isDirty && !rightSnapshot` (preventing accidental no-op clones of Current State or 0-mod playset activation). While `creating` is true, renders a spinner with `"Creating & indexing…"` + `"Indexing can take up to a minute for large playsets…"`, locks pane mutations (`inert` + `disabled`), and locks modal dismissal.
+  - On submit: calls `api.createPlayset({ name, clone_from: rightSlug || undefined, items: stagedRightItems, activate: true })`, awaits `onActivatedPlayset?.(created)` (`App.tsx` refreshes status, active playset, mods, and conflicts; both Compare and top-bar Clone surface `triage_warning` in the toast if present), and closes the modal.
 
 ---
 

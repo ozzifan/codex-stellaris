@@ -3448,3 +3448,60 @@ def test_status_never_reports_ready_with_the_previous_index(tmp_path: Path, monk
     status = client.get("/api/status").json()
     assert status["indexing"]["state"] == "ready"
     assert status["active_mods"] == 2
+
+
+def test_create_playset_rolls_back_file_triage_and_active_slug_if_resolve_active_raises(
+    tmp_path: Path, monkeypatch
+):
+    """If resolve_active() raises after save_playset, no orphaned playset or triage file remains on retry."""
+    import pytest
+
+    game, user, data = _setup_fixture_env(tmp_path)
+    mod_a = "mod/ugc_683230077.mod"
+    mod_b = "mod/ugc_999999999.mod"
+
+    app = create_app(paths=discover_paths(game_dir=game, user_dir=user), data_root=data)
+    state = app.state.codex
+    client = TestClient(
+        app,
+        base_url="http://127.0.0.1:8765",
+        headers={"X-Codex-Request": "1"},
+        raise_server_exceptions=False,
+    )
+
+    assert client.post("/api/playsets", json={"name": "Base", "slug": "base"}).status_code == 200
+    assert (
+        client.put(
+            "/api/playsets/base",
+            json={"items": [{"type": "mod", "registry_id": mod_a, "enabled": True}]},
+        ).status_code
+        == 200
+    )
+    assert client.post("/api/playsets/base/activate").status_code == 200
+    state.triage_store.accept_conflicts("base", {"fp_base_rollback": {"conflict_id": "c-1"}})
+    assert state.active_slug == "base"
+
+    def boom() -> None:
+        raise RuntimeError("simulated index explosion")
+
+    monkeypatch.setattr(state, "resolve_active", boom)
+
+    for _ in range(2):
+        r = client.post(
+            "/api/playsets",
+            json={
+                "name": "Merged",
+                "clone_from": "base",
+                "items": [{"type": "mod", "registry_id": mod_b, "enabled": True}],
+                "activate": True,
+            },
+        )
+        assert r.status_code == 500
+
+    assert state.active_slug == "base"
+    assert not (state.playsets_dir / "merged.json").exists()
+    assert not (state.playsets_dir / "merged-2.json").exists()
+    assert not (state.playsets_dir / ".triage" / "merged.json").exists()
+    assert not (state.playsets_dir / ".triage" / "merged-2.json").exists()
+    with pytest.raises(FileNotFoundError):
+        state.store.get_playset("merged")

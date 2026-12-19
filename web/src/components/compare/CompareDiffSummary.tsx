@@ -7,10 +7,16 @@ type DiffTab = "moved" | "added" | "removed" | "toggled";
 interface CompareDiffSummaryProps {
   diff: PlaysetDiffResponse;
   loading: boolean;
+  disabled?: boolean;
   onStageMod: (registryId: string) => void;
 }
 
-export function CompareDiffSummary({ diff, loading, onStageMod }: CompareDiffSummaryProps) {
+export function CompareDiffSummary({
+  diff,
+  loading,
+  disabled = false,
+  onStageMod,
+}: CompareDiffSummaryProps) {
   const [activeTab, setActiveTab] = useState<DiffTab>(() => {
     if (diff.moved.length > 0) return "moved";
     if (diff.added.length > 0) return "added";
@@ -156,9 +162,10 @@ export function CompareDiffSummary({ diff, loading, onStageMod }: CompareDiffSum
                   </span>
                   <button
                     type="button"
+                    disabled={disabled}
                     aria-label={`Stage ${r.mod_name} in Right`}
                     onClick={() => onStageMod(r.registry_id)}
-                    className="inline-flex items-center gap-0.5 rounded border border-cyan-500/50 bg-cyan-500/15 px-2 py-0.5 font-sans text-[11px] font-semibold text-cyan-200 hover:bg-cyan-500/25"
+                    className="inline-flex items-center gap-0.5 rounded border border-cyan-500/50 bg-cyan-500/15 px-2 py-0.5 font-sans text-[11px] font-semibold text-cyan-200 hover:bg-cyan-500/25 disabled:opacity-40"
                   >
                     <Plus className="h-3 w-3" /> Stage in Right
                   </button>

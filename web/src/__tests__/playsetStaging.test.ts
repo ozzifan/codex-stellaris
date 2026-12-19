@@ -688,6 +688,34 @@ describe("playsetStaging utilities", () => {
         "mod/target_missing.mod",
         "mod/codex_patch_1.mod",
       ]);
+
+      // Codex patch mod without a pinned section always stages at tail ({ kind: "end" }), never mid-list after a preceding neighbor
+      const leftWithPatch = [
+        makeModItemDto("mod/a.mod"),
+        makeModItemDto("mod/b.mod"),
+        makeModItemDto("mod/codex_patch_left.mod"),
+      ];
+      const rightWithMoreMods = [
+        makeModItemDto("mod/a.mod"),
+        makeModItemDto("mod/b.mod"),
+        makeModItemDto("mod/c.mod"),
+        makeModItemDto("mod/d.mod"),
+        makeModItemDto("mod/codex_patch_right.mod"),
+      ];
+      const stagedPatch = stageSingleLeftMod({
+        leftItems: leftWithPatch,
+        stagedItems: rightWithMoreMods,
+        registryId: "mod/codex_patch_left.mod",
+        targetSeparatorId: null,
+      });
+      expect(stagedPatch.map((i) => i.registry_id)).toEqual([
+        "mod/a.mod",
+        "mod/b.mod",
+        "mod/c.mod",
+        "mod/d.mod",
+        "mod/codex_patch_left.mod",
+        "mod/codex_patch_right.mod",
+      ]);
     });
 
     it("alignSharedModToLeftNeighbor moves an out-of-order shared mod after its preceding shared neighbor or before the first shared neighbor", () => {
@@ -736,6 +764,130 @@ describe("playsetStaging utilities", () => {
       ]);
       expect(alignedM1[1].enabled).toBe(false);
       expect(alignedM1[1].note).toBe("keep-m1");
+
+      // Block-rotated case: Left = [a, b, c, d, e], Right = [c, d, e, a, b]
+      // Both 'a' and 'b' are out-of-order relative to LIS [c, d, e]; anchoring only on LIS members
+      // guarantees clicking Align on either 'a' or 'b' reduces the flagged count by 1 immediately.
+      const leftFive = ["a", "b", "c", "d", "e"].map((id) => makeModItemDto(`mod/${id}.mod`));
+      const rightRotated = ["c", "d", "e", "a", "b"].map((id) => makeModItemDto(`mod/${id}.mod`));
+      const modsMap = new Map(
+        ["a", "b", "c", "d", "e", "left_only", "right_only", "staged_new"].map((id) => [
+          `mod/${id}.mod`,
+          makeModSummary(`mod/${id}.mod`, id),
+        ]),
+      );
+
+      const initialCmp = computeStageComparison({
+        leftItems: leftFive,
+        baseRightItems: rightRotated,
+        stagedRightItems: rightRotated,
+        modsById: modsMap,
+      });
+      expect(initialCmp.leftCounts.reordered).toBe(2);
+
+      // Clicking Align on 'b' first must place 'b' before 'c' (first LIS member), dropping reordered to 1
+      const afterAlignB = alignSharedModToLeftNeighbor({
+        leftItems: leftFive,
+        stagedItems: rightRotated,
+        registryId: "mod/b.mod",
+      });
+      expect(afterAlignB.map((i) => i.registry_id)).toEqual([
+        "mod/b.mod",
+        "mod/c.mod",
+        "mod/d.mod",
+        "mod/e.mod",
+        "mod/a.mod",
+      ]);
+      const cmpAfterB = computeStageComparison({
+        leftItems: leftFive,
+        baseRightItems: rightRotated,
+        stagedRightItems: afterAlignB,
+        modsById: modsMap,
+      });
+      expect(cmpAfterB.leftCounts.reordered).toBe(1);
+
+      // Clicking Align on 'a' next places 'a' before 'b', dropping reordered to 0
+      const afterAlignBA = alignSharedModToLeftNeighbor({
+        leftItems: leftFive,
+        stagedItems: afterAlignB,
+        registryId: "mod/a.mod",
+      });
+      expect(afterAlignBA.map((i) => i.registry_id)).toEqual([
+        "mod/a.mod",
+        "mod/b.mod",
+        "mod/c.mod",
+        "mod/d.mod",
+        "mod/e.mod",
+      ]);
+      expect(
+        computeStageComparison({
+          leftItems: leftFive,
+          baseRightItems: rightRotated,
+          stagedRightItems: afterAlignBA,
+          modsById: modsMap,
+        }).leftCounts.reordered,
+      ).toBe(0);
+
+      // Mixed lists with Left-only, Right-only, separators, and out-of-order added_to_stage mods:
+      // every single Align click on any flagged mod strictly decreases leftCounts.reordered by at least 1.
+      const mixedLeft = [
+        makeModItemDto("mod/left_only.mod"),
+        makeModItemDto("mod/a.mod"),
+        makeModItemDto("mod/staged_new.mod"),
+        makeModItemDto("mod/b.mod"),
+        makeModItemDto("mod/c.mod"),
+        makeModItemDto("mod/d.mod"),
+        makeModItemDto("mod/e.mod"),
+      ];
+      const mixedBaseRight = [
+        makeSeparatorItemDto("Section 1", "sep-1"),
+        makeModItemDto("mod/c.mod"),
+        makeModItemDto("mod/right_only.mod"),
+        makeModItemDto("mod/d.mod"),
+        makeModItemDto("mod/e.mod"),
+        makeModItemDto("mod/a.mod"),
+        makeModItemDto("mod/b.mod"),
+      ];
+      // Stage 'staged_new' at the very bottom (out of Left order) and align every flagged mod to 0
+      let curStage = [
+        ...mixedBaseRight,
+        makeModItemDto("mod/staged_new.mod"),
+      ];
+      let safety = 0;
+      while (safety < 10) {
+        const cmp = computeStageComparison({
+          leftItems: mixedLeft,
+          baseRightItems: mixedBaseRight,
+          stagedRightItems: curStage,
+          modsById: modsMap,
+        });
+        const flagged = [...cmp.leftByRegId.entries()].find(
+          ([, ann]) => ann.status === "in_both_reordered",
+        );
+        if (!flagged) break;
+        const prevCount = cmp.leftCounts.reordered;
+        curStage = alignSharedModToLeftNeighbor({
+          leftItems: mixedLeft,
+          stagedItems: curStage,
+          registryId: flagged[0],
+        });
+        const nextCmp = computeStageComparison({
+          leftItems: mixedLeft,
+          baseRightItems: mixedBaseRight,
+          stagedRightItems: curStage,
+          modsById: modsMap,
+        });
+        expect(nextCmp.leftCounts.reordered).toBeLessThan(prevCount);
+        safety += 1;
+      }
+      expect(
+        computeStageComparison({
+          leftItems: mixedLeft,
+          baseRightItems: mixedBaseRight,
+          stagedRightItems: curStage,
+          modsById: modsMap,
+        }).leftCounts.reordered,
+      ).toBe(0);
     });
 
     it("pickSmartDefaultLeftSlug skips 0-mod playsets and selects the most recently updated non-empty non-Right playset", () => {

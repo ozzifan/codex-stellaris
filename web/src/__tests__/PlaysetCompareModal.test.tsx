@@ -989,4 +989,159 @@ describe("PlaysetCompareModal — Side-by-Side Staging Builder", () => {
       within(summaryPane).queryByRole("button", { name: "Stage UI Overhaul in Right" }),
     ).not.toBeInTheDocument();
   });
+
+  it("deselects placed mods after Left drop, Stage Missing, and Right drop so subsequent drags do not move earlier placements", async () => {
+    render(
+      <PlaysetCompareModal
+        open={true}
+        currentSlug="active"
+        playsets={PLAYSETS}
+        mods={INSTALLED_MODS}
+        onClose={vi.fn()}
+      />,
+    );
+
+    await screen.findByTestId("left-mod-row-mod_ui");
+
+    // 1. Filter Left to Only in Left, tick mod_ui & mod_events, drag before mod_core
+    const sourcePane = screen.getByTestId("compare-source-pane");
+    fireEvent.click(within(sourcePane).getByRole("button", { name: /^Only in Left/i }));
+
+    fireEvent.click(within(screen.getByTestId("left-mod-row-mod_ui")).getByRole("checkbox"));
+    fireEvent.click(within(screen.getByTestId("left-mod-row-mod_events")).getByRole("checkbox"));
+    expect(within(sourcePane).getByText("2 selected")).toBeInTheDocument();
+
+    const leftUiRow = screen.getByTestId("left-mod-row-mod_ui");
+    const rightCoreRow = screen.getByTestId("right-mod-row-mod_core");
+    fireEvent.dragStart(leftUiRow);
+    fireEvent.dragOver(rightCoreRow, { clientY: 0 });
+    fireEvent.drop(rightCoreRow, { clientY: 0 });
+    fireEvent.dragEnd(leftUiRow);
+
+    expect(getRightModOrder()).toEqual([
+      "mod_ships",
+      "mod_ui",
+      "mod_events",
+      "mod_core",
+      "codex_patch_main",
+    ]);
+    // Placed mods are cleared from Left selection!
+    expect(within(sourcePane).getByText("0 selected")).toBeInTheDocument();
+
+    // 2. Tick mod_music and drag it before codex_patch_main: mod_ui and mod_events stay put!
+    fireEvent.click(within(screen.getByTestId("left-mod-row-mod_music")).getByRole("checkbox"));
+    expect(within(sourcePane).getByText("1 selected")).toBeInTheDocument();
+
+    const leftMusicRow = screen.getByTestId("left-mod-row-mod_music");
+    const rightPatchRow = screen.getByTestId("right-mod-row-codex_patch_main");
+    fireEvent.dragStart(leftMusicRow);
+    fireEvent.dragOver(rightPatchRow, { clientY: 0 });
+    fireEvent.drop(rightPatchRow, { clientY: 0 });
+    fireEvent.dragEnd(leftMusicRow);
+
+    expect(getRightModOrder()).toEqual([
+      "mod_ships",
+      "mod_ui",
+      "mod_events",
+      "mod_core",
+      "mod_music",
+      "codex_patch_main",
+    ]);
+    expect(within(sourcePane).getByText("0 selected")).toBeInTheDocument();
+
+    // 3. Right-pane drop also clears Right selection so a subsequent single drag does not re-move them
+    fireEvent.click(within(screen.getByTestId("right-mod-row-mod_ui")).getByRole("checkbox"));
+    fireEvent.click(within(screen.getByTestId("right-mod-row-mod_events")).getByRole("checkbox"));
+    const rightUiRow = screen.getByTestId("right-mod-row-mod_ui");
+    const rightShipsRow = screen.getByTestId("right-mod-row-mod_ships");
+    fireEvent.dragStart(rightUiRow);
+    fireEvent.dragOver(rightShipsRow, { clientY: 0 });
+    fireEvent.drop(rightShipsRow, { clientY: 0 });
+    fireEvent.dragEnd(rightUiRow);
+
+    expect(getRightModOrder()).toEqual([
+      "mod_ui",
+      "mod_events",
+      "mod_ships",
+      "mod_core",
+      "mod_music",
+      "codex_patch_main",
+    ]);
+    expect(screen.queryByRole("button", { name: /Remove Selected/i })).not.toBeInTheDocument();
+  });
+
+  it("handles Ctrl+Z while a checkbox or dropdown is focused (skipping text inputs), locks edits while creating, and shows duplicate-name, sections-edited, and conflict badges", async () => {
+    const modsWithConflicts = INSTALLED_MODS.map((m) =>
+      m.registry_id === "mod_ui" ? { ...m, win_count: 2, loss_count: 1 } : m,
+    );
+    let resolveCreate!: (val: PlaysetDetail) => void;
+    vi.mocked(api.createPlayset).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveCreate = resolve;
+        }),
+    );
+
+    render(
+      <PlaysetCompareModal
+        open={true}
+        currentSlug="active"
+        playsets={PLAYSETS}
+        mods={modsWithConflicts}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const leftUiRow = await screen.findByTestId("left-mod-row-mod_ui");
+    // 10b: Left row renders conflict micro-badge when win_count + loss_count > 0
+    expect(within(leftUiRow).getByText("3 conflicts")).toBeInTheDocument();
+
+    // 10a: Removing only a section separator displays "sections edited" in footer
+    fireEvent.click(screen.getByRole("button", { name: "Remove section Extras Section" }));
+    expect(screen.getByText(/sections edited/i)).toBeInTheDocument();
+
+    // 4a: Ctrl+Z while a checkbox is focused runs Undo
+    const coreCheckbox = within(screen.getByTestId("left-mod-row-mod_core")).getByRole("checkbox");
+    coreCheckbox.focus();
+    fireEvent.keyDown(coreCheckbox, { key: "z", ctrlKey: true });
+    expect(screen.getByTestId("right-sep-row-sep-extra")).toBeInTheDocument();
+
+    // 4b: Stage a mod, focus Left playset <select>, press Ctrl+Z -> Undo runs
+    fireEvent.click(screen.getByRole("button", { name: "+ Stage UI Overhaul" }));
+    expect(screen.getByTestId("right-mod-row-mod_ui")).toBeInTheDocument();
+    const leftSelect = screen.getByLabelText("Left playset");
+    leftSelect.focus();
+    fireEvent.keyDown(leftSelect, { key: "z", ctrlKey: true });
+    expect(screen.queryByTestId("right-mod-row-mod_ui")).not.toBeInTheDocument();
+
+    // 4c: Stage again, focus New Playset Name text input, press Ctrl+Z -> does NOT steal text undo
+    fireEvent.click(screen.getByRole("button", { name: "+ Stage UI Overhaul" }));
+    const nameInput = screen.getByLabelText("New playset name");
+    nameInput.focus();
+    fireEvent.keyDown(nameInput, { key: "z", ctrlKey: true });
+    expect(screen.getByTestId("right-mod-row-mod_ui")).toBeInTheDocument();
+
+    // 9: Entering an existing playset name shows duplicate-name warning
+    fireEvent.change(nameInput, { target: { value: "Workshop Collection" } });
+    expect(screen.getByText(/already exists/i)).toBeInTheDocument();
+    fireEvent.change(nameInput, { target: { value: "My Curated (Merged)" } });
+    expect(screen.queryByText(/already exists/i)).not.toBeInTheDocument();
+
+    // 5 & 10c: Clicking Create & Load Playset locks pane mutations and shows minute-scale indexing notice
+    fireEvent.click(screen.getByRole("button", { name: /Create & Load Playset/i }));
+    expect(await screen.findByText(/Creating & indexing/i)).toBeInTheDocument();
+    expect(screen.getByText(/take up to a minute/i)).toBeInTheDocument();
+
+    // Attempt to remove mod_ui while creating -> ignored!
+    fireEvent.click(screen.getByRole("button", { name: "Remove UI Overhaul from stage" }));
+    expect(screen.getByTestId("right-mod-row-mod_ui")).toBeInTheDocument();
+
+    resolveCreate({
+      slug: "my-curated-merged",
+      name: "My Curated (Merged)",
+      source: "merge:active",
+      updated_at: "2026-12-19T15:00:00Z",
+      items: [],
+    });
+  });
 });

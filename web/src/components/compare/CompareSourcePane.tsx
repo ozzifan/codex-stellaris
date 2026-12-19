@@ -1,33 +1,18 @@
-import { useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
+import { useMemo, useRef, useState, type MutableRefObject } from "react";
 import { ArrowRight, GripVertical, Plus, Search } from "lucide-react";
 import type { ModSummary, PlaysetItemDto } from "../../api/types";
 import type { LeftRowAnnotation, StageComparison, StageModEntry } from "../../utils/playsetStaging";
+import {
+  COMPARE_DRAG_MIME,
+  getCompareSeparatorClasses,
+  resolveCompareModName,
+  useClearDraggingOnWindowEnd,
+  type CompareDragPayload,
+} from "./compareShared";
 
-export const COMPARE_DRAG_MIME = "application/x-codex-compare-mods";
-
-export interface CompareDragPayload {
-  source: "left" | "right";
-  mods: StageModEntry[];
-  separatorIndex?: number;
-}
+export { COMPARE_DRAG_MIME, getCompareSeparatorClasses, resolveCompareModName, type CompareDragPayload };
 
 type LeftFilter = "all" | "only_left" | "reordered" | "added_to_stage";
-
-const SEPARATOR_THEMES: Record<string, string> = {
-  slate: "border-slate-500/60 bg-slate-800/70 text-slate-200",
-  cyan: "border-cyan-500/50 bg-cyan-950/40 text-cyan-200",
-  emerald: "border-emerald-500/50 bg-emerald-950/40 text-emerald-200",
-  amber: "border-amber-500/50 bg-amber-950/40 text-amber-200",
-  rose: "border-rose-500/50 bg-rose-950/40 text-rose-200",
-  violet: "border-violet-500/50 bg-violet-950/40 text-violet-200",
-};
-export const getCompareSeparatorClasses = (color: string | null | undefined): string =>
-  SEPARATOR_THEMES[color ?? "cyan"] ?? SEPARATOR_THEMES.cyan;
-export function resolveCompareModName(regId: string, mod: ModSummary | undefined): string {
-  if (mod?.name) return mod.name;
-  const ugcMatch = /^(?:mod\/)?ugc_(\d+)(?:\.mod)?$/i.exec(regId);
-  return ugcMatch ? `Workshop #${ugcMatch[1]}` : regId;
-}
 
 interface CompareSourcePaneProps {
   leftItems: PlaysetItemDto[];
@@ -37,6 +22,7 @@ interface CompareSourcePaneProps {
   onSelectedIdsChange: (next: Set<string>) => void;
   pinnedSectionTitle: string | null;
   loading: boolean;
+  disabled?: boolean;
   dragPayloadRef: MutableRefObject<CompareDragPayload | null>;
   onStageSingleMod: (registryId: string) => void;
   onAlignMod: (registryId: string) => void;
@@ -64,6 +50,7 @@ export function CompareSourcePane({
   onSelectedIdsChange,
   pinnedSectionTitle,
   loading,
+  disabled = false,
   dragPayloadRef,
   onStageSingleMod,
   onAlignMod,
@@ -74,16 +61,7 @@ export function CompareSourcePane({
   const [draggingCount, setDraggingCount] = useState(0);
   const anchorRegIdRef = useRef<string | null>(null);
 
-  useEffect(() => {
-    if (draggingCount <= 0) return;
-    const clear = () => setDraggingCount(0);
-    window.addEventListener("drop", clear, true);
-    window.addEventListener("dragend", clear, true);
-    return () => {
-      window.removeEventListener("drop", clear, true);
-      window.removeEventListener("dragend", clear, true);
-    };
-  }, [draggingCount]);
+  useClearDraggingOnWindowEnd(draggingCount, setDraggingCount);
 
   const visibleEntries = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -149,6 +127,7 @@ export function CompareSourcePane({
   }, [selectedIds, comparison.leftByRegId]);
 
   const handleToggleSelectMod = (regId: string, shiftKey: boolean) => {
+    if (disabled) return;
     const next = new Set(selectedIds);
     if (shiftKey && anchorRegIdRef.current) {
       const aIdx = visibleModIds.indexOf(anchorRegIdRef.current);
@@ -166,6 +145,7 @@ export function CompareSourcePane({
   };
 
   const toggleIdBatch = (ids: string[], allSelected: boolean) => {
+    if (disabled) return;
     const next = new Set(selectedIds);
     for (const id of ids) {
       if (allSelected) next.delete(id);
@@ -202,11 +182,11 @@ export function CompareSourcePane({
       <div className="space-y-2 border-b border-slate-800 bg-slate-950/40 px-3.5 py-2.5">
         <div className="relative">
           <Search className="pointer-events-none absolute top-2 left-2.5 h-3.5 w-3.5 text-slate-500" />
-          <input type="text" value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Search left playset" placeholder="Search Left source mods..." className="h-7 w-full rounded-md border border-slate-700 bg-slate-950 pr-2.5 pl-8 text-xs text-slate-100 placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none" />
+          <input type="text" disabled={disabled} value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Search left playset" placeholder="Search Left source mods..." className="h-7 w-full rounded-md border border-slate-700 bg-slate-950 pr-2.5 pl-8 text-xs text-slate-100 placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none disabled:opacity-50" />
         </div>
         <div className="flex flex-wrap items-center gap-1">
           {filterPills.map((pill) => (
-            <button key={pill.id} type="button" aria-pressed={filter === pill.id} onClick={() => setFilter(pill.id)} className={`rounded-md px-2 py-0.5 text-[11px] font-medium transition ${filter === pill.id ? "bg-cyan-600/25 text-cyan-200 ring-1 ring-cyan-500/40" : "bg-slate-900 text-slate-400 hover:text-slate-200"}`}>
+            <button key={pill.id} type="button" disabled={disabled} aria-pressed={filter === pill.id} onClick={() => setFilter(pill.id)} className={`rounded-md px-2 py-0.5 text-[11px] font-medium transition disabled:opacity-50 ${filter === pill.id ? "bg-cyan-600/25 text-cyan-200 ring-1 ring-cyan-500/40" : "bg-slate-900 text-slate-400 hover:text-slate-200"}`}>
               {pill.label}
             </button>
           ))}
@@ -220,7 +200,7 @@ export function CompareSourcePane({
               type="checkbox"
               aria-label="Select visible left mods"
               checked={allVisibleInstalledSelected}
-              disabled={visibleInstalledIds.length === 0}
+              disabled={disabled || visibleInstalledIds.length === 0}
               onChange={() => toggleIdBatch(visibleInstalledIds, allVisibleInstalledSelected)}
               className="h-3.5 w-3.5 rounded accent-cyan-500"
             />
@@ -228,7 +208,7 @@ export function CompareSourcePane({
           </label>
           <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[11px] text-slate-300">{selectedIds.size} selected</span>
           {selectedIds.size > 0 && (
-            <button type="button" onClick={() => onSelectedIdsChange(new Set())} className="text-[11px] text-slate-400 hover:text-slate-200">
+            <button type="button" disabled={disabled} onClick={() => onSelectedIdsChange(new Set())} className="text-[11px] text-slate-400 hover:text-slate-200 disabled:opacity-40">
               Clear
             </button>
           )}
@@ -240,7 +220,7 @@ export function CompareSourcePane({
         </div>
         <button
           type="button"
-          disabled={selectedMissingCount === 0}
+          disabled={disabled || selectedMissingCount === 0}
           title={stageMissingTitle}
           onClick={onStageMissing}
           className="inline-flex items-center gap-1 rounded-md bg-cyan-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-cyan-500 disabled:cursor-not-allowed disabled:opacity-40"
@@ -267,7 +247,7 @@ export function CompareSourcePane({
                   <span className="truncate">{title}</span>
                   <button
                     type="button"
-                    disabled={sectionMods.length === 0}
+                    disabled={disabled || sectionMods.length === 0}
                     aria-label={`Select section ${title}`}
                     onClick={() => toggleIdBatch(sectionMods, allSecSel)}
                     className="rounded border border-slate-600/70 bg-slate-900/70 px-2 py-0.5 text-[10px] font-medium text-slate-200 hover:bg-slate-800 disabled:opacity-40"
@@ -284,13 +264,15 @@ export function CompareSourcePane({
             const mod = modsById.get(regId);
             const displayName = resolveCompareModName(regId, mod);
             const isSelected = selectedIds.has(regId);
+            const conflictTotal = (mod?.win_count ?? 0) + (mod?.loss_count ?? 0);
 
             return (
               <div
                 key={`left-${regId}`}
                 data-testid={`left-mod-row-${regId}`}
-                draggable
+                draggable={!disabled}
                 onDragStart={(e) => {
+                  if (disabled) { e.preventDefault(); return; }
                   const modsToDrag = buildDragEntries(regId, item);
                   const payload: CompareDragPayload = { source: "left", mods: modsToDrag };
                   dragPayloadRef.current = payload;
@@ -301,11 +283,12 @@ export function CompareSourcePane({
                   } catch { /* synthetic drag fallback */ }
                 }}
                 onDragEnd={() => { dragPayloadRef.current = null; setDraggingCount(0); }}
-                onClick={(e) => { if (e.shiftKey || e.ctrlKey || e.metaKey) handleToggleSelectMod(regId, e.shiftKey); }}
+                onClick={(e) => { if (!disabled && (e.shiftKey || e.ctrlKey || e.metaKey)) handleToggleSelectMod(regId, e.shiftKey); }}
                 className={`flex items-center gap-2 px-3 py-1.5 text-xs transition hover:bg-slate-800/50 ${isSelected ? "bg-cyan-950/25" : ""} ${!item.enabled ? "opacity-65" : ""}`}
               >
                 <input
                   type="checkbox"
+                  disabled={disabled}
                   checked={isSelected}
                   aria-label={`Select ${displayName}`}
                   onClick={(e) => e.stopPropagation()}
@@ -319,6 +302,11 @@ export function CompareSourcePane({
                     <span className="truncate font-medium text-slate-100">{displayName}</span>
                     {!ann.installed && <span className="rounded border border-amber-500/40 bg-amber-950/50 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">Not Installed</span>}
                     {mod?.supported_version && <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-400">{mod.supported_version}</span>}
+                    {conflictTotal > 0 && (
+                      <span title={`${mod?.win_count ?? 0}W / ${mod?.loss_count ?? 0}L in active playset`} className="rounded border border-amber-500/35 bg-amber-500/10 px-1.5 py-0.5 font-mono text-[10px] text-amber-200">
+                        {conflictTotal} {conflictTotal === 1 ? "conflict" : "conflicts"}
+                      </span>
+                    )}
                     {ann.toggledVsStage && <span className="rounded border border-violet-500/40 bg-violet-500/15 px-1.5 py-0.5 text-[10px] text-violet-200">Toggled</span>}
                   </div>
                   <div className="truncate font-mono text-[10px] text-slate-500">{regId}</div>
@@ -328,9 +316,10 @@ export function CompareSourcePane({
                   {ann.status === "only_left" && (
                     <button
                       type="button"
+                      disabled={disabled}
                       aria-label={`+ Stage ${displayName}`}
                       onClick={(e) => { e.stopPropagation(); onStageSingleMod(regId); }}
-                      className="inline-flex items-center gap-0.5 rounded border border-cyan-500/50 bg-cyan-500/15 px-2 py-0.5 text-[11px] font-semibold text-cyan-200 hover:bg-cyan-500/25"
+                      className="inline-flex items-center gap-0.5 rounded border border-cyan-500/50 bg-cyan-500/15 px-2 py-0.5 text-[11px] font-semibold text-cyan-200 hover:bg-cyan-500/25 disabled:opacity-40"
                     >
                       <Plus className="h-3 w-3" /> Stage
                     </button>
@@ -338,9 +327,10 @@ export function CompareSourcePane({
                   {ann.status === "in_both_reordered" && (
                     <button
                       type="button"
+                      disabled={disabled}
                       aria-label={`Align ${displayName}`}
                       onClick={(e) => { e.stopPropagation(); onAlignMod(regId); }}
-                      className="inline-flex items-center gap-0.5 rounded border border-amber-500/50 bg-amber-500/15 px-2 py-0.5 text-[11px] font-semibold text-amber-200 hover:bg-amber-500/25"
+                      className="inline-flex items-center gap-0.5 rounded border border-amber-500/50 bg-amber-500/15 px-2 py-0.5 text-[11px] font-semibold text-amber-200 hover:bg-amber-500/25 disabled:opacity-40"
                     >
                       Align <ArrowRight className="h-3 w-3" />
                     </button>

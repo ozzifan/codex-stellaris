@@ -1,38 +1,19 @@
-import { useEffect, useMemo, useRef, useState, type DragEvent, type MutableRefObject } from "react";
+import { useMemo, useRef, useState, type DragEvent, type MutableRefObject } from "react";
 import { Crosshair, GripVertical, RotateCcw, Search, Undo2, X } from "lucide-react";
 import type { ModSummary, PlaysetItemDto } from "../../api/types";
 import type { StageComparison, StageDropTarget, StageModEntry } from "../../utils/playsetStaging";
 import {
   COMPARE_DRAG_MIME,
   getCompareSeparatorClasses,
+  readDragPayload,
   resolveCompareModName,
+  resolveRowDropPosition,
+  useClearDraggingOnWindowEnd,
   type CompareDragPayload,
-} from "./CompareSourcePane";
+} from "./compareShared";
 
 type RightFilter = "all" | "changed" | "enabled";
 type HoverDropState = StageDropTarget | null;
-
-function resolveRowDropPosition(e: DragEvent<HTMLElement>): "before" | "after" {
-  const rect = e.currentTarget.getBoundingClientRect();
-  const rawY = typeof e.clientY === "number" ? e.clientY : (e.nativeEvent as MouseEvent | undefined)?.clientY;
-  if (typeof rawY === "number") {
-    if (rect.height > 0) return rawY > rect.top + rect.height / 2 ? "after" : "before";
-    if (rawY > rect.top) return "after";
-  }
-  return "before";
-}
-
-function readDragPayload(
-  e: DragEvent<HTMLElement>,
-  dragPayloadRef: MutableRefObject<CompareDragPayload | null>,
-): CompareDragPayload | null {
-  if (dragPayloadRef.current) return dragPayloadRef.current;
-  try {
-    const raw = e.dataTransfer?.getData(COMPARE_DRAG_MIME);
-    if (raw) return JSON.parse(raw) as CompareDragPayload;
-  } catch { /* ignore malformed drag payload */ }
-  return null;
-}
 
 interface CompareTargetPaneProps {
   stagedItems: PlaysetItemDto[];
@@ -44,6 +25,7 @@ interface CompareTargetPaneProps {
   onTogglePinSeparator: (separatorId: string) => void;
   undoCount: number;
   loading: boolean;
+  disabled?: boolean;
   dragPayloadRef: MutableRefObject<CompareDragPayload | null>;
   onDropMods: (mods: StageModEntry[], target: StageDropTarget) => void;
   onMoveSeparator: (fromIndex: number, target: StageDropTarget) => void;
@@ -54,41 +36,20 @@ interface CompareTargetPaneProps {
   onReset: () => void;
 }
 
-export function CompareTargetPane({
-  stagedItems,
-  modsById,
-  comparison,
-  selectedIds,
-  onSelectedIdsChange,
-  pinnedSeparatorId,
-  onTogglePinSeparator,
-  undoCount,
-  loading,
-  dragPayloadRef,
-  onDropMods,
-  onMoveSeparator,
-  onToggleModEnabled,
-  onRemoveItem,
-  onRemoveSelectedMods,
-  onUndo,
-  onReset,
-}: CompareTargetPaneProps) {
+export function CompareTargetPane(props: CompareTargetPaneProps) {
+  const {
+    stagedItems, modsById, comparison, selectedIds, onSelectedIdsChange,
+    pinnedSeparatorId, onTogglePinSeparator, undoCount, loading, disabled = false,
+    dragPayloadRef, onDropMods, onMoveSeparator, onToggleModEnabled, onRemoveItem,
+    onRemoveSelectedMods, onUndo, onReset,
+  } = props;
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<RightFilter>("all");
   const [hoverDrop, setHoverDrop] = useState<HoverDropState>(null);
   const [draggingCount, setDraggingCount] = useState(0);
   const anchorRegIdRef = useRef<string | null>(null);
 
-  useEffect(() => {
-    if (draggingCount <= 0) return;
-    const clear = () => setDraggingCount(0);
-    window.addEventListener("drop", clear, true);
-    window.addEventListener("dragend", clear, true);
-    return () => {
-      window.removeEventListener("drop", clear, true);
-      window.removeEventListener("dragend", clear, true);
-    };
-  }, [draggingCount]);
+  useClearDraggingOnWindowEnd(draggingCount, setDraggingCount);
 
   const activeSelectedIds = useMemo(() => {
     if (selectedIds.size === 0) return selectedIds;
@@ -100,9 +61,7 @@ export function CompareTargetPane({
       }
     }
     const next = new Set<string>();
-    for (const id of selectedIds) {
-      if (stagedModIds.has(id)) next.add(id);
-    }
+    for (const id of selectedIds) if (stagedModIds.has(id)) next.add(id);
     return next;
   }, [selectedIds, stagedItems]);
 
@@ -138,6 +97,7 @@ export function CompareTargetPane({
   );
 
   const handleToggleSelectMod = (regId: string, shiftKey: boolean) => {
+    if (disabled) return;
     const next = new Set(activeSelectedIds);
     if (shiftKey && anchorRegIdRef.current) {
       const aIdx = visibleModIds.indexOf(anchorRegIdRef.current);
@@ -173,7 +133,7 @@ export function CompareTargetPane({
     dragPayloadRef.current = null;
     setDraggingCount(0);
     setHoverDrop(null);
-    if (!payload) return;
+    if (disabled || !payload) return;
     if (payload.separatorIndex !== undefined && payload.mods.length === 0) onMoveSeparator(payload.separatorIndex, target);
     else if (payload.mods.length > 0) onDropMods(payload.mods, target);
   };
@@ -189,12 +149,12 @@ export function CompareTargetPane({
       <div className="space-y-2 border-b border-slate-800 bg-slate-950/40 px-3.5 py-2.5">
         <div className="relative">
           <Search className="pointer-events-none absolute top-2 left-2.5 h-3.5 w-3.5 text-slate-500" />
-          <input type="text" value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Search staged target playset" placeholder="Search Staged Right mods..." className="h-7 w-full rounded-md border border-slate-700 bg-slate-950 pr-2.5 pl-8 text-xs text-slate-100 placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none" />
+          <input type="text" disabled={disabled} value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Search staged target playset" placeholder="Search Staged Right mods..." className="h-7 w-full rounded-md border border-slate-700 bg-slate-950 pr-2.5 pl-8 text-xs text-slate-100 placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none disabled:opacity-50" />
         </div>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-1">
             {filterPills.map((pill) => (
-              <button key={pill.id} type="button" aria-pressed={filter === pill.id} onClick={() => setFilter(pill.id)} className={`rounded-md px-2 py-0.5 text-[11px] font-medium transition ${filter === pill.id ? "bg-cyan-600/25 text-cyan-200 ring-1 ring-cyan-500/40" : "bg-slate-900 text-slate-400 hover:text-slate-200"}`}>
+              <button key={pill.id} type="button" disabled={disabled} aria-pressed={filter === pill.id} onClick={() => setFilter(pill.id)} className={`rounded-md px-2 py-0.5 text-[11px] font-medium transition disabled:opacity-50 ${filter === pill.id ? "bg-cyan-600/25 text-cyan-200 ring-1 ring-cyan-500/40" : "bg-slate-900 text-slate-400 hover:text-slate-200"}`}>
                 {pill.label}
               </button>
             ))}
@@ -206,14 +166,14 @@ export function CompareTargetPane({
               </span>
             )}
             {activeSelectedIds.size > 0 && (
-              <button type="button" onClick={onRemoveSelectedMods} className="rounded-md border border-rose-500/40 bg-rose-950/40 px-2 py-0.5 text-[11px] font-medium text-rose-200 hover:bg-rose-900/50">
+              <button type="button" disabled={disabled} onClick={onRemoveSelectedMods} className="rounded-md border border-rose-500/40 bg-rose-950/40 px-2 py-0.5 text-[11px] font-medium text-rose-200 hover:bg-rose-900/50 disabled:opacity-40">
                 Remove Selected ({activeSelectedIds.size})
               </button>
             )}
-            <button type="button" disabled={undoCount === 0} aria-label="Undo staged change" onClick={onUndo} className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-800 px-2 py-0.5 text-[11px] font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-40">
+            <button type="button" disabled={disabled || undoCount === 0} aria-label="Undo staged change" onClick={onUndo} className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-800 px-2 py-0.5 text-[11px] font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-40">
               <Undo2 className="h-3 w-3 text-cyan-400" /> {undoCount > 0 ? `Undo (${undoCount})` : "Undo"}
             </button>
-            <button type="button" disabled={!comparison.stageDelta.isDirty} aria-label="Reset staged changes" onClick={onReset} className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-800 px-2 py-0.5 text-[11px] font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-40">
+            <button type="button" disabled={disabled || !comparison.stageDelta.isDirty} aria-label="Reset staged changes" onClick={onReset} className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-800 px-2 py-0.5 text-[11px] font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-40">
               <RotateCcw className="h-3 w-3 text-amber-400" /> Reset
             </button>
           </div>
@@ -237,30 +197,23 @@ export function CompareTargetPane({
                   <div
                     key={`right-sep-${sepId}`}
                     data-testid={`right-sep-row-${sepId}`}
-                    draggable
+                    draggable={!disabled}
                     onDragStart={(e) => {
+                      if (disabled) { e.preventDefault(); return; }
                       const payload: CompareDragPayload = { source: "right", mods: [], separatorIndex: index };
                       dragPayloadRef.current = payload;
                       try { e.dataTransfer?.setData(COMPARE_DRAG_MIME, JSON.stringify(payload)); } catch { /* fallback */ }
                     }}
                     onDragEnd={() => { dragPayloadRef.current = null; setDraggingCount(0); setHoverDrop(null); }}
                     onDragOver={(e) => {
+                      if (disabled) return;
                       e.preventDefault();
-                      const isSepDrag =
-                        dragPayloadRef.current?.separatorIndex !== undefined &&
-                        dragPayloadRef.current.mods.length === 0;
-                      setHoverDrop(
-                        isSepDrag
-                          ? { kind: resolveRowDropPosition(e), itemIndex: index }
-                          : { kind: "section", separatorIndex: index },
-                      );
+                      const isSepDrag = dragPayloadRef.current?.separatorIndex !== undefined && dragPayloadRef.current.mods.length === 0;
+                      setHoverDrop(isSepDrag ? { kind: resolveRowDropPosition(e), itemIndex: index } : { kind: "section", separatorIndex: index });
                     }}
                     onDragLeave={() =>
                       setHoverDrop((p) =>
-                        (p?.kind === "section" && p.separatorIndex === index) ||
-                        ((p?.kind === "before" || p?.kind === "after") && p.itemIndex === index)
-                          ? null
-                          : p,
+                        (p?.kind === "section" && p.separatorIndex === index) || ((p?.kind === "before" || p?.kind === "after") && p.itemIndex === index) ? null : p,
                       )
                     }
                     onDrop={(e) => {
@@ -273,36 +226,18 @@ export function CompareTargetPane({
                     }}
                     className={`relative flex items-center justify-between gap-2 border-l-4 px-3 py-1.5 text-xs font-semibold transition ${getCompareSeparatorClasses(item.color)} ${isSectionDrop ? "ring-2 ring-inset ring-cyan-400" : ""}`}
                   >
-                    {showSepBefore && (
-                      <div
-                        data-testid={`right-sep-drop-before-${sepId}`}
-                        className="pointer-events-none absolute inset-x-0 top-0 h-0.5 bg-cyan-400"
-                      />
-                    )}
-                    {showSepAfter && (
-                      <div
-                        data-testid={`right-sep-drop-after-${sepId}`}
-                        className="pointer-events-none absolute inset-x-0 bottom-0 h-0.5 bg-cyan-400"
-                      />
-                    )}
+                    {showSepBefore && <div data-testid={`right-sep-drop-before-${sepId}`} className="pointer-events-none absolute inset-x-0 top-0 h-0.5 bg-cyan-400" />}
+                    {showSepAfter && <div data-testid={`right-sep-drop-after-${sepId}`} className="pointer-events-none absolute inset-x-0 bottom-0 h-0.5 bg-cyan-400" />}
                     <div className="flex min-w-0 items-center gap-2">
                       <GripVertical className="h-3.5 w-3.5 shrink-0 cursor-grab opacity-70" />
                       <span className="truncate">{title}</span>
                       {isSectionDrop && <span className="rounded bg-cyan-500/25 px-1.5 py-0.5 text-[10px] text-cyan-100">Drop at end of &ldquo;{title}&rdquo;</span>}
                     </div>
                     <div className="flex shrink-0 items-center gap-1.5">
-                      <button
-                        type="button"
-                        aria-pressed={isPinned}
-                        aria-label={`Pin section ${title} as staging target`}
-                        onClick={() => onTogglePinSeparator(sepId)}
-                        className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[10px] font-medium transition ${
-                          isPinned ? "border border-cyan-400 bg-cyan-500/30 text-cyan-100" : "border border-slate-600/70 bg-slate-900/70 text-slate-300 hover:bg-slate-800"
-                        }`}
-                      >
+                      <button type="button" disabled={disabled} aria-pressed={isPinned} aria-label={`Pin section ${title} as staging target`} onClick={() => onTogglePinSeparator(sepId)} className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[10px] font-medium transition disabled:opacity-40 ${isPinned ? "border border-cyan-400 bg-cyan-500/30 text-cyan-100" : "border border-slate-600/70 bg-slate-900/70 text-slate-300 hover:bg-slate-800"}`}>
                         <Crosshair className="h-3 w-3" /> Target
                       </button>
-                      <button type="button" aria-label={`Remove section ${title}`} onClick={() => onRemoveItem(index)} className="rounded p-0.5 text-slate-300 hover:bg-rose-950/60 hover:text-rose-300">
+                      <button type="button" disabled={disabled} aria-label={`Remove section ${title}`} onClick={() => onRemoveItem(index)} className="rounded p-0.5 text-slate-300 hover:bg-rose-950/60 hover:text-rose-300 disabled:opacity-40">
                         <X className="h-3.5 w-3.5" />
                       </button>
                     </div>
@@ -322,8 +257,9 @@ export function CompareTargetPane({
                 <div
                   key={`right-${regId}`}
                   data-testid={`right-mod-row-${regId}`}
-                  draggable
+                  draggable={!disabled}
                   onDragStart={(e) => {
+                    if (disabled) { e.preventDefault(); return; }
                     const modsToDrag = buildRightDragEntries(regId, item);
                     const payload: CompareDragPayload = { source: "right", mods: modsToDrag };
                     dragPayloadRef.current = payload;
@@ -334,7 +270,7 @@ export function CompareTargetPane({
                     } catch { /* fallback */ }
                   }}
                   onDragEnd={() => { dragPayloadRef.current = null; setDraggingCount(0); setHoverDrop(null); }}
-                  onDragOver={(e) => { e.preventDefault(); setHoverDrop({ kind: resolveRowDropPosition(e), itemIndex: index }); }}
+                  onDragOver={(e) => { if (!disabled) { e.preventDefault(); setHoverDrop({ kind: resolveRowDropPosition(e), itemIndex: index }); } }}
                   onDragLeave={() => setHoverDrop((p) => ((p?.kind === "before" || p?.kind === "after") && p.itemIndex === index ? null : p))}
                   onDrop={(e) => dispatchDrop(e, { kind: resolveRowDropPosition(e), itemIndex: index })}
                   className={`relative flex items-center gap-2 px-3 py-1.5 text-xs transition hover:bg-slate-800/50 ${isSelected ? "bg-cyan-950/25" : ""} ${!item.enabled ? "opacity-65" : ""}`}
@@ -343,6 +279,7 @@ export function CompareTargetPane({
                   {showAfter && <div className="pointer-events-none absolute inset-x-0 bottom-0 h-0.5 bg-cyan-400" />}
                   <input
                     type="checkbox"
+                    disabled={disabled}
                     checked={isSelected}
                     aria-label={`Select staged ${displayName}`}
                     onClick={(e) => e.stopPropagation()}
@@ -364,15 +301,16 @@ export function CompareTargetPane({
                   <div className="flex shrink-0 items-center gap-1.5">
                     <button
                       type="button"
+                      disabled={disabled}
                       aria-label={`Toggle ${displayName} enabled`}
                       onClick={() => onToggleModEnabled(index)}
-                      className={`rounded px-2 py-0.5 font-mono text-[10px] font-medium transition ${
+                      className={`rounded px-2 py-0.5 font-mono text-[10px] font-medium transition disabled:opacity-40 ${
                         item.enabled ? "border border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25" : "border border-slate-700 bg-slate-800 text-slate-400 hover:text-slate-200"
                       }`}
                     >
                       {item.enabled ? "enabled" : "disabled"}
                     </button>
-                    <button type="button" aria-label={`Remove ${displayName} from stage`} onClick={() => onRemoveItem(index)} className="rounded p-1 text-slate-400 hover:bg-rose-950/60 hover:text-rose-300">
+                    <button type="button" disabled={disabled} aria-label={`Remove ${displayName} from stage`} onClick={() => onRemoveItem(index)} className="rounded p-1 text-slate-400 hover:bg-rose-950/60 hover:text-rose-300 disabled:opacity-40">
                       <X className="h-3.5 w-3.5" />
                     </button>
                   </div>
@@ -381,7 +319,7 @@ export function CompareTargetPane({
             })}
             <div
               data-testid="right-end-dropzone"
-              onDragOver={(e) => { e.preventDefault(); setHoverDrop({ kind: "end" }); }}
+              onDragOver={(e) => { if (!disabled) { e.preventDefault(); setHoverDrop({ kind: "end" }); } }}
               onDragLeave={() => setHoverDrop((p) => (p?.kind === "end" ? null : p))}
               onDrop={(e) => dispatchDrop(e, { kind: "end" })}
               className={`min-h-12 flex-1 px-4 py-3 text-center text-[11px] transition ${

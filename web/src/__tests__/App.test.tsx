@@ -41,6 +41,8 @@ vi.mock("../api/client", () => {
       getTechTree: vi.fn(),
       getTechSubgraph: vi.fn(),
       syncWorkshop: vi.fn(),
+      createPlayset: vi.fn(),
+      activatePlayset: vi.fn(),
     },
   };
 });
@@ -362,5 +364,31 @@ describe("App smoke tests", () => {
     // Give the status effect time to run before checking that nothing was announced.
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(screen.queryByText(/Automatic Workshop sync/i)).not.toBeInTheDocument();
+  });
+
+  it("surfaces triage_warning in the toast when cloning a playset fails to copy its triage sidecar", async () => {
+    vi.mocked(api.getStatus).mockResolvedValue(makeStatus());
+    vi.mocked(api.createPlayset).mockResolvedValue({
+      ...SAMPLE_PLAYSET,
+      slug: "cloned-pack",
+      name: "Cloned Pack",
+      triage_warning: "Could not copy triage sidecar from 'default': permission denied",
+    });
+    vi.mocked(api.activatePlayset).mockResolvedValue({
+      active_slug: "cloned-pack",
+      name: "Cloned Pack",
+    });
+
+    render(<App />);
+    expect(await screen.findByText("Alpha Mod")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTitle("Clone Active Playset"));
+    const nameInput = await screen.findByPlaceholderText("Playset name...");
+    fireEvent.change(nameInput, { target: { value: "Cloned Pack" } });
+    fireEvent.click(screen.getByRole("button", { name: "Clone Playset" }));
+
+    const toast = await screen.findByRole("status");
+    expect(toast).toHaveTextContent('Created playset "Cloned Pack".');
+    expect(toast).toHaveTextContent("Could not copy triage sidecar from 'default': permission denied");
   });
 });
