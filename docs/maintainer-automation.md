@@ -59,9 +59,13 @@ the prompt in `claude-issue-triage.yml` if you want it used differently.
 4. Open **Releases**, check the draft (the notes come from
    `.github/release-notes-template.md` plus the CHANGELOG section), edit if needed,
    and press **Publish release**. That also creates the tag.
-5. Whenever you like (not every release needs one), post the Steam notes you
-   haven't posted yet from `docs/steam-changenotes.md` on the Workshop item's
-   **Change Notes**. The top of that file explains how.
+5. Whenever you like (not every release needs one), update the Steam Workshop
+   item. Open the **Draft release** run (Actions -> Draft release -> the run),
+   download **steam-workshop-kit-<version>** under **Artifacts**, unzip it and
+   follow its `UPDATE_STEPS.txt`. Then post the Steam notes you haven't posted
+   yet from `docs/steam-changenotes.md` on the item's **Change Notes**.
+   Artifacts are kept for 90 days; after that, build the kit locally with
+   `python tools/release/build_workshop_kit.py <version> kit-folder`.
 
 You can test the notes locally with
 `python tools/release/draft_release_notes.py 0.1.0-beta.2 notes.md`.

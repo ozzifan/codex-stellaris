@@ -3410,3 +3410,41 @@ def test_create_playset_copy_triage_oserror_activates_with_warning(tmp_path: Pat
     assert resp["activated"] is True
     assert "disk full" in resp["triage_warning"]
     assert app.state.codex.active_slug == resp["slug"]
+
+
+def test_status_never_reports_ready_with_the_previous_index(tmp_path: Path, monkeypatch):
+    """A reindex that finishes while /api/status is being built must not give 'ready' plus the old index."""
+    from stellaris_codex.api import state as state_mod
+    from stellaris_codex.index.resolver import WorldIndex
+
+    app, client, _body, _data = _two_mod_reorder_app(tmp_path)
+    state = app.state.codex
+    finished_index = state.world_index
+    assert len(finished_index.layers) - 1 == 2
+
+    # A background reindex is running and the previous index is still the empty startup one.
+    with state._progress_lock:
+        state.progress.state = "indexing"
+        state.progress.phase = "resolving"
+    state.world_index = WorldIndex(layers=[], active_files={}, conflicts=[])
+
+    real_unapplied = state_mod.has_unapplied_changes
+
+    def reindex_finishes_now(*args, **kwargs):
+        # Same order as reindex(): swap in the new index, then mark it ready.
+        state.world_index = finished_index
+        with state._progress_lock:
+            state.progress.state = "ready"
+            state.progress.phase = "ready"
+        return real_unapplied(*args, **kwargs)
+
+    monkeypatch.setattr(state_mod, "has_unapplied_changes", reindex_finishes_now)
+    status = client.get("/api/status").json()
+
+    assert status["indexing"]["state"] == "indexing"
+    assert status["active_mods"] == 0
+    # The next poll sees the finished index together with "ready".
+    monkeypatch.setattr(state_mod, "has_unapplied_changes", real_unapplied)
+    status = client.get("/api/status").json()
+    assert status["indexing"]["state"] == "ready"
+    assert status["active_mods"] == 2

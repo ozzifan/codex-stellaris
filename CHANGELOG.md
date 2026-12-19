@@ -10,6 +10,10 @@ All notable changes to **Codex: Stellaris** will be documented in this file.
 ### Security & Hardening
 - Enforced shared strict playset item validation (`parse_and_validate_playset_items` in `playsets/store.py`) across both `POST /api/playsets` and `PUT /api/playsets/{slug}` before any disk write—rejecting non-object items, unknown item `type` values, blank/non-string/duplicate mod `registry_id`s, non-boolean `enabled`/`collapsed` flags, non-string separator metadata, and zero-mod `activate=True` requests with `HTTP 400`, regenerating blank or duplicate separator IDs without collision, and handling triage sidecar copy `OSError`s non-fatally via `triage_warning`.
 
+### Fixed
+- When Codex is run from a clone of the repository (its default data folder), the Workshop sync backups in `backups/` are now ignored by git, like `playsets/` and `codex_patches/`, so they can't be committed by accident.
+- Right after indexing finished, the status could briefly report the index as ready while still showing the previous mod list (for example 0 active mods) until the next refresh.
+
 ## [0.1.0-beta.3] - 2026-12-19
 
 Third public pre-release, for testing. Python package version `0.1.0b3`.
