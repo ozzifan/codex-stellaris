@@ -1,3 +1,4 @@
+import { api, ApiError } from "../api/client";
 import type { ModSummary } from "../api/types";
 
 const VALID_WORKSHOP_ID = /^[1-9]\d*$/;
@@ -39,4 +40,29 @@ export function steamClientWorkshopUrl(workshopId: string): string {
 /** Build the Steam Community HTTPS URL for a Workshop item page. */
 export function steamWebWorkshopUrl(workshopId: string): string {
   return `https://steamcommunity.com/sharedfiles/filedetails/?id=${workshopId}`;
+}
+
+/**
+ * Open a Steam Workshop page directly in the Steam desktop client via the local Codex backend,
+ * avoiding `steam://` browser-tab navigation that causes Chromium/Edge to close single-entry tabs.
+ */
+export async function openSteamWorkshopInClient(
+  workshopId: string,
+  onError?: (detail: string) => void,
+): Promise<boolean> {
+  const normalized = normalizeValidId(workshopId);
+  if (!normalized) return false;
+  try {
+    await api.openSteamWorkshop(normalized);
+    return true;
+  } catch (err) {
+    if (onError) {
+      onError(
+        err instanceof ApiError
+          ? err.detail
+          : "Failed to open Steam client for this Workshop item.",
+      );
+    }
+    return false;
+  }
 }

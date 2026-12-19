@@ -1044,6 +1044,7 @@ def test_api_route_table_order_and_operation_ids(tmp_path: Path):
         ("POST", "/api/reindex"),
         ("POST", "/api/launch"),
         ("PUT", "/api/system/target-version"),
+        ("POST", "/api/steam/open-workshop"),
         ("GET", "/api/playsets"),
         ("POST", "/api/playsets"),
         ("GET", "/api/playsets/paradox"),
@@ -1103,7 +1104,7 @@ def test_api_route_table_order_and_operation_ids(tmp_path: Path):
         ("POST", "/api/validate/unignore"),
     ]
 
-    assert len(api_routes) == 62
+    assert len(api_routes) == 63
     assert api_routes == expected_api_routes
 
     # Route-order invariants
@@ -1112,7 +1113,7 @@ def test_api_route_table_order_and_operation_ids(tmp_path: Path):
     assert api_routes.index(("GET", "/api/patches/history")) < api_routes.index(("GET", "/api/patches/{slug}"))
     assert all_routes[-1] == ("GET", "/{full_path:path}")
 
-    # OpenAPI operationIds present and unique for all 62 /api/* operations
+    # OpenAPI operationIds present and unique for all 63 /api/* operations
     schema = app.openapi()
     operation_ids: list[str] = []
     for method, path in expected_api_routes:
@@ -1120,7 +1121,7 @@ def test_api_route_table_order_and_operation_ids(tmp_path: Path):
         op_id = op.get("operationId")
         assert isinstance(op_id, str) and op_id
         operation_ids.append(op_id)
-    assert len(set(operation_ids)) == 62
+    assert len(set(operation_ids)) == 63
 
 
 def test_corrupt_patch_entry_is_listed_and_deletable_over_http(tmp_path: Path):
@@ -3616,4 +3617,46 @@ def test_validate_ignore_and_unignore_exclude_stale_sidecar_records_from_ignored
     assert unig_si.status_code == 200
     assert unig_si.json()["ignored_count"] == 0
     assert client.get("/api/validate/script-impact").json()["ignored_count"] == 0
+
+
+def test_open_steam_workshop_validates_id_and_launches_os_handler(tmp_path: Path, monkeypatch):
+    import stellaris_codex.api.routers.system as system_router
+
+    game, user, data = _setup_fixture_env(tmp_path)
+    app = create_app(paths=discover_paths(game_dir=game, user_dir=user), data_root=data)
+    client = TestClient(app, base_url="http://127.0.0.1:8765", headers={"X-Codex-Request": "1"})
+
+    opened_uris: list[str] = []
+    monkeypatch.setattr(system_router, "_open_steam_uri", lambda uri: opened_uris.append(uri), raising=False)
+
+    # CSRF check: missing X-Codex-Request is rejected
+    raw_client = TestClient(app, base_url="http://127.0.0.1:8765")
+    assert raw_client.post("/api/steam/open-workshop", json={"workshop_id": "1121692237"}).status_code == 403
+    assert opened_uris == []
+
+    # Invalid Workshop IDs are rejected with HTTP 400 without touching the OS launcher
+    for bad_id in ("", "   ", "0", "-42", "abc", "12345/../evil", "steam://rungameid/281990"):
+        res = client.post("/api/steam/open-workshop", json={"workshop_id": bad_id})
+        assert res.status_code == 400, f"Expected 400 for {bad_id!r}, got {res.status_code}"
+    assert opened_uris == []
+
+    # Valid Workshop ID (including surrounding whitespace) opens canonical Steam CommunityFilePage URI
+    ok = client.post("/api/steam/open-workshop", json={"workshop_id": " 1121692237 "})
+    assert ok.status_code == 200
+    assert ok.json() == {
+        "status": "opened",
+        "workshop_id": "1121692237",
+        "uri": "steam://url/CommunityFilePage/1121692237",
+    }
+    assert opened_uris == ["steam://url/CommunityFilePage/1121692237"]
+
+    # OSError from OS protocol handler surfaces as HTTP 500
+    def fail_open(_uri: str) -> None:
+        raise OSError("No application is associated with steam://")
+
+    monkeypatch.setattr(system_router, "_open_steam_uri", fail_open, raising=False)
+    err = client.post("/api/steam/open-workshop", json={"workshop_id": "1121692237"})
+    assert err.status_code == 500
+    assert "1121692237" in err.json()["detail"]
+
 

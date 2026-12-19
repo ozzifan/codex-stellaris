@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -16,6 +17,7 @@ from fastapi.responses import JSONResponse
 from stellaris_codex.api.deps import get_codex_state, resolve_paradox_status_fn
 from stellaris_codex.api.schemas import (
     LaunchRequest,
+    OpenSteamWorkshopRequest,
     ParadoxStatusResponse,
     StatusResponse,
     TargetGameVersionRequest,
@@ -24,6 +26,24 @@ from stellaris_codex.api.state import CodexState
 from stellaris_codex.env import STELLARIS_APP_ID
 
 router = APIRouter()
+_WORKSHOP_ID_RE = re.compile(r"^[1-9]\d{0,19}$")
+
+
+def _open_steam_uri(uri: str) -> None:
+    """Open a validated `steam://` URI directly via the OS protocol handler."""
+    if sys.platform == "win32":
+        os.startfile(uri)  # type: ignore[attr-defined]
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", uri], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    else:
+        try:
+            subprocess.Popen(
+                ["xdg-open", uri],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        except FileNotFoundError:
+            webbrowser.open(uri)
 
 
 @router.get("/api/status", response_model=StatusResponse)
@@ -105,3 +125,19 @@ def set_target_game_version(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return state.status_payload()
+
+
+@router.post("/api/steam/open-workshop")
+def post_open_steam_workshop(req: OpenSteamWorkshopRequest) -> dict[str, str]:
+    clean_id = req.workshop_id.strip()
+    if not _WORKSHOP_ID_RE.match(clean_id):
+        raise HTTPException(status_code=400, detail="Invalid Steam Workshop ID.")
+    uri = f"steam://url/CommunityFilePage/{clean_id}"
+    try:
+        _open_steam_uri(uri)
+    except OSError as exc:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Failed to launch Steam client for Workshop item {clean_id}: {exc}",
+        ) from exc
+    return {"status": "opened", "workshop_id": clean_id, "uri": uri}

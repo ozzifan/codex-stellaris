@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import type { ModSummary } from "../api/types";
 import {
+  openSteamWorkshopInClient,
   resolveSteamWorkshopId,
   steamClientWorkshopUrl,
   steamWebWorkshopUrl,
@@ -65,6 +66,7 @@ export interface ModContextMenuProps {
   canViewConflicts: boolean;
   returnFocusTo: HTMLElement | null;
   onClose: () => void;
+  onSteamOpenError?: (detail: string) => void;
   onCopyWorkshopId: (workshopId: string, ok: boolean) => void;
   onSyncWorkshop: () => void;
   onToggleEnabled: () => void;
@@ -99,6 +101,7 @@ export function ModContextMenu({
   canViewConflicts,
   returnFocusTo,
   onClose,
+  onSteamOpenError,
   onCopyWorkshopId,
   onSyncWorkshop,
   onToggleEnabled,
@@ -275,7 +278,18 @@ export function ModContextMenu({
           <a
             role="menuitem"
             href={steamClientWorkshopUrl(workshopId)}
-            onClick={() => onClose()}
+            onClick={(e) => {
+              e.preventDefault();
+              onClose();
+              void openSteamWorkshopInClient(workshopId, onSteamOpenError);
+            }}
+            onAuxClick={(e) => {
+              if (e.button === 1) {
+                e.preventDefault();
+                onClose();
+                void openSteamWorkshopInClient(workshopId, onSteamOpenError);
+              }
+            }}
             className={ITEM_CLASS}
           >
             <ExternalLink className="h-3.5 w-3.5 shrink-0 text-cyan-400" />

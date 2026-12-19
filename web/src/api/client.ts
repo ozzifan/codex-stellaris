@@ -154,6 +154,18 @@ export const api = {
     });
   },
 
+  openSteamWorkshop(
+    workshopId: string,
+  ): Promise<{ status: string; workshop_id: string; uri: string }> {
+    return requestJson<{ status: string; workshop_id: string; uri: string }>(
+      "/api/steam/open-workshop",
+      {
+        method: "POST",
+        body: JSON.stringify({ workshop_id: workshopId }),
+      },
+    );
+  },
+
   listPlaysets(): Promise<PlaysetListResponse> {
     return requestJson<PlaysetListResponse>("/api/playsets");
   },
