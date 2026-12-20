@@ -50,11 +50,11 @@ def test_rules_longest_prefix_and_version_aware_traits():
 def test_shadowed_file_excluded_from_tier2_and_vanilla_wins_scope(tmp_path: Path):
     vanilla = _make_layer(tmp_path, "Vanilla", 0, {
         "common/buildings/00_b.txt": "b_lab = { cost = 100 }\n",
-        "common/component_templates/00_comp.txt": "comp_laser = { power = -5 }\n",
+        "common/component_templates/00_comp.txt": "weapon_component_template = { key = comp_laser power = -5 }\n",
     })
     mod_a = _make_layer(tmp_path, "ModA", 1, {
         "common/buildings/00_b.txt": "b_lab = { cost = 200 }\n",
-        "common/component_templates/zz_comp.txt": "comp_laser = { power = -10 }\n",
+        "common/component_templates/zz_comp.txt": "weapon_component_template = { key = comp_laser power = -10 }\n",
     })
     mod_b = _make_layer(tmp_path, "ModB", 2, {
         "common/buildings/00_b.txt": "b_lab = { cost = 300 }\n",

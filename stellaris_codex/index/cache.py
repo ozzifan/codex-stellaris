@@ -16,7 +16,7 @@ from stellaris_codex.formats.localisation import parse_localisation_yml
 from stellaris_codex.model.types import FileEntry, ObjectDef
 
 # Bump CACHE_VERSION whenever parser output, warning collection, or object hashing changes.
-CACHE_VERSION = 4
+CACHE_VERSION = 6
 
 _CLAUSEWITZ_ROOTS = (
     "common/",
