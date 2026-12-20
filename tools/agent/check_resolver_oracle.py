@@ -75,7 +75,7 @@ def main() -> int:
 
     try:
         started = time.perf_counter()
-        state = CodexState(paths=paths, data_root=data_root, force_rebuild=False)
+        state = CodexState(paths=paths, data_root=data_root, force_rebuild=False, read_only=True)
         world_index = state.world_index
         print(f"state loaded in {time.perf_counter() - started:.2f} s | layers {len(world_index.layers)} | conflicts {len(world_index.conflicts)}")
         print(f"error.log written {time.strftime('%Y-%m-%d %H:%M', time.localtime(log_path.stat().st_mtime))}")

@@ -19,6 +19,7 @@ import sys
 import tempfile
 import time
 from ctypes import wintypes
+from dataclasses import replace
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
@@ -70,9 +71,9 @@ def _timed(label: str, paths, data_root: Path) -> None:
         calls.append((layer_key, time.perf_counter() - started, len(manifest.files), manifest.source_kind))
         return manifest, warns
 
-    def resolve(layers, compat_version=None):
+    def resolve(layers, **kwargs):
         started = time.perf_counter()
-        world_index = real_resolve(layers, compat_version=compat_version)
+        world_index = real_resolve(layers, **kwargs)
         calls.append(("__resolve__", time.perf_counter() - started, len(world_index.conflicts), ""))
         return world_index
 
@@ -117,6 +118,10 @@ def main() -> int:
     if paths.game_dir is None or paths.user_dir is None:
         print("Stellaris game dir or user dir not found; pass config.json or CLI-equivalent env vars.")
         return 1
+
+    # No Workshop dir means no descriptor sync into the user dir. read_only=True would also stop the
+    # manifest cache from being written, and the warm run needs that cache.
+    paths = replace(paths, workshop_dir=None)
 
     temp_root: Path | None = None
     if args.data_root is not None:
