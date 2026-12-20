@@ -249,4 +249,58 @@ describe("EntityInspectorDrawer patch selection", () => {
       expect(select.value).toBe("fresh-patch");
     });
   });
+
+  it("displays the newly created patch in the dropdown if sending fails before patches refresh", async () => {
+    vi.mocked(api.getCatalogEntity).mockResolvedValue(sampleDetail);
+    vi.mocked(api.createPatch).mockResolvedValue({
+      meta: {
+        slug: "fresh-patch",
+        name: "Fresh Patch",
+        description: "",
+        supported_version: "",
+        tags: [],
+        created_at: "",
+        updated_at: "",
+      },
+    } as never);
+    vi.mocked(api.sendCatalogEntityToPatch)
+      .mockRejectedValueOnce(new Error("Temporary failure"))
+      .mockResolvedValueOnce({
+        entry: { target_filename: "~zz_test.txt" },
+        patch: {} as never,
+      } as never);
+
+    const existing = makePatch("alpha-patch", "Alpha Patch");
+    render(
+      <EntityInspectorDrawer
+        target={target}
+        patches={[existing]}
+        onClose={vi.fn()}
+        onSentToPatch={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+
+    await screen.findByRole("combobox");
+    fireEvent.click(screen.getByRole("button", { name: /new patch/i }));
+    fireEvent.change(screen.getByPlaceholderText(/new patch name/i), {
+      target: { value: "Fresh Patch" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /send to patch/i }));
+
+    await screen.findByText(/failed to send entity to patch/i);
+
+    const select = (await screen.findByRole("combobox")) as HTMLSelectElement;
+    expect(select.value).toBe("fresh-patch");
+
+    // Retrying sends to the displayed patch
+    fireEvent.click(screen.getByRole("button", { name: /send to patch/i }));
+    await waitFor(() => {
+      expect(api.sendCatalogEntityToPatch).toHaveBeenLastCalledWith({
+        slug: "fresh-patch",
+        category: "common/technology",
+        object_id: "tech_lasers_2",
+        source_layer: 0,
+      });
+    });
+  });
 });

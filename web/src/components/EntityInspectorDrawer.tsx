@@ -407,7 +407,12 @@ export function EntityInspectorDrawer({
                       onChange={(e) => setSelectedSlug(e.target.value)}
                       className="flex-1 rounded-md border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-100 focus:border-cyan-500 focus:outline-none"
                     >
-                      {patches.length === 0 && <option value="">No patches yet — click New Patch</option>}
+                      {patches.length === 0 && !selectedSlug && (
+                        <option value="">No patches yet — click New Patch</option>
+                      )}
+                      {selectedSlug && !patches.some((p) => p.slug === selectedSlug) && (
+                        <option value={selectedSlug}>{selectedSlug}</option>
+                      )}
                       {patches.map((p) => (
                         <option key={p.slug} value={p.slug}>
                           {p.name} ({p.slug})

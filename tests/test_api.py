@@ -3773,4 +3773,50 @@ def test_reindex_picks_up_external_mod_file_change(tmp_path: Path) -> None:
     assert "45000" in after["raw_block"]
 
 
+def test_undeploy_and_delete_invalidate_patch_manifest(tmp_path: Path) -> None:
+    game, user, data = _setup_catalog_fixture(tmp_path)
+    app = create_app(paths=discover_paths(game_dir=game, user_dir=user), data_root=data)
+    client = TestClient(app, base_url="http://127.0.0.1:8765", headers={"X-Codex-Request": "1"})
+    client.post("/api/playsets", json={"name": "Room", "slug": "room"})
+    client.post("/api/playsets/room/activate")
+    client.post("/api/patches", json={"name": "Test", "slug": "test"})
+    sent = client.post(
+        "/api/catalog/send-to-patch",
+        json={"slug": "test", "category": "common/technology", "object_id": "tech_lasers_2", "source_layer": 0},
+    )
+    assert sent.status_code == 200, sent.text
+    entry = sent.json()["entry"]
+    url = f"/api/patches/test/entries/{entry['entry_id']}"
+    reg_id = "mod/codex_patch_test.mod"
+    params = {"category": "common/technology", "object_id": "tech_lasers_2"}
+
+    assert client.put(url, json={"content": entry["content"].replace("2000", "2500")}).status_code == 200
+    assert client.post("/api/patches/test/deploy").status_code == 200
+    assert reg_id in app.state.codex.mod_manifests
+    assert "2500" in client.get("/api/catalog/entity", params=params).json()["raw_block"]
+
+    # Undeploy removes the cached patch manifest and restores Vanilla as winner
+    assert client.post("/api/patches/test/undeploy").status_code == 200
+    assert reg_id not in app.state.codex.mod_manifests
+    assert client.get("/api/catalog/entity", params=params).json()["winner_mod"] == "Vanilla"
+
+    # Redeploy, then delete with undeploy=True -> manifest is invalidated
+    assert client.post("/api/patches/test/deploy").status_code == 200
+    assert reg_id in app.state.codex.mod_manifests
+    assert client.delete("/api/patches/test", params={"undeploy": True}).status_code == 200
+    assert reg_id not in app.state.codex.mod_manifests
+    assert client.get("/api/catalog/entity", params=params).json()["winner_mod"] == "Vanilla"
+
+    # Recreating with the same slug and deploying picks up the new content
+    assert client.post("/api/patches", json={"name": "Test", "slug": "test"}).status_code == 200
+    sent2 = client.post(
+        "/api/catalog/send-to-patch",
+        json={"slug": "test", "category": "common/technology", "object_id": "tech_lasers_2", "source_layer": 0},
+    )
+    assert sent2.status_code == 200, sent2.text
+    entry2 = sent2.json()["entry"]
+    url2 = f"/api/patches/test/entries/{entry2['entry_id']}"
+    assert client.put(url2, json={"content": entry2["content"].replace("2000", "3500")}).status_code == 200
+    assert client.post("/api/patches/test/deploy").status_code == 200
+    assert "3500" in client.get("/api/catalog/entity", params=params).json()["raw_block"]
 
