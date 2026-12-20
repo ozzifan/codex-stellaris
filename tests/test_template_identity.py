@@ -13,9 +13,13 @@ from stellaris_codex.formats.clausewitz import (
     extract_clausewitz_objects,
 )
 from stellaris_codex.index.cache import build_or_load_layer_manifest
-from stellaris_codex.index.resolver import VfsLayerInput, resolve_world_index
-from stellaris_codex.patch.materializer import choose_target_filename
+from stellaris_codex.index.resolver import VfsLayerInput, _conflict_id, resolve_world_index
+from stellaris_codex.patch.materializer import PatchEntry, choose_target_filename
 from stellaris_codex.patch.smart_merge import assemble_merged_block, build_merge_preview
+from stellaris_codex.patch.workspace import PatchWorkspace
+from stellaris_codex.playsets.triage import PlaysetTriageStore, compute_conflict_fingerprint
+from stellaris_codex.validate.baseline import audit_baseline
+from stellaris_codex.validate.rules import make_evidence_hash
 
 COMPONENTS = "common/component_templates"
 CASES = [
@@ -72,7 +76,7 @@ def test_scripted_loc_indexes_live_misspelled_blocks_by_name() -> None:
         ("LiveTypoThree", "GetDatabankNomadsDlc"),
     ]
     assert warnings == [
-        f"common/scripted_loc/00_loc.txt: 1 block(s) {UNIDENTIFIED_BLOCKS_NOTE} (first at line 5)"
+        f"common/scripted_loc/00_loc.txt: {UNIDENTIFIED_BLOCKS_NOTE} 1 missing identity (first at line 5)"
     ]
 
 
@@ -87,8 +91,32 @@ def test_unidentified_blocks_are_skipped_with_one_note() -> None:
     objs, warnings = extract_clausewitz_objects(text, f"{COMPONENTS}/a.txt")
     assert [o.object_id for o in objs] == ["A"]
     assert warnings == [
-        f"{COMPONENTS}/a.txt: 4 block(s) {UNIDENTIFIED_BLOCKS_NOTE} (first at line 2)"
+        f"{COMPONENTS}/a.txt: {UNIDENTIFIED_BLOCKS_NOTE} 2 missing identity, 1 unlisted type `define_text` (first at line 2)"
     ]
+
+
+def test_color_blocks_excluded_from_skip_notes() -> None:
+    color_first = (
+        "odd_color = rgb { 1 2 3 }\n"
+        "weapon_component_template = { inline_script = { script = x } }\n"
+    )
+    objs, warnings = extract_clausewitz_objects(color_first, f"{COMPONENTS}/a.txt")
+    assert objs == []
+    assert warnings == [
+        f"{COMPONENTS}/a.txt: {UNIDENTIFIED_BLOCKS_NOTE} 1 missing identity (first at line 2)"
+    ]
+
+    color_only = "odd_color = hsv { 0.1 0.2 0.3 }\n"
+    objs_only, warnings_only = extract_clausewitz_objects(color_only, f"{COMPONENTS}/b.txt")
+    assert objs_only == []
+    assert warnings_only == []
+
+
+def test_special_project_uppercase_key() -> None:
+    text = 'special_project = {\n\tKEY = "MY_SPECIAL_PROJECT"\n\tcost = 100\n}\n'
+    objs, warnings = extract_clausewitz_objects(text, "common/special_projects/00_projects.txt")
+    assert [(o.object_id, o.kind) for o in objs] == [("MY_SPECIAL_PROJECT", "special_project")]
+    assert warnings == []
 
 
 def test_top_level_inline_script_is_skipped_silently() -> None:
@@ -148,16 +176,128 @@ def test_resolver_tracks_each_template_by_key(tmp_path: Path) -> None:
 
 
 def test_old_cache_version_is_rebuilt(tmp_path: Path) -> None:
-    layer = _layer(tmp_path, "mod", 1, "a.txt", "weapon_component_template = { key = A }\n")
+    text = (
+        "weapon_component_template = { key = A }\n"
+        "weapon_component_template = { inline_script = { script = x } }\n"
+    )
+    layer = _layer(tmp_path, "mod", 1, "a.txt", text)
     cache_file = next((tmp_path / ".cache").glob("*.json"))
     data = json.loads(cache_file.read_text(encoding="utf-8"))
-    data["cache_version"] = 4
+    data["cache_version"] = 5
     for item in data["files"].values():
-        for obj in item["objects"]:
-            obj["object_id"] = "weapon_component_template"
+        item["warnings"] = [
+            f"{COMPONENTS}/a.txt: 1 block(s) not indexed: missing readable identity or unlisted block type (first at line 2)"
+        ]
     cache_file.write_text(json.dumps(data), encoding="utf-8")
     manifest, _ = build_or_load_layer_manifest(tmp_path / ".cache", "mod", layer.root_path, None)
     assert [o.object_id for f in manifest.files.values() for o in f.objects] == ["A"]
+    assert [w for f in manifest.files.values() for w in f.warnings] == [
+        f"{COMPONENTS}/a.txt: {UNIDENTIFIED_BLOCKS_NOTE} 1 missing identity (first at line 2)"
+    ]
+
+
+def test_vanilla_wins_fios_excludes_identical_copies(tmp_path: Path) -> None:
+    vanilla_text = (
+        "weapon_component_template = { key = A size = small }\n"
+        "weapon_component_template = { key = B size = small }\n"
+    )
+    mixed_mod_text = (
+        "weapon_component_template = { key = A size = small }\n"
+        "weapon_component_template = { key = B size = large }\n"
+    )
+    vanilla = _layer(tmp_path / "mixed", "vanilla", 0, "00_v.txt", vanilla_text)
+    mod_mixed = _layer(tmp_path / "mixed", "mod_mixed", 1, "zz_m.txt", mixed_mod_text)
+    idx_mixed = resolve_world_index([vanilla, mod_mixed], compat_version="4.6")
+    report_mixed, _ = audit_baseline(
+        None,
+        idx_mixed,
+        {},
+        {},
+        None,
+        None,
+        include_error_log=False,
+    )
+    fios_findings = [f for f in report_mixed.findings if f.code == "vanilla_wins_fios"]
+    assert len(fios_findings) == 1
+    assert fios_findings[0].evidence_hash == make_evidence_hash(
+        "vanilla_wins_fios", "mod_mixed", ["B"]
+    )
+
+    ident_vanilla = _layer(tmp_path / "ident", "vanilla", 0, "00_v.txt", vanilla_text)
+    ident_mod = _layer(
+        tmp_path / "ident",
+        "mod_ident",
+        1,
+        "zz_m.txt",
+        "weapon_component_template = { key = A size = small }\n",
+    )
+    idx_ident = resolve_world_index([ident_vanilla, ident_mod], compat_version="4.6")
+    report_ident, _ = audit_baseline(
+        None,
+        idx_ident,
+        {},
+        {},
+        None,
+        None,
+        include_error_log=False,
+    )
+    assert [f for f in report_ident.findings if f.code == "vanilla_wins_fios"] == []
+
+
+def test_collapsed_row_triage_and_patch_entry_do_not_match_per_template(tmp_path: Path) -> None:
+    vanilla = _layer(
+        tmp_path,
+        "vanilla",
+        0,
+        "00_v.txt",
+        "weapon_component_template = { key = MISSILE_1 size = small }\n",
+    )
+    mod = _layer(
+        tmp_path,
+        "mod",
+        1,
+        "!!_m.txt",
+        "weapon_component_template = { key = MISSILE_1 size = large }\n",
+    )
+    index = resolve_world_index([vanilla, mod], compat_version="4.6")
+    conflict = next(c for c in index.conflicts if c.key == "MISSILE_1")
+
+    # Collapsed-row fingerprint does not match the per-template MISSILE_1 conflict.
+    from dataclasses import replace
+
+    collapsed_conflict = replace(
+        conflict,
+        conflict_id=_conflict_id("object", COMPONENTS, "weapon_component_template"),
+        key="weapon_component_template",
+    )
+    layer_reg_map = {layer.layer_index: layer.registry_id for layer in index.layers}
+    collapsed_fp = compute_conflict_fingerprint(collapsed_conflict, layer_reg_map)
+    new_fp = compute_conflict_fingerprint(conflict, layer_reg_map)
+
+    triage = PlaysetTriageStore(tmp_path / "playsets")
+    triage.accept_conflicts("test-playset", {collapsed_fp: {"note": "old collapsed row"}})
+    accepted = triage.accepted_conflicts_map("test-playset")
+    assert collapsed_fp in accepted
+    assert new_fp not in accepted
+
+    # Collapsed-row patch entry conflict_id does not match the per-template conflict_id.
+    ws = PatchWorkspace(tmp_path / "patches")
+    ws.create_patch("Old Patch", slug="old-patch")
+    ws.upsert_entry(
+        "old-patch",
+        PatchEntry(
+            entry_id="old-entry",
+            tier="object",
+            category=COMPONENTS,
+            key="weapon_component_template",
+            rule="FIOS",
+            conflict_id=collapsed_conflict.conflict_id,
+            target_filename="!_old.txt",
+            content="weapon_component_template = { key = MISSILE_1 size = large }\n",
+        ),
+    )
+    patched_map = ws.resolve_patched_conflicts()
+    assert patched_map.get(conflict.conflict_id, []) == []
 
 
 def _preview(right_key: str, category: str = COMPONENTS):

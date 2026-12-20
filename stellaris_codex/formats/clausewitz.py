@@ -41,7 +41,7 @@ TEMPLATE_IDENTITY_FIELDS: dict[str, tuple[frozenset[str] | None, str]] = {
     "common/ambient_objects": (frozenset({"ambient_object"}), "name"),
 }
 
-UNIDENTIFIED_BLOCKS_NOTE = "not indexed: missing readable identity or unlisted block type"
+UNIDENTIFIED_BLOCKS_NOTE = "not indexed:"
 
 
 def _tokenize_clausewitz(text: str) -> tuple[list[_Token], list[str]]:
@@ -317,7 +317,9 @@ def extract_clausewitz_objects(text: str, relpath: str) -> tuple[list[ObjectDef]
         ),
         None,
     )
-    skipped_count = 0
+    missing_id_count = 0
+    unlisted_type_count = 0
+    first_unlisted_type: str | None = None
     first_skipped_line: int | None = None
 
     objects: list[ObjectDef] = []
@@ -365,31 +367,34 @@ def extract_clausewitz_objects(text: str, relpath: str) -> tuple[list[ObjectDef]
                 elif not key.startswith("@") and key != "inline_script":
                     if template_spec is not None:
                         allowed_types, id_field = template_spec
-                        ident = (
-                            _extract_direct_child_value(
+                        if allowed_types is not None and key not in allowed_types:
+                            unlisted_type_count += 1
+                            if first_unlisted_type is None:
+                                first_unlisted_type = key
+                            if first_skipped_line is None:
+                                first_skipped_line = tok.line
+                        else:
+                            ident = _extract_direct_child_value(
                                 tokens,
                                 i + 2,
                                 rbrace_idx if closed else n,
                                 id_field,
                                 ignore_case=True,
                             )
-                            if (allowed_types is None or key in allowed_types)
-                            else None
-                        )
-                        if ident:
-                            objects.append(
-                                ObjectDef(
-                                    object_id=ident,
-                                    kind=key,
-                                    start_line=tok.line,
-                                    end_line=end_line,
-                                    normalized_hash=_hash_tokens(tokens, i, stmt_end),
+                            if ident:
+                                objects.append(
+                                    ObjectDef(
+                                        object_id=ident,
+                                        kind=key,
+                                        start_line=tok.line,
+                                        end_line=end_line,
+                                        normalized_hash=_hash_tokens(tokens, i, stmt_end),
+                                    )
                                 )
-                            )
-                        else:
-                            skipped_count += 1
-                            if first_skipped_line is None:
-                                first_skipped_line = tok.line
+                            else:
+                                missing_id_count += 1
+                                if first_skipped_line is None:
+                                    first_skipped_line = tok.line
                     else:
                         objects.append(
                             ObjectDef(
@@ -415,11 +420,7 @@ def extract_clausewitz_objects(text: str, relpath: str) -> tuple[list[ObjectDef]
                     warnings.append(f"{relpath}:{tok.line}: Unclosed color block '{key}'")
                 stmt_end = rbrace_idx + 1
                 if not is_events and not key.startswith("@") and key != "inline_script":
-                    if template_spec is not None:
-                        skipped_count += 1
-                        if first_skipped_line is None:
-                            first_skipped_line = tok.line
-                    else:
+                    if template_spec is None:
                         objects.append(
                             ObjectDef(
                                 object_id=key,
@@ -448,9 +449,14 @@ def extract_clausewitz_objects(text: str, relpath: str) -> tuple[list[ObjectDef]
 
         i += 1
 
-    if skipped_count > 0 and first_skipped_line is not None:
+    if (missing_id_count > 0 or unlisted_type_count > 0) and first_skipped_line is not None:
+        parts: list[str] = []
+        if missing_id_count > 0:
+            parts.append(f"{missing_id_count} missing identity")
+        if unlisted_type_count > 0:
+            parts.append(f"{unlisted_type_count} unlisted type `{first_unlisted_type}`")
         warnings.append(
-            f"{relpath}: {skipped_count} block(s) {UNIDENTIFIED_BLOCKS_NOTE} (first at line {first_skipped_line})"
+            f"{relpath}: {UNIDENTIFIED_BLOCKS_NOTE} {', '.join(parts)} (first at line {first_skipped_line})"
         )
 
     return objects, warnings

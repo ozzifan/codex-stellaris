@@ -508,7 +508,7 @@ def audit_baseline(
             for entry in conflict.timeline:
                 if entry.layer_index > 0 and entry.status == "suppressed_by_replace_path":
                     clobbered_by_mod[entry.registry_id].append(conflict.key)
-        elif conflict.scope == "vanilla_wins" and conflict.rule == "FIOS":
+        elif conflict.scope == "vanilla_wins" and conflict.rule == "FIOS" and not conflict.identical:
             for entry in conflict.timeline:
                 if entry.layer_index > 0 and entry.status != "winner":
                     vanilla_fios_by_mod[entry.registry_id].append(conflict.key)
