@@ -56,8 +56,8 @@ The parser and smart merge change together, because a commit with only the parse
 - Create: `tests/test_template_identity.py`
 
 **Interfaces (in `formats/clausewitz.py`):**
-- `TEMPLATE_IDENTITY_FIELDS: dict[str, tuple[frozenset[str], str]]`: folder to (block types, field name)
-- `UNIDENTIFIED_BLOCKS_NOTE: str = "not indexed: no readable identity"`
+- `TEMPLATE_IDENTITY_FIELDS: dict[str, tuple[frozenset[str] | None, str]]`: folder to `(block_types_or_none, field_name)` (`None` for `common/scripted_loc` so live misspelled blocks such as `define_text` and `defined_txt` are indexed by `name`).
+- `UNIDENTIFIED_BLOCKS_NOTE: str = "not indexed: missing readable identity or unlisted block type"`
 - `_extract_direct_child_value(tokens, lbrace_idx, rbrace_idx, field: str, *, ignore_case: bool = False) -> str | None`, replacing `_extract_event_id`
 
 - [ ] **Step 1: Write the failing tests**
@@ -203,21 +203,97 @@ Expected: collection error, `cannot import name 'TEMPLATE_IDENTITY_FIELDS'`.
 
 - [ ] **Step 3: Add the table and the constant**
 
-Put both in `formats/clausewitz.py` after the imports, with the folders and types in the order of the spec's section 3.1. `test_identity_table_matches_spec` fixes the contents.
+Put both in `formats/clausewitz.py` after `_ONE_CHAR_OPS`:
+
+```python
+TEMPLATE_IDENTITY_FIELDS: dict[str, tuple[frozenset[str] | None, str]] = {
+    "common/component_templates": (
+        frozenset(
+            {
+                "utility_component_template",
+                "weapon_component_template",
+                "strike_craft_component_template",
+            }
+        ),
+        "key",
+    ),
+    "common/component_sets": (frozenset({"component_set"}), "key"),
+    "common/section_templates": (frozenset({"ship_section_template"}), "key"),
+    "common/message_types": (frozenset({"message_type"}), "key"),
+    "common/special_projects": (frozenset({"special_project"}), "key"),
+    "common/global_ship_designs": (frozenset({"ship_design"}), "name"),
+    "common/ship_behaviors": (frozenset({"ship_behavior"}), "name"),
+    "common/scripted_loc": (None, "name"),
+    "common/ambient_objects": (frozenset({"ambient_object"}), "name"),
+}
+
+UNIDENTIFIED_BLOCKS_NOTE = "not indexed: missing readable identity or unlisted block type"
+```
 
 - [ ] **Step 4: Generalise `_extract_event_id`**
 
-Rename it to `_extract_direct_child_value` with the signature above. Events call it with `"id"` and stay case-sensitive. With `ignore_case=True`, compare `tok.value.lower()` with `field`.
+```python
+def _extract_direct_child_value(
+    tokens: list[_Token],
+    lbrace_idx: int,
+    rbrace_idx: int,
+    field: str,
+    *,
+    ignore_case: bool = False,
+) -> str | None:
+    """Scan direct children of a `{ ... }` block for `<field> = <value>`."""
+    target = field.lower() if ignore_case else field
+    depth = 0
+    i = lbrace_idx + 1
+    while i < rbrace_idx:
+        tok = tokens[i]
+        if tok.kind == "LBRACE":
+            depth += 1
+            i += 1
+            continue
+        if tok.kind == "RBRACE":
+            depth -= 1
+            i += 1
+            continue
+        tok_name = tok.value.lower() if ignore_case else tok.value
+        if (
+            depth == 0
+            and tok.kind in ("ATOM", "QSTR")
+            and tok_name == target
+            and i + 2 < rbrace_idx
+            and tokens[i + 1].kind == "OP"
+            and tokens[i + 2].kind in ("ATOM", "QSTR")
+        ):
+            return tokens[i + 2].value
+        i += 1
+    return None
+```
 
 - [ ] **Step 5: Use the table in `extract_clausewitz_objects`**
 
-- Find the identity once per file: the folder whose name plus `/` starts `norm_rel`. Subfolders count.
-- In the `key = {` branch, after the existing `@` and `inline_script` exclusions:
-  - a block type in the table with a non-empty value gives `object_id=<value>` and `kind=<block type>`;
-  - anything else records the block's line as skipped.
-- In the colour branch (`key = rgb {`), every block in an identity folder is skipped.
-- Outside the nine folders nothing changes: `object_id` is the block name and `kind` is `"entry"`.
-- After the loop, if anything was skipped, append one warning: `f"{relpath}: {count} block(s) {UNIDENTIFIED_BLOCKS_NOTE} (first at line {line})"`.
+```python
+    template_spec = next(
+        (spec for folder, spec in TEMPLATE_IDENTITY_FIELDS.items() if norm_rel.startswith(f"{folder}/")),
+        None,
+    )
+    skipped_count = 0
+    first_skipped_line: int | None = None
+```
+
+In the `key = {` branch (after `@` / `inline_script` check), when `template_spec is not None`:
+- check `allowed_types is None or key in allowed_types`, then extract `ident = _extract_direct_child_value(tokens, i + 2, rbrace_idx if closed else n, id_field, ignore_case=True)`;
+- if `ident`: emit `ObjectDef(object_id=ident, kind=key, ...)`;
+- else: increment `skipped_count` and record `first_skipped_line` if unset.
+
+In the colour branch (`key = rgb { ... }`), when `template_spec is not None`: increment `skipped_count` and record `first_skipped_line` if unset.
+
+After the loop:
+```python
+    if skipped_count > 0 and first_skipped_line is not None:
+        warnings.append(
+            f"{relpath}: {skipped_count} block(s) {UNIDENTIFIED_BLOCKS_NOTE} (first at line {first_skipped_line})"
+        )
+```
 
 - [ ] **Step 6: Raise `CACHE_VERSION` from 4 to 5** in `index/cache.py`.
 
@@ -228,7 +304,14 @@ Expected: only the two `test_smart_merge_accepts_keyed_template` cases fail, wit
 
 - [ ] **Step 8: Fix the re-parse path in `assemble_merged_block`**
 
-Keep the events path first. If `norm_cat in TEMPLATE_IDENTITY_FIELDS`, use `f"{norm_cat}/smart_merge.txt"`. Otherwise keep `common/smart_merge/smart_merge.txt`.
+```python
+    if is_events:
+        relpath = "events/smart_merge.txt"
+    elif norm_cat in TEMPLATE_IDENTITY_FIELDS:
+        relpath = f"{norm_cat}/smart_merge.txt"
+    else:
+        relpath = "common/smart_merge/smart_merge.txt"
+```
 
 - [ ] **Step 9: Update the two old fixtures**
 

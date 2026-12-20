@@ -35,7 +35,7 @@ Codex should show one `MISSILE_1` conflict, won by the `!!` file because the fol
 - Resolving the collapsed row in the Patch Builder copies a single template, although the row stands for all of them.
 - The generic-folder Catalog view, the `vanilla_wins_fios` audit and the object-conflict counts for disabled mods (`validate/candidates.py`) are wrong for these folders.
 
-About 3,390 component templates and ship sections in that playset redefine a vanilla key. None is visible.
+3,395 component templates and ship sections in that playset redefine a vanilla key. None is visible.
 
 **Seriousness:** should fix. It blocks conflict inspection for any mod built mostly from component templates and ship sections.
 
@@ -74,8 +74,10 @@ A constant in `formats/clausewitz.py` maps each folder to its block types and id
 | `common/special_projects` | `special_project` | `key` |
 | `common/global_ship_designs` | `ship_design` | `name` |
 | `common/ship_behaviors` | `ship_behavior` | `name` |
-| `common/scripted_loc` | `defined_text` | `name` |
+| `common/scripted_loc` | any top-level block (excluding `@`, `inline_script`, and colour blocks) | `name` |
 | `common/ambient_objects` | `ambient_object` | `name` |
+
+In `common/scripted_loc`, vanilla itself ships 65 live functions only inside misspelled block names (`define_text` 60, `defined_txt` 2, `GetDatabankNomadsDlc` 2, `GetDatabankWillpowerDlc` 1), and 57 of those 65 are referenced by vanilla English localisation; the active playset adds 141 more mod definitions under those names. In `common/scripted_loc`, the identity is therefore the `name` field regardless of block name. No other identity folder has misnamed blocks in vanilla or the 215 cached layers.
 
 The table is fixed. "The same name repeats in one file" is not a usable test, because some files hold a single template.
 
@@ -83,9 +85,9 @@ The table is fixed. "The same name repeats in one file" is not a usable test, be
 
 For a file under one of these folders, including subfolders, `extract_clausewitz_objects` handles each top-level block as follows:
 
-1. **Known type with a readable identity.** `object_id` is the value of the first direct child whose name matches the field, and `kind` is the block type. The field name matches in any letter case, because vanilla writes `KEY` in three special projects. The value is kept exactly as written. Line span and hash are unchanged.
+1. **Known type with a readable identity** (or any non-`@`, non-`inline_script` top-level block in `common/scripted_loc`). `object_id` is the value of the first direct child whose name matches the field, and `kind` is the block type. The field name matches in any letter case, because vanilla writes `KEY` in three special projects. The value is kept exactly as written. Line span and hash are unchanged.
 2. **Known type without one.** The block is not indexed. This also covers an empty value.
-3. **Any other block type**, such as vanilla's misspelled `define_text` and `defined_txt`, or a colour block (`x = rgb { ... }`). The block is not indexed.
+3. **Any other block type** in the eight strict folders, or a colour block (`x = rgb { ... }`) in any of the nine folders. The block is not indexed.
 4. **A top-level `inline_script` statement** is skipped silently, as today. Vanilla `message_types` has 13.
 
 `_extract_event_id` already finds a direct child by name. Generalise it to take the field name and whether case matters, and keep events matching `id` exactly. Events, defines and every other folder keep their current behaviour.
@@ -95,11 +97,11 @@ For a file under one of these folders, including subfolders, `extract_clausewitz
 Cases 2 and 3 add **one note per file** to the existing warnings list:
 
 ```text
-common/component_templates/example.txt: 36 block(s) not indexed: no readable identity (first at line 12)
+common/component_templates/example.txt: 36 block(s) not indexed: missing readable identity or unlisted block type (first at line 12)
 ```
 
-- One warning per block would give 742 lines in `GET /api/status` for this playset. One per file gives 49.
-- The text `not indexed: no readable identity` is a public constant beside the table. A caller that must tell skipped blocks from syntax errors, such as a script that uses the parser as a library, tests for that constant. The function's return type does not change.
+- One warning per block would give hundreds of lines in `GET /api/status` for this playset. One per file keeps the list compact.
+- The text `not indexed: missing readable identity or unlisted block type` is a public constant (`UNIDENTIFIED_BLOCKS_NOTE`) beside the table. A caller that must tell skipped blocks from syntax errors, such as a script that uses the parser as a library, tests for that constant. The function's return type does not change.
 
 ### 3.4 Smart merge
 
@@ -125,7 +127,7 @@ Conflict IDs in the nine folders change. Nothing is migrated or deleted.
 | Saved data | What happens |
 | :-- | :-- |
 | Accepted conflicts in `playsets/.triage/` | A fingerprint for a collapsed row matches nothing and has no effect. The new per-template rows start unreviewed. |
-| Ignored `vanilla_wins_fios` findings | They reappear once if the list of beaten keys changes, because the ignore is bound to that list. |
+- **Ignored `vanilla_wins_fios` findings & audit output:** Validate's Baseline Health Audit will report new `vanilla_wins_fios` findings and more conflict rows across the nine folders. Previously ignored `vanilla_wins_fios` findings reappear once if the list of beaten keys changes, because the ignore is bound to that list.
 | Patch entries made from a collapsed row | They still deploy the same content. Their conflict ID matches nothing, so they give no `Patched` badge. Such an entry holds only one template, so the user should review it and resolve the new rows. |
 
 On the maintainer's install the only triage file has no accepted conflicts, and the only patch entry is a whole-file entry. The CHANGELOG entry tells other users about the last row.
@@ -185,9 +187,9 @@ Follow "Testing against a real game" in `docs/review-process.md`: a copy of the 
    | `message_types` | 453 | `ambient_objects` | 196 |
    | `special_projects` | 630 | | |
 
-3. Vanilla skips 112 component templates, 103 special projects and 65 `scripted_loc` blocks.
+3. Vanilla skips 112 component templates (76 + 36), 103 special projects, and 0 `scripted_loc` blocks (all 65 live misspelled `scripted_loc` blocks are indexed under their `name`).
 4. The three-file `MISSILE_1` conflict from section 1 appears and is won by the `!!` file. This depends on the installed mods, so check it by hand; it is not an automated test.
-5. Re-resolve time stays close to the prototype's, below. Report the numbers in the PR.
+5. Re-resolve time is **not slower than `main` under identical conditions** (interleaved runs with warm digests). Report the numbers in the PR. (Note: the earlier prototype table compared 1.7–1.8 s before vs. 2.2–2.6 s after without controlling for digest-cache warmth.)
 6. Open `component_templates` in the Catalog and search it. It stays responsive.
 
    Prototype, in read-only mode on `4-6-2-new-codex-list`:
@@ -205,11 +207,11 @@ Follow "Testing against a real game" in `docs/review-process.md`: a copy of the 
 
 ## 8. Documentation
 
-- **CHANGELOG**, under `[Unreleased]`: the fix, the one-time rebuild, and the advice about old patch entries from section 4.
+- **CHANGELOG**, under `[Unreleased]`: the fix, the one-time cache rebuild, the expected change in Baseline audit output (`vanilla_wins_fios` and conflict row counts), and the advice about old patch entries from section 4.
 - **README**, "How Stellaris Overrides Work": one sentence saying that in these folders the object ID is the block's `key` or `name`.
 
 ## 9. Known Limits
 
 - **Templates with generated keys stay invisible.** In the playset's mods this affects 268 component templates and 90 special projects. A conflict involving one of them is not shown.
 - **First-wins folders are not confirmed by the game's log.** `error.log` names no winner there. Identity by key is inferred from the data: vanilla keys are unique, and override mods ship vanilla keys in files whose names start with `!!`.
-- **Misnamed blocks.** What the engine does with `define_text` and similar is unknown.
+- **`common/scripted_loc` accepts any block type with a readable `name`.** Vanilla ships 65 live misspelled blocks (`define_text`, `defined_txt`, `GetDatabankNomadsDlc`, `GetDatabankWillpowerDlc`) referenced by localisation; indexing them by `name` preserves them and surfaces overrides.
