@@ -7,6 +7,7 @@ import re
 import sys
 import threading
 import time
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -436,6 +437,7 @@ class CodexState:
         report_progress: bool = True,
         log_stderr: bool = True,
         sync_workshop: bool = True,
+        invalidate_mods: Iterable[str] | None = None,
     ) -> None:
         if report_progress:
             with self._progress_lock:
@@ -462,37 +464,47 @@ class CodexState:
                 self._maybe_sync_workshop_descriptors()
             self._refresh_descriptors()
             self._load_acf_times()
-            self._vanilla_manifest_warnings = []
-            self._refresh_manifest_warnings()
+            invalidate_set = frozenset(invalidate_mods) if invalidate_mods is not None else None
             if full:
                 self.vanilla_manifest = None
                 self.mod_manifests.clear()
                 self._digest_cache.clear()
-
-            if report_progress:
-                with self._progress_lock:
-                    self.progress.phase = "vanilla"
-                    self.progress.current_layer_name = "Stellaris (Vanilla)"
-                if log_stderr:
-                    print("[codex] Indexing vanilla...", file=sys.stderr)
-
-            if self.paths.game_dir is not None and self.paths.game_dir.is_dir():
-                manifest, warns = build_or_load_layer_manifest(
-                    self.cache_dir,
-                    layer_key="vanilla",
-                    root_path=self.paths.game_dir,
-                    archive_path=None,
-                    force_rebuild=full,
-                    **({"write_cache": False} if self.read_only else {}),
-                )
-                self.vanilla_manifest = manifest
-                self._vanilla_manifest_warnings = list(warns)
-                self._refresh_manifest_warnings()
+            elif invalidate_set is None:
+                self.mod_manifests.clear()
             else:
-                self.vanilla_manifest = LayerManifest(layer_key="vanilla", source_kind="dir")
+                for reg_id in invalidate_set:
+                    self.mod_manifests.pop(reg_id, None)
+
+            if full or invalidate_set is None or self.vanilla_manifest is None:
+                self._vanilla_manifest_warnings = []
+                self._refresh_manifest_warnings()
+                if report_progress:
+                    with self._progress_lock:
+                        self.progress.phase = "vanilla"
+                        self.progress.current_layer_name = "Stellaris (Vanilla)"
+                    if log_stderr:
+                        print("[codex] Indexing vanilla...", file=sys.stderr)
+
+                if self.paths.game_dir is not None and self.paths.game_dir.is_dir():
+                    manifest, warns = build_or_load_layer_manifest(
+                        self.cache_dir,
+                        layer_key="vanilla",
+                        root_path=self.paths.game_dir,
+                        archive_path=None,
+                        force_rebuild=full,
+                        **({"write_cache": False} if self.read_only else {}),
+                    )
+                    self.vanilla_manifest = manifest
+                    self._vanilla_manifest_warnings = list(warns)
+                    self._refresh_manifest_warnings()
+                else:
+                    self.vanilla_manifest = LayerManifest(layer_key="vanilla", source_kind="dir")
+            else:
+                self._refresh_manifest_warnings()
 
             self.resolve_active(
                 force_rebuild=full,
+                force_rebuild_mods=invalidate_set or frozenset(),
                 report_progress=report_progress,
                 log_stderr=log_stderr,
             )
@@ -532,6 +544,7 @@ class CodexState:
         self,
         force_rebuild: bool = False,
         *,
+        force_rebuild_mods: frozenset[str] = frozenset(),
         report_progress: bool = False,
         log_stderr: bool = False,
     ) -> WorldIndex:
@@ -582,7 +595,9 @@ class CodexState:
             needed_mods = [
                 desc
                 for desc in enabled_descs
-                if force_rebuild or desc.registry_id not in self.mod_manifests
+                if force_rebuild
+                or desc.registry_id in force_rebuild_mods
+                or desc.registry_id not in self.mod_manifests
             ]
             if report_progress:
                 with self._progress_lock:
@@ -594,7 +609,8 @@ class CodexState:
                     print(f"[codex] Indexing {len(needed_mods)} mod(s)...", file=sys.stderr)
 
             for layer_idx, desc in enumerate(enabled_descs, start=1):
-                if force_rebuild or desc.registry_id not in self.mod_manifests:
+                mod_force = force_rebuild or desc.registry_id in force_rebuild_mods
+                if mod_force or desc.registry_id not in self.mod_manifests:
                     if report_progress:
                         with self._progress_lock:
                             self.progress.current_layer_name = desc.name
@@ -603,7 +619,7 @@ class CodexState:
                         layer_key=desc.registry_id,
                         root_path=desc.path,
                         archive_path=desc.archive,
-                        force_rebuild=force_rebuild,
+                        force_rebuild=mod_force,
                         **({"write_cache": False} if self.read_only else {}),
                     )
                     self.mod_manifests[desc.registry_id] = manifest

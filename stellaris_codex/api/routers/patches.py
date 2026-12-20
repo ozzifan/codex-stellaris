@@ -136,7 +136,7 @@ def delete_patch(
                 state.active_slug,
             )
             state.workspace.delete_patch(valid)
-            state._reindex_unlocked(full=False)
+            state._reindex_unlocked(full=False, invalidate_mods=(f"mod/codex_patch_{valid}.mod",))
             return {"deleted": valid, **undep}
         state.workspace.delete_patch(valid)
         return {"deleted": valid, "undeployed": False}
@@ -372,7 +372,7 @@ def deploy_patch_endpoint(
             state.store,
             state.active_slug,
         )
-        state._reindex_unlocked(full=False)
+        state._reindex_unlocked(full=False, invalidate_mods=(f"mod/codex_patch_{valid}.mod",))
         return result
 
 
@@ -392,7 +392,7 @@ def undeploy_patch_endpoint(
             state.store,
             state.active_slug,
         )
-        state._reindex_unlocked(full=False)
+        state._reindex_unlocked(full=False, invalidate_mods=(f"mod/codex_patch_{valid}.mod",))
         return result
 
 
