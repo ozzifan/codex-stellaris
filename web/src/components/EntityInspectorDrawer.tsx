@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ModalShell } from "./ModalShell";
 import {
   AlertCircle,
@@ -58,6 +58,7 @@ export function EntityInspectorDrawer({
 
   const [showRaw, setShowRaw] = useState(false);
   const [selectedSlug, setSelectedSlug] = useState<string>("");
+  const pendingCreatedSlugRef = useRef<string | null>(null);
   const [selectedLayer, setSelectedLayer] = useState<number | null>(null);
   const [creatingPatch, setCreatingPatch] = useState(false);
   const [newPatchName, setNewPatchName] = useState("");
@@ -66,8 +67,21 @@ export function EntityInspectorDrawer({
   const [sendSuccess, setSendSuccess] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!selectedSlug && patches.length > 0) {
-      setSelectedSlug(patches[0].slug);
+    if (pendingCreatedSlugRef.current !== null) {
+      if (patches.some((p) => p.slug === pendingCreatedSlugRef.current)) {
+        pendingCreatedSlugRef.current = null;
+        return;
+      }
+      if (selectedSlug === pendingCreatedSlugRef.current) {
+        return;
+      }
+      pendingCreatedSlugRef.current = null;
+    }
+    if (!patches.some((p) => p.slug === selectedSlug)) {
+      const nextSlug = patches[0]?.slug ?? "";
+      if (selectedSlug !== nextSlug) {
+        setSelectedSlug(nextSlug);
+      }
     }
   }, [patches, selectedSlug]);
 
@@ -127,6 +141,7 @@ export function EntityInspectorDrawer({
         }
         const created = await api.createPatch({ name: trimmed });
         targetSlug = created.meta.slug;
+        pendingCreatedSlugRef.current = targetSlug;
         setSelectedSlug(targetSlug);
         setCreatingPatch(false);
         setNewPatchName("");

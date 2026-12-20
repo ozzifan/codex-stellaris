@@ -4,6 +4,7 @@ import json
 import sqlite3
 from pathlib import Path
 
+import pytest
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
@@ -3703,5 +3704,73 @@ def test_open_steam_workshop_validates_id_and_launches_os_handler(tmp_path: Path
     assert err.status_code == 500
     assert "1121692237" in err.json()["detail"]
     assert browser_calls == []
+
+
+@pytest.mark.parametrize("step", ["redeploy", "reindex", "full"])
+def test_redeploy_refreshes_the_index(tmp_path: Path, step: str) -> None:
+    game, user, data = _setup_catalog_fixture(tmp_path)
+    app = create_app(paths=discover_paths(game_dir=game, user_dir=user), data_root=data)
+    client = TestClient(app, base_url="http://127.0.0.1:8765", headers={"X-Codex-Request": "1"})
+    client.post("/api/playsets", json={"name": "Room", "slug": "room"})
+    client.post("/api/playsets/room/activate")
+    client.post("/api/patches", json={"name": "Test", "slug": "test"})
+    sent = client.post(
+        "/api/catalog/send-to-patch",
+        json={"slug": "test", "category": "common/technology", "object_id": "tech_lasers_2", "source_layer": 0},
+    )
+    assert sent.status_code == 200, sent.text
+    entry = sent.json()["entry"]
+    url = f"/api/patches/test/entries/{entry['entry_id']}"
+
+    assert client.put(url, json={"content": "tier = 3\n"}).status_code == 200
+    assert client.post("/api/patches/test/deploy").status_code == 200
+    fixed = entry["content"].replace("2000", "2500")
+    assert client.put(url, json={"content": fixed}).status_code == 200
+    assert client.post("/api/patches/test/deploy").status_code == 200
+    if step != "redeploy":
+        assert client.post("/api/reindex", params={"full": step == "full"}).status_code == 200
+
+    params = {"category": "common/technology", "object_id": "tech_lasers_2"}
+    detail = client.get("/api/catalog/entity", params=params).json()
+    assert "2500" in detail["raw_block"]
+
+
+def test_reindex_picks_up_external_mod_file_change(tmp_path: Path) -> None:
+    game, user, data = _setup_catalog_fixture(tmp_path)
+    mod_dir = user / "mod" / "laser_mod"
+    mod_file = mod_dir / "common" / "technology" / "zz_lasers.txt"
+    mod_file.parent.mkdir(parents=True)
+    mod_file.write_text("# empty initially\n", encoding="utf-8")
+    (user / "mod" / "laser_mod.mod").write_text(
+        f'name="Laser Mod"\npath="{mod_dir.as_posix()}"\nsupported_version="4.5.*"\n',
+        encoding="utf-8",
+    )
+    app = create_app(paths=discover_paths(game_dir=game, user_dir=user), data_root=data)
+    client = TestClient(app, base_url="http://127.0.0.1:8765", headers={"X-Codex-Request": "1"})
+    client.post(
+        "/api/playsets",
+        json={
+            "name": "Room",
+            "slug": "room",
+            "items": [{"type": "mod", "registry_id": "mod/laser_mod.mod", "enabled": True}],
+        },
+    )
+    client.post("/api/playsets/room/activate")
+
+    params = {"category": "common/technology", "object_id": "tech_lasers_2"}
+    before = client.get("/api/catalog/entity", params=params).json()
+    assert before["winner_mod"] == "Vanilla"
+
+    # Simulate an external mod update on disk while Codex is running
+    mod_file.write_text(
+        'tech_lasers_2 = {\n\tarea = physics\n\ttier = 2\n\tcost = 45000\n\tprerequisites = { "tech_lasers_1" }\n}\n',
+        encoding="utf-8",
+    )
+    assert client.post("/api/reindex", params={"full": False}).status_code == 200
+
+    after = client.get("/api/catalog/entity", params=params).json()
+    assert after["winner_mod"] == "Laser Mod"
+    assert "45000" in after["raw_block"]
+
 
 
