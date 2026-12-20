@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from typing import Literal
 
 from stellaris_codex.formats.clausewitz import (
+    TEMPLATE_IDENTITY_FIELDS,
     _find_matching_rbrace,
     _hash_tokens,
     _tokenize_clausewitz,
@@ -490,7 +491,12 @@ def assemble_merged_block(
         or header_key == "event"
         or header_key.endswith("_event")
     )
-    relpath = "events/smart_merge.txt" if is_events else "common/smart_merge/smart_merge.txt"
+    if is_events:
+        relpath = "events/smart_merge.txt"
+    elif norm_cat in TEMPLATE_IDENTITY_FIELDS:
+        relpath = f"{norm_cat}/smart_merge.txt"
+    else:
+        relpath = "common/smart_merge/smart_merge.txt"
     objs, parse_warnings = extract_clausewitz_objects(assembled, relpath)
     if parse_warnings or len(objs) != 1:
         raise ValueError(

@@ -20,6 +20,29 @@ class _Token:
 _TWO_CHAR_OPS = (">=", "<=", "!=", "?=")
 _ONE_CHAR_OPS = ("=", "<", ">")
 
+TEMPLATE_IDENTITY_FIELDS: dict[str, tuple[frozenset[str] | None, str]] = {
+    "common/component_templates": (
+        frozenset(
+            {
+                "utility_component_template",
+                "weapon_component_template",
+                "strike_craft_component_template",
+            }
+        ),
+        "key",
+    ),
+    "common/component_sets": (frozenset({"component_set"}), "key"),
+    "common/section_templates": (frozenset({"ship_section_template"}), "key"),
+    "common/message_types": (frozenset({"message_type"}), "key"),
+    "common/special_projects": (frozenset({"special_project"}), "key"),
+    "common/global_ship_designs": (frozenset({"ship_design"}), "name"),
+    "common/ship_behaviors": (frozenset({"ship_behavior"}), "name"),
+    "common/scripted_loc": (None, "name"),
+    "common/ambient_objects": (frozenset({"ambient_object"}), "name"),
+}
+
+UNIDENTIFIED_BLOCKS_NOTE = "not indexed: missing readable identity or unlisted block type"
+
 
 def _tokenize_clausewitz(text: str) -> tuple[list[_Token], list[str]]:
     tokens: list[_Token] = []
@@ -164,8 +187,16 @@ def _find_matching_rbrace(tokens: list[_Token], lbrace_idx: int) -> tuple[int, b
     return n - 1, False
 
 
-def _extract_event_id(tokens: list[_Token], lbrace_idx: int, rbrace_idx: int) -> str | None:
-    """Scan direct children of an event `{ ... }` block for `id = <value>`."""
+def _extract_direct_child_value(
+    tokens: list[_Token],
+    lbrace_idx: int,
+    rbrace_idx: int,
+    field: str,
+    *,
+    ignore_case: bool = False,
+) -> str | None:
+    """Scan direct children of a `{ ... }` block for `<field> = <value>`."""
+    target = field.lower() if ignore_case else field
     depth = 0
     i = lbrace_idx + 1
     while i < rbrace_idx:
@@ -178,10 +209,11 @@ def _extract_event_id(tokens: list[_Token], lbrace_idx: int, rbrace_idx: int) ->
             depth -= 1
             i += 1
             continue
+        tok_name = tok.value.lower() if ignore_case else tok.value
         if (
             depth == 0
             and tok.kind in ("ATOM", "QSTR")
-            and tok.value == "id"
+            and tok_name == target
             and i + 2 < rbrace_idx
             and tokens[i + 1].kind == "OP"
             and tokens[i + 2].kind in ("ATOM", "QSTR")
@@ -277,6 +309,16 @@ def extract_clausewitz_objects(text: str, relpath: str) -> tuple[list[ObjectDef]
 
     is_events = norm_rel.startswith("events/")
     is_scripted_vars = norm_rel.startswith("common/scripted_variables/")
+    template_spec = next(
+        (
+            spec
+            for folder, spec in TEMPLATE_IDENTITY_FIELDS.items()
+            if norm_rel.startswith(f"{folder}/")
+        ),
+        None,
+    )
+    skipped_count = 0
+    first_skipped_line: int | None = None
 
     objects: list[ObjectDef] = []
     i = 0
@@ -305,7 +347,9 @@ def extract_clausewitz_objects(text: str, relpath: str) -> tuple[list[ObjectDef]
                         i = stmt_end
                         continue
                     if key == "event" or key.endswith("_event"):
-                        event_id = _extract_event_id(tokens, i + 2, rbrace_idx if closed else n)
+                        event_id = _extract_direct_child_value(
+                            tokens, i + 2, rbrace_idx if closed else n, "id"
+                        )
                         if event_id is None:
                             warnings.append(f"{relpath}:{tok.line}: {key} block missing 'id' field")
                         else:
@@ -318,8 +362,35 @@ def extract_clausewitz_objects(text: str, relpath: str) -> tuple[list[ObjectDef]
                                     normalized_hash=_hash_tokens(tokens, i, stmt_end),
                                 )
                             )
-                else:
-                    if not key.startswith("@") and key != "inline_script":
+                elif not key.startswith("@") and key != "inline_script":
+                    if template_spec is not None:
+                        allowed_types, id_field = template_spec
+                        ident = (
+                            _extract_direct_child_value(
+                                tokens,
+                                i + 2,
+                                rbrace_idx if closed else n,
+                                id_field,
+                                ignore_case=True,
+                            )
+                            if (allowed_types is None or key in allowed_types)
+                            else None
+                        )
+                        if ident:
+                            objects.append(
+                                ObjectDef(
+                                    object_id=ident,
+                                    kind=key,
+                                    start_line=tok.line,
+                                    end_line=end_line,
+                                    normalized_hash=_hash_tokens(tokens, i, stmt_end),
+                                )
+                            )
+                        else:
+                            skipped_count += 1
+                            if first_skipped_line is None:
+                                first_skipped_line = tok.line
+                    else:
                         objects.append(
                             ObjectDef(
                                 object_id=key,
@@ -344,15 +415,20 @@ def extract_clausewitz_objects(text: str, relpath: str) -> tuple[list[ObjectDef]
                     warnings.append(f"{relpath}:{tok.line}: Unclosed color block '{key}'")
                 stmt_end = rbrace_idx + 1
                 if not is_events and not key.startswith("@") and key != "inline_script":
-                    objects.append(
-                        ObjectDef(
-                            object_id=key,
-                            kind="entry",
-                            start_line=tok.line,
-                            end_line=tokens[rbrace_idx].line,
-                            normalized_hash=_hash_tokens(tokens, i, stmt_end),
+                    if template_spec is not None:
+                        skipped_count += 1
+                        if first_skipped_line is None:
+                            first_skipped_line = tok.line
+                    else:
+                        objects.append(
+                            ObjectDef(
+                                object_id=key,
+                                kind="entry",
+                                start_line=tok.line,
+                                end_line=tokens[rbrace_idx].line,
+                                normalized_hash=_hash_tokens(tokens, i, stmt_end),
+                            )
                         )
-                    )
                 i = stmt_end
                 continue
 
@@ -371,5 +447,10 @@ def extract_clausewitz_objects(text: str, relpath: str) -> tuple[list[ObjectDef]
             continue
 
         i += 1
+
+    if skipped_count > 0 and first_skipped_line is not None:
+        warnings.append(
+            f"{relpath}: {skipped_count} block(s) {UNIDENTIFIED_BLOCKS_NOTE} (first at line {first_skipped_line})"
+        )
 
     return objects, warnings

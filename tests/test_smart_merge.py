@@ -13,7 +13,7 @@ from stellaris_codex.patch.smart_merge import (
 
 
 def test_tokenizer_character_offsets_and_shared_header_footer() -> None:
-    text = "ship_section_template = { prerequisites = { tech_1 } }next = {"
+    text = "ship_section_template = { prerequisites = { tech_1 } key = SECTION_1 }next = {"
     tokens, warnings = _tokenize_clausewitz(text)
     assert warnings == []
 
@@ -25,13 +25,13 @@ def test_tokenizer_character_offsets_and_shared_header_footer() -> None:
     assert text[tokens[6].start : tokens[6].end] == "tech_1"
 
     # Smart merge should slice shared header/footer cleanly
-    right_text = "ship_section_template = { prerequisites = { tech_2 } }next = {"
+    right_text = "ship_section_template = { prerequisites = { tech_2 } key = SECTION_1 }next = {"
     preview = build_merge_preview(
         conflict_id="c-shared",
         tier="object",
         rule="FIOS",
         category="common/section_templates",
-        object_id="ship_section_template",
+        object_id="SECTION_1",
         left_layer=1,
         right_layer=2,
         left_text=text,
@@ -40,20 +40,19 @@ def test_tokenizer_character_offsets_and_shared_header_footer() -> None:
     assert preview.supported is True
     assert preview.header == "ship_section_template = {"
     assert preview.footer == "}"
-    assert len(preview.fields) == 1
-    assert preview.fields[0].key == "prerequisites"
+    assert [f.key for f in preview.fields] == ["prerequisites", "key"]
     assert preview.fields[0].left_raw == "prerequisites = { tech_1 }"
     assert preview.fields[0].right_raw == "prerequisites = { tech_2 }"
 
     assembled = assemble_merged_block(
         preview,
         category="common/section_templates",
-        object_id="ship_section_template",
+        object_id="SECTION_1",
     )
     objs, parse_warnings = extract_clausewitz_objects(assembled, "common/section_templates/test.txt")
     assert parse_warnings == []
     assert len(objs) == 1
-    assert objs[0].object_id == "ship_section_template"
+    assert objs[0].object_id == "SECTION_1"
 
 
 def test_3way_auto_merge_classifications() -> None:
