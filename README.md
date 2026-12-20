@@ -86,6 +86,8 @@ Understanding *why* a mod wins in Stellaris determines whether you can fix a con
 
 When two mods use **different filenames** inside the same folder (for example, `common/buildings/mod_a.txt` and `common/buildings/mod_b.txt`) and define the same top-level object ID (such as `building_research_lab_1`), **load order does not decide the winner**. Instead, Stellaris sorts filenames in **ASCII order** (`0-9`, `A-Z`, `_`, `a-z`) and applies the folder's rule:
 
+In folders where every block is named after its type (such as `weapon_component_template` in `common/component_templates/`), the object ID is the block's `key` or `name` field.
+
 - **`LIOS` (Last In, Only Served):** Most `common/` folders (buildings, technologies, civics, districts, edicts, defines, etc., plus `common/traits` on Stellaris 4.6+). The **last** filename in ASCII order (`z_` beats `a_`) wins for that object ID.
 - **`FIOS` (First In, Only Served):** Folders such as `events/`, `common/component_templates/`, `common/scripted_variables/`, `common/solar_system_initializers/`, and `common/traits/` (before Stellaris 4.6). The **first** filename in ASCII order (`00_` beats `zz_`) wins for that object ID.
 - **`MERGE` (Additive Merge):** Folders where blocks with the same key are merged additively across files rather than one overwriting the other (`common/on_actions`, `common/country_limits/ownership_limits`, and `common/random_names/base`).
