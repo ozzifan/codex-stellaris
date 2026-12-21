@@ -2,7 +2,7 @@
 
 Used by .github/workflows/release-draft.yml. It can also be run locally:
 
-    python tools/release/build_workshop_kit.py 0.1.0-beta.4 kit-folder
+    python tools/release/build_workshop_kit.py 0.1.0-beta.5 kit-folder
 
 The kit folder gets:
     codex_stellaris_workshop/        descriptor.mod (this version), README.md, thumbnail.png

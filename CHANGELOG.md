@@ -4,6 +4,10 @@ All notable changes to **Codex: Stellaris** will be documented in this file.
 
 ## [Unreleased]
 
+## [0.1.0-beta.5] - 2026-12-22
+
+Fifth public pre-release, for testing. Python package version `0.1.0b5`.
+
 ### Added
 - **Inline Disable Mod Buttons (`BaselineAuditPanel.tsx`, `ConflictDiffDrawer.tsx`, `EntityInspectorDrawer.tsx`, `App.tsx`):** Enabled mods referenced by eligible Baseline Health Audit cards and non-vanilla layers in the Conflict Diff and Catalog Entity Inspector drawers now expose an inline **Disable** button that saves the active playset (preserving separators and unrelated items, suppressing stale results across playset/drawer switches, guarding concurrent/duplicate disables, and offering a playset-scoped **Undo** toast).
 - **Return-to-Origin Tab Navigation & Conflict Auto-Return (`App.tsx`, `ValidateView.tsx`, `ConflictsView.tsx`, `ConflictDiffDrawer.tsx`):** Cross-tab jumps from Load Order, Validate, Mod Inspector, and Entity Inspector remember the origin tab (plus the active **Validate** sub-tab) and render a **`← Back to {Tab}`** button in the top tab bar (kept visible on narrow viewports and regardless of status). Clicking the already-active tab preserves the Back button while switching to another top-level tab clears it. After a conflict action completes (disable, accept, quick-resolve, or manual merge — excluding inline patch creation and unaccept), **Conflicts & Overrides** automatically returns to the origin tab once all conflicts matching the active filter are cleared, accepted, or patched.
