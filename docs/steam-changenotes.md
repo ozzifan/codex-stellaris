@@ -75,6 +75,21 @@ characters, and the release check refuses them.
 [/list]
 ```
 
+## [0.1.0-beta.5]
+
+```text
+[b]0.1.0-beta.5[/b]
+[list]
+[*][b]Disable mods straight from Validate, Conflicts and Catalog.[/b] Eligible findings and mod layers now have an inline [b]Disable[/b] button with Undo.
+[*][b]Back button when jumping between tabs.[/b] Jumping from Load Order, Validate, Mod Inspector or the Catalog shows a [b]Back to ...[/b] button in the top bar, and Conflicts returns automatically once you clear the filtered items.
+[*][b]Stale patch tracking.[/b] Patch Builder flags entries whose source mod or folder rule has changed, and lets you re-save them under the current rule. Validate also reports them.
+[*][b]Script Documentation Check.[/b] Validate can now check active mod scripts against Stellaris's generated script docs to flag unknown or wrong-kind effects and triggers, including names not defined in the active playset.
+[*]Fixed hidden conflicts between individual ship components, ship sections, special projects, ship designs, ship behaviors, message types, scripted localisation and ambient objects. The first start after updating takes longer while the index rebuilds.
+[*]Updated folder rules for event chains (last file wins) and start screen messages (duplicates allowed), and improved error.log file path matching.
+[*]Fixed "Open in Steam" closing the Codex browser tab, Validate ignore expiry/counts, stale index after redeploy/Re-index, and several UI race conditions.
+[/list]
+```
+
 ## [Unreleased]
 
 Nothing yet.
