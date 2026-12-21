@@ -1,12 +1,19 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { api } from "../api/client";
+import { api, ApiError } from "../api/client";
 import { PatchBuilderView } from "../views/PatchBuilderView";
-import type { PatchDetail, PatchEntryDto, PatchSummary } from "../api/types";
+import type { EntryStalenessDto, PatchDetail, PatchEntryDto, PatchSummary } from "../api/types";
 
 vi.mock("../api/client", () => {
   class ApiError extends Error {
-    detail = "";
+    status: number;
+    detail: string;
+    constructor(status = 500, detail = "") {
+      super(detail);
+      this.name = "ApiError";
+      this.status = status;
+      this.detail = detail;
+    }
   }
   return {
     ApiError,
@@ -19,7 +26,12 @@ vi.mock("../api/client", () => {
   };
 });
 
-function entry(id: string, content: string, updatedAt = "t1"): PatchEntryDto {
+function entry(
+  id: string,
+  content: string,
+  updatedAt = "t1",
+  overrides: Partial<PatchEntryDto> = {},
+): PatchEntryDto {
   return {
     entry_id: id,
     tier: "file",
@@ -35,6 +47,7 @@ function entry(id: string, content: string, updatedAt = "t1"): PatchEntryDto {
     content,
     blob_path: null,
     updated_at: updatedAt,
+    ...overrides,
   };
 }
 
@@ -78,6 +91,7 @@ function renderView(patches = [summary("p")]) {
 afterEach(() => {
   vi.restoreAllMocks();
   vi.mocked(api.getPatch).mockReset();
+  vi.mocked(api.updatePatchEntry).mockReset();
 });
 
 describe("PatchBuilderView unsaved edits (N9)", () => {
@@ -162,5 +176,177 @@ describe("PatchBuilderView unreadable entries (R2)", () => {
     expect(alert.textContent).toContain("entries/Copy of e2.json");
     fireEvent.click(screen.getByRole("button", { name: "Delete entries/Copy of e2.json" }));
     await waitFor(() => expect(api.deletePatchEntry).toHaveBeenCalledWith("p", "Copy of e2"));
+  });
+});
+
+describe("PatchBuilderView staleness badges and Re-save", () => {
+  const cases: Array<{ name: string; staleness: EntryStalenessDto; label: string }> = [
+    {
+      name: "rule_changed (non-blocked)",
+      staleness: { status: "rule_changed", detail: "Folder now uses LIOS.", live_rule: "LIOS" },
+      label: "Rule changed",
+    },
+    {
+      name: "rule_changed (blocked)",
+      staleness: { status: "rule_changed", detail: "Folder now uses DUPL.", live_rule: "DUPL" },
+      label: "Folder no longer accepts object patches",
+    },
+    {
+      name: "source_changed",
+      staleness: { status: "source_changed", detail: "Source hash differs.", current_hash: "abc" },
+      label: "Source changed",
+    },
+    {
+      name: "source_object_missing",
+      staleness: { status: "source_object_missing", detail: "Object was removed." },
+      label: "Source no longer defines this object",
+    },
+    {
+      name: "source_not_in_playset",
+      staleness: { status: "source_not_in_playset", detail: "Mod is disabled." },
+      label: "Source mod not in playset",
+    },
+    {
+      name: "source_not_installed",
+      staleness: { status: "source_not_installed", detail: "Mod not found on disk." },
+      label: "Source mod not installed",
+    },
+    {
+      name: "unknown",
+      staleness: { status: "unknown", detail: "Source not tracked." },
+      label: "Source not tracked",
+    },
+  ];
+
+  for (const tc of cases) {
+    it(`renders ${tc.name} badge`, async () => {
+      vi.mocked(api.getPatchesHistory).mockResolvedValue({ commits: [] } as never);
+      vi.mocked(api.getPatch).mockResolvedValue(
+        detail("p", [entry("e1", "body", "t1", { tier: "object", rule: "FIOS", staleness: tc.staleness })]),
+      );
+      renderView();
+      const matches = await screen.findAllByText(tc.label);
+      expect(matches.length).toBeGreaterThanOrEqual(1);
+      if (tc.staleness.status === "rule_changed" && tc.staleness.live_rule === "LIOS") {
+        expect(screen.getByRole("button", { name: "Re-save with current rule" })).toBeTruthy();
+      } else if (tc.staleness.status === "rule_changed" && tc.staleness.live_rule === "DUPL") {
+        expect(screen.getByText("replace this entry with a full-file override")).toBeTruthy();
+        expect(screen.queryByRole("button", { name: "Re-save with current rule" })).toBeNull();
+      } else {
+        expect(screen.queryByRole("button", { name: "Re-save with current rule" })).toBeNull();
+      }
+    });
+  }
+
+  it("renders no staleness badge when staleness is null", async () => {
+    vi.mocked(api.getPatchesHistory).mockResolvedValue({ commits: [] } as never);
+    vi.mocked(api.getPatch).mockResolvedValue(
+      detail("p", [entry("e1", "body", "t1", { staleness: null })]),
+    );
+    renderView();
+    await screen.findByDisplayValue("body");
+    for (const tc of cases) {
+      expect(screen.queryByText(tc.label)).toBeNull();
+    }
+    expect(screen.queryByRole("button", { name: "Re-save with current rule" })).toBeNull();
+  });
+
+  it("re-saves dirty editor with current rule (no target_filename) and refreshes detail", async () => {
+    vi.mocked(api.getPatchesHistory).mockResolvedValue({ commits: [] } as never);
+    const initial = entry("e1", "old text", "t1", {
+      tier: "object",
+      category: "common/event_chains",
+      rule: "FIOS",
+      target_filename: "!00_codex_p.txt",
+      staleness: { status: "rule_changed", detail: "Folder now uses LIOS.", live_rule: "LIOS" },
+    });
+    const updated = entry("e1", "edited text", "t2", {
+      tier: "object",
+      category: "common/event_chains",
+      rule: "LIOS",
+      target_filename: "~zz_codex_p.txt",
+      staleness: null,
+    });
+    let resaved = false;
+    vi.mocked(api.getPatch).mockImplementation(async () => detail("p", [resaved ? updated : initial]));
+    vi.mocked(api.updatePatchEntry).mockImplementation(async () => {
+      resaved = true;
+      return {} as never;
+    });
+
+    const { onRefresh, onToast } = renderView();
+    const editor = await screen.findByDisplayValue("old text");
+    const callsBeforeClick = vi.mocked(api.getPatch).mock.calls.length;
+    fireEvent.change(editor, { target: { value: "edited text" } });
+    fireEvent.click(screen.getByRole("button", { name: "Re-save with current rule" }));
+
+    await waitFor(() =>
+      expect(api.updatePatchEntry).toHaveBeenCalledWith("p", "e1", {
+        rule: "LIOS",
+        content: "edited text",
+      }),
+    );
+    expect(vi.mocked(api.updatePatchEntry).mock.calls[0][2]).not.toHaveProperty("target_filename");
+
+    await waitFor(() => expect(onRefresh).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(vi.mocked(api.getPatch).mock.calls.length).toBeGreaterThan(callsBeforeClick),
+    );
+    await waitFor(() => expect(screen.queryByText("Rule changed")).toBeNull());
+    expect(screen.queryByRole("button", { name: "Re-save with current rule" })).toBeNull();
+    expect(screen.getByDisplayValue("~zz_codex_p.txt")).toBeTruthy();
+    expect(onToast).toHaveBeenCalledWith("ok", expect.stringContaining("LIOS"));
+  });
+
+  it("transitions legacy entry from Rule changed to Source not tracked on re-save", async () => {
+    vi.mocked(api.getPatchesHistory).mockResolvedValue({ commits: [] } as never);
+    const initial = entry("e1", "legacy text", "t1", {
+      tier: "object",
+      rule: "FIOS",
+      staleness: { status: "rule_changed", detail: "Folder now uses LIOS.", live_rule: "LIOS" },
+    });
+    const updated = entry("e1", "legacy text", "t2", {
+      tier: "object",
+      rule: "LIOS",
+      source_registry_id: "",
+      source_hash: "",
+      staleness: { status: "unknown", detail: "Source not tracked." },
+    });
+    let resaved = false;
+    vi.mocked(api.getPatch).mockImplementation(async () => detail("p", [resaved ? updated : initial]));
+    vi.mocked(api.updatePatchEntry).mockImplementation(async () => {
+      resaved = true;
+      return {} as never;
+    });
+
+    renderView();
+    fireEvent.click(await screen.findByRole("button", { name: "Re-save with current rule" }));
+
+    await waitFor(() => expect(screen.queryByText("Rule changed")).toBeNull());
+    expect(screen.queryByRole("button", { name: "Re-save with current rule" })).toBeNull();
+    expect(screen.getAllByText("Source not tracked").length).toBeGreaterThanOrEqual(1);
+  });
+
+  it("leaves badge and editor untouched on ApiError(409) during re-save", async () => {
+    vi.mocked(api.getPatchesHistory).mockResolvedValue({ commits: [] } as never);
+    vi.mocked(api.getPatch).mockResolvedValue(
+      detail("p", [
+        entry("e1", "orig text", "t1", {
+          tier: "object",
+          rule: "FIOS",
+          staleness: { status: "rule_changed", detail: "Folder now uses LIOS.", live_rule: "LIOS" },
+        }),
+      ]),
+    );
+    vi.mocked(api.updatePatchEntry).mockRejectedValue(new ApiError(409, "Cannot choose filename"));
+
+    const { onToast } = renderView();
+    const editor = await screen.findByDisplayValue("orig text");
+    fireEvent.change(editor, { target: { value: "unsaved text" } });
+    fireEvent.click(screen.getByRole("button", { name: "Re-save with current rule" }));
+
+    await waitFor(() => expect(onToast).toHaveBeenCalledWith("err", "Cannot choose filename"));
+    expect(screen.getAllByText("Rule changed").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByDisplayValue("unsaved text")).toBeTruthy();
   });
 });
