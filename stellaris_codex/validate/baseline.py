@@ -11,7 +11,9 @@ from pathlib import Path
 from typing import Any
 
 from stellaris_codex.index.resolver import WorldIndex
+from stellaris_codex.index.vfs import DigestCache
 from stellaris_codex.model.types import GameVersionInfo, ModDescriptor, Playset
+from stellaris_codex.patch.staleness import check_entry_staleness
 from stellaris_codex.patch.workspace import GitUnavailableError, PatchWorkspace
 from stellaris_codex.validate.rules import (
     AuditFinding,
@@ -356,6 +358,61 @@ def _audit_error_log_findings(
     return error_log_mtime, out_cache
 
 
+def _audit_patch_staleness_findings(
+    findings: list[AuditFinding],
+    patch_workspace: PatchWorkspace,
+    patches: list[dict[str, Any]],
+    world_index: WorldIndex,
+    descriptors: dict[str, ModDescriptor],
+    compat_version: str | None,
+) -> None:
+    """Emit one `patch_source_changed` warning per patch with stale entries (excluding `unknown`)."""
+    installed_ids = set(descriptors.keys())
+    digest_cache: DigestCache = {}
+    for patch in patches:
+        slug = str(patch.get("slug") or "")
+        reg_id = str(patch.get("registry_id") or f"mod/codex_patch_{slug}.mod")
+        patch_name = str(patch.get("name") or slug)
+        try:
+            entries = patch_workspace.load_entries(slug)
+        except (GitUnavailableError, OSError, ValueError):
+            continue
+        stale = []
+        for entry in entries:
+            st = check_entry_staleness(
+                entry,
+                world_index,
+                compat_version=compat_version,
+                installed_registry_ids=installed_ids,
+                digest_cache=digest_cache,
+            )
+            if st is not None and st.status != "unknown":
+                stale.append((entry, st))
+        if not stale:
+            continue
+        total = len(stale)
+        sample_parts = [f"{e.key} ({s.status})" for e, s in stale[:10]]
+        suffix = f" (+{total - 10} more)" if total > 10 else ""
+        detail = (
+            f"Codex patch '{patch_name}' has {total} stale "
+            f"entr{'y' if total == 1 else 'ies'}: {', '.join(sample_parts)}{suffix}."
+        )
+        evidence_tuples = sorted(
+            (e.entry_id, s.status, s.current_hash or s.live_rule or "") for e, s in stale
+        )
+        _add_finding(
+            findings,
+            code="patch_source_changed",
+            severity="warning",
+            category="patches",
+            title=f"Stale patch entries: {patch_name}",
+            detail=detail,
+            registry_ids=(reg_id,),
+            suggested_action="Open Patch Builder to review stale entries and re-save or update them.",
+            evidence_hash=make_evidence_hash("patch_source_changed", reg_id, evidence_tuples),
+        )
+
+
 def audit_baseline(
     playset: Playset | None,
     world_index: WorldIndex,
@@ -366,6 +423,8 @@ def audit_baseline(
     patch_workspace: PatchWorkspace | None = None,
     include_error_log: bool = True,
     error_log_cache: ErrorLogCache | None = None,
+    *,
+    index_ready: bool = True,
 ) -> tuple[BaselineReport, ErrorLogCache | None]:
     """Run a read-only baseline health audit on the active playset and resolved WorldIndex."""
     findings: list[AuditFinding] = []
@@ -701,6 +760,16 @@ def audit_baseline(
                         in_playset_disabled,
                     ),
                 )
+
+        if index_ready and playset is not None:
+            _audit_patch_staleness_findings(
+                findings,
+                patch_workspace,
+                patches,
+                world_index,
+                descriptors,
+                compat_version,
+            )
 
     # Unregistered local mods in launcher-v2.sqlite
     registered_ids = _read_registered_mod_ids(user_dir)

@@ -4201,4 +4201,148 @@ def test_tech_layout_reapply_and_legacy_entry_json_loading(tmp_path: Path):
     assert e2["source_hash"] == ""
 
 
+def test_get_patch_detail_staleness_and_readiness_gates(tmp_path: Path, monkeypatch):
+    game, user, data = _setup_fixture_env(tmp_path)
+    mod_a_dir = tmp_path / "ws" / "683230077"
+    mod_b_file = mod_a_dir / "common" / "buildings" / "zz_b.txt"
+
+    app = create_app(paths=discover_paths(game_dir=game, user_dir=user), data_root=data)
+    client = TestClient(app, base_url="http://127.0.0.1:8765", headers={"X-Codex-Request": "1"})
+
+    assert client.post("/api/patches", json={"name": "Stale API", "slug": "stale-api"}).status_code == 200
+    r_send = client.post(
+        "/api/catalog/send-to-patch",
+        json={
+            "slug": "stale-api",
+            "category": "common/buildings",
+            "object_id": "b_1",
+            "source_layer": 1,
+        },
+    )
+    assert r_send.status_code == 200
+    entry_id = r_send.json()["entry"]["entry_id"]
+
+    # Source unchanged -> staleness is None
+    p0 = client.get("/api/patches/stale-api").json()
+    e0 = next(e for e in p0["entries"] if e["entry_id"] == entry_id)
+    assert e0["staleness"] is None
+
+    # Modify source file (changed byte length) and reindex -> source_changed with current_hash
+    mod_b_file.write_text("b_1 = { cost = 999999 }\n", encoding="utf-8")
+    assert client.post("/api/reindex").status_code == 200
+
+    p1 = client.get("/api/patches/stale-api").json()
+    e1 = next(e for e in p1["entries"] if e["entry_id"] == entry_id)
+    assert e1["staleness"] is not None
+    assert e1["staleness"]["status"] == "source_changed"
+    assert e1["staleness"]["current_hash"]
+
+    # GET /api/validate/baseline emits patch_source_changed
+    base = client.get("/api/validate/baseline").json()
+    stale_findings = [f for f in base["findings"] if f["code"] == "patch_source_changed"]
+    assert len(stale_findings) == 1
+    assert stale_findings[0]["category"] == "patches"
+    assert stale_findings[0]["registry_ids"] == ["mod/codex_patch_stale-api.mod"]
+
+    # When has_ready_index() is False -> staleness is None on every entry
+    monkeypatch.setattr(app.state.codex, "has_ready_index", lambda: False)
+    from stellaris_codex.api.routers import patches as patches_router
+
+    p_not_ready = patches_router.get_patch("stale-api", state=app.state.codex)
+    assert all(e["staleness"] is None for e in p_not_ready["entries"])
+
+    # Restore has_ready_index, remove active playset -> staleness is None
+    monkeypatch.undo()
+    monkeypatch.setattr(app.state.codex, "get_active_playset", lambda: None)
+    p_no_ps = client.get("/api/patches/stale-api").json()
+    assert all(e["staleness"] is None for e in p_no_ps["entries"])
+
+
+def test_resave_rule_roundtrip_event_chains_and_put_guards(tmp_path: Path):
+    game, user, data = _setup_fixture_env(tmp_path)
+    (game / "common" / "event_chains").mkdir(parents=True, exist_ok=True)
+    (game / "common" / "event_chains" / "00_chains.txt").write_text(
+        "chain_alpha = {\n\tcounter = { c1 = {} }\n}\n",
+        encoding="utf-8",
+    )
+
+    app = create_app(paths=discover_paths(game_dir=game, user_dir=user), data_root=data)
+    client = TestClient(app, base_url="http://127.0.0.1:8765", headers={"X-Codex-Request": "1"})
+    assert client.post("/api/patches", json={"name": "Chains", "slug": "chains"}).status_code == 200
+
+    # Create object-tier entry in common/event_chains via send-to-patch
+    r_send = client.post(
+        "/api/catalog/send-to-patch",
+        json={
+            "slug": "chains",
+            "category": "common/event_chains",
+            "object_id": "chain_alpha",
+            "source_layer": 0,
+        },
+    )
+    assert r_send.status_code == 200
+    orig = r_send.json()["entry"]
+    entry_id = orig["entry_id"]
+    orig_src_reg = orig["source_registry_id"]
+    orig_src_hash = orig["source_hash"]
+    assert orig_src_reg == "vanilla"
+    assert orig_src_hash
+
+    # Simulate legacy FIOS entry JSON in common/event_chains
+    entries_dir = next(data.rglob("codex_patches/chains/entries"))
+    entry_path = entries_dir / f"{entry_id}.json"
+    raw = json.loads(entry_path.read_text(encoding="utf-8"))
+    raw["rule"] = "FIOS"
+    raw["target_filename"] = "00_codex_patch_chains.txt"
+    entry_path.write_text(json.dumps(raw), encoding="utf-8")
+
+    # GET reports rule_changed (live_rule == LIOS) and baseline emits patch_source_changed
+    p_legacy = client.get("/api/patches/chains").json()
+    e_legacy = next(e for e in p_legacy["entries"] if e["entry_id"] == entry_id)
+    assert e_legacy["staleness"]["status"] == "rule_changed"
+    assert e_legacy["staleness"]["live_rule"] == "LIOS"
+
+    base_before = client.get("/api/validate/baseline").json()
+    assert any(f["code"] == "patch_source_changed" for f in base_before["findings"])
+
+    # Blocked rule DUPL rejected both without and with target_filename
+    for payload in ({"rule": "DUPL"}, {"rule": "DUPL", "target_filename": "x.txt"}):
+        r_bad = client.put(f"/api/patches/chains/entries/{entry_id}", json=payload)
+        assert r_bad.status_code == 400
+        assert "full-file override" in r_bad.json()["detail"]["reason"].lower()
+
+    # Re-save with rule=LIOS updates rule + recomputes target_filename while keeping source_* intact
+    r_fix = client.put(f"/api/patches/chains/entries/{entry_id}", json={"rule": "LIOS"})
+    assert r_fix.status_code == 200
+    e_fix = r_fix.json()["entry"]
+    assert e_fix["rule"] == "LIOS"
+    assert e_fix["target_filename"].startswith("~zz_")
+    assert e_fix["source_registry_id"] == orig_src_reg
+    assert e_fix["source_hash"] == orig_src_hash
+
+    # After re-save, staleness is None and patch_source_changed is gone
+    p_after = client.get("/api/patches/chains").json()
+    e_after = next(e for e in p_after["entries"] if e["entry_id"] == entry_id)
+    assert e_after["staleness"] is None
+    base_after = client.get("/api/validate/baseline").json()
+    assert not any(f["code"] == "patch_source_changed" for f in base_after["findings"])
+
+    # File-tier entry rejects rule change with HTTP 400
+    r_file = client.post(
+        "/api/patches/chains/entries",
+        json={
+            "tier": "file",
+            "category": "common/buildings",
+            "key": "common/buildings/00_test.txt",
+            "source_relpath": "common/buildings/00_test.txt",
+            "content": "b_x = { cost = 1 }\n",
+        },
+    )
+    assert r_file.status_code == 200
+    file_eid = r_file.json()["entry"]["entry_id"]
+    r_file_rule = client.put(f"/api/patches/chains/entries/{file_eid}", json={"rule": "LIOS"})
+    assert r_file_rule.status_code == 400
+
+
+
 

@@ -38,6 +38,7 @@ from stellaris_codex.patch.source_tracking import (
     pick_source_provenance,
     sha256_bytes,
 )
+from stellaris_codex.patch.staleness import check_entry_staleness
 from stellaris_codex.patch.workspace import validate_entry_id
 
 router = APIRouter()
@@ -104,7 +105,34 @@ def revert_patch_commit(
 def get_patch(slug: str, state: CodexState = Depends(get_codex_state)) -> dict[str, Any]:
     valid = _validate_slug_or_400(slug)
     with _patch_http_errors():
-        return state.workspace.get_patch(valid)
+        detail = state.workspace.get_patch(valid)
+        with state._lock:
+            ready = state.has_ready_index() and state.get_active_playset() is not None
+            if ready:
+                world_index = state.world_index
+                installed_ids = set(state.descriptor_map.keys())
+                compat_version = state._compat_version()
+                digest_cache = state._digest_cache
+        entry_dicts = detail.get("entries", [])
+        if not ready:
+            for entry_dict in entry_dicts:
+                entry_dict["staleness"] = None
+            return detail
+        entries_by_id = {e.entry_id: e for e in state.workspace.load_entries(valid)}
+        for entry_dict in entry_dicts:
+            entry = entries_by_id.get(entry_dict["entry_id"])
+            if entry is None:
+                entry_dict["staleness"] = None
+                continue
+            result = check_entry_staleness(
+                entry,
+                world_index,
+                compat_version=compat_version,
+                installed_registry_ids=installed_ids,
+                digest_cache=digest_cache,
+            )
+            entry_dict["staleness"] = asdict(result) if result is not None else None
+        return detail
 
 
 @router.put("/api/patches/{slug}")
@@ -374,6 +402,47 @@ def update_patch_entry(
         existing = next((e for e in entries if e.entry_id == valid_eid), None)
         if existing is None:
             raise FileNotFoundError(f"Entry '{valid_eid}' not found in patch '{valid}'.")
+        if req.rule is not None:
+            if existing.tier != "object":
+                raise HTTPException(
+                    status_code=400,
+                    detail="Rule cannot be changed on file-tier patch entries.",
+                )
+            new_rule = req.rule.strip().upper()
+            if new_rule in {"MERGE", "DUPL", "REPLACE_PATH"}:
+                raise FilenameSelectionError(
+                    status_code=400,
+                    reason=(
+                        f"Object-level new-file patching is not supported for {new_rule} folders "
+                        f"({existing.category}): creating a new file causes duplicate execution / double-firing. "
+                        "Use a Tier 1 full-file override instead."
+                    ),
+                )
+            existing.rule = new_rule
+            if req.target_filename is None:
+                existing_basenames: list[str] = []
+                if existing.conflict_id and state.has_ready_index():
+                    conflict = next(
+                        (
+                            c
+                            for c in state.world_index.conflicts
+                            if c.conflict_id == existing.conflict_id
+                        ),
+                        None,
+                    )
+                    if conflict is not None:
+                        existing_basenames = [
+                            Path(e.relpath.replace("\\", "/")).name
+                            for e in conflict.timeline
+                            if e.relpath
+                        ]
+                existing.target_filename = choose_target_filename(
+                    existing.rule,
+                    existing.category,
+                    valid,
+                    existing_basenames,
+                    source_relpath=existing.source_relpath,
+                )
         if req.content is not None:
             existing.content = req.content
         if req.target_filename is not None:

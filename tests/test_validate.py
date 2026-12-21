@@ -2180,4 +2180,257 @@ def test_baseline_previously_static_ignores_expire_when_evidence_changes(tmp_pat
     assert overlaid_v2["ignored_count"] == 0
 
 
+def test_audit_baseline_patch_source_changed_counts_gates_and_evidence(tmp_path: Path):
+    from stellaris_codex.index.cache import LayerManifest
+    from stellaris_codex.index.resolver import WorldIndex
+    from stellaris_codex.index.vfs import VfsLayerInput
+    from stellaris_codex.model.types import FileEntry, ObjectDef, Playset, PlaysetItem
+    from stellaris_codex.patch.materializer import PatchEntry
+    from stellaris_codex.patch.workspace import PatchWorkspace
+    from stellaris_codex.validate.baseline import audit_baseline
+
+    mod_dir = tmp_path / "mod_src"
+    mod_dir.mkdir()
+    ws = PatchWorkspace(tmp_path / "patches")
+    ws.create_patch(name="Stale Pack", slug="stale-pack")
+    ws.create_patch(name="Unknown Only", slug="unknown-only")
+
+    # Unknown-only patch must NOT emit patch_source_changed
+    ws.upsert_entry(
+        "unknown-only",
+        PatchEntry(
+            entry_id="unk1",
+            tier="object",
+            category="common/buildings",
+            key="b_unk",
+            rule="LIOS",
+            source_relpath="common/buildings/00_b.txt",
+            target_filename="zz_codex_patch_unknown-only.txt",
+            content="b_unk = {}\n",
+        ),
+    )
+
+    # Stale pack has 12 stale entries + 1 unknown entry
+    for i in range(12):
+        ws.upsert_entry(
+            "stale-pack",
+            PatchEntry(
+                entry_id=f"s{i:02d}",
+                tier="object",
+                category="common/buildings",
+                key=f"b_stale_{i:02d}",
+                rule="LIOS",
+                source_relpath="common/buildings/00_b.txt",
+                target_filename="zz_codex_patch_stale-pack.txt",
+                content=f"b_stale_{i:02d} = {{}}\n",
+                source_registry_id="mod/src.mod",
+                source_hash="old_hash",
+            ),
+        )
+    ws.upsert_entry(
+        "stale-pack",
+        PatchEntry(
+            entry_id="unk_mixed",
+            tier="object",
+            category="common/buildings",
+            key="b_unk_mixed",
+            rule="LIOS",
+            source_relpath="common/buildings/00_b.txt",
+            target_filename="zz_codex_patch_stale-pack.txt",
+            content="b_unk_mixed = {}\n",
+        ),
+    )
+
+    objs = [
+        ObjectDef(f"b_stale_{i:02d}", "building", 1, 1, "new_hash")
+        for i in range(12)
+    ]
+    fe = FileEntry("common/buildings/00_b.txt", "common/buildings/00_b.txt", 10, 1, "fh", objects=objs)
+    wi = WorldIndex(
+        layers=[
+            VfsLayerInput(0, "vanilla", "Vanilla", None, None, (), LayerManifest("vanilla", "dir")),
+            VfsLayerInput(
+                1,
+                "mod/src.mod",
+                "Source Mod",
+                mod_dir,
+                None,
+                (),
+                LayerManifest("mod/src.mod", "dir", files={"common/buildings/00_b.txt": fe}),
+            ),
+        ],
+        active_files={"common/buildings/00_b.txt": (1, fe)},
+        conflicts=[],
+    )
+    descriptors = {
+        "mod/src.mod": ModDescriptor("mod/src.mod", "Source Mod", path=mod_dir, supported_version="4.5.*"),
+    }
+    playset = Playset(
+        slug="main",
+        name="Main",
+        source="manual",
+        updated_at="",
+        items=[PlaysetItem(type="mod", registry_id="mod/src.mod", enabled=True)],
+    )
+    gv = GameVersionInfo("Cygnus v4.5.4", "4.5.4", "4.5")
+
+    report, _ = audit_baseline(
+        playset=playset,
+        world_index=wi,
+        descriptors=descriptors,
+        steam_items={},
+        game_version=gv,
+        user_dir=None,
+        patch_workspace=ws,
+        include_error_log=False,
+    )
+    stale_findings = [f for f in report.findings if f.code == "patch_source_changed"]
+    assert len(stale_findings) == 1
+    f = stale_findings[0]
+    assert f.severity == "warning"
+    assert f.category == "patches"
+    assert f.registry_ids == ("mod/codex_patch_stale-pack.mod",)
+    assert "12 stale entries" in f.detail
+    assert "(+2 more)" in f.detail
+    assert "b_unk_mixed" not in f.detail
+    assert "b_stale_00 (source_changed)" in f.detail
+    assert "b_stale_09 (source_changed)" in f.detail
+    assert "b_stale_10" not in f.detail
+
+    # Gate: index_ready=False emits no patch_source_changed
+    rep_not_ready, _ = audit_baseline(
+        playset=playset,
+        world_index=wi,
+        descriptors=descriptors,
+        steam_items={},
+        game_version=gv,
+        user_dir=None,
+        patch_workspace=ws,
+        include_error_log=False,
+        index_ready=False,
+    )
+    assert not any(x.code == "patch_source_changed" for x in rep_not_ready.findings)
+
+    # Gate: playset=None emits no patch_source_changed
+    rep_no_ps, _ = audit_baseline(
+        playset=None,
+        world_index=wi,
+        descriptors=descriptors,
+        steam_items={},
+        game_version=gv,
+        user_dir=None,
+        patch_workspace=ws,
+        include_error_log=False,
+    )
+    assert not any(x.code == "patch_source_changed" for x in rep_no_ps.findings)
+
+    # Evidence hash changes after partial repair (removing one stale entry)
+    ws.delete_entry("stale-pack", "s11")
+    rep_repaired, _ = audit_baseline(
+        playset=playset,
+        world_index=wi,
+        descriptors=descriptors,
+        steam_items={},
+        game_version=gv,
+        user_dir=None,
+        patch_workspace=ws,
+        include_error_log=False,
+    )
+    f_repaired = next(x for x in rep_repaired.findings if x.code == "patch_source_changed")
+    assert "11 stale entries" in f_repaired.detail
+    assert f_repaired.evidence_hash != f.evidence_hash
+
+
+def test_whatif_patch_source_changed_with_active_playset_and_none_playset(tmp_path: Path):
+    from stellaris_codex.index.cache import build_or_load_layer_manifest
+    from stellaris_codex.index.resolver import resolve_world_index
+    from stellaris_codex.index.vfs import VfsLayerInput
+    from stellaris_codex.model.types import Playset, PlaysetItem
+    from stellaris_codex.patch.materializer import PatchEntry
+    from stellaris_codex.patch.workspace import PatchWorkspace
+    from stellaris_codex.validate.whatif import WhatIfAddMod, WhatIfRequest, simulate_whatif
+
+    cache_dir = tmp_path / "cache"
+    vanilla_dir = tmp_path / "vanilla"
+    (vanilla_dir / "common" / "buildings").mkdir(parents=True)
+    mod_a = tmp_path / "mod_a"
+    (mod_a / "common" / "buildings").mkdir(parents=True)
+    (mod_a / "common" / "buildings" / "01_a.txt").write_text(
+        "building_a = { cost = 100 }\n", encoding="utf-8"
+    )
+    m_van, _ = build_or_load_layer_manifest(cache_dir, "vanilla", vanilla_dir, None)
+    m_a, _ = build_or_load_layer_manifest(cache_dir, "mod/a.mod", mod_a, None)
+    obj_hash = m_a.files["common/buildings/01_a.txt"].objects[0].normalized_hash
+
+    wi = resolve_world_index(
+        [
+            VfsLayerInput(0, "vanilla", "Vanilla", vanilla_dir, None, (), m_van),
+            VfsLayerInput(1, "mod/a.mod", "Mod A", mod_a, None, (), m_a),
+        ],
+        compat_version="4.5",
+    )
+    descriptors = {
+        "mod/a.mod": ModDescriptor("mod/a.mod", "Mod A", path=mod_a, supported_version="4.5.*"),
+    }
+    playset = Playset(
+        slug="main",
+        name="Main",
+        source="manual",
+        updated_at="",
+        items=[PlaysetItem(type="mod", registry_id="mod/a.mod", enabled=True)],
+    )
+    gv = GameVersionInfo("Cygnus v4.5.4", "4.5.4", "4.5")
+
+    ws = PatchWorkspace(tmp_path / "patches")
+    ws.create_patch(name="Patch A", slug="patch-a")
+    ws.upsert_entry(
+        "patch-a",
+        PatchEntry(
+            entry_id="ea1",
+            tier="object",
+            category="common/buildings",
+            key="building_a",
+            rule="LIOS",
+            source_relpath="common/buildings/01_a.txt",
+            target_filename="zz_codex_patch_patch-a.txt",
+            content="building_a = { cost = 100 }\n",
+            source_registry_id="mod/a.mod",
+            source_hash=obj_hash,
+        ),
+    )
+
+    # Disabling source mod in active playset produces one new patch_source_changed finding
+    report = simulate_whatif(
+        playset=playset,
+        baseline_world_index=wi,
+        descriptors=descriptors,
+        request=WhatIfRequest(disable_mods=["mod/a.mod"]),
+        cache_dir=cache_dir,
+        game_version=gv,
+        patch_workspace=ws,
+    )
+    new_stale = [f for f in report.audit_delta["new_findings"] if f.code == "patch_source_changed"]
+    assert len(new_stale) == 1
+    assert new_stale[0].registry_ids == ("mod/codex_patch_patch-a.mod",)
+
+    # With playset=None, synthetic sim_playset must NOT emit patch_source_changed
+    wi_empty = resolve_world_index(
+        [VfsLayerInput(0, "vanilla", "Vanilla", vanilla_dir, None, (), m_van)],
+        compat_version="4.5",
+    )
+    report_none = simulate_whatif(
+        playset=None,
+        baseline_world_index=wi_empty,
+        descriptors=descriptors,
+        request=WhatIfRequest(add_mods=[WhatIfAddMod(registry_id="mod/a.mod")]),
+        cache_dir=cache_dir,
+        game_version=gv,
+        patch_workspace=ws,
+    )
+    assert not any(
+        f.code == "patch_source_changed" for f in report_none.audit_delta["new_findings"]
+    )
+
+
+
 

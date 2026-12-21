@@ -199,6 +199,7 @@ def simulate_whatif(
         user_dir=user_dir,
         patch_workspace=patch_workspace,
         include_error_log=False,
+        index_ready=(playset is not None),
     )
     sim_audit, _ = audit_baseline(
         playset=sim_playset,
@@ -209,6 +210,7 @@ def simulate_whatif(
         user_dir=user_dir,
         patch_workspace=patch_workspace,
         include_error_log=False,
+        index_ready=(playset is not None),
     )
 
     base_destructive = {
