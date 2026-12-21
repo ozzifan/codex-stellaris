@@ -83,6 +83,16 @@ const sampleFindings: ScriptDocFindingDto[] = [
     mod_name: "Beta Mod",
     registry_id: "mod/beta.mod",
   },
+  {
+    file: "events/gamma.txt",
+    line: 42,
+    name: "is_fanatical",
+    kind: "elsewhere",
+    ctx: "trigger",
+    uncertain: true,
+    mod_name: "Gamma Mod",
+    registry_id: "mod/gamma.mod",
+  },
 ];
 
 afterEach(() => {
@@ -135,13 +145,13 @@ describe("ScriptDocPanel", () => {
       total_findings: 510,
       summary: {
         total: 510,
-        certain: 509,
-        uncertain: 1,
-        unknown: 509,
+        certain: 508,
+        uncertain: 2,
+        unknown: 508,
         wrong_kind: 0,
         capitalisation: 1,
         unsure: 0,
-        elsewhere: 0,
+        elsewhere: 1,
         bom: 0,
       },
       findings: sampleFindings,
@@ -157,13 +167,17 @@ describe("ScriptDocPanel", () => {
 
     await screen.findByText("removed_effect_foo");
     expect(screen.getByText(/older than the installed stellaris executable/i)).toBeInTheDocument();
-    expect(screen.getByText(/Unknown: 509/)).toBeInTheDocument();
-    expect(screen.getByText(/Showing first 2 of 510/)).toBeInTheDocument();
+    expect(screen.getByText(/Unknown: 508/)).toBeInTheDocument();
+    expect(screen.getByText(/Not in Playset: 1/)).toBeInTheDocument();
+    expect(screen.getByText(/Showing first 3 of 510/)).toBeInTheDocument();
 
-    // Uncertain finding is hidden by default
+    // Elsewhere ("Not defined in this playset") is shown by default in its own group,
+    // separate from certain findings, while capitalisation/unsure remain hidden until toggled.
+    expect(screen.getByText(/Not defined in this playset \(1\)/)).toBeInTheDocument();
+    expect(screen.getByText("is_fanatical")).toBeInTheDocument();
     expect(screen.queryByText("Add_Resource")).not.toBeInTheDocument();
 
-    // Toggling Show Uncertain reveals it with Uncertain badge
+    // Toggling Show Uncertain reveals capitalisation with Uncertain badge
     fireEvent.click(screen.getByLabelText(/show uncertain/i));
     expect(screen.getByText("Add_Resource")).toBeInTheDocument();
     expect(screen.getByText("Uncertain")).toBeInTheDocument();
