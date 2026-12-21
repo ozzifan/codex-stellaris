@@ -38,6 +38,8 @@ class PatchEntry:
     content: str = ""
     blob_path: str | None = None
     updated_at: str = ""
+    source_registry_id: str = ""
+    source_hash: str = ""
 
 
 class FilenameSelectionError(Exception):

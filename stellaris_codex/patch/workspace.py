@@ -81,6 +81,8 @@ def _entry_from_dict(raw: dict[str, Any]) -> PatchEntry:
         content=str(raw.get("content", "")),
         blob_path=raw.get("blob_path"),
         updated_at=str(raw.get("updated_at", "")),
+        source_registry_id=str(raw.get("source_registry_id", "") or ""),
+        source_hash=str(raw.get("source_hash", "") or ""),
     )
 
 
@@ -214,6 +216,10 @@ class PatchWorkspace:
                 f"Corrupt patch entry '{corrupt[0]}' in patch '{slug}'; fix or delete it before rebuilding."
             )
         return entries
+
+    def load_entries(self, slug: str) -> list[PatchEntry]:
+        """Return a patch's entries (non-strict: unreadable entry files are skipped)."""
+        return self._load_entries(validate_slug(slug), strict=False)
 
     def _entry_file_for_delete(self, slug: str, entry_id: str) -> Path:
         """Find the file to delete for ``entry_id``.

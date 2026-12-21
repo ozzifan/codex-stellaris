@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import zipfile
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Literal
@@ -30,6 +31,12 @@ from stellaris_codex.patch.materializer import (
     PatchEntry,
     choose_target_filename,
     extract_referenced_local_vars,
+)
+from stellaris_codex.patch.source_tracking import (
+    is_codex_patch_registry_id,
+    object_hash_in_layer,
+    pick_source_provenance,
+    sha256_bytes,
 )
 from stellaris_codex.patch.workspace import validate_entry_id
 
@@ -255,6 +262,39 @@ def resolve_conflict_to_patch(
                 full_file_text = raw_bytes.decode("utf-8-sig", errors="replace")
                 local_vars.update(extract_referenced_local_vars(full_file_text, content))
 
+        prov = pick_source_provenance(conflict.timeline, req.source_layer)
+        if prov is None:
+            rec_source_mod = entry_prov.mod_name
+            rec_source_relpath = entry_prov.relpath
+            source_registry_id = ""
+            source_hash = ""
+        elif prov.layer_index == entry_prov.layer_index:
+            rec_source_mod = entry_prov.mod_name
+            rec_source_relpath = entry_prov.relpath
+            source_registry_id = prov.registry_id
+            source_hash = (
+                (entry_prov.normalized_hash or "")
+                if tier == "object"
+                else sha256_bytes(raw_bytes)
+            )
+        else:
+            rec_source_mod = prov.mod_name
+            rec_source_relpath = prov.relpath
+            source_registry_id = prov.registry_id
+            if tier == "object":
+                source_hash = prov.normalized_hash or ""
+            else:
+                prov_layer = next(
+                    (l for l in state.world_index.layers if l.layer_index == prov.layer_index),
+                    None,
+                )
+                source_hash = ""
+                if prov_layer is not None:
+                    try:
+                        source_hash = sha256_bytes(read_layer_bytes(prov_layer, prov.relpath))
+                    except (OSError, KeyError, zipfile.BadZipFile):
+                        source_hash = ""
+
         entry_id = validate_entry_id(conflict.conflict_id)
         entry = PatchEntry(
             entry_id=entry_id,
@@ -263,12 +303,14 @@ def resolve_conflict_to_patch(
             key=conflict.key,
             rule=rule,
             conflict_id=conflict.conflict_id,
-            source_mod=entry_prov.mod_name,
-            source_relpath=entry_prov.relpath,
+            source_mod=rec_source_mod,
+            source_relpath=rec_source_relpath,
             target_filename=target_filename,
             content_kind=content_kind,
             local_vars=local_vars,
             content=content,
+            source_registry_id=source_registry_id,
+            source_hash=source_hash,
         )
         with state._lock:
             saved = state.workspace.upsert_entry(valid, entry, blob_bytes=blob_bytes)
@@ -460,6 +502,9 @@ def apply_tech_layout(
                 local_vars = dict(existing.get("local_vars") or {})
                 source_mod = existing.get("source_mod") or wo.winner_mod
                 source_relpath = existing.get("source_relpath") or wo.relpath
+                content_relpath = source_relpath
+                source_registry_id = existing.get("source_registry_id", "") or ""
+                source_hash = existing.get("source_hash", "") or ""
             else:
                 layer = layer_by_idx.get(wo.winner_layer)
                 if layer is None:
@@ -470,8 +515,31 @@ def apply_tech_layout(
                 ).replace("\r\n", "\n")
                 full_file_text = raw_bytes.decode("utf-8-sig", errors="replace")
                 local_vars = extract_referenced_local_vars(full_file_text, block_text)
-                source_mod = wo.winner_mod
-                source_relpath = wo.relpath
+                content_relpath = wo.relpath
+                conflict = conflict_by_id.get(wo.conflict_id) if wo.conflict_id else None
+                if conflict is not None:
+                    picked = pick_source_provenance(conflict.timeline, wo.winner_layer)
+                    if picked is not None:
+                        source_mod = picked.mod_name
+                        source_relpath = picked.relpath
+                        source_registry_id = picked.registry_id
+                        source_hash = picked.normalized_hash or ""
+                    else:
+                        source_mod = wo.winner_mod
+                        source_relpath = wo.relpath
+                        source_registry_id = ""
+                        source_hash = ""
+                else:
+                    source_mod = wo.winner_mod
+                    source_relpath = wo.relpath
+                    if not is_codex_patch_registry_id(layer.registry_id):
+                        source_registry_id = layer.registry_id
+                        source_hash = object_hash_in_layer(
+                            layer, wo.relpath, edit.tech_id, wo.start_line
+                        )
+                    else:
+                        source_registry_id = ""
+                        source_hash = ""
 
             updated_block = rewrite_tech_block(
                 block_text,
@@ -493,7 +561,7 @@ def apply_tech_layout(
                 "common/technology",
                 valid,
                 basenames,
-                source_relpath=source_relpath,
+                source_relpath=content_relpath,
             )
 
             entries_to_upsert.append(
@@ -510,6 +578,8 @@ def apply_tech_layout(
                     content_kind="text",
                     local_vars=local_vars,
                     content=updated_block,
+                    source_registry_id=source_registry_id,
+                    source_hash=source_hash,
                 )
             )
 

@@ -92,6 +92,7 @@ def test_start_screen_messages_are_dupl(tmp_path: Path):
     })
     idx = resolve_world_index([vanilla, mod_a, mod_b], compat_version="4.6")
     ssm = [c for c in idx.conflicts if c.category == "common/start_screen_messages"]
+    assert ssm
     for c in ssm:
         assert c.rule == "DUPL"
 

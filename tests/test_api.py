@@ -3958,3 +3958,247 @@ def test_validate_script_docs_missing_game_and_user_dir(tmp_path: Path) -> None:
     assert body_post["docs_available"] is False
 
 
+def test_resolve_conflict_records_source_and_staleness_roundtrip(tmp_path: Path):
+    from stellaris_codex.patch.source_tracking import sha256_bytes
+    from stellaris_codex.patch.staleness import check_entry_staleness
+
+    game = tmp_path / "game"
+    user = tmp_path / "user"
+    data = tmp_path / "data"
+    (game / "common" / "buildings").mkdir(parents=True)
+    (game / "gfx" / "interface").mkdir(parents=True)
+    (game / "launcher-settings.json").write_text(
+        json.dumps({"version": "4.5.4", "rawVersion": "v4.5.4", "modsCompatibilityVersion": "4.5"}),
+        encoding="utf-8",
+    )
+    (game / "common" / "buildings" / "00_b.txt").write_text("b_1 = { cost = 100 }\n", encoding="utf-8")
+    (game / "common" / "buildings" / "00_t1.txt").write_text("b_t1 = { cost = 10 }\n", encoding="utf-8")
+    raw_v = b"\x00\x01\x02BIN_V"
+    raw_m = b"\x00\x01\x02BIN_M_LONGER"
+    (game / "gfx" / "interface" / "icon.dds").write_bytes(raw_v)
+
+    mod1 = tmp_path / "ws" / "683230077"
+    (mod1 / "common" / "buildings").mkdir(parents=True)
+    (mod1 / "gfx" / "interface").mkdir(parents=True)
+    mod1_b = mod1 / "common" / "buildings" / "zz_b.txt"
+    mod1_b.write_text("b_1 = { cost = 200 }\n", encoding="utf-8")
+    mod1_bin = mod1 / "gfx" / "interface" / "icon.dds"
+    mod1_bin.write_bytes(raw_m)
+    mod1_txt = mod1 / "common" / "buildings" / "00_t1.txt"
+    mod1_txt.write_text("b_t1 = { cost = 300 }\n", encoding="utf-8")
+
+    (user / "mod").mkdir(parents=True)
+    (user / "mod" / "ugc_683230077.mod").write_text(
+        f'name="ModOne"\npath="{mod1.as_posix()}"\nremote_file_id="683230077"\nsupported_version="v4.5.*"\n',
+        encoding="utf-8",
+    )
+    (user / "dlc_load.json").write_text(
+        json.dumps({"disabled_dlcs": [], "enabled_mods": ["mod/ugc_683230077.mod"]}),
+        encoding="utf-8",
+    )
+
+    app = create_app(paths=discover_paths(game_dir=game, user_dir=user), data_root=data)
+    client = TestClient(app, base_url="http://127.0.0.1:8765", headers={"X-Codex-Request": "1"})
+    assert client.post("/api/patches", json={"name": "Src", "slug": "src"}).status_code == 200
+
+    conflicts = client.get("/api/conflicts", params={"limit": 100}).json()["items"]
+    obj_c = next(c for c in conflicts if c["tier"] == "object" and c["key"] == "b_1")
+    bin_c = next(c for c in conflicts if c["tier"] == "file" and c["key"] == "gfx/interface/icon.dds")
+    txt_c = next(c for c in conflicts if c["tier"] == "file" and c["key"] == "common/buildings/00_t1.txt")
+
+    # 1. Object tier resolve-conflict
+    r_obj = client.post(
+        "/api/patches/src/resolve-conflict",
+        json={"conflict_id": obj_c["conflict_id"], "source_layer": 1},
+    )
+    assert r_obj.status_code == 200
+    e_obj = r_obj.json()["entry"]
+    assert e_obj["source_registry_id"] == "mod/ugc_683230077.mod"
+    expected_obj_hash = next(p["normalized_hash"] for p in obj_c["timeline"] if p["layer_index"] == 1)
+    assert e_obj["source_hash"] == expected_obj_hash
+
+    # 2. Binary file tier resolve-conflict
+    r_bin = client.post(
+        "/api/patches/src/resolve-conflict",
+        json={"conflict_id": bin_c["conflict_id"], "source_layer": 1},
+    )
+    assert r_bin.status_code == 200
+    e_bin = r_bin.json()["entry"]
+    assert e_bin["source_registry_id"] == "mod/ugc_683230077.mod"
+    assert e_bin["source_hash"] == sha256_bytes(raw_m)
+
+    # 3. Parsed text Tier-1 file resolve-conflict
+    r_txt = client.post(
+        "/api/patches/src/resolve-conflict",
+        json={"conflict_id": txt_c["conflict_id"], "source_layer": 1},
+    )
+    assert r_txt.status_code == 200
+    e_txt = r_txt.json()["entry"]
+    assert e_txt["source_registry_id"] == "mod/ugc_683230077.mod"
+    assert e_txt["source_hash"] == sha256_bytes(mod1_txt.read_bytes())
+
+    # End-to-end check: all three entries are fresh right now
+    state = app.state.codex
+    installed = set(state.descriptor_map.keys())
+    compat = state._compat_version()
+    entries = {e.entry_id: e for e in state.workspace.load_entries("src")}
+    for eid in (e_obj["entry_id"], e_bin["entry_id"], e_txt["entry_id"]):
+        assert (
+            check_entry_staleness(
+                entries[eid],
+                state.world_index,
+                compat_version=compat,
+                installed_registry_ids=installed,
+            )
+            is None
+        )
+
+    # PUT content edit preserves source_registry_id / source_hash
+    r_put = client.put(
+        f"/api/patches/src/entries/{e_obj['entry_id']}",
+        json={"content": "b_1 = { cost = 250 }\n"},
+    )
+    assert r_put.status_code == 200
+    put_entry = r_put.json()["entry"]
+    assert put_entry["source_registry_id"] == "mod/ugc_683230077.mod"
+    assert put_entry["source_hash"] == expected_obj_hash
+
+    # Edit all three sources (different byte length) and reindex -> source_changed
+    mod1_b.write_text("b_1 = { cost = 99999 }\n", encoding="utf-8")
+    mod1_bin.write_bytes(b"\x00\x01\x02BIN_M_UPDATED_LONGER")
+    mod1_txt.write_text("b_t1 = { cost = 88888 }\n", encoding="utf-8")
+    assert client.post("/api/reindex").status_code == 200
+
+    for eid in (e_obj["entry_id"], e_bin["entry_id"], e_txt["entry_id"]):
+        res = check_entry_staleness(
+            entries[eid],
+            state.world_index,
+            compat_version=compat,
+            installed_registry_ids=installed,
+        )
+        assert res is not None and res.status == "source_changed"
+
+
+def test_send_to_patch_records_source_and_skips_codex_patch_winner(tmp_path: Path):
+    from stellaris_codex.patch.source_tracking import object_hash_in_layer
+    from stellaris_codex.patch.staleness import check_entry_staleness
+
+    game, user, data = _setup_fixture_env(tmp_path)
+    # Add a single-layer building only in mod1
+    mod1_root = tmp_path / "ws" / "683230077"
+    (mod1_root / "common" / "buildings" / "zz_solo.txt").write_text(
+        "b_solo = { cost = 42 }\n", encoding="utf-8"
+    )
+
+    app = create_app(paths=discover_paths(game_dir=game, user_dir=user), data_root=data)
+    client = TestClient(app, base_url="http://127.0.0.1:8765", headers={"X-Codex-Request": "1"})
+    assert client.post("/api/patches", json={"name": "Cat", "slug": "cat"}).status_code == 200
+
+    state = app.state.codex
+    layer1 = next(l for l in state.world_index.layers if l.registry_id == "mod/ugc_683230077.mod")
+    expected_solo_hash = object_hash_in_layer(
+        layer1, "common/buildings/zz_solo.txt", "b_solo", None
+    )
+    assert expected_solo_hash
+
+    # Single-layer catalog object
+    r_solo = client.post(
+        "/api/catalog/send-to-patch",
+        json={"slug": "cat", "category": "common/buildings", "object_id": "b_solo"},
+    )
+    assert r_solo.status_code == 200
+    e_solo = r_solo.json()["entry"]
+    assert e_solo["source_registry_id"] == "mod/ugc_683230077.mod"
+    assert e_solo["source_hash"] == expected_solo_hash
+
+    # Conflicting object with explicit source_layer=1
+    r_conf = client.post(
+        "/api/catalog/send-to-patch",
+        json={
+            "slug": "cat",
+            "category": "common/buildings",
+            "object_id": "b_1",
+            "source_layer": 1,
+        },
+    )
+    assert r_conf.status_code == 200
+    e_conf = r_conf.json()["entry"]
+    assert e_conf["source_registry_id"] == "mod/ugc_683230077.mod"
+    assert e_conf["source_hash"]
+
+    # Deploy patch & reindex so codex_patch_cat becomes the winner of b_1
+    assert client.post("/api/patches/cat/deploy").status_code == 200
+    assert client.post("/api/reindex").status_code == 200
+
+    # Send b_1 again with NO source_layer -> must NOT record mod/codex_patch_cat.mod
+    r_again = client.post(
+        "/api/catalog/send-to-patch",
+        json={"slug": "cat", "category": "common/buildings", "object_id": "b_1"},
+    )
+    assert r_again.status_code == 200
+    e_again = r_again.json()["entry"]
+    assert not e_again["source_registry_id"].startswith("mod/codex_patch_")
+    assert e_again["source_registry_id"] == "vanilla"
+    assert e_again["source_relpath"] == "common/buildings/00_b.txt"
+
+    saved_entries = {e.entry_id: e for e in state.workspace.load_entries("cat")}
+    assert (
+        check_entry_staleness(
+            saved_entries[e_again["entry_id"]],
+            state.world_index,
+            compat_version=state._compat_version(),
+            installed_registry_ids=set(state.descriptor_map.keys()),
+        )
+        is None
+    )
+
+
+def test_tech_layout_reapply_and_legacy_entry_json_loading(tmp_path: Path):
+    game, user, data = _setup_fixture_env(tmp_path)
+    (game / "common" / "technology").mkdir(parents=True)
+    (game / "common" / "technology" / "00_tech.txt").write_text(
+        "tech_a = {\n\tarea = physics\n\ttier = 1\n\tcost = 100\n}\n",
+        encoding="utf-8",
+    )
+
+    app = create_app(paths=discover_paths(game_dir=game, user_dir=user), data_root=data)
+    client = TestClient(app, base_url="http://127.0.0.1:8765", headers={"X-Codex-Request": "1"})
+    assert client.post("/api/patches", json={"name": "Tech", "slug": "tech"}).status_code == 200
+
+    # First apply populates source_registry_id and source_hash
+    r1 = client.post(
+        "/api/patches/tech/tech-layout",
+        json={"edits": [{"tech_id": "tech_a", "tier": 2}]},
+    )
+    assert r1.status_code == 200
+    e1 = r1.json()["entries"][0]
+    assert e1["source_registry_id"] == "vanilla"
+    assert e1["source_hash"]
+
+    # Simulate a legacy entry JSON without the new keys
+    entries_dir = next(data.rglob("codex_patches/tech/entries"))
+    entry_path = entries_dir / f"{e1['entry_id']}.json"
+    raw = json.loads(entry_path.read_text(encoding="utf-8"))
+    raw.pop("source_registry_id", None)
+    raw.pop("source_hash", None)
+    entry_path.write_text(json.dumps(raw), encoding="utf-8")
+
+    # Loading via load_entries gives empty strings
+    state = app.state.codex
+    loaded = state.workspace.load_entries("tech")
+    assert len(loaded) == 1
+    assert loaded[0].source_registry_id == ""
+    assert loaded[0].source_hash == ""
+
+    # Re-applying tech-layout on a legacy entry preserves empty fields (never back-fills)
+    r2 = client.post(
+        "/api/patches/tech/tech-layout",
+        json={"edits": [{"tech_id": "tech_a", "tier": 3}]},
+    )
+    assert r2.status_code == 200
+    e2 = r2.json()["entries"][0]
+    assert e2["source_registry_id"] == ""
+    assert e2["source_hash"] == ""
+
+
+
