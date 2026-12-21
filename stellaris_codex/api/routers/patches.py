@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import zipfile
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Literal
@@ -31,6 +32,13 @@ from stellaris_codex.patch.materializer import (
     choose_target_filename,
     extract_referenced_local_vars,
 )
+from stellaris_codex.patch.source_tracking import (
+    is_codex_patch_registry_id,
+    object_hash_in_layer,
+    pick_source_provenance,
+    sha256_bytes,
+)
+from stellaris_codex.patch.staleness import check_entry_staleness
 from stellaris_codex.patch.workspace import validate_entry_id
 
 router = APIRouter()
@@ -97,7 +105,34 @@ def revert_patch_commit(
 def get_patch(slug: str, state: CodexState = Depends(get_codex_state)) -> dict[str, Any]:
     valid = _validate_slug_or_400(slug)
     with _patch_http_errors():
-        return state.workspace.get_patch(valid)
+        detail = state.workspace.get_patch(valid)
+        with state._lock:
+            ready = state.has_ready_index() and state.get_active_playset() is not None
+            if ready:
+                world_index = state.world_index
+                installed_ids = set(state.descriptor_map.keys())
+                compat_version = state._compat_version()
+                digest_cache = state._digest_cache
+        entry_dicts = detail.get("entries", [])
+        if not ready:
+            for entry_dict in entry_dicts:
+                entry_dict["staleness"] = None
+            return detail
+        entries_by_id = {e.entry_id: e for e in state.workspace.load_entries(valid)}
+        for entry_dict in entry_dicts:
+            entry = entries_by_id.get(entry_dict["entry_id"])
+            if entry is None:
+                entry_dict["staleness"] = None
+                continue
+            result = check_entry_staleness(
+                entry,
+                world_index,
+                compat_version=compat_version,
+                installed_registry_ids=installed_ids,
+                digest_cache=digest_cache,
+            )
+            entry_dict["staleness"] = asdict(result) if result is not None else None
+        return detail
 
 
 @router.put("/api/patches/{slug}")
@@ -255,6 +290,39 @@ def resolve_conflict_to_patch(
                 full_file_text = raw_bytes.decode("utf-8-sig", errors="replace")
                 local_vars.update(extract_referenced_local_vars(full_file_text, content))
 
+        prov = pick_source_provenance(conflict.timeline, req.source_layer)
+        if prov is None:
+            rec_source_mod = entry_prov.mod_name
+            rec_source_relpath = entry_prov.relpath
+            source_registry_id = ""
+            source_hash = ""
+        elif prov.layer_index == entry_prov.layer_index:
+            rec_source_mod = entry_prov.mod_name
+            rec_source_relpath = entry_prov.relpath
+            source_registry_id = prov.registry_id
+            source_hash = (
+                (entry_prov.normalized_hash or "")
+                if tier == "object"
+                else sha256_bytes(raw_bytes)
+            )
+        else:
+            rec_source_mod = prov.mod_name
+            rec_source_relpath = prov.relpath
+            source_registry_id = prov.registry_id
+            if tier == "object":
+                source_hash = prov.normalized_hash or ""
+            else:
+                prov_layer = next(
+                    (l for l in state.world_index.layers if l.layer_index == prov.layer_index),
+                    None,
+                )
+                source_hash = ""
+                if prov_layer is not None:
+                    try:
+                        source_hash = sha256_bytes(read_layer_bytes(prov_layer, prov.relpath))
+                    except (OSError, KeyError, zipfile.BadZipFile):
+                        source_hash = ""
+
         entry_id = validate_entry_id(conflict.conflict_id)
         entry = PatchEntry(
             entry_id=entry_id,
@@ -263,12 +331,14 @@ def resolve_conflict_to_patch(
             key=conflict.key,
             rule=rule,
             conflict_id=conflict.conflict_id,
-            source_mod=entry_prov.mod_name,
-            source_relpath=entry_prov.relpath,
+            source_mod=rec_source_mod,
+            source_relpath=rec_source_relpath,
             target_filename=target_filename,
             content_kind=content_kind,
             local_vars=local_vars,
             content=content,
+            source_registry_id=source_registry_id,
+            source_hash=source_hash,
         )
         with state._lock:
             saved = state.workspace.upsert_entry(valid, entry, blob_bytes=blob_bytes)
@@ -332,6 +402,47 @@ def update_patch_entry(
         existing = next((e for e in entries if e.entry_id == valid_eid), None)
         if existing is None:
             raise FileNotFoundError(f"Entry '{valid_eid}' not found in patch '{valid}'.")
+        if req.rule is not None:
+            if existing.tier != "object":
+                raise HTTPException(
+                    status_code=400,
+                    detail="Rule cannot be changed on file-tier patch entries.",
+                )
+            new_rule = req.rule.strip().upper()
+            if new_rule in {"MERGE", "DUPL", "REPLACE_PATH"}:
+                raise FilenameSelectionError(
+                    status_code=400,
+                    reason=(
+                        f"Object-level new-file patching is not supported for {new_rule} folders "
+                        f"({existing.category}): creating a new file causes duplicate execution / double-firing. "
+                        "Use a Tier 1 full-file override instead."
+                    ),
+                )
+            existing.rule = new_rule
+            if req.target_filename is None:
+                existing_basenames: list[str] = []
+                if existing.conflict_id and state.has_ready_index():
+                    conflict = next(
+                        (
+                            c
+                            for c in state.world_index.conflicts
+                            if c.conflict_id == existing.conflict_id
+                        ),
+                        None,
+                    )
+                    if conflict is not None:
+                        existing_basenames = [
+                            Path(e.relpath.replace("\\", "/")).name
+                            for e in conflict.timeline
+                            if e.relpath
+                        ]
+                existing.target_filename = choose_target_filename(
+                    existing.rule,
+                    existing.category,
+                    valid,
+                    existing_basenames,
+                    source_relpath=existing.source_relpath,
+                )
         if req.content is not None:
             existing.content = req.content
         if req.target_filename is not None:
@@ -460,6 +571,9 @@ def apply_tech_layout(
                 local_vars = dict(existing.get("local_vars") or {})
                 source_mod = existing.get("source_mod") or wo.winner_mod
                 source_relpath = existing.get("source_relpath") or wo.relpath
+                content_relpath = source_relpath
+                source_registry_id = existing.get("source_registry_id", "") or ""
+                source_hash = existing.get("source_hash", "") or ""
             else:
                 layer = layer_by_idx.get(wo.winner_layer)
                 if layer is None:
@@ -470,8 +584,31 @@ def apply_tech_layout(
                 ).replace("\r\n", "\n")
                 full_file_text = raw_bytes.decode("utf-8-sig", errors="replace")
                 local_vars = extract_referenced_local_vars(full_file_text, block_text)
-                source_mod = wo.winner_mod
-                source_relpath = wo.relpath
+                content_relpath = wo.relpath
+                conflict = conflict_by_id.get(wo.conflict_id) if wo.conflict_id else None
+                if conflict is not None:
+                    picked = pick_source_provenance(conflict.timeline, wo.winner_layer)
+                    if picked is not None:
+                        source_mod = picked.mod_name
+                        source_relpath = picked.relpath
+                        source_registry_id = picked.registry_id
+                        source_hash = picked.normalized_hash or ""
+                    else:
+                        source_mod = wo.winner_mod
+                        source_relpath = wo.relpath
+                        source_registry_id = ""
+                        source_hash = ""
+                else:
+                    source_mod = wo.winner_mod
+                    source_relpath = wo.relpath
+                    if not is_codex_patch_registry_id(layer.registry_id):
+                        source_registry_id = layer.registry_id
+                        source_hash = object_hash_in_layer(
+                            layer, wo.relpath, edit.tech_id, wo.start_line
+                        )
+                    else:
+                        source_registry_id = ""
+                        source_hash = ""
 
             updated_block = rewrite_tech_block(
                 block_text,
@@ -493,7 +630,7 @@ def apply_tech_layout(
                 "common/technology",
                 valid,
                 basenames,
-                source_relpath=source_relpath,
+                source_relpath=content_relpath,
             )
 
             entries_to_upsert.append(
@@ -510,6 +647,8 @@ def apply_tech_layout(
                     content_kind="text",
                     local_vars=local_vars,
                     content=updated_block,
+                    source_registry_id=source_registry_id,
+                    source_hash=source_hash,
                 )
             )
 

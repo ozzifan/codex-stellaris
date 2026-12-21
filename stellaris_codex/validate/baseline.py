@@ -11,7 +11,9 @@ from pathlib import Path
 from typing import Any
 
 from stellaris_codex.index.resolver import WorldIndex
+from stellaris_codex.index.vfs import DigestCache
 from stellaris_codex.model.types import GameVersionInfo, ModDescriptor, Playset
+from stellaris_codex.patch.staleness import check_entry_staleness
 from stellaris_codex.patch.workspace import GitUnavailableError, PatchWorkspace
 from stellaris_codex.validate.rules import (
     AuditFinding,
@@ -24,6 +26,16 @@ from stellaris_codex.validate.rules import (
 
 _SEVERITY_RANK: dict[Severity, int] = {"error": 0, "warning": 1, "info": 2}
 _ERROR_LOG_FILE_RE = re.compile(r'\bfile:\s*(?:"([^"]+)"|([^\s,;]+))', re.IGNORECASE)
+_BARE_ROOTS = (
+    "common|events|interface|localisation|localization|gfx|map|prescripted_countries"
+    "|flags|music|sound|fonts|missions|situation_log"
+)
+_BARE_EXTS = "txt|yml|gui|gfx|asset|dds|png|tga|mesh|anim|shader|csv|wav|ogg|fnt"
+_BARE_SEG = r'[^\s"<>|,;/]+'
+_ERROR_LOG_BARE_PATH_RE = re.compile(
+    rf"(?<![\w/])((?:{_BARE_ROOTS})/(?:{_BARE_SEG}/)*{_BARE_SEG}(?: {_BARE_SEG})*?\.(?:{_BARE_EXTS}))(?!\w)",
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True)
@@ -50,6 +62,22 @@ def _is_benign_error_log_line(line: str) -> bool:
 
 def _norm_relpath(relpath: str) -> str:
     return relpath.replace("\\", "/").lstrip("/").lower()
+
+
+def extract_error_log_path(line: str) -> str | None:
+    """Return the normalized game-relative path an error.log line names, or None.
+
+    Tries the `file:` marker first (`_ERROR_LOG_FILE_RE`, groups 1/2), then a bare
+    game path such as `at common/scripted_effects/x.txt:10`.
+    """
+    match = _ERROR_LOG_FILE_RE.search(line)
+    if match:
+        raw = match.group(1) or match.group(2) or ""
+    else:
+        bare = _ERROR_LOG_BARE_PATH_RE.search(line)
+        raw = bare.group(1) if bare else ""
+    norm = _norm_relpath(raw.strip())
+    return norm or None
 
 
 def parse_error_log_cached(
@@ -84,11 +112,7 @@ def parse_error_log_cached(
     for line in text.splitlines():
         if _is_benign_error_log_line(line):
             continue
-        match = _ERROR_LOG_FILE_RE.search(line)
-        if not match:
-            continue
-        raw_path = match.group(1) or match.group(2) or ""
-        norm_path = _norm_relpath(raw_path.strip())
+        norm_path = extract_error_log_path(line)
         if not norm_path:
             continue
         relpath_counts[norm_path] = relpath_counts.get(norm_path, 0) + 1
@@ -334,6 +358,61 @@ def _audit_error_log_findings(
     return error_log_mtime, out_cache
 
 
+def _audit_patch_staleness_findings(
+    findings: list[AuditFinding],
+    patch_workspace: PatchWorkspace,
+    patches: list[dict[str, Any]],
+    world_index: WorldIndex,
+    descriptors: dict[str, ModDescriptor],
+    compat_version: str | None,
+) -> None:
+    """Emit one `patch_source_changed` warning per patch with stale entries (excluding `unknown`)."""
+    installed_ids = set(descriptors.keys())
+    digest_cache: DigestCache = {}
+    for patch in patches:
+        slug = str(patch.get("slug") or "")
+        reg_id = str(patch.get("registry_id") or f"mod/codex_patch_{slug}.mod")
+        patch_name = str(patch.get("name") or slug)
+        try:
+            entries = patch_workspace.load_entries(slug)
+        except (GitUnavailableError, OSError, ValueError):
+            continue
+        stale = []
+        for entry in entries:
+            st = check_entry_staleness(
+                entry,
+                world_index,
+                compat_version=compat_version,
+                installed_registry_ids=installed_ids,
+                digest_cache=digest_cache,
+            )
+            if st is not None and st.status != "unknown":
+                stale.append((entry, st))
+        if not stale:
+            continue
+        total = len(stale)
+        sample_parts = [f"{e.key} ({s.status})" for e, s in stale[:10]]
+        suffix = f" (+{total - 10} more)" if total > 10 else ""
+        detail = (
+            f"Codex patch '{patch_name}' has {total} stale "
+            f"entr{'y' if total == 1 else 'ies'}: {', '.join(sample_parts)}{suffix}."
+        )
+        evidence_tuples = sorted(
+            (e.entry_id, s.status, s.current_hash or s.live_rule or "") for e, s in stale
+        )
+        _add_finding(
+            findings,
+            code="patch_source_changed",
+            severity="warning",
+            category="patches",
+            title=f"Stale patch entries: {patch_name}",
+            detail=detail,
+            registry_ids=(reg_id,),
+            suggested_action="Open Patch Builder to review stale entries and re-save or update them.",
+            evidence_hash=make_evidence_hash("patch_source_changed", reg_id, evidence_tuples),
+        )
+
+
 def audit_baseline(
     playset: Playset | None,
     world_index: WorldIndex,
@@ -344,6 +423,8 @@ def audit_baseline(
     patch_workspace: PatchWorkspace | None = None,
     include_error_log: bool = True,
     error_log_cache: ErrorLogCache | None = None,
+    *,
+    index_ready: bool = True,
 ) -> tuple[BaselineReport, ErrorLogCache | None]:
     """Run a read-only baseline health audit on the active playset and resolved WorldIndex."""
     findings: list[AuditFinding] = []
@@ -679,6 +760,16 @@ def audit_baseline(
                         in_playset_disabled,
                     ),
                 )
+
+        if index_ready and playset is not None:
+            _audit_patch_staleness_findings(
+                findings,
+                patch_workspace,
+                patches,
+                world_index,
+                descriptors,
+                compat_version,
+            )
 
     # Unregistered local mods in launcher-v2.sqlite
     registered_ids = _read_registered_mod_ids(user_dir)

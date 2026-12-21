@@ -408,6 +408,21 @@ export interface PatchMetaDto {
   updated_at: string;
 }
 
+export type StalenessStatus =
+  | "rule_changed"
+  | "source_not_installed"
+  | "source_not_in_playset"
+  | "source_object_missing"
+  | "source_changed"
+  | "unknown";
+
+export interface EntryStalenessDto {
+  status: StalenessStatus;
+  detail: string;
+  live_rule?: string | null;
+  current_hash?: string | null;
+}
+
 export interface PatchEntryDto {
   entry_id: string;
   tier: "file" | "object";
@@ -423,6 +438,9 @@ export interface PatchEntryDto {
   content: string;
   blob_path: string | null;
   updated_at: string;
+  source_registry_id?: string;
+  source_hash?: string;
+  staleness?: EntryStalenessDto | null;
 }
 
 export interface PatchDetail {
@@ -471,6 +489,7 @@ export interface UpdatePatchEntryRequest {
   content?: string;
   target_filename?: string;
   local_vars?: Record<string, string>;
+  rule?: string | null;
 }
 
 export interface DeployPatchResponse {

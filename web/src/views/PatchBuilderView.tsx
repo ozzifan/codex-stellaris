@@ -21,12 +21,78 @@ import {
 } from "lucide-react";
 import { api, ApiError } from "../api/client";
 import type {
+  EntryStalenessDto,
   ParadoxStatus,
   PatchCommitDto,
   PatchDetail,
   PatchEntryDto,
   PatchSummary,
 } from "../api/types";
+
+const BLOCKED_OBJECT_RULES = new Set(["MERGE", "DUPL", "REPLACE_PATH"]);
+
+function stalenessBadgeMeta(staleness: EntryStalenessDto): {
+  label: string;
+  className: string;
+  isBlockedRule: boolean;
+  isMuted: boolean;
+} {
+  switch (staleness.status) {
+    case "rule_changed": {
+      const isBlockedRule =
+        staleness.live_rule != null && BLOCKED_OBJECT_RULES.has(staleness.live_rule);
+      if (isBlockedRule) {
+        return {
+          label: "Folder no longer accepts object patches",
+          className: "border-rose-500/40 bg-rose-500/15 text-rose-300",
+          isBlockedRule: true,
+          isMuted: false,
+        };
+      }
+      return {
+        label: "Rule changed",
+        className: "border-amber-500/40 bg-amber-500/15 text-amber-300",
+        isBlockedRule: false,
+        isMuted: false,
+      };
+    }
+    case "source_changed":
+      return {
+        label: "Source changed",
+        className: "border-amber-500/40 bg-amber-500/15 text-amber-300",
+        isBlockedRule: false,
+        isMuted: false,
+      };
+    case "source_object_missing":
+      return {
+        label: "Source no longer defines this object",
+        className: "border-rose-500/40 bg-rose-500/15 text-rose-300",
+        isBlockedRule: false,
+        isMuted: false,
+      };
+    case "source_not_in_playset":
+      return {
+        label: "Source mod not in playset",
+        className: "border-amber-500/40 bg-amber-500/15 text-amber-300",
+        isBlockedRule: false,
+        isMuted: false,
+      };
+    case "source_not_installed":
+      return {
+        label: "Source mod not installed",
+        className: "border-rose-500/40 bg-rose-500/15 text-rose-300",
+        isBlockedRule: false,
+        isMuted: false,
+      };
+    case "unknown":
+      return {
+        label: "Source not tracked",
+        className: "border-slate-700 bg-slate-800/70 text-slate-400",
+        isBlockedRule: false,
+        isMuted: true,
+      };
+  }
+}
 
 interface PatchBuilderViewProps {
   patches: PatchSummary[];
@@ -352,6 +418,28 @@ export function PatchBuilderView({
       onToast("ok", `Saved & committed "${selectedEntry.key}".`);
     } catch (err) {
       onToast("err", err instanceof ApiError ? err.detail : "Failed to save entry.");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleResaveWithCurrentRule = async (entry: PatchEntryDto, liveRule: string) => {
+    if (!selectedSlug) return;
+    setBusyAction("resave-rule");
+    try {
+      await api.updatePatchEntry(selectedSlug, entry.entry_id, {
+        rule: liveRule,
+        content: entry.content_kind === "binary" ? undefined : editorContent,
+      });
+      setEditorDirty(false);
+      await onRefresh();
+      await loadPatchDetail(selectedSlug);
+      onToast("ok", `Re-saved "${entry.key}" with rule ${liveRule}.`);
+    } catch (err) {
+      onToast(
+        "err",
+        err instanceof ApiError ? err.detail : "Failed to re-save entry with current rule.",
+      );
     } finally {
       setBusyAction(null);
     }
@@ -914,6 +1002,18 @@ export function PatchBuilderView({
                               <span>•</span>
                               <span className="truncate">{entry.category}</span>
                             </div>
+                            {entry.staleness && (() => {
+                              const meta = stalenessBadgeMeta(entry.staleness);
+                              return (
+                                <div className="mt-1.5">
+                                  <span
+                                    className={`inline-block rounded border px-1.5 py-0.5 text-[10px] font-medium ${meta.className}`}
+                                  >
+                                    {meta.label}
+                                  </span>
+                                </div>
+                              );
+                            })()}
                             <div className="mt-1 truncate text-[10px] text-slate-500">
                               From: <span className="text-slate-300">{entry.source_mod}</span> →{" "}
                               <span className="font-mono text-cyan-300/90">
@@ -977,6 +1077,50 @@ export function PatchBuilderView({
                               className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 font-mono text-xs text-slate-100 focus:border-cyan-500 focus:outline-none"
                             />
                           </label>
+
+                          {selectedEntry.staleness && (() => {
+                            const staleness = selectedEntry.staleness;
+                            const meta = stalenessBadgeMeta(staleness);
+                            const canResave =
+                              staleness.status === "rule_changed" &&
+                              staleness.live_rule != null &&
+                              !meta.isBlockedRule;
+                            return (
+                              <div
+                                className={`flex flex-wrap items-start justify-between gap-2 rounded border px-2.5 py-2 text-[11px] ${meta.className}`}
+                              >
+                                <div className="min-w-0 space-y-0.5">
+                                  <div className="font-semibold">{meta.label}</div>
+                                  <div className="text-[11px] opacity-90">{staleness.detail}</div>
+                                  {staleness.status === "rule_changed" && meta.isBlockedRule && (
+                                    <div className="text-[11px] italic opacity-90">
+                                      replace this entry with a full-file override
+                                    </div>
+                                  )}
+                                </div>
+                                {canResave && staleness.live_rule && (
+                                  <button
+                                    type="button"
+                                    disabled={busyAction !== null}
+                                    onClick={() =>
+                                      void handleResaveWithCurrentRule(
+                                        selectedEntry,
+                                        staleness.live_rule!,
+                                      )
+                                    }
+                                    className="inline-flex shrink-0 items-center gap-1 rounded border border-amber-400/50 bg-amber-500/20 px-2 py-1 text-[11px] font-semibold text-amber-100 hover:bg-amber-500/30 disabled:cursor-not-allowed disabled:opacity-50"
+                                  >
+                                    {busyAction === "resave-rule" ? (
+                                      <Loader2 className="h-3 w-3 animate-spin" />
+                                    ) : (
+                                      <RotateCcw className="h-3 w-3" />
+                                    )}
+                                    Re-save with current rule
+                                  </button>
+                                )}
+                              </div>
+                            );
+                          })()}
 
                           {Object.keys(selectedEntry.local_vars).length > 0 && (
                             <div className="rounded border border-slate-800 bg-slate-900/70 px-2.5 py-1.5 font-mono text-[10px] text-slate-300">

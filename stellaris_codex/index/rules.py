@@ -81,6 +81,7 @@ _LIOS_COMMON_FOLDERS: tuple[str, ...] = (
     "common/espionage_roles",
     "common/ethic_categories",
     "common/ethics",
+    "common/event_chains",  # Probed 4.6.2 (9281): "already exists, using the one at ... zz_" -> LIOS; not version-gated
     "common/event_targets",
     "common/fallen_empires",
     "common/federation_law_categories",
@@ -205,15 +206,13 @@ _FIOS_FOLDERS: tuple[str, ...] = (
     "events",
     "common/component_sets",
     "common/component_templates",
-    "common/event_chains",
     "common/global_ship_designs",
     "common/governments/authorities",
-    "common/scripted_loc",
+    "common/scripted_loc",  # Probed 4.6.2 (9281): only the 00_ copy was validated -> FIOS confirmed
     "common/scripted_variables",
     "common/ship_behaviors",
     "common/solar_system_initializers",
     "common/special_projects",
-    "common/start_screen_messages",
 )
 
 _MERGE_FOLDERS: tuple[str, ...] = (
@@ -228,6 +227,7 @@ _DUPL_FOLDERS: tuple[str, ...] = (
     "common/inline_scripts",
     "common/strategic_resources",
     "common/terraform",
+    "common/start_screen_messages",  # Probed 4.6.2 (9281): both `part` blocks load, no identity -> DUPL; not version-gated
 )
 
 _FILE_ONLY_FOLDERS: tuple[str, ...] = (

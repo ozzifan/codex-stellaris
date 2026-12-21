@@ -27,6 +27,11 @@ from stellaris_codex.patch.materializer import (
     choose_target_filename,
     extract_referenced_local_vars,
 )
+from stellaris_codex.patch.source_tracking import (
+    is_codex_patch_registry_id,
+    object_hash_in_layer,
+    pick_source_provenance,
+)
 
 router = APIRouter()
 
@@ -305,6 +310,30 @@ def catalog_send_to_patch(
             full_file_text = raw_bytes.decode("utf-8-sig", errors="replace")
             local_vars = extract_referenced_local_vars(full_file_text, content)
 
+        if conflict is not None:
+            picked = pick_source_provenance(conflict.timeline, source_layer_idx)
+            if picked is not None:
+                rec_source_mod = picked.mod_name
+                rec_source_relpath = picked.relpath
+                source_registry_id = picked.registry_id
+                source_hash = picked.normalized_hash or ""
+            else:
+                rec_source_mod = source_mod
+                rec_source_relpath = source_relpath
+                source_registry_id = ""
+                source_hash = ""
+        else:
+            rec_source_mod = source_mod
+            rec_source_relpath = source_relpath
+            if not is_codex_patch_registry_id(layer_input.registry_id):
+                source_registry_id = layer_input.registry_id
+                source_hash = object_hash_in_layer(
+                    layer_input, source_relpath, wo.object_id, start_line
+                )
+            else:
+                source_registry_id = ""
+                source_hash = ""
+
         entry_id = hashlib.sha256(
             f"object:{wo.category}:{wo.object_id}".encode("utf-8")
         ).hexdigest()[:16]
@@ -315,12 +344,14 @@ def catalog_send_to_patch(
             key=wo.object_id,
             rule=rule,
             conflict_id=wo.conflict_id,
-            source_mod=source_mod,
-            source_relpath=source_relpath,
+            source_mod=rec_source_mod,
+            source_relpath=rec_source_relpath,
             target_filename=target_filename,
             content_kind="text",
             local_vars=local_vars,
             content=content,
+            source_registry_id=source_registry_id,
+            source_hash=source_hash,
         )
         with state._lock:
             saved = state.workspace.upsert_entry(valid, entry)

@@ -50,6 +50,7 @@ def _audit_baseline_locked(state: CodexState, playset: Any) -> Any:
         patch_workspace=state.workspace,
         include_error_log=True,
         error_log_cache=state.error_log_cache,
+        index_ready=state.has_ready_index(),
     )
     state.error_log_cache = updated_cache
     return report

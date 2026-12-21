@@ -47,6 +47,56 @@ def test_rules_longest_prefix_and_version_aware_traits():
     assert spec_unk.rule == "UNKNOWN_DEFAULT"
 
 
+def test_probed_folder_rules():
+    assert lookup_folder_rule("common/event_chains/00_chains.txt", "4.6")[1].rule == "LIOS"
+    assert lookup_folder_rule("common/event_chains/00_chains.txt", "4.5")[1].rule == "LIOS"
+    assert lookup_folder_rule("common/start_screen_messages/00_ssm.txt", "4.6")[1].rule == "DUPL"
+    assert lookup_folder_rule("common/scripted_loc/00_loc.txt", "4.6")[1].rule == "FIOS"
+    assert lookup_folder_rule("common/ship_behaviors/00_b.txt", "4.6")[1].rule == "FIOS"
+    assert lookup_folder_rule("common/governments/authorities/00_auth.txt", "4.6")[1].rule == "FIOS"
+    cat, _ = lookup_folder_rule("common/event_chains/sub/00_chains.txt", "4.6")
+    assert cat == "common/event_chains"
+
+
+def test_event_chains_lios_within_one_layer(tmp_path: Path):
+    vanilla = _make_layer(tmp_path, "Vanilla", 0, {"common/buildings/00_b.txt": "b_x = { }\n"})
+    mod = _make_layer(tmp_path, "ModA", 1, {
+        "common/event_chains/00_a.txt": "codex_chain = { }\n",
+        "common/event_chains/zz_b.txt": "codex_chain = { }\n",
+    })
+    idx = resolve_world_index([vanilla, mod], compat_version="4.6")
+    assert idx.winning_objects[("common/event_chains", "codex_chain")].relpath.endswith("zz_b.txt")
+
+
+def test_event_chains_fios_named_patch_loses_to_vanilla(tmp_path: Path):
+    vanilla = _make_layer(tmp_path, "Vanilla", 0, {
+        "common/event_chains/zz_x.txt": "codex_chain2 = { a = 1 }\n",
+    })
+    mod = _make_layer(tmp_path, "ModA", 1, {
+        "common/event_chains/!00_codex_x.txt": "codex_chain2 = { a = 2 }\n",
+    })
+    idx = resolve_world_index([vanilla, mod], compat_version="4.6")
+    c = next(c for c in idx.conflicts if c.tier == "object" and c.key == "codex_chain2")
+    assert c.rule == "LIOS"
+    assert c.winner_layer == 0
+    assert c.scope == "vanilla_wins"
+
+
+def test_start_screen_messages_are_dupl(tmp_path: Path):
+    vanilla = _make_layer(tmp_path, "Vanilla", 0, {"common/buildings/00_b.txt": "b_x = { }\n"})
+    mod_a = _make_layer(tmp_path, "ModA", 1, {
+        "common/start_screen_messages/00_a.txt": 'part = { localization = "X" }\n',
+    })
+    mod_b = _make_layer(tmp_path, "ModB", 2, {
+        "common/start_screen_messages/00_b.txt": 'part = { localization = "X" }\n',
+    })
+    idx = resolve_world_index([vanilla, mod_a, mod_b], compat_version="4.6")
+    ssm = [c for c in idx.conflicts if c.category == "common/start_screen_messages"]
+    assert ssm
+    for c in ssm:
+        assert c.rule == "DUPL"
+
+
 def test_shadowed_file_excluded_from_tier2_and_vanilla_wins_scope(tmp_path: Path):
     vanilla = _make_layer(tmp_path, "Vanilla", 0, {
         "common/buildings/00_b.txt": "b_lab = { cost = 100 }\n",

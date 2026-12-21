@@ -127,6 +127,7 @@ class UpdatePatchEntryRequest(BaseModel):
     content: str | None = None
     target_filename: str | None = None
     local_vars: dict[str, str] | None = None
+    rule: str | None = None
 
 
 class WhatIfAddModPayload(BaseModel):
