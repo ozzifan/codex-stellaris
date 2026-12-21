@@ -24,12 +24,12 @@
     - `ValidateView` → `onJumpToPatchBuilder` (`jumpToTab("patches")`)
     - `ModInspectorDrawer` → `onViewConflicts` (`jumpToTab("conflicts")`)
     - `EntityInspectorDrawer` → `onOpenPatchBuilder` (`jumpToTab("patches")`)
-  - In the top tab bar (right side, beside the `Indexed X files / Y objects` summary), when `returnTab !== null`, render a compact **`← Back to {TAB_LABELS[returnTab]}`** button (`ArrowLeft` icon from `lucide-react`) calling `returnToOriginTab()`.
+  - In the top tab bar (right side), render a compact **`← Back to {TAB_LABELS[returnTab]}`** button (`ArrowLeft` icon from `lucide-react`) calling `returnToOriginTab()` whenever `returnTab !== null`. Place it as a **sibling** of the `{status && (<div className="hidden ... sm:block">...</div>)}` summary container so it stays visible on narrow viewports and regardless of `status`.
   - Add `const [conflictActionToken, setConflictActionToken] = useState(0);`:
-    - Bump `setConflictActionToken((n) => n + 1)` inside:
+    - Bump `setConflictActionToken((n) => n + 1)` **only** inside:
       - `handleDisableMod` success path (after both `activePlaysetRef.current?.slug !== targetSlug` and `stillEnabled` guards pass)
-      - `ConflictDiffDrawer` → `onResolved` (when a conflict is resolved into a patch, not when merely creating an inline patch — or bump only on conflict resolution)
-      - `ConflictDiffDrawer` → `onAcceptanceChanged`
+      - `ConflictDiffDrawer` → `onResolved(msg, opts)` when `!opts?.patchCreatedOnly` (in `ConflictDiffDrawer.tsx`, `handleCreateInlinePatch` passes `{ patchCreatedOnly: true }` so merely creating an inline patch never triggers auto-return)
+      - `ConflictDiffDrawer` → `onAcceptanceChanged(accepted)` when `accepted === true` (in `ConflictDiffDrawer.tsx`, pass `!wasAccepted` so un-accepting never triggers auto-return)
   - Pass `actionCompletedToken={conflictActionToken}` and `onFilterCleared={returnTab !== null ? returnToOriginTab : undefined}` to `ConflictsView`.
 - `web/src/views/ConflictsView.tsx`:
   - Accept optional props:
@@ -42,34 +42,38 @@
     - `handleAcceptSelected` succeeds
     - `handleAcceptAllFiltered` succeeds
   - Clear `pendingReturnCheckRef.current = false` whenever any filter changes manually (`scope`, `tier`, `rule`, `category`, `mod`, `winnerMod`, `loserMod`, `debouncedSearch`, `hideIdentical`, `hidePatched`, `includeAccepted`) — track via a filter signature ref so initial mount and post-action refetches do NOT clear the flag, while any user filter edit does.
-  - Inside the list fetch `.then((res) => ...)`:
-    - Never set or evaluate `pendingReturnCheckRef` inside `.catch(...)`.
+  - Inside the list fetch:
+    - Inside `.catch(...)`, clear `pendingReturnCheckRef.current = false` and never call `onFilterCleared` (a failed fetch resets `total` to `0` and must not leave a stale flag for an unrelated later refresh).
     - When `res.total > 0 && offset >= res.total` redirects to a different page, wait for the redirected page fetch rather than evaluating early.
     - When committing results (`setItems(res.items); setTotal(res.total); ...`), if `pendingReturnCheckRef.current` is `true`:
       - Reset `pendingReturnCheckRef.current = false`.
-      - Compute `allDealtWith = res.total === 0 || (res.total === res.items.length && res.items.length > 0 && res.items.every((item) => (item.patched_by?.length ?? 0) > 0))`.
+      - Compute `allDealtWith = res.total === 0 || (res.total === res.items.length && res.items.length > 0 && res.items.every((item) => Boolean(item.accepted) || (item.patched_by?.length ?? 0) > 0))` (covers Resolve-to-Patch under default `hidePatched = false` and **Show Accepted**).
       - If `allDealtWith`, call `onFilterCleared?.()`.
 - Static bundle & docs:
   - Run `npm run build` in `web/` to regenerate `stellaris_codex/static/` and commit the updated bundle.
-  - Add a concise bullet under `## [Unreleased]` in `CHANGELOG.md`.
-  - Check `README.md` to confirm whether any existing user-facing docs need a brief note; update only if inaccurate or missing something material.
+  - Add an entry under `## [Unreleased]` in `CHANGELOG.md` covering **both** Phase 1 inline Disable buttons (Validate cards & Inspect/Patch drawers) and Phase 2 Return-to-Origin tab navigation & auto-return.
+  - Update `README.md` (lines ~55 & ~57) to document inline **Disable** buttons on eligible Validate cards and Inspect/Patch drawers (saving the active playset) plus the **Back to {Tab}** button and auto-return behavior.
 
 ## Tests
 
 1. **`web/src/__tests__/ConflictTriage.test.tsx` (ConflictsView auto-return):**
    - No auto-return on initial empty load (`total === 0`).
+   - Mounting with a non-zero `actionCompletedToken` and `total === 0` does NOT trigger `onFilterCleared`.
    - No auto-return when a manual filter edit yields `total === 0`.
-   - No auto-return when a post-action list fetch fails (error resets `total` to `0`).
-   - Row accept, bulk accept selected, and accept-all-filtered trigger `onFilterCleared` when refreshed `total === 0`, and stay put when `total > 0` (with unpatched rows remaining).
-   - `actionCompletedToken` increment triggers `onFilterCleared` when `total === res.items.length && res.items.length > 0` and every item has a non-empty `patched_by` array (resolve-to-patch under default `hidePatched = false`), and does NOT trigger when any row lacks `patched_by` or when `res.items.length < res.total`.
+   - Pending flag + failed post-action fetch clears the flag and does NOT trigger `onFilterCleared`, even after a subsequent unrelated refresh returning `total === 0`.
+   - Pending flag + page redirect (`res.total > 0 && offset >= res.total`) waits for the redirected page fetch and evaluates once.
+   - Row accept, bulk accept selected, and accept-all-filtered trigger `onFilterCleared` when refreshed `total === 0`, and stay put when `total > 0` (with unpatched/unaccepted rows remaining).
+   - `actionCompletedToken` increment triggers `onFilterCleared` when `total === res.items.length && res.items.length > 0` and every item is accepted or has non-empty `patched_by` (covers Resolve-to-Patch and Show Accepted), and does NOT trigger when any row lacks both or when `res.items.length < res.total`.
    - Unaccepting a row does NOT trigger `onFilterCleared`.
 2. **`web/src/__tests__/App.test.tsx` (Return-to-Origin & remaining guards):**
-   - Jumping from **Validate** (including **Script Impact** sub-tab) via **View Conflicts** sets `returnTab = "validate"`, preserves `validateSubTab`, and displays `← Back to Validate`.
+   - Extend the `api` mock factory with `acceptConflicts`, `unacceptConflicts`, `getConflictDiff`, `createPatch`, `resolveConflictToPatch`, and `fetchScriptImpact`.
+   - Jumping from **Validate** (including **Script Impact** sub-tab with mocked report) via **View Conflicts** sets `returnTab = "validate"`, preserves `validateSubTab`, and displays `← Back to Validate` outside the `hidden sm:block` stats wrapper.
    - Clicking `← Back to Validate` restores **Validate** on **Script Impact** and clears the Back button.
    - Clicking the **already-active** tab keeps `← Back to Validate`; clicking a **different** top-level tab clears it.
-   - Completing a conflict action when remaining unpatched conflicts > 0 stays on **Conflicts & Overrides** and keeps `← Back to Validate`.
-   - Completing a conflict action (including Disable from `ConflictDiffDrawer`) when filtered conflicts clear automatically returns to **Validate** and clears `← Back to Validate`.
-   - Add the two remaining unit-test gaps from Phase 1: Undo during an in-flight disable no-ops cleanly; already-disabled/absent guard sends no `PUT` (if reachable via UI/mock).
+   - Completing a conflict action when remaining unpatched conflicts > 0 asserts the action succeeded, `listConflicts` was called again, stays on **Conflicts & Overrides**, and keeps `← Back to Validate`.
+   - Completing a conflict action (drawer **Accept Resolution**, quick-resolve **Take Left/Right**, and **Disable** from `ConflictDiffDrawer`) when filtered conflicts clear automatically returns to **Validate** and clears `← Back to Validate`.
+   - Inline patch **Create** only (`patchCreatedOnly: true`) does NOT trigger auto-return even when all rows on the page are patched.
+   - Remaining Phase 1 guards: Undo during an in-flight disable no-ops cleanly; already-disabled/absent guard sends no `PUT`.
 
 ## Verification
 

@@ -30,8 +30,11 @@ interface ConflictDiffDrawerProps {
   conflict: ConflictRecordDto | null;
   patches: PatchSummary[];
   onClose: () => void;
-  onResolved: (message: string) => Promise<void> | void;
-  onAcceptanceChanged?: () => Promise<void> | void;
+  onResolved: (
+    message: string,
+    options?: { patchCreatedOnly?: boolean },
+  ) => Promise<void> | void;
+  onAcceptanceChanged?: (accepted: boolean) => Promise<void> | void;
   enabledModIds?: Set<string>;
   onDisableMod?: (registryId: string) => Promise<DisableModResult>;
 }
@@ -307,6 +310,7 @@ export function ConflictDiffDrawer({
   }, [conflict]);
 
   useEffect(() => {
+    if (!conflict) return;
     if (patches.length === 0) {
       if (!creatingPatch) {
         setTargetPatchSlug("__new__");
@@ -318,7 +322,7 @@ export function ConflictDiffDrawer({
       setTargetPatchSlug(patches[0].slug);
       setCreatingPatch(false);
     }
-  }, [patches, targetPatchSlug, creatingPatch]);
+  }, [conflict, patches, targetPatchSlug, creatingPatch]);
 
   useEffect(() => {
     if (!conflict) return;
@@ -407,7 +411,9 @@ export function ConflictDiffDrawer({
         setCreatingPatch(false);
         setTargetPatchSlug(created.meta.slug);
       }
-      await onResolved(`Created patch "${created.meta.name}".`);
+      await onResolved(`Created patch "${created.meta.name}".`, {
+        patchCreatedOnly: true,
+      });
     } catch (err) {
       if (activeConflictKeyRef.current === reqKey) {
         setResolveIssue({
@@ -506,7 +512,7 @@ export function ConflictDiffDrawer({
       if (activeConflictKeyRef.current === reqKey) {
         setAcceptedOverride({ key: reqKey, accepted: !wasAccepted });
       }
-      await onAcceptanceChanged?.();
+      await onAcceptanceChanged?.(!wasAccepted);
     } catch (err) {
       if (activeConflictKeyRef.current === reqKey) {
         setResolveIssue({

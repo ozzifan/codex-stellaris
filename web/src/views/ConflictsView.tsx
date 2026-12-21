@@ -28,6 +28,8 @@ export interface ConflictsViewProps {
   onModFilterChange: (registryId: string | null) => void;
   onSelectConflict: (conflict: ConflictRecordDto) => void;
   refreshToken?: number;
+  actionCompletedToken?: number;
+  onFilterCleared?: () => void;
   activePlaysetSlug?: string | null;
   onTriageChanged?: () => Promise<void> | void;
   onReordered?: () => Promise<void> | void;
@@ -46,6 +48,8 @@ export function ConflictsView({
   onModFilterChange,
   onSelectConflict,
   refreshToken = 0,
+  actionCompletedToken = 0,
+  onFilterCleared,
   activePlaysetSlug = null,
   onTriageChanged,
   onReordered,
@@ -80,6 +84,24 @@ export function ConflictsView({
   const [reorderTarget, setReorderTarget] = useState<ReorderTargetState | null>(null);
 
   const listSeqRef = useRef(0);
+  const filterSignature = JSON.stringify([
+    scope,
+    tier,
+    rule,
+    debouncedCategory,
+    modFilter ?? "",
+    winnerMod,
+    loserMod,
+    debouncedSearch,
+    hideIdentical,
+    hidePatched,
+    includeAccepted,
+  ]);
+  const prevFilterSignatureRef = useRef(filterSignature);
+  const pendingReturnCheckRef = useRef(false);
+  const prevActionTokenRef = useRef(actionCompletedToken);
+  const onFilterClearedRef = useRef(onFilterCleared);
+  onFilterClearedRef.current = onFilterCleared;
 
   // Debounce search & category inputs
   useEffect(() => {
@@ -109,6 +131,15 @@ export function ConflictsView({
   }, [modFilter, activePlaysetSlug, refreshToken]);
 
   useEffect(() => {
+    if (prevFilterSignatureRef.current !== filterSignature) {
+      prevFilterSignatureRef.current = filterSignature;
+      pendingReturnCheckRef.current = false;
+    }
+    if (actionCompletedToken > prevActionTokenRef.current) {
+      prevActionTokenRef.current = actionCompletedToken;
+      pendingReturnCheckRef.current = true;
+    }
+
     let cancelled = false;
     const seq = ++listSeqRef.current;
     setLoading(true);
@@ -149,9 +180,24 @@ export function ConflictsView({
           res.unaccepted_count ?? res.items.filter((i) => !i.accepted).length,
         );
         setCategoryCounts(res.category_counts ?? []);
+        if (pendingReturnCheckRef.current) {
+          pendingReturnCheckRef.current = false;
+          const allDealtWith =
+            res.total === 0 ||
+            (res.total === res.items.length &&
+              res.items.length > 0 &&
+              res.items.every(
+                (item) =>
+                  Boolean(item.accepted) || (item.patched_by?.length ?? 0) > 0,
+              ));
+          if (allDealtWith) {
+            onFilterClearedRef.current?.();
+          }
+        }
       })
       .catch((err) => {
         if (cancelled || seq !== listSeqRef.current) return;
+        pendingReturnCheckRef.current = false;
         setError(err instanceof ApiError ? err.detail : "Failed to load conflicts.");
         setItems([]);
         setTotal(0);
@@ -182,6 +228,8 @@ export function ConflictsView({
     offset,
     refreshToken,
     localRefresh,
+    actionCompletedToken,
+    filterSignature,
   ]);
 
   const sortedMods = useMemo(
@@ -328,6 +376,7 @@ export function ConflictsView({
         await api.unacceptConflicts({ conflict_ids: [conflict.conflict_id] });
       } else {
         await api.acceptConflicts({ conflict_ids: [conflict.conflict_id] });
+        pendingReturnCheckRef.current = true;
       }
       setSelectedIds((prev) => {
         if (!prev.has(conflict.conflict_id)) return prev;
@@ -352,6 +401,7 @@ export function ConflictsView({
     setTriageBusy(true);
     try {
       const res = await api.acceptConflicts({ conflict_ids: selectedUnacceptedIds });
+      pendingReturnCheckRef.current = true;
       clearSelection();
       setLocalRefresh((n) => n + 1);
       await onTriageChanged?.();
@@ -399,6 +449,7 @@ export function ConflictsView({
         accept_filtered: true,
         filters: currentFilterPayload,
       });
+      pendingReturnCheckRef.current = true;
       clearSelection();
       setOffset(0);
       setLocalRefresh((n) => n + 1);

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   AlertCircle,
+  ArrowLeft,
   BookOpen,
   CheckCircle2,
   Layers,
@@ -37,9 +38,17 @@ import { ConflictsView } from "./views/ConflictsView";
 import { LoadOrderView } from "./views/LoadOrderView";
 import { PatchBuilderView } from "./views/PatchBuilderView";
 import { TechWhiteboardView } from "./views/TechWhiteboardView";
-import { ValidateView } from "./views/ValidateView";
+import { ValidateView, type ValidateSubTab } from "./views/ValidateView";
 
 type ActiveTab = "load-order" | "conflicts" | "patches" | "validate" | "catalog";
+
+const TAB_LABELS: Record<ActiveTab, string> = {
+  "load-order": "Load Order",
+  conflicts: "Conflicts & Overrides",
+  patches: "Patch Builder",
+  validate: "Validate",
+  catalog: "Catalog",
+};
 
 
 // The server keeps reporting its last automatic Workshop sync until it restarts,
@@ -213,6 +222,8 @@ interface MainAppProps {
 
 function MainApp({ onTriggerReindex }: MainAppProps) {
   const [activeTab, setActiveTab] = useState<ActiveTab>("load-order");
+  const [returnTab, setReturnTab] = useState<ActiveTab | null>(null);
+  const [validateSubTab, setValidateSubTab] = useState<ValidateSubTab>("baseline");
   const [conflictModFilter, setConflictModFilter] = useState<string | null>(null);
 
   const [status, setStatus] = useState<StatusResponse | null>(null);
@@ -244,6 +255,34 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
   const [inspectedEntity, setInspectedEntity] = useState<InspectedCatalogTarget | null>(null);
   const [selectedConflict, setSelectedConflict] = useState<ConflictRecordDto | null>(null);
   const [conflictRefreshToken, setConflictRefreshToken] = useState(0);
+  const [conflictActionToken, setConflictActionToken] = useState(0);
+
+  const jumpToTab = useCallback(
+    (target: ActiveTab) => {
+      if (activeTab !== target) {
+        setReturnTab(activeTab);
+        setActiveTab(target);
+      }
+    },
+    [activeTab],
+  );
+
+  const returnToOriginTab = useCallback(() => {
+    if (returnTab !== null) {
+      setActiveTab(returnTab);
+      setReturnTab(null);
+    }
+  }, [returnTab]);
+
+  const handleSelectTab = useCallback(
+    (tab: ActiveTab) => {
+      if (tab !== activeTab) {
+        setActiveTab(tab);
+        setReturnTab(null);
+      }
+    },
+    [activeTab],
+  );
 
   const showToast = useCallback((kind: "ok" | "err", text: string, action?: ToastAction) => {
     setToast({ kind, text, action });
@@ -656,6 +695,7 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
         };
       }
 
+      setConflictActionToken((n) => n + 1);
       const modName = mods.find((m) => m.registry_id === registryId)?.name ?? registryId;
       showToast("ok", `Disabled "${modName}" in "${current.name}".`, {
         label: "Undo",
@@ -870,13 +910,13 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
         )}
 
         {/* Navigation Tabs */}
-        <div className="flex items-center justify-between border-b border-slate-800">
+        <div className="flex items-center justify-between gap-2 border-b border-slate-800">
           <nav className="flex gap-1" role="tablist" aria-label="Workspace sections">
             <button
               type="button"
               role="tab"
               aria-selected={activeTab === "load-order"}
-              onClick={() => setActiveTab("load-order")}
+              onClick={() => handleSelectTab("load-order")}
               className={`inline-flex items-center gap-2 border-b-2 px-4 py-2.5 text-xs font-semibold transition ${
                 activeTab === "load-order"
                   ? "border-cyan-400 text-cyan-300"
@@ -891,7 +931,7 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
               type="button"
               role="tab"
               aria-selected={activeTab === "conflicts"}
-              onClick={() => setActiveTab("conflicts")}
+              onClick={() => handleSelectTab("conflicts")}
               className={`inline-flex items-center gap-2 border-b-2 px-4 py-2.5 text-xs font-semibold transition ${
                 activeTab === "conflicts"
                   ? "border-cyan-400 text-cyan-300"
@@ -914,7 +954,7 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
               type="button"
               role="tab"
               aria-selected={activeTab === "patches"}
-              onClick={() => setActiveTab("patches")}
+              onClick={() => handleSelectTab("patches")}
               className={`inline-flex items-center gap-2 border-b-2 px-4 py-2.5 text-xs font-semibold transition ${
                 activeTab === "patches"
                   ? "border-cyan-400 text-cyan-300"
@@ -940,7 +980,7 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
               type="button"
               role="tab"
               aria-selected={activeTab === "validate"}
-              onClick={() => setActiveTab("validate")}
+              onClick={() => handleSelectTab("validate")}
               className={`inline-flex items-center gap-2 border-b-2 px-4 py-2.5 text-xs font-semibold transition ${
                 activeTab === "validate"
                   ? "border-cyan-400 text-cyan-300"
@@ -967,7 +1007,7 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
               type="button"
               role="tab"
               aria-selected={activeTab === "catalog"}
-              onClick={() => setActiveTab("catalog")}
+              onClick={() => handleSelectTab("catalog")}
               className={`inline-flex items-center gap-2 border-b-2 px-4 py-2.5 text-xs font-semibold transition ${
                 activeTab === "catalog"
                   ? "border-cyan-400 text-cyan-300"
@@ -979,13 +1019,25 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
             </button>
           </nav>
 
-          {status && (
-            <div className="hidden text-[11px] text-slate-400 sm:block">
-              Indexed{" "}
-              <span className="font-mono text-slate-200">{status.file_count}</span> files /{" "}
-              <span className="font-mono text-slate-200">{status.object_count}</span> objects
-            </div>
-          )}
+          <div className="flex items-center gap-3">
+            {returnTab !== null && (
+              <button
+                type="button"
+                onClick={returnToOriginTab}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-cyan-500/40 bg-cyan-500/10 px-2.5 py-1 text-[11px] font-semibold text-cyan-200 transition hover:bg-cyan-500/20"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" />
+                Back to {TAB_LABELS[returnTab]}
+              </button>
+            )}
+            {status && (
+              <div className="hidden text-[11px] text-slate-400 sm:block">
+                Indexed{" "}
+                <span className="font-mono text-slate-200">{status.file_count}</span> files /{" "}
+                <span className="font-mono text-slate-200">{status.object_count}</span> objects
+              </div>
+            )}
+          </div>
         </div>
 
         {/* Active View */}
@@ -1008,7 +1060,7 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
             onInspectMod={(regId) => setInspectedModId(regId)}
             onViewConflicts={(regId) => {
               setConflictModFilter(regId);
-              setActiveTab("conflicts");
+              jumpToTab("conflicts");
             }}
             onPlaysetChanged={async (message) => {
               await refreshAll();
@@ -1023,6 +1075,8 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
             onModFilterChange={setConflictModFilter}
             onSelectConflict={(conflict) => setSelectedConflict(conflict)}
             refreshToken={conflictRefreshToken}
+            actionCompletedToken={conflictActionToken}
+            onFilterCleared={returnTab !== null ? returnToOriginTab : undefined}
             activePlaysetSlug={status?.active_playset_slug ?? activePlayset?.slug ?? null}
             onTriageChanged={refreshTriageStatus}
             onReordered={refreshAllVoid}
@@ -1054,13 +1108,15 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
             onInspectMod={(regId) => setInspectedModId(regId)}
             onJumpToConflicts={(regId) => {
               setConflictModFilter(regId ?? null);
-              setActiveTab("conflicts");
+              jumpToTab("conflicts");
             }}
-            onJumpToPatchBuilder={() => setActiveTab("patches")}
+            onJumpToPatchBuilder={() => jumpToTab("patches")}
             onRefreshSteam={handleRefreshSteam}
             onApplySimulatedOrder={handleApplySimulatedOrder}
             enabledModIds={enabledModIds}
             onDisableMod={handleDisableMod}
+            subTab={validateSubTab}
+            onSubTabChange={setValidateSubTab}
           />
         )}
       </main>
@@ -1082,7 +1138,7 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
         onViewConflicts={(regId) => {
           setInspectedModId(null);
           setConflictModFilter(regId);
-          setActiveTab("conflicts");
+          jumpToTab("conflicts");
         }}
         onNotify={showToast}
       />
@@ -1091,13 +1147,19 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
         conflict={selectedConflict}
         patches={patches}
         onClose={() => setSelectedConflict(null)}
-        onResolved={async (msg) => {
+        onResolved={async (msg, opts) => {
           await refreshAll();
+          if (!opts?.patchCreatedOnly) {
+            setConflictActionToken((n) => n + 1);
+          }
           showToast("ok", msg);
         }}
-        onAcceptanceChanged={async () => {
+        onAcceptanceChanged={async (accepted) => {
           await refreshTriageStatus();
           setConflictRefreshToken((n) => n + 1);
+          if (accepted) {
+            setConflictActionToken((n) => n + 1);
+          }
         }}
         enabledModIds={enabledModIds}
         onDisableMod={handleDisableMod}
@@ -1111,7 +1173,7 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
           await refreshAll();
           showToast("ok", msg);
         }}
-        onOpenPatchBuilder={() => setActiveTab("patches")}
+        onOpenPatchBuilder={() => jumpToTab("patches")}
         enabledModIds={enabledModIds}
         onDisableMod={handleDisableMod}
       />

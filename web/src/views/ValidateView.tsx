@@ -35,7 +35,7 @@ import type {
   WhatIfReport,
 } from "../api/types";
 
-type ValidateSubTab = "baseline" | "triage" | "whatif" | "script-impact" | "script-docs";
+export type ValidateSubTab = "baseline" | "triage" | "whatif" | "script-impact" | "script-docs";
 type WhatIfResultTab = "new" | "resolved" | "winners" | "audit";
 
 interface ValidateViewProps {
@@ -54,6 +54,8 @@ interface ValidateViewProps {
   onApplySimulatedOrder: (simulatedEnabledOrder: string[]) => Promise<void>;
   enabledModIds?: Set<string>;
   onDisableMod?: (registryId: string) => Promise<DisableModResult>;
+  subTab?: ValidateSubTab;
+  onSubTabChange?: (tab: ValidateSubTab) => void;
 }
 
 const TIER_OPTIONS: { value: RiskTier | "all"; label: string }[] = [
@@ -143,8 +145,17 @@ export function ValidateView({
   onApplySimulatedOrder,
   enabledModIds,
   onDisableMod,
+  subTab: controlledSubTab,
+  onSubTabChange,
 }: ValidateViewProps) {
-  const [subTab, setSubTab] = useState<ValidateSubTab>("baseline");
+  const [localSubTab, setLocalSubTab] = useState<ValidateSubTab>("baseline");
+  const subTab = controlledSubTab ?? localSubTab;
+  const setSubTab = (tab: ValidateSubTab) => {
+    if (controlledSubTab === undefined) {
+      setLocalSubTab(tab);
+    }
+    onSubTabChange?.(tab);
+  };
 
   // Baseline filters
   const [severityFilter, setSeverityFilter] = useState<Severity | "all">("all");
