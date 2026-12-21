@@ -6,6 +6,7 @@
 
 ## Prior Art & Documentation Acknowledgements
 - **Irony Mod Manager** — prior art for Stellaris mod conflict inspection and per-folder override modeling.
+- **DrukhalManager** — prior art and adapted MIT-licensed algorithms (`core/src/paradox/script_docs.rs`, `core/src/merge/script_check.rs`) for Stellaris script documentation parsing and vanilla-learned effect/trigger name checking.
 - **Stellaris Wiki (Modding)** — community documentation of Stellaris file/folder override semantics (FIOS, LIOS, Additive Merge, and `replace_path`).
 
 ## Authorship & Review

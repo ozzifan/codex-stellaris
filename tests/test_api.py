@@ -1101,11 +1101,13 @@ def test_api_route_table_order_and_operation_ids(tmp_path: Path):
         ("POST", "/api/validate/whatif"),
         ("GET", "/api/validate/script-impact"),
         ("POST", "/api/validate/script-impact/scan"),
+        ("GET", "/api/validate/script-docs"),
+        ("POST", "/api/validate/script-docs/scan"),
         ("POST", "/api/validate/ignore"),
         ("POST", "/api/validate/unignore"),
     ]
 
-    assert len(api_routes) == 63
+    assert len(api_routes) == 65
     assert api_routes == expected_api_routes
 
     # Route-order invariants
@@ -1114,7 +1116,7 @@ def test_api_route_table_order_and_operation_ids(tmp_path: Path):
     assert api_routes.index(("GET", "/api/patches/history")) < api_routes.index(("GET", "/api/patches/{slug}"))
     assert all_routes[-1] == ("GET", "/{full_path:path}")
 
-    # OpenAPI operationIds present and unique for all 63 /api/* operations
+    # OpenAPI operationIds present and unique for all 65 /api/* operations
     schema = app.openapi()
     operation_ids: list[str] = []
     for method, path in expected_api_routes:
@@ -1122,7 +1124,7 @@ def test_api_route_table_order_and_operation_ids(tmp_path: Path):
         op_id = op.get("operationId")
         assert isinstance(op_id, str) and op_id
         operation_ids.append(op_id)
-    assert len(set(operation_ids)) == 63
+    assert len(set(operation_ids)) == 65
 
 
 def test_corrupt_patch_entry_is_listed_and_deletable_over_http(tmp_path: Path):
@@ -3819,4 +3821,140 @@ def test_undeploy_and_delete_invalidate_patch_manifest(tmp_path: Path) -> None:
     assert client.put(url2, json={"content": entry2["content"].replace("2000", "3500")}).status_code == 200
     assert client.post("/api/patches/test/deploy").status_code == 200
     assert "3500" in client.get("/api/catalog/entity", params=params).json()["raw_block"]
+
+
+def test_validate_script_docs_scan_cache_live_stale_and_invalidation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+
+    from stellaris_codex.api.routers import validate as validate_router
+
+    game, user, data = _setup_catalog_fixture(tmp_path)
+    mod_dir = user / "mod" / "broken_script_mod"
+    (mod_dir / "events").mkdir(parents=True)
+    (mod_dir / "events" / "broken.txt").write_text(
+        "country_event = {\n\tid = brk.1\n\timmediate = {\n\t\tnonexistent_effect = { a = { b = 1 } }\n\t}\n}\n",
+        encoding="utf-8",
+    )
+    (user / "mod" / "broken_script_mod.mod").write_text(
+        f'name="Broken Script Mod"\npath="{mod_dir.as_posix()}"\nsupported_version="4.5.*"\n',
+        encoding="utf-8",
+    )
+
+    app = create_app(paths=discover_paths(game_dir=game, user_dir=user), data_root=data)
+    client = TestClient(app, base_url="http://127.0.0.1:8765", headers={"X-Codex-Request": "1"})
+    client.post(
+        "/api/playsets",
+        json={
+            "name": "Room",
+            "slug": "room",
+            "items": [{"type": "mod", "registry_id": "mod/broken_script_mod.mod", "enabled": True}],
+        },
+    )
+    client.post("/api/playsets/room/activate")
+
+    # 1. Before docs exist: GET returns full unscanned shape
+    r0 = client.get("/api/validate/script-docs")
+    assert r0.status_code == 200
+    unscanned = r0.json()
+    assert unscanned["scanned"] is False
+    assert unscanned["docs_available"] is False
+    assert unscanned["vanilla_available"] is True
+    assert isinstance(unscanned["game_version"], str)
+
+    # 2. Add stale docs (effects.log older than stellaris.exe)
+    docs_dir = user / "logs" / "script_documentation"
+    docs_dir.mkdir(parents=True, exist_ok=True)
+    effects_log = docs_dir / "effects.log"
+    triggers_log = docs_dir / "triggers.log"
+    effects_log.write_text("add_resource - Adds resources\nSupported Scopes: country\n", encoding="utf-8")
+    triggers_log.write_text("has_ethic - Checks ethic\nSupported Scopes: country\n", encoding="utf-8")
+    exe_path = game / "stellaris.exe"
+    exe_path.write_bytes(b"MZ")
+    os.utime(effects_log, (1000.0, 1000.0))
+    os.utime(exe_path, (2000.0, 2000.0))
+
+    r1 = client.get("/api/validate/script-docs")
+    assert r1.status_code == 200
+    assert r1.json()["docs_available"] is True
+    assert r1.json()["docs_stale"] is True
+
+    # 3. Scan -> returns findings, exact key-set parity, and writes context cache
+    r2 = client.post("/api/validate/script-docs/scan")
+    assert r2.status_code == 200
+    scanned = r2.json()
+    assert set(scanned.keys()) == set(unscanned.keys())
+    assert scanned["scanned"] is True
+    assert scanned["docs_stale"] is True
+    assert isinstance(scanned["game_version"], str)
+    assert any(f["name"] == "nonexistent_effect" and f["kind"] == "unknown" for f in scanned["findings"])
+    cache_dir = app.state.codex.cache_dir
+    assert list(cache_dir.glob("script-doc-context-*.json"))
+
+    # 4. Refresh effects.log mtime newer than exe -> cached GET updates docs_stale=False live
+    os.utime(effects_log, (3000.0, 3000.0))
+    r3 = client.get("/api/validate/script-docs")
+    assert r3.status_code == 200
+    cached_get = r3.json()
+    assert set(cached_get.keys()) == set(scanned.keys())
+    assert cached_get["scanned"] is True
+    assert cached_get["docs_stale"] is False
+    assert cached_get["findings"] == scanned["findings"]
+
+    # 5. read_only=True skips writing cache file (with positive control verified in step 3)
+    for cf in cache_dir.glob("script-doc-context-*.json"):
+        cf.unlink()
+    app.state.codex.read_only = True
+    app.state.codex.invalidate_script_docs()
+    r_ro = client.post("/api/validate/script-docs/scan")
+    assert r_ro.status_code == 200
+    assert r_ro.json()["scanned"] is True
+    assert list(cache_dir.glob("script-doc-context-*.json")) == []
+    app.state.codex.read_only = False
+
+    # 6. Mid-scan epoch change: POST returns scanned=True, but does NOT cache it
+    orig_analyze = validate_router.analyze_playset_script_docs
+
+    def _analyze_with_epoch_bump(*args, **kwargs):
+        res = orig_analyze(*args, **kwargs)
+        app.state.codex.resolve_active()
+        return res
+
+    monkeypatch.setattr(validate_router, "analyze_playset_script_docs", _analyze_with_epoch_bump)
+    r_mid = client.post("/api/validate/script-docs/scan")
+    assert r_mid.status_code == 200
+    assert r_mid.json()["scanned"] is True
+    r_after_mid = client.get("/api/validate/script-docs")
+    assert r_after_mid.status_code == 200
+    assert r_after_mid.json()["scanned"] is False
+
+
+def test_validate_script_docs_missing_game_and_user_dir(tmp_path: Path) -> None:
+    from stellaris_codex.model.types import StellarisPaths
+
+    paths = StellarisPaths(
+        game_dir=None,
+        user_dir=None,
+        workshop_dir=None,
+        appworkshop_acf=None,
+    )
+    app = create_app(paths=paths, data_root=tmp_path / "data")
+    client = TestClient(app, base_url="http://127.0.0.1:8765", headers={"X-Codex-Request": "1"})
+
+    r_get = client.get("/api/validate/script-docs")
+    assert r_get.status_code == 200
+    body_get = r_get.json()
+    assert body_get["scanned"] is False
+    assert body_get["vanilla_available"] is False
+    assert body_get["docs_available"] is False
+
+    r_post = client.post("/api/validate/script-docs/scan")
+    assert r_post.status_code == 200
+    body_post = r_post.json()
+    assert set(body_post.keys()) == set(body_get.keys())
+    assert body_post["scanned"] is False
+    assert body_post["vanilla_available"] is False
+    assert body_post["docs_available"] is False
+
 

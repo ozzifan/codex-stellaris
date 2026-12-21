@@ -21,7 +21,7 @@ Browser UI (React, web/src)  ──HTTP──▶  FastAPI server (stellaris_code
 4. **Consumers:**
    - **Playsets, Triage Sidecar & Launcher Sync (`playsets/`):** Manages `playsets/<slug>.json`, per-playset sidecar conflict acceptance and validation ignore records (`playsets/triage.py` under `playsets/.triage/<slug>.json`), snapshots, dependency sorting, and atomic sync to `dlc_load.json` and `launcher-v2.sqlite`.
    - **Patch Builder (`patch/`):** Stores patch entries in a Git-backed `codex_patches/` workspace, materializes deterministic `~zz_` / `!00_` files, and deploys `.codex_managed` folders to `user_dir/mod/`.
-   - **Validate (`validate/`):** Runs baseline health audits, candidate triage, non-mutating What-If simulations, and static Script Impact analysis.
+   - **Validate (`validate/`):** Runs baseline health audits, candidate triage, non-mutating What-If simulations, static Script Impact analysis, and Script Documentation checking (`script_docs.py`, `script_check.py`, also usable standalone without the server).
    - **Catalog & Tech Whiteboard (`catalog/`):** Builds English encyclopedia views and the interactive technology prerequisite graph.
 
 ## Server Threading & Locking

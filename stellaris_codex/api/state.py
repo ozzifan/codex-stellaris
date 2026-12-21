@@ -43,6 +43,7 @@ from stellaris_codex.playsets.triage import (
 )
 from stellaris_codex.validate.baseline import ErrorLogCache
 from stellaris_codex.validate.candidates import CandidatesReport
+from stellaris_codex.validate.script_check import ScriptDocReport
 from stellaris_codex.validate.script_impact import ScriptImpactReport
 
 
@@ -123,6 +124,8 @@ class CodexState:
         self._candidates_epoch: int = 0
         self.script_impact_report: ScriptImpactReport | None = None
         self._script_impact_epoch: int = 0
+        self.script_doc_report: ScriptDocReport | None = None
+        self._script_doc_epoch: int = 0
         self.loca_store: LocaStore | None = None
         self.tech_graph: TechGraph | None = None
         self._catalog_epoch: int = 0
@@ -396,6 +399,10 @@ class CodexState:
         self.script_impact_report = None
         self._script_impact_epoch += 1
 
+    def invalidate_script_docs(self) -> None:
+        self.script_doc_report = None
+        self._script_doc_epoch += 1
+
     def invalidate_catalog(self) -> None:
         self.loca_store = None
         self.tech_graph = None
@@ -658,6 +665,7 @@ class CodexState:
             self.world_index = new_index
             self.invalidate_candidates()
             self.invalidate_script_impact()
+            self.invalidate_script_docs()
             self.invalidate_catalog()
             return self.world_index
 

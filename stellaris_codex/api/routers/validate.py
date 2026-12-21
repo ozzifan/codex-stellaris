@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from stellaris_codex.api.deps import get_codex_state
 from stellaris_codex.api.schemas import ValidateIgnoreRequest, WhatIfRequestPayload
 from stellaris_codex.api.state import CodexState
+from stellaris_codex.env import read_game_version
 from stellaris_codex.index.cache import LayerManifest, build_or_load_layer_manifest
 from stellaris_codex.validate.baseline import audit_baseline, overlay_baseline_triage
 from stellaris_codex.validate.candidates import (
@@ -17,6 +18,11 @@ from stellaris_codex.validate.candidates import (
     build_active_lookup_maps,
     score_candidates_from_manifests,
 )
+from stellaris_codex.validate.script_check import (
+    analyze_playset_script_docs,
+    make_unscanned_report,
+)
+from stellaris_codex.validate.script_docs import load_script_docs
 from stellaris_codex.validate.script_impact import (
     analyze_script_impact,
     overlay_script_impact_triage,
@@ -304,6 +310,92 @@ def validate_script_impact_scan(
             ignored_map,
             include_ignored=include_ignored,
         )
+
+
+def _display_version_str(state: CodexState) -> str | None:
+    eff = state.effective_game_version()
+    if eff is None:
+        return None
+    return eff.raw_version or eff.version or None
+
+
+@router.get("/api/validate/script-docs")
+def validate_script_docs_cached(
+    state: CodexState = Depends(get_codex_state),
+) -> dict[str, Any]:
+    with state._lock:
+        cached = state.script_doc_report
+        playset_slug = state.active_slug
+        game_dir = state.paths.game_dir
+        user_dir = state.paths.user_dir
+        display_version = _display_version_str(state)
+        gv = state.paths.game_version
+        fallback_installed = (gv.raw_version or gv.version or None) if gv is not None else None
+
+    vanilla_ok = game_dir is not None and game_dir.is_dir()
+    live_docs = load_script_docs(user_dir=user_dir, game_dir=game_dir)
+    docs_ok = live_docs is not None
+    docs_stale = bool(live_docs.is_stale) if live_docs is not None else False
+    docs_source = live_docs.source_label if live_docs is not None else None
+    live_ver = read_game_version(game_dir) if vanilla_ok and game_dir is not None else None
+    installed_version = (
+        (live_ver.raw_version or live_ver.version or None)
+        if live_ver is not None
+        else fallback_installed
+    )
+
+    if cached is not None:
+        payload = asdict(cached)
+        payload["docs_available"] = docs_ok
+        payload["docs_stale"] = docs_stale
+        payload["docs_source"] = docs_source
+        payload["vanilla_available"] = vanilla_ok
+        payload["installed_game_version"] = installed_version
+        return payload
+
+    return asdict(
+        make_unscanned_report(
+            docs_available=docs_ok,
+            docs_stale=docs_stale,
+            vanilla_available=vanilla_ok,
+            docs_source=docs_source,
+            playset_slug=playset_slug,
+            game_version=display_version,
+            installed_game_version=installed_version,
+        )
+    )
+
+
+@router.post("/api/validate/script-docs/scan")
+def validate_script_docs_scan(
+    state: CodexState = Depends(get_codex_state),
+) -> dict[str, Any]:
+    with state._lock:
+        scan_epoch = state._script_doc_epoch
+        world_index = state.world_index
+        playset_slug = state.active_slug
+        game_dir = state.paths.game_dir
+        user_dir = state.paths.user_dir
+        cache_dir = state.cache_dir
+        read_only = state.read_only
+        display_version = _display_version_str(state)
+
+    report = analyze_playset_script_docs(
+        world_index,
+        playset_slug=playset_slug,
+        game_dir=game_dir,
+        user_dir=user_dir,
+        cache_dir=cache_dir,
+        read_only=read_only,
+        display_game_version=display_version,
+        installed_game_version=None,
+    )
+
+    with state._lock:
+        if state._script_doc_epoch == scan_epoch:
+            state.script_doc_report = report if report.scanned else None
+
+    return asdict(report)
 
 
 @router.post("/api/validate/ignore")
