@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   AlertCircle,
+  ArrowLeft,
   BookOpen,
   CheckCircle2,
   Layers,
@@ -13,6 +14,7 @@ import { api, ApiError } from "./api/client";
 import type {
   BaselineReport,
   ConflictRecordDto,
+  DisableModResult,
   ModSummary,
   ParadoxStatus,
   PatchSummary,
@@ -36,9 +38,17 @@ import { ConflictsView } from "./views/ConflictsView";
 import { LoadOrderView } from "./views/LoadOrderView";
 import { PatchBuilderView } from "./views/PatchBuilderView";
 import { TechWhiteboardView } from "./views/TechWhiteboardView";
-import { ValidateView } from "./views/ValidateView";
+import { ValidateView, type ValidateSubTab } from "./views/ValidateView";
 
 type ActiveTab = "load-order" | "conflicts" | "patches" | "validate" | "catalog";
+
+const TAB_LABELS: Record<ActiveTab, string> = {
+  "load-order": "Load Order",
+  conflicts: "Conflicts & Overrides",
+  patches: "Patch Builder",
+  validate: "Validate",
+  catalog: "Catalog",
+};
 
 
 // The server keeps reporting its last automatic Workshop sync until it restarts,
@@ -212,12 +222,17 @@ interface MainAppProps {
 
 function MainApp({ onTriggerReindex }: MainAppProps) {
   const [activeTab, setActiveTab] = useState<ActiveTab>("load-order");
+  const [returnTab, setReturnTab] = useState<ActiveTab | null>(null);
+  const [validateSubTab, setValidateSubTab] = useState<ValidateSubTab>("baseline");
   const [conflictModFilter, setConflictModFilter] = useState<string | null>(null);
 
   const [status, setStatus] = useState<StatusResponse | null>(null);
   const [paradoxStatus, setParadoxStatus] = useState<ParadoxStatus | null>(null);
   const [playsets, setPlaysets] = useState<PlaysetSummary[]>([]);
   const [activePlayset, setActivePlayset] = useState<PlaysetDetail | null>(null);
+  const activePlaysetRef = useRef<PlaysetDetail | null>(activePlayset);
+  activePlaysetRef.current = activePlayset;
+  const pendingDisabledIdsRef = useRef<Set<string>>(new Set());
   const [mods, setMods] = useState<ModSummary[]>([]);
   const [patches, setPatches] = useState<PatchSummary[]>([]);
   const [baselineReport, setBaselineReport] = useState<BaselineReport | null>(null);
@@ -240,6 +255,34 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
   const [inspectedEntity, setInspectedEntity] = useState<InspectedCatalogTarget | null>(null);
   const [selectedConflict, setSelectedConflict] = useState<ConflictRecordDto | null>(null);
   const [conflictRefreshToken, setConflictRefreshToken] = useState(0);
+  const [conflictActionToken, setConflictActionToken] = useState(0);
+
+  const jumpToTab = useCallback(
+    (target: ActiveTab) => {
+      if (activeTab !== target) {
+        setReturnTab(activeTab);
+        setActiveTab(target);
+      }
+    },
+    [activeTab],
+  );
+
+  const returnToOriginTab = useCallback(() => {
+    if (returnTab !== null) {
+      setActiveTab(returnTab);
+      setReturnTab(null);
+    }
+  }, [returnTab]);
+
+  const handleSelectTab = useCallback(
+    (tab: ActiveTab) => {
+      if (tab !== activeTab) {
+        setActiveTab(tab);
+        setReturnTab(null);
+      }
+    },
+    [activeTab],
+  );
 
   const showToast = useCallback((kind: "ok" | "err", text: string, action?: ToastAction) => {
     setToast({ kind, text, action });
@@ -283,43 +326,57 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
     }
   }, []);
 
-  const refreshAll = useCallback(async () => {
-    const baselineSeq = ++baselineReqSeqRef.current;
-    try {
-      const [statusRes, listRes, modsRes, patchesRes, baselineRes] = await Promise.all([
-        api.getStatus(),
-        api.listPlaysets(),
-        api.listMods(),
-        api.listPatches().catch(() => ({ patches: [] as PatchSummary[] })),
-        (baselineIncludeIgnoredRef.current
-          ? api.fetchValidateBaseline(true)
-          : api.fetchValidateBaseline()
-        ).catch(() => null),
-      ]);
-      setStatus(statusRes);
-      setPlaysets(listRes.playsets);
-      setMods(modsRes.mods);
-      setPatches(patchesRes.patches);
-      if (baselineSeq === baselineReqSeqRef.current && baselineRes) {
-        setBaselineReport(baselineRes);
-      }
+  const refreshAll = useCallback(
+    async (): Promise<
+      { ok: true; baselineOk: boolean } | { ok: false; error: string; baselineOk: false }
+    > => {
+      const baselineSeq = ++baselineReqSeqRef.current;
+      try {
+        const [statusRes, listRes, modsRes, patchesRes, baselineRes] = await Promise.all([
+          api.getStatus(),
+          api.listPlaysets(),
+          api.listMods(),
+          api.listPatches().catch(() => ({ patches: [] as PatchSummary[] })),
+          (baselineIncludeIgnoredRef.current
+            ? api.fetchValidateBaseline(true)
+            : api.fetchValidateBaseline()
+          ).catch(() => null),
+        ]);
+        setStatus(statusRes);
+        setPlaysets(listRes.playsets);
+        setMods(modsRes.mods);
+        setPatches(patchesRes.patches);
+        const baselineOk = baselineRes !== null;
+        if (baselineSeq === baselineReqSeqRef.current && baselineRes) {
+          setBaselineReport(baselineRes);
+        }
 
-      if (listRes.active_slug) {
-        const ps = await api.getPlayset(listRes.active_slug);
-        setActivePlayset(ps);
-      } else {
-        setActivePlayset(null);
+        if (listRes.active_slug) {
+          const ps = await api.getPlayset(listRes.active_slug);
+          activePlaysetRef.current = ps;
+          setActivePlayset(ps);
+        } else {
+          activePlaysetRef.current = null;
+          setActivePlayset(null);
+        }
+        setConflictRefreshToken((n) => n + 1);
+        return { ok: true, baselineOk };
+      } catch (err) {
+        const msg = err instanceof ApiError ? err.detail : "Failed to load Codex state.";
+        showToast("err", msg);
+        return { ok: false, error: msg, baselineOk: false };
+      } finally {
+        if (baselineSeq === baselineReqSeqRef.current) {
+          setBaselineLoading(false);
+        }
       }
-      setConflictRefreshToken((n) => n + 1);
-    } catch (err) {
-      const msg = err instanceof ApiError ? err.detail : "Failed to load Codex state.";
-      showToast("err", msg);
-    } finally {
-      if (baselineSeq === baselineReqSeqRef.current) {
-        setBaselineLoading(false);
-      }
-    }
-  }, [showToast]);
+    },
+    [showToast],
+  );
+
+  const refreshAllVoid = useCallback(async () => {
+    await refreshAll();
+  }, [refreshAll]);
 
   useEffect(() => {
     void refreshAll();
@@ -521,25 +578,150 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
 
   const updateSeqRef = useRef(0);
 
-  const handleUpdateItems = async (items: PlaysetItemDto[]): Promise<boolean> => {
-    if (!activePlayset) return false;
-    const seq = ++updateSeqRef.current;
-    // Optimistically update local order for snappy drag/toggle
-    setActivePlayset({ ...activePlayset, items });
-    try {
-      await api.updatePlayset(activePlayset.slug, { items });
-      if (seq === updateSeqRef.current) {
-        await refreshAll();
+  const handleUpdateItems = useCallback(
+    async (
+      items: PlaysetItemDto[],
+      options?: { optimistic?: boolean; requireBaselineOk?: boolean },
+    ): Promise<DisableModResult> => {
+      const prevPlayset = activePlaysetRef.current;
+      if (!prevPlayset) {
+        return { ok: false, error: "No active playset." };
       }
-      return true;
-    } catch (err) {
-      showToast("err", err instanceof ApiError ? err.detail : "Failed to save load order.");
-      if (seq === updateSeqRef.current) {
-        await refreshAll();
+      const seq = ++updateSeqRef.current;
+      const nextItems =
+        pendingDisabledIdsRef.current.size > 0
+          ? items.map((item) =>
+              item.type === "mod" &&
+              item.registry_id &&
+              pendingDisabledIdsRef.current.has(item.registry_id)
+                ? { ...item, enabled: false }
+                : item,
+            )
+          : items;
+      // Optimistically update local order for snappy drag/toggle unless caller opts out
+      if (options?.optimistic !== false) {
+        const optimisticPlayset = { ...prevPlayset, items: nextItems };
+        activePlaysetRef.current = optimisticPlayset;
+        setActivePlayset(optimisticPlayset);
       }
-      return false;
+      try {
+        await api.updatePlayset(prevPlayset.slug, { items: nextItems });
+        if (seq !== updateSeqRef.current) {
+          return { ok: false, error: "Update was superseded by a newer change." };
+        }
+        const refreshed = await refreshAll();
+        if (!refreshed.ok) {
+          return { ok: false, error: refreshed.error };
+        }
+        if (options?.requireBaselineOk && !refreshed.baselineOk) {
+          return { ok: false, error: "Failed to refresh baseline health." };
+        }
+        return { ok: true };
+      } catch (err) {
+        const msg = err instanceof ApiError ? err.detail : "Failed to save load order.";
+        showToast("err", msg);
+        if (seq === updateSeqRef.current) {
+          activePlaysetRef.current = prevPlayset;
+          setActivePlayset(prevPlayset);
+          await refreshAll();
+        }
+        return { ok: false, error: msg };
+      }
+    },
+    [refreshAll, showToast],
+  );
+
+  const enabledModIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const item of activePlayset?.items ?? []) {
+      if (item.type === "mod" && item.enabled && item.registry_id) {
+        ids.add(item.registry_id);
+      }
     }
-  };
+    return ids;
+  }, [activePlayset?.items]);
+
+  const handleDisableMod = useCallback(
+    async (registryId: string): Promise<DisableModResult> => {
+      const current = activePlaysetRef.current;
+      if (!current) {
+        return { ok: false, error: "No active playset is loaded." };
+      }
+      if (pendingDisabledIdsRef.current.has(registryId)) {
+        return { ok: false, error: "Disable is already in progress for this mod." };
+      }
+      const isEnabled = current.items.some(
+        (item) => item.type === "mod" && item.registry_id === registryId && item.enabled,
+      );
+      if (!isEnabled) {
+        return {
+          ok: false,
+          error: `Mod "${registryId}" is not currently enabled in the active playset.`,
+        };
+      }
+
+      const nextItems = current.items.map((item) =>
+        item.type === "mod" && item.registry_id === registryId && item.enabled
+          ? { ...item, enabled: false }
+          : item,
+      );
+
+      pendingDisabledIdsRef.current.add(registryId);
+      let res: DisableModResult;
+      try {
+        res = await handleUpdateItems(nextItems, {
+          optimistic: false,
+          requireBaselineOk: true,
+        });
+      } finally {
+        pendingDisabledIdsRef.current.delete(registryId);
+      }
+
+      if (!res.ok) {
+        return res;
+      }
+
+      const targetSlug = current.slug;
+      if (activePlaysetRef.current?.slug !== targetSlug) {
+        return { ok: true };
+      }
+      const stillEnabled = activePlaysetRef.current.items.some(
+        (item) => item.type === "mod" && item.registry_id === registryId && item.enabled,
+      );
+      if (stillEnabled) {
+        return {
+          ok: false,
+          error: "Mod remained enabled due to a concurrent update.",
+        };
+      }
+
+      setConflictActionToken((n) => n + 1);
+      const modName = mods.find((m) => m.registry_id === registryId)?.name ?? registryId;
+      showToast("ok", `Disabled "${modName}" in "${current.name}".`, {
+        label: "Undo",
+        onClick: async () => {
+          if (pendingDisabledIdsRef.current.has(registryId)) {
+            showToast("err", `Disable for "${modName}" is still in progress.`);
+            return;
+          }
+          const latest = activePlaysetRef.current;
+          if (!latest || latest.slug !== targetSlug) {
+            showToast("err", "Cannot undo: active playset has changed.");
+            return;
+          }
+          const restoredItems = latest.items.map((item) =>
+            item.type === "mod" && item.registry_id === registryId
+              ? { ...item, enabled: true }
+              : item,
+          );
+          await handleUpdateItems(restoredItems);
+        },
+      });
+
+      return { ok: true };
+    },
+    [handleUpdateItems, mods, showToast],
+  );
 
   const handleApplySimulatedOrder = async (simulatedEnabledOrder: string[]) => {
     if (!activePlayset) return;
@@ -588,8 +770,8 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
       simCursor += 1;
     }
 
-    const ok = await handleUpdateItems(nextItems);
-    if (ok) {
+    const res = await handleUpdateItems(nextItems);
+    if (res.ok) {
       showToast(
         "ok",
         `Applied simulated load order (${simulatedEnabledOrder.length} enabled mods) to "${activePlayset.name}".`,
@@ -728,13 +910,13 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
         )}
 
         {/* Navigation Tabs */}
-        <div className="flex items-center justify-between border-b border-slate-800">
+        <div className="flex items-center justify-between gap-2 border-b border-slate-800">
           <nav className="flex gap-1" role="tablist" aria-label="Workspace sections">
             <button
               type="button"
               role="tab"
               aria-selected={activeTab === "load-order"}
-              onClick={() => setActiveTab("load-order")}
+              onClick={() => handleSelectTab("load-order")}
               className={`inline-flex items-center gap-2 border-b-2 px-4 py-2.5 text-xs font-semibold transition ${
                 activeTab === "load-order"
                   ? "border-cyan-400 text-cyan-300"
@@ -749,7 +931,7 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
               type="button"
               role="tab"
               aria-selected={activeTab === "conflicts"}
-              onClick={() => setActiveTab("conflicts")}
+              onClick={() => handleSelectTab("conflicts")}
               className={`inline-flex items-center gap-2 border-b-2 px-4 py-2.5 text-xs font-semibold transition ${
                 activeTab === "conflicts"
                   ? "border-cyan-400 text-cyan-300"
@@ -772,7 +954,7 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
               type="button"
               role="tab"
               aria-selected={activeTab === "patches"}
-              onClick={() => setActiveTab("patches")}
+              onClick={() => handleSelectTab("patches")}
               className={`inline-flex items-center gap-2 border-b-2 px-4 py-2.5 text-xs font-semibold transition ${
                 activeTab === "patches"
                   ? "border-cyan-400 text-cyan-300"
@@ -798,7 +980,7 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
               type="button"
               role="tab"
               aria-selected={activeTab === "validate"}
-              onClick={() => setActiveTab("validate")}
+              onClick={() => handleSelectTab("validate")}
               className={`inline-flex items-center gap-2 border-b-2 px-4 py-2.5 text-xs font-semibold transition ${
                 activeTab === "validate"
                   ? "border-cyan-400 text-cyan-300"
@@ -825,7 +1007,7 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
               type="button"
               role="tab"
               aria-selected={activeTab === "catalog"}
-              onClick={() => setActiveTab("catalog")}
+              onClick={() => handleSelectTab("catalog")}
               className={`inline-flex items-center gap-2 border-b-2 px-4 py-2.5 text-xs font-semibold transition ${
                 activeTab === "catalog"
                   ? "border-cyan-400 text-cyan-300"
@@ -837,13 +1019,25 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
             </button>
           </nav>
 
-          {status && (
-            <div className="hidden text-[11px] text-slate-400 sm:block">
-              Indexed{" "}
-              <span className="font-mono text-slate-200">{status.file_count}</span> files /{" "}
-              <span className="font-mono text-slate-200">{status.object_count}</span> objects
-            </div>
-          )}
+          <div className="flex items-center gap-3">
+            {returnTab !== null && (
+              <button
+                type="button"
+                onClick={returnToOriginTab}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-cyan-500/40 bg-cyan-500/10 px-2.5 py-1 text-[11px] font-semibold text-cyan-200 transition hover:bg-cyan-500/20"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" />
+                Back to {TAB_LABELS[returnTab]}
+              </button>
+            )}
+            {status && (
+              <div className="hidden text-[11px] text-slate-400 sm:block">
+                Indexed{" "}
+                <span className="font-mono text-slate-200">{status.file_count}</span> files /{" "}
+                <span className="font-mono text-slate-200">{status.object_count}</span> objects
+              </div>
+            )}
+          </div>
         </div>
 
         {/* Active View */}
@@ -866,7 +1060,7 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
             onInspectMod={(regId) => setInspectedModId(regId)}
             onViewConflicts={(regId) => {
               setConflictModFilter(regId);
-              setActiveTab("conflicts");
+              jumpToTab("conflicts");
             }}
             onPlaysetChanged={async (message) => {
               await refreshAll();
@@ -881,16 +1075,18 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
             onModFilterChange={setConflictModFilter}
             onSelectConflict={(conflict) => setSelectedConflict(conflict)}
             refreshToken={conflictRefreshToken}
+            actionCompletedToken={conflictActionToken}
+            onFilterCleared={returnTab !== null ? returnToOriginTab : undefined}
             activePlaysetSlug={status?.active_playset_slug ?? activePlayset?.slug ?? null}
             onTriageChanged={refreshTriageStatus}
-            onReordered={refreshAll}
+            onReordered={refreshAllVoid}
             onToast={showToast}
           />
         ) : activeTab === "patches" ? (
           <PatchBuilderView
             patches={patches}
             paradoxStatus={paradoxStatus}
-            onRefresh={refreshAll}
+            onRefresh={refreshAllVoid}
             onToast={showToast}
           />
         ) : activeTab === "catalog" ? (
@@ -912,11 +1108,15 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
             onInspectMod={(regId) => setInspectedModId(regId)}
             onJumpToConflicts={(regId) => {
               setConflictModFilter(regId ?? null);
-              setActiveTab("conflicts");
+              jumpToTab("conflicts");
             }}
-            onJumpToPatchBuilder={() => setActiveTab("patches")}
+            onJumpToPatchBuilder={() => jumpToTab("patches")}
             onRefreshSteam={handleRefreshSteam}
             onApplySimulatedOrder={handleApplySimulatedOrder}
+            enabledModIds={enabledModIds}
+            onDisableMod={handleDisableMod}
+            subTab={validateSubTab}
+            onSubTabChange={setValidateSubTab}
           />
         )}
       </main>
@@ -938,7 +1138,7 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
         onViewConflicts={(regId) => {
           setInspectedModId(null);
           setConflictModFilter(regId);
-          setActiveTab("conflicts");
+          jumpToTab("conflicts");
         }}
         onNotify={showToast}
       />
@@ -947,14 +1147,22 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
         conflict={selectedConflict}
         patches={patches}
         onClose={() => setSelectedConflict(null)}
-        onResolved={async (msg) => {
+        onResolved={async (msg, opts) => {
           await refreshAll();
+          if (!opts?.patchCreatedOnly) {
+            setConflictActionToken((n) => n + 1);
+          }
           showToast("ok", msg);
         }}
-        onAcceptanceChanged={async () => {
+        onAcceptanceChanged={async (accepted) => {
           await refreshTriageStatus();
           setConflictRefreshToken((n) => n + 1);
+          if (accepted) {
+            setConflictActionToken((n) => n + 1);
+          }
         }}
+        enabledModIds={enabledModIds}
+        onDisableMod={handleDisableMod}
       />
 
       <EntityInspectorDrawer
@@ -965,7 +1173,9 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
           await refreshAll();
           showToast("ok", msg);
         }}
-        onOpenPatchBuilder={() => setActiveTab("patches")}
+        onOpenPatchBuilder={() => jumpToTab("patches")}
+        enabledModIds={enabledModIds}
+        onDisableMod={handleDisableMod}
       />
     </div>
   );

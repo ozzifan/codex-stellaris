@@ -25,6 +25,7 @@ import type {
   BaselineReport,
   CandidateScore,
   CandidatesReport,
+  DisableModResult,
   ModSummary,
   PlaysetDetail,
   RiskTier,
@@ -34,7 +35,7 @@ import type {
   WhatIfReport,
 } from "../api/types";
 
-type ValidateSubTab = "baseline" | "triage" | "whatif" | "script-impact" | "script-docs";
+export type ValidateSubTab = "baseline" | "triage" | "whatif" | "script-impact" | "script-docs";
 type WhatIfResultTab = "new" | "resolved" | "winners" | "audit";
 
 interface ValidateViewProps {
@@ -51,6 +52,10 @@ interface ValidateViewProps {
   onJumpToPatchBuilder: () => void;
   onRefreshSteam: () => Promise<void>;
   onApplySimulatedOrder: (simulatedEnabledOrder: string[]) => Promise<void>;
+  enabledModIds?: Set<string>;
+  onDisableMod?: (registryId: string) => Promise<DisableModResult>;
+  subTab?: ValidateSubTab;
+  onSubTabChange?: (tab: ValidateSubTab) => void;
 }
 
 const TIER_OPTIONS: { value: RiskTier | "all"; label: string }[] = [
@@ -138,8 +143,19 @@ export function ValidateView({
   onJumpToPatchBuilder,
   onRefreshSteam,
   onApplySimulatedOrder,
+  enabledModIds,
+  onDisableMod,
+  subTab: controlledSubTab,
+  onSubTabChange,
 }: ValidateViewProps) {
-  const [subTab, setSubTab] = useState<ValidateSubTab>("baseline");
+  const [localSubTab, setLocalSubTab] = useState<ValidateSubTab>("baseline");
+  const subTab = controlledSubTab ?? localSubTab;
+  const setSubTab = (tab: ValidateSubTab) => {
+    if (controlledSubTab === undefined) {
+      setLocalSubTab(tab);
+    }
+    onSubTabChange?.(tab);
+  };
 
   // Baseline filters
   const [severityFilter, setSeverityFilter] = useState<Severity | "all">("all");
@@ -506,6 +522,8 @@ export function ValidateView({
           onJumpToPatchBuilder={onJumpToPatchBuilder}
           showIgnored={baselineShowIgnored}
           onToggleShowIgnored={onToggleBaselineShowIgnored}
+          enabledModIds={enabledModIds}
+          onDisableMod={onDisableMod}
         />
       )}
 

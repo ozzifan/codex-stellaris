@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { ModalShell } from "./ModalShell";
 import {
   AlertCircle,
+  Ban,
   Binary,
   Check,
   Columns2,
@@ -19,6 +20,7 @@ import { api, ApiError } from "../api/client";
 import type {
   ConflictDiffResponse,
   ConflictRecordDto,
+  DisableModResult,
   PatchSummary,
   ProvenanceEntryDto,
 } from "../api/types";
@@ -28,8 +30,13 @@ interface ConflictDiffDrawerProps {
   conflict: ConflictRecordDto | null;
   patches: PatchSummary[];
   onClose: () => void;
-  onResolved: (message: string) => Promise<void> | void;
-  onAcceptanceChanged?: () => Promise<void> | void;
+  onResolved: (
+    message: string,
+    options?: { patchCreatedOnly?: boolean },
+  ) => Promise<void> | void;
+  onAcceptanceChanged?: (accepted: boolean) => Promise<void> | void;
+  enabledModIds?: Set<string>;
+  onDisableMod?: (registryId: string) => Promise<DisableModResult>;
 }
 
 type DiffMode = "side-by-side" | "unified";
@@ -222,6 +229,8 @@ export function ConflictDiffDrawer({
   onClose,
   onResolved,
   onAcceptanceChanged,
+  enabledModIds,
+  onDisableMod,
 }: ConflictDiffDrawerProps) {
   const [leftLayer, setLeftLayer] = useState<number>(0);
   const [rightLayer, setRightLayer] = useState<number>(0);
@@ -241,7 +250,9 @@ export function ConflictDiffDrawer({
     accepted: boolean;
   } | null>(null);
   const [togglingKey, setTogglingKey] = useState<string | null>(null);
+  const [disabling, setDisabling] = useState(false);
   const activeConflictKeyRef = useRef(conflictKey);
+  activeConflictKeyRef.current = conflictKey;
 
   // Resolve-to-patch state
   const [targetPatchSlug, setTargetPatchSlug] = useState<string>("");
@@ -299,6 +310,7 @@ export function ConflictDiffDrawer({
   }, [conflict]);
 
   useEffect(() => {
+    if (!conflict) return;
     if (patches.length === 0) {
       if (!creatingPatch) {
         setTargetPatchSlug("__new__");
@@ -310,7 +322,7 @@ export function ConflictDiffDrawer({
       setTargetPatchSlug(patches[0].slug);
       setCreatingPatch(false);
     }
-  }, [patches, targetPatchSlug, creatingPatch]);
+  }, [conflict, patches, targetPatchSlug, creatingPatch]);
 
   useEffect(() => {
     if (!conflict) return;
@@ -399,7 +411,9 @@ export function ConflictDiffDrawer({
         setCreatingPatch(false);
         setTargetPatchSlug(created.meta.slug);
       }
-      await onResolved(`Created patch "${created.meta.name}".`);
+      await onResolved(`Created patch "${created.meta.name}".`, {
+        patchCreatedOnly: true,
+      });
     } catch (err) {
       if (activeConflictKeyRef.current === reqKey) {
         setResolveIssue({
@@ -454,6 +468,35 @@ export function ConflictDiffDrawer({
     }
   };
 
+  const handleDisableMod = async (registryId: string) => {
+    if (!onDisableMod || disabling) return;
+    const reqKey = conflictKey;
+    setDisabling(true);
+    setResolveIssue((prev) => (prev?.key === reqKey ? null : prev));
+    try {
+      const res = await onDisableMod(registryId);
+      if (activeConflictKeyRef.current !== reqKey) return;
+      if (!res.ok) {
+        setResolveIssue({
+          key: reqKey,
+          error: res.error,
+          blockingRelpath: null,
+        });
+        return;
+      }
+      onClose();
+    } catch (err) {
+      if (activeConflictKeyRef.current !== reqKey) return;
+      setResolveIssue({
+        key: reqKey,
+        error: err instanceof ApiError ? err.detail : "Failed to disable mod.",
+        blockingRelpath: null,
+      });
+    } finally {
+      setDisabling(false);
+    }
+  };
+
   const handleToggleAcceptance = async () => {
     const reqKey = conflictKey;
     const reqConflictId = conflict.conflict_id;
@@ -469,7 +512,7 @@ export function ConflictDiffDrawer({
       if (activeConflictKeyRef.current === reqKey) {
         setAcceptedOverride({ key: reqKey, accepted: !wasAccepted });
       }
-      await onAcceptanceChanged?.();
+      await onAcceptanceChanged?.(!wasAccepted);
     } catch (err) {
       if (activeConflictKeyRef.current === reqKey) {
         setResolveIssue({
@@ -525,7 +568,7 @@ export function ConflictDiffDrawer({
           <div className="flex shrink-0 items-center gap-2">
             <button
               type="button"
-              disabled={togglingAccept}
+              disabled={togglingAccept || disabling}
               onClick={() => void handleToggleAcceptance()}
               className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-semibold transition disabled:opacity-40 ${
                 isAccepted
@@ -590,7 +633,7 @@ export function ConflictDiffDrawer({
                   />
                   <button
                     type="button"
-                    disabled={!newPatchName.trim() || resolvingSide !== null}
+                    disabled={!newPatchName.trim() || resolvingSide !== null || disabling}
                     onClick={() => void handleCreateInlinePatch()}
                     className="inline-flex items-center gap-1 rounded-md bg-cyan-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-cyan-500 disabled:opacity-40"
                   >
@@ -608,7 +651,12 @@ export function ConflictDiffDrawer({
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                disabled={!canResolveToSelectedPatch || isUnsupportedObjectRule || resolvingSide !== null}
+                disabled={
+                  !canResolveToSelectedPatch ||
+                  isUnsupportedObjectRule ||
+                  resolvingSide !== null ||
+                  disabling
+                }
                 onClick={() => void handleQuickResolve("left")}
                 title={
                   isUnsupportedObjectRule
@@ -627,7 +675,12 @@ export function ConflictDiffDrawer({
 
               <button
                 type="button"
-                disabled={!canResolveToSelectedPatch || isUnsupportedObjectRule || resolvingSide !== null}
+                disabled={
+                  !canResolveToSelectedPatch ||
+                  isUnsupportedObjectRule ||
+                  resolvingSide !== null ||
+                  disabling
+                }
                 onClick={() => void handleQuickResolve("right")}
                 title={
                   isUnsupportedObjectRule
@@ -652,7 +705,8 @@ export function ConflictDiffDrawer({
                   isBinaryTier1 ||
                   loading ||
                   !diffData ||
-                  resolvingSide !== null
+                  resolvingSide !== null ||
+                  disabling
                 }
                 onClick={() => setManualMergeOpen(true)}
                 title={
@@ -785,6 +839,25 @@ export function ConflictDiffDrawer({
                       >
                         {isRight ? "Right ✓" : "Set Right"}
                       </button>
+                      {onDisableMod &&
+                        entry.layer_index > 0 &&
+                        entry.registry_id &&
+                        enabledModIds?.has(entry.registry_id) && (
+                          <button
+                            type="button"
+                            disabled={disabling}
+                            onClick={() => void handleDisableMod(entry.registry_id)}
+                            title={`Disable "${entry.mod_name}" in active playset`}
+                            className="inline-flex items-center gap-1 rounded border border-rose-500/35 bg-rose-500/10 px-2 py-1 text-[11px] font-medium text-rose-200 transition hover:bg-rose-500/20 disabled:cursor-not-allowed disabled:opacity-50"
+                          >
+                            {disabling ? (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : (
+                              <Ban className="h-3 w-3" />
+                            )}
+                            Disable
+                          </button>
+                        )}
                     </div>
                   </div>
                 );

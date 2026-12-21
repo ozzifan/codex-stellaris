@@ -7,6 +7,7 @@ import type {
   BaselineReport,
   ConflictDiffResponse,
   ConflictRecordDto,
+  DisableModResult,
   ModSummary,
   PatchSummary,
   ScriptImpactReportDto,
@@ -1498,5 +1499,866 @@ describe("Conflict triage, filtering, guarded Flip Order modal, and Validate ign
     await new Promise((r) => setTimeout(r, 30));
 
     expect(screen.queryByText("Stale ignored tech")).not.toBeInTheDocument();
+  });
+});
+
+describe("ConflictDiffDrawer inline Disable buttons", () => {
+  const samplePatch: PatchSummary = {
+    slug: "compat-patch",
+    name: "Compat Patch",
+    description: "",
+    supported_version: "4.5.*",
+    tags: [],
+    entry_count: 0,
+    latest_sha: null,
+    last_deployed_sha: null,
+    deployed: false,
+    needs_deploy: false,
+    registry_id: "mod/codex_patch_compat-patch.mod",
+  };
+
+  function makeVanillaAndTwoModsConflict(
+    overrides: Partial<ConflictRecordDto> = {},
+  ): ConflictRecordDto {
+    return {
+      conflict_id: "c_dis_1",
+      tier: "object",
+      scope: "mod_conflict",
+      rule: "LIOS",
+      category: "common/technology",
+      key: "tech_dis_1",
+      resolution_reason: "ASCII filename sorting (LIOS)",
+      identical: false,
+      winner_layer: 2,
+      losing_layers: [0, 1],
+      accepted: false,
+      resolution_fingerprint: "fp_dis_1",
+      timeline: [
+        {
+          layer_index: 0,
+          mod_name: "Vanilla",
+          registry_id: "vanilla",
+          relpath: "common/technology/00_vanilla.txt",
+          start_line: 1,
+          end_line: 10,
+          status: "overridden",
+          normalized_hash: "hv",
+        },
+        {
+          layer_index: 1,
+          mod_name: "Alpha Overhaul",
+          registry_id: "mod/ugc_101.mod",
+          relpath: "common/technology/01_alpha.txt",
+          start_line: 1,
+          end_line: 10,
+          status: "overridden",
+          normalized_hash: "ha",
+        },
+        {
+          layer_index: 2,
+          mod_name: "Beta Balance",
+          registry_id: "mod/ugc_202.mod",
+          relpath: "common/technology/99_beta.txt",
+          start_line: 1,
+          end_line: 10,
+          status: "winner",
+          normalized_hash: "hb",
+        },
+      ],
+      ...overrides,
+    };
+  }
+
+  it("never renders Disable on Vanilla (L0), calls onDisableMod for mod layers, and closes on success", async () => {
+    const conflict = makeVanillaAndTwoModsConflict();
+    vi.mocked(api.getConflictDiff).mockResolvedValue({
+      conflict_id: conflict.conflict_id,
+      left_layer: 1,
+      right_layer: 2,
+      left_text: "a = 1",
+      right_text: "a = 2",
+      timeline: conflict.timeline,
+    });
+    const onDisableMod = vi.fn().mockResolvedValue({ ok: true });
+    const onClose = vi.fn();
+
+    render(
+      <ConflictDiffDrawer
+        conflict={conflict}
+        patches={[samplePatch]}
+        onClose={onClose}
+        onResolved={vi.fn()}
+        enabledModIds={new Set(["vanilla", "mod/ugc_101.mod", "mod/ugc_202.mod"])}
+        onDisableMod={onDisableMod}
+      />,
+    );
+
+    const disableButtons = await screen.findAllByRole("button", { name: /^Disable$/i });
+    expect(disableButtons).toHaveLength(2);
+    expect(disableButtons[0]).toHaveAttribute(
+      "title",
+      'Disable "Alpha Overhaul" in active playset',
+    );
+    expect(disableButtons[1]).toHaveAttribute(
+      "title",
+      'Disable "Beta Balance" in active playset',
+    );
+
+    fireEvent.click(disableButtons[0]);
+    await waitFor(() => {
+      expect(onDisableMod).toHaveBeenCalledWith("mod/ugc_101.mod");
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it("renders exact error string inline and keeps drawer open on disable failure", async () => {
+    const conflict = makeVanillaAndTwoModsConflict();
+    vi.mocked(api.getConflictDiff).mockResolvedValue({
+      conflict_id: conflict.conflict_id,
+      left_layer: 1,
+      right_layer: 2,
+      left_text: "a = 1",
+      right_text: "a = 2",
+      timeline: conflict.timeline,
+    });
+    const onDisableMod = vi
+      .fn()
+      .mockResolvedValue({ ok: false, error: "Cannot save playset: read-only" });
+    const onClose = vi.fn();
+
+    render(
+      <ConflictDiffDrawer
+        conflict={conflict}
+        patches={[samplePatch]}
+        onClose={onClose}
+        onResolved={vi.fn()}
+        enabledModIds={new Set(["mod/ugc_101.mod", "mod/ugc_202.mod"])}
+        onDisableMod={onDisableMod}
+      />,
+    );
+
+    const disableButtons = await screen.findAllByRole("button", { name: /^Disable$/i });
+    fireEvent.click(disableButtons[1]);
+
+    expect(await screen.findByText("Cannot save playset: read-only")).toBeInTheDocument();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("disables Take Left, Take Right, Manual Merge / Edit, Accept Resolution, Create, and sibling Disable buttons while disabling", async () => {
+    const conflict = makeVanillaAndTwoModsConflict();
+    vi.mocked(api.getConflictDiff).mockResolvedValue({
+      conflict_id: conflict.conflict_id,
+      left_layer: 1,
+      right_layer: 2,
+      left_text: "a = 1",
+      right_text: "a = 2",
+      timeline: conflict.timeline,
+    });
+    let resolveDisable: (val: DisableModResult) => void = () => {};
+    const onDisableMod = vi.fn(
+      () =>
+        new Promise<DisableModResult>((resolve) => {
+          resolveDisable = resolve;
+        }),
+    );
+
+    const { rerender } = render(
+      <ConflictDiffDrawer
+        conflict={conflict}
+        patches={[samplePatch]}
+        onClose={vi.fn()}
+        onResolved={vi.fn()}
+        enabledModIds={new Set(["mod/ugc_101.mod", "mod/ugc_202.mod"])}
+        onDisableMod={onDisableMod}
+      />,
+    );
+
+    const manualMergeBtn = await screen.findByRole("button", { name: /Manual Merge \/ Edit/i });
+    await waitFor(() => expect(manualMergeBtn).not.toBeDisabled());
+
+    const takeLeftBtn = screen.getByRole("button", { name: /Take Left/i });
+    const takeRightBtn = screen.getByRole("button", { name: /Take Right/i });
+    const acceptBtn = screen.getByRole("button", { name: /Accept Resolution/i });
+    const disableButtons = screen.getAllByRole("button", { name: /^Disable$/i });
+
+    fireEvent.click(disableButtons[0]);
+
+    await waitFor(() => {
+      expect(takeLeftBtn).toBeDisabled();
+      expect(takeRightBtn).toBeDisabled();
+      expect(manualMergeBtn).toBeDisabled();
+      expect(acceptBtn).toBeDisabled();
+      for (const btn of disableButtons) {
+        expect(btn).toBeDisabled();
+      }
+    });
+
+    // Switch Target Patch dropdown to + New Patch... and verify inline Create button is also disabled
+    fireEvent.change(screen.getByRole("combobox", { name: "Target Patch" }), {
+      target: { value: "__new__" },
+    });
+    fireEvent.change(screen.getByPlaceholderText("New patch name..."), {
+      target: { value: "Temp Patch" },
+    });
+    expect(screen.getByRole("button", { name: /^Create$/i })).toBeDisabled();
+
+    resolveDisable({ ok: false, error: "Aborted" });
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: /^Create$/i })).not.toBeDisabled();
+      expect(acceptBtn).not.toBeDisabled();
+    });
+
+    // Also confirm re-rendering cleanly restores
+    rerender(
+      <ConflictDiffDrawer
+        conflict={conflict}
+        patches={[samplePatch]}
+        onClose={vi.fn()}
+        onResolved={vi.fn()}
+        enabledModIds={new Set(["mod/ugc_101.mod", "mod/ugc_202.mod"])}
+        onDisableMod={onDisableMod}
+      />,
+    );
+  });
+
+  it("ignores a stale disable result after rerendering with a different conflict", async () => {
+    const conflictA = makeVanillaAndTwoModsConflict({
+      conflict_id: "c_a",
+      resolution_fingerprint: "fp_a",
+      key: "tech_conflict_a",
+    });
+    const conflictB = makeVanillaAndTwoModsConflict({
+      conflict_id: "c_b",
+      resolution_fingerprint: "fp_b",
+      key: "tech_conflict_b",
+    });
+    vi.mocked(api.getConflictDiff).mockImplementation(async (id) => ({
+      conflict_id: id,
+      left_layer: 1,
+      right_layer: 2,
+      left_text: "a = 1",
+      right_text: "a = 2",
+      timeline: conflictA.timeline,
+    }));
+
+    let resolveDisable: (val: DisableModResult) => void = () => {};
+    const onDisableMod = vi.fn(
+      () =>
+        new Promise<DisableModResult>((resolve) => {
+          resolveDisable = resolve;
+        }),
+    );
+    const onClose = vi.fn();
+
+    const { rerender } = render(
+      <ConflictDiffDrawer
+        conflict={conflictA}
+        patches={[samplePatch]}
+        onClose={onClose}
+        onResolved={vi.fn()}
+        enabledModIds={new Set(["mod/ugc_101.mod", "mod/ugc_202.mod"])}
+        onDisableMod={onDisableMod}
+      />,
+    );
+
+    const disableButtons = await screen.findAllByRole("button", { name: /^Disable$/i });
+    fireEvent.click(disableButtons[0]);
+
+    // User switches drawer to conflict B before conflict A's disable finishes
+    rerender(
+      <ConflictDiffDrawer
+        conflict={conflictB}
+        patches={[samplePatch]}
+        onClose={onClose}
+        onResolved={vi.fn()}
+        enabledModIds={new Set(["mod/ugc_101.mod", "mod/ugc_202.mod"])}
+        onDisableMod={onDisableMod}
+      />,
+    );
+
+    expect(await screen.findByRole("heading", { name: "tech_conflict_b" })).toBeInTheDocument();
+
+    resolveDisable({ ok: true });
+    await waitFor(() => {
+      expect(screen.getAllByRole("button", { name: /^Disable$/i })[0]).not.toBeDisabled();
+    });
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Also verify stale error does not leak onto the newly opened conflict
+    let resolveErr: (val: DisableModResult) => void = () => {};
+    onDisableMod.mockImplementationOnce(
+      () =>
+        new Promise<DisableModResult>((resolve) => {
+          resolveErr = resolve;
+        }),
+    );
+    fireEvent.click(screen.getAllByRole("button", { name: /^Disable$/i })[0]);
+    rerender(
+      <ConflictDiffDrawer
+        conflict={conflictA}
+        patches={[samplePatch]}
+        onClose={onClose}
+        onResolved={vi.fn()}
+        enabledModIds={new Set(["mod/ugc_101.mod", "mod/ugc_202.mod"])}
+        onDisableMod={onDisableMod}
+      />,
+    );
+    resolveErr({ ok: false, error: "Stale disable failure" });
+    await waitFor(() => {
+      expect(screen.getAllByRole("button", { name: /^Disable$/i })[0]).not.toBeDisabled();
+    });
+    expect(screen.queryByText("Stale disable failure")).not.toBeInTheDocument();
+  });
+});
+
+describe("ConflictsView auto-return", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  function makePageResponse(
+    items: ConflictRecordDto[],
+    overrides: Partial<{
+      total: number;
+      limit: number;
+      offset: number;
+      accepted_count: number;
+      unaccepted_count: number;
+    }> = {},
+  ) {
+    return {
+      total: overrides.total ?? items.length,
+      limit: overrides.limit ?? 50,
+      offset: overrides.offset ?? 0,
+      accepted_count: overrides.accepted_count ?? 0,
+      unaccepted_count:
+        overrides.unaccepted_count ?? items.filter((i) => !i.accepted).length,
+      category_counts: [],
+      items,
+    };
+  }
+
+  it("does not auto-return on initial empty load (total === 0)", async () => {
+    vi.mocked(api.listConflicts).mockResolvedValue(makePageResponse([]));
+    const onFilterCleared = vi.fn();
+
+    render(
+      <ConflictsView
+        mods={SAMPLE_MODS}
+        modFilter={null}
+        onModFilterChange={vi.fn()}
+        onSelectConflict={vi.fn()}
+        activePlaysetSlug="default"
+        onFilterCleared={onFilterCleared}
+      />,
+    );
+
+    expect(await screen.findByText("No matching conflicts found")).toBeInTheDocument();
+    expect(onFilterCleared).not.toHaveBeenCalled();
+  });
+
+  it("does not auto-return when mounting with a non-zero actionCompletedToken and total === 0", async () => {
+    vi.mocked(api.listConflicts).mockResolvedValue(makePageResponse([]));
+    const onFilterCleared = vi.fn();
+
+    render(
+      <ConflictsView
+        mods={SAMPLE_MODS}
+        modFilter={null}
+        onModFilterChange={vi.fn()}
+        onSelectConflict={vi.fn()}
+        activePlaysetSlug="default"
+        actionCompletedToken={4}
+        onFilterCleared={onFilterCleared}
+      />,
+    );
+
+    expect(await screen.findByText("No matching conflicts found")).toBeInTheDocument();
+    expect(onFilterCleared).not.toHaveBeenCalled();
+  });
+
+  it("does not auto-return when a manual filter edit yields total === 0 (even if a post-action check was pending)", async () => {
+    const c1 = makeObjectConflict();
+    let releaseActionFetch: (() => void) | null = null;
+    let callCount = 0;
+
+    vi.mocked(api.listConflicts).mockImplementation(async (params) => {
+      callCount += 1;
+      if (params.tier === "file") {
+        return makePageResponse([]);
+      }
+      if (callCount === 2) {
+        await new Promise<void>((resolve) => {
+          releaseActionFetch = resolve;
+        });
+        return makePageResponse([]);
+      }
+      return makePageResponse([c1]);
+    });
+    const onFilterCleared = vi.fn();
+
+    const { rerender } = render(
+      <ConflictsView
+        mods={SAMPLE_MODS}
+        modFilter={null}
+        onModFilterChange={vi.fn()}
+        onSelectConflict={vi.fn()}
+        activePlaysetSlug="default"
+        actionCompletedToken={0}
+        onFilterCleared={onFilterCleared}
+      />,
+    );
+
+    expect(await screen.findByText("tech_lasers_1")).toBeInTheDocument();
+
+    // Start a post-action fetch, then manually edit the Tier filter before it settles.
+    rerender(
+      <ConflictsView
+        mods={SAMPLE_MODS}
+        modFilter={null}
+        onModFilterChange={vi.fn()}
+        onSelectConflict={vi.fn()}
+        activePlaysetSlug="default"
+        actionCompletedToken={1}
+        onFilterCleared={onFilterCleared}
+      />,
+    );
+    await waitFor(() => expect(callCount).toBe(2));
+
+    fireEvent.change(screen.getByLabelText("Tier"), { target: { value: "file" } });
+    expect(await screen.findByText("No matching conflicts found")).toBeInTheDocument();
+
+    (releaseActionFetch as (() => void) | null)?.();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    expect(onFilterCleared).not.toHaveBeenCalled();
+  });
+
+  it("clears the pending flag when the post-action fetch fails so a later empty refresh does not auto-return", async () => {
+    const c1 = makeObjectConflict();
+    vi.mocked(api.listConflicts)
+      .mockResolvedValueOnce(makePageResponse([c1]))
+      .mockRejectedValueOnce(new ApiError(500, "Server exploded"))
+      .mockResolvedValueOnce(makePageResponse([]));
+    const onFilterCleared = vi.fn();
+
+    const { rerender } = render(
+      <ConflictsView
+        mods={SAMPLE_MODS}
+        modFilter={null}
+        onModFilterChange={vi.fn()}
+        onSelectConflict={vi.fn()}
+        activePlaysetSlug="default"
+        refreshToken={0}
+        actionCompletedToken={0}
+        onFilterCleared={onFilterCleared}
+      />,
+    );
+
+    expect(await screen.findByText("tech_lasers_1")).toBeInTheDocument();
+
+    // Action completes, but refreshed fetch fails
+    rerender(
+      <ConflictsView
+        mods={SAMPLE_MODS}
+        modFilter={null}
+        onModFilterChange={vi.fn()}
+        onSelectConflict={vi.fn()}
+        activePlaysetSlug="default"
+        refreshToken={0}
+        actionCompletedToken={1}
+        onFilterCleared={onFilterCleared}
+      />,
+    );
+    expect(await screen.findByText("Server exploded")).toBeInTheDocument();
+    expect(onFilterCleared).not.toHaveBeenCalled();
+
+    // Later unrelated refresh returns total === 0
+    rerender(
+      <ConflictsView
+        mods={SAMPLE_MODS}
+        modFilter={null}
+        onModFilterChange={vi.fn()}
+        onSelectConflict={vi.fn()}
+        activePlaysetSlug="default"
+        refreshToken={1}
+        actionCompletedToken={1}
+        onFilterCleared={onFilterCleared}
+      />,
+    );
+    expect(await screen.findByText("No matching conflicts found")).toBeInTheDocument();
+    expect(onFilterCleared).not.toHaveBeenCalled();
+  });
+
+  it("waits for redirected page fetch when post-action res.total > 0 && offset >= res.total and evaluates once", async () => {
+    const c1 = makeObjectConflict({ conflict_id: "c_p1", key: "tech_page1" });
+    const c2 = makeObjectConflict({ conflict_id: "c_p2", key: "tech_page2" });
+    const c1Patched = makeObjectConflict({
+      conflict_id: "c_p1",
+      key: "tech_page1",
+      patched_by: [
+        {
+          slug: "compat-patch",
+          name: "Compat Patch",
+          entry_id: "entry_1",
+          deployed: false,
+        },
+      ],
+    });
+    let releaseRedirectedFetch: (() => void) | null = null;
+    let actionIssued = false;
+
+    vi.mocked(api.listConflicts).mockImplementation(async (params) => {
+      if (!actionIssued) {
+        if ((params.offset ?? 0) >= 50) {
+          return makePageResponse([c2], { total: 51, offset: 50 });
+        }
+        return makePageResponse([c1], { total: 51, offset: 0 });
+      }
+      if ((params.offset ?? 0) >= 50) {
+        // Now total shrank to 1 while user is still at offset 50 -> triggers redirect to 0
+        return makePageResponse([], { total: 1, offset: 50 });
+      }
+      await new Promise<void>((resolve) => {
+        releaseRedirectedFetch = resolve;
+      });
+      return makePageResponse([c1Patched], { total: 1, offset: 0 });
+    });
+
+    const onFilterCleared = vi.fn();
+    const { rerender } = render(
+      <ConflictsView
+        mods={SAMPLE_MODS}
+        modFilter={null}
+        onModFilterChange={vi.fn()}
+        onSelectConflict={vi.fn()}
+        activePlaysetSlug="default"
+        actionCompletedToken={0}
+        onFilterCleared={onFilterCleared}
+      />,
+    );
+
+    expect(await screen.findByText("tech_page1")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Next/i }));
+    expect(await screen.findByText("tech_page2")).toBeInTheDocument();
+
+    actionIssued = true;
+    rerender(
+      <ConflictsView
+        mods={SAMPLE_MODS}
+        modFilter={null}
+        onModFilterChange={vi.fn()}
+        onSelectConflict={vi.fn()}
+        activePlaysetSlug="default"
+        actionCompletedToken={1}
+        onFilterCleared={onFilterCleared}
+      />,
+    );
+
+    // Wait for the redirected offset=0 fetch to start, and verify callback has NOT fired yet
+    await waitFor(() => expect(releaseRedirectedFetch).not.toBeNull());
+    expect(onFilterCleared).not.toHaveBeenCalled();
+
+    (releaseRedirectedFetch as (() => void) | null)?.();
+    await waitFor(() => expect(onFilterCleared).toHaveBeenCalledTimes(1));
+  });
+
+  it("triggers onFilterCleared on row accept when total becomes 0, stays put when unaccepted/unpatched rows remain, and ignores unaccept", async () => {
+    const c1 = makeObjectConflict({ conflict_id: "c_1", key: "tech_one" });
+    const c2 = makeObjectConflict({ conflict_id: "c_2", key: "tech_two" });
+    const cAccepted = makeObjectConflict({
+      conflict_id: "c_acc",
+      key: "tech_acc",
+      accepted: true,
+    });
+    const onFilterCleared = vi.fn();
+
+    vi.mocked(api.acceptConflicts).mockResolvedValue({
+      playset_slug: "default",
+      accepted_added: 1,
+      total_accepted: 1,
+      added_fingerprints: ["fp_1"],
+    });
+    vi.mocked(api.unacceptConflicts).mockResolvedValue({
+      playset_slug: "default",
+      unaccepted_removed: 1,
+      total_accepted: 0,
+    });
+
+    // Case 1: two rows -> accept one -> one unaccepted/unpatched row remains -> stay put
+    vi.mocked(api.listConflicts)
+      .mockResolvedValueOnce(makePageResponse([c1, c2]))
+      .mockResolvedValueOnce(makePageResponse([c2]))
+      .mockResolvedValueOnce(makePageResponse([]));
+
+    const { unmount } = render(
+      <ConflictsView
+        mods={SAMPLE_MODS}
+        modFilter={null}
+        onModFilterChange={vi.fn()}
+        onSelectConflict={vi.fn()}
+        activePlaysetSlug="default"
+        onFilterCleared={onFilterCleared}
+      />,
+    );
+
+    expect(await screen.findByText("tech_one")).toBeInTheDocument();
+    const row1 = screen.getByText("tech_one").closest("tr")!;
+    fireEvent.click(within(row1).getByRole("button", { name: /^Accept$/i }));
+
+    await waitFor(() => expect(screen.queryByText("tech_one")).not.toBeInTheDocument());
+    expect(screen.getByText("tech_two")).toBeInTheDocument();
+    expect(onFilterCleared).not.toHaveBeenCalled();
+
+    // Case 2: accept last remaining row -> refreshed total === 0 -> auto-return
+    const row2 = screen.getByText("tech_two").closest("tr")!;
+    fireEvent.click(within(row2).getByRole("button", { name: /^Accept$/i }));
+
+    await waitFor(() => expect(onFilterCleared).toHaveBeenCalledTimes(1));
+    unmount();
+
+    // Case 3: unaccepting a row does NOT trigger onFilterCleared even if refreshed total === 0
+    onFilterCleared.mockClear();
+    vi.mocked(api.listConflicts)
+      .mockResolvedValueOnce(makePageResponse([cAccepted]))
+      .mockResolvedValueOnce(makePageResponse([]));
+
+    render(
+      <ConflictsView
+        mods={SAMPLE_MODS}
+        modFilter={null}
+        onModFilterChange={vi.fn()}
+        onSelectConflict={vi.fn()}
+        activePlaysetSlug="default"
+        onFilterCleared={onFilterCleared}
+      />,
+    );
+
+    expect(await screen.findByText("tech_acc")).toBeInTheDocument();
+    const accRow = screen.getByText("tech_acc").closest("tr")!;
+    fireEvent.click(within(accRow).getByRole("button", { name: /^Unaccept$/i }));
+
+    expect(await screen.findByText("No matching conflicts found")).toBeInTheDocument();
+    expect(onFilterCleared).not.toHaveBeenCalled();
+  });
+
+  it("triggers onFilterCleared on Accept Selected and Accept All Matching Filter when total becomes 0, and stays put when rows remain", async () => {
+    const c1 = makeObjectConflict({ conflict_id: "c_1", key: "tech_one" });
+    const c2 = makeObjectConflict({ conflict_id: "c_2", key: "tech_two" });
+    const onFilterCleared = vi.fn();
+
+    vi.mocked(api.acceptConflicts).mockResolvedValue({
+      playset_slug: "default",
+      accepted_added: 1,
+      total_accepted: 1,
+      added_fingerprints: ["fp_1"],
+    });
+
+    // Accept Selected leaving one row -> stays put; then Accept Selected clearing list -> returns
+    vi.mocked(api.listConflicts)
+      .mockResolvedValueOnce(makePageResponse([c1, c2]))
+      .mockResolvedValueOnce(makePageResponse([c2]))
+      .mockResolvedValueOnce(makePageResponse([]));
+
+    const { unmount } = render(
+      <ConflictsView
+        mods={SAMPLE_MODS}
+        modFilter={null}
+        onModFilterChange={vi.fn()}
+        onSelectConflict={vi.fn()}
+        activePlaysetSlug="default"
+        onFilterCleared={onFilterCleared}
+      />,
+    );
+
+    expect(await screen.findByText("tech_one")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select conflict tech_one" }));
+    fireEvent.click(screen.getByRole("button", { name: /Accept Selected \(1\)/i }));
+
+    await waitFor(() => expect(screen.queryByText("tech_one")).not.toBeInTheDocument());
+    expect(onFilterCleared).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select conflict tech_two" }));
+    fireEvent.click(screen.getByRole("button", { name: /Accept Selected \(1\)/i }));
+
+    await waitFor(() => expect(onFilterCleared).toHaveBeenCalledTimes(1));
+    unmount();
+
+    // Accept All Matching Filter leaving one row -> stays put
+    onFilterCleared.mockClear();
+    vi.mocked(api.listConflicts)
+      .mockResolvedValueOnce(makePageResponse([c1, c2], { unaccepted_count: 2 }))
+      .mockResolvedValueOnce(makePageResponse([c2], { unaccepted_count: 1 }));
+
+    const second = render(
+      <ConflictsView
+        mods={SAMPLE_MODS}
+        modFilter={null}
+        onModFilterChange={vi.fn()}
+        onSelectConflict={vi.fn()}
+        activePlaysetSlug="default"
+        onFilterCleared={onFilterCleared}
+      />,
+    );
+
+    const acceptAll = await screen.findByRole("button", { name: /Accept All Matching Filter \(2\)/i });
+    await waitFor(() => expect(acceptAll).not.toBeDisabled());
+    fireEvent.click(acceptAll);
+
+    await waitFor(() => expect(screen.queryByText("tech_one")).not.toBeInTheDocument());
+    expect(screen.getByText("tech_two")).toBeInTheDocument();
+    expect(onFilterCleared).not.toHaveBeenCalled();
+    second.unmount();
+
+    // Accept All Matching Filter clearing list -> returns
+    onFilterCleared.mockClear();
+    vi.mocked(api.listConflicts)
+      .mockResolvedValueOnce(makePageResponse([c1], { unaccepted_count: 1 }))
+      .mockResolvedValueOnce(makePageResponse([], { unaccepted_count: 0 }));
+
+    render(
+      <ConflictsView
+        mods={SAMPLE_MODS}
+        modFilter={null}
+        onModFilterChange={vi.fn()}
+        onSelectConflict={vi.fn()}
+        activePlaysetSlug="default"
+        onFilterCleared={onFilterCleared}
+      />,
+    );
+
+    const acceptAllLast = await screen.findByRole("button", {
+      name: /Accept All Matching Filter \(1\)/i,
+    });
+    await waitFor(() => expect(acceptAllLast).not.toBeDisabled());
+    fireEvent.click(acceptAllLast);
+
+    await waitFor(() => expect(onFilterCleared).toHaveBeenCalledTimes(1));
+  });
+
+  it("evaluates actionCompletedToken allDealtWith across patched_by, accepted, partial, and multi-page results", async () => {
+    const patched = makeObjectConflict({
+      conflict_id: "c_patched",
+      key: "tech_patched",
+      accepted: false,
+      patched_by: [
+        {
+          slug: "compat-patch",
+          name: "Compat Patch",
+          entry_id: "entry_1",
+          deployed: false,
+        },
+      ],
+    });
+    const accepted = makeObjectConflict({
+      conflict_id: "c_accepted",
+      key: "tech_accepted",
+      accepted: true,
+      patched_by: [],
+    });
+    const raw = makeObjectConflict({
+      conflict_id: "c_raw",
+      key: "tech_raw",
+      accepted: false,
+      patched_by: [],
+    });
+    const onFilterCleared = vi.fn();
+
+    // 1) All items on single full page are patched or accepted -> auto-return
+    vi.mocked(api.listConflicts)
+      .mockResolvedValueOnce(makePageResponse([raw, accepted]))
+      .mockResolvedValueOnce(makePageResponse([patched, accepted]));
+
+    const { rerender, unmount } = render(
+      <ConflictsView
+        mods={SAMPLE_MODS}
+        modFilter={null}
+        onModFilterChange={vi.fn()}
+        onSelectConflict={vi.fn()}
+        activePlaysetSlug="default"
+        actionCompletedToken={0}
+        onFilterCleared={onFilterCleared}
+      />,
+    );
+    expect(await screen.findByText("tech_raw")).toBeInTheDocument();
+
+    rerender(
+      <ConflictsView
+        mods={SAMPLE_MODS}
+        modFilter={null}
+        onModFilterChange={vi.fn()}
+        onSelectConflict={vi.fn()}
+        activePlaysetSlug="default"
+        actionCompletedToken={1}
+        onFilterCleared={onFilterCleared}
+      />,
+    );
+    await waitFor(() => expect(onFilterCleared).toHaveBeenCalledTimes(1));
+    unmount();
+
+    // 2) One row lacks both accepted and patched_by -> stay put
+    onFilterCleared.mockClear();
+    vi.mocked(api.listConflicts)
+      .mockResolvedValueOnce(makePageResponse([raw, patched]))
+      .mockResolvedValueOnce(makePageResponse([raw, patched]));
+
+    const second = render(
+      <ConflictsView
+        mods={SAMPLE_MODS}
+        modFilter={null}
+        onModFilterChange={vi.fn()}
+        onSelectConflict={vi.fn()}
+        activePlaysetSlug="default"
+        actionCompletedToken={0}
+        onFilterCleared={onFilterCleared}
+      />,
+    );
+    expect(await screen.findByText("tech_raw")).toBeInTheDocument();
+    second.rerender(
+      <ConflictsView
+        mods={SAMPLE_MODS}
+        modFilter={null}
+        onModFilterChange={vi.fn()}
+        onSelectConflict={vi.fn()}
+        activePlaysetSlug="default"
+        actionCompletedToken={1}
+        onFilterCleared={onFilterCleared}
+      />,
+    );
+    await waitFor(() => expect(api.listConflicts).toHaveBeenCalledTimes(4));
+    expect(onFilterCleared).not.toHaveBeenCalled();
+    second.unmount();
+
+    // 3) Multi-page (items.length < total) even when every visible item is patched/accepted -> stay put
+    onFilterCleared.mockClear();
+    vi.mocked(api.listConflicts)
+      .mockResolvedValueOnce(makePageResponse([patched, accepted], { total: 60 }))
+      .mockResolvedValueOnce(makePageResponse([patched, accepted], { total: 60 }));
+
+    const third = render(
+      <ConflictsView
+        mods={SAMPLE_MODS}
+        modFilter={null}
+        onModFilterChange={vi.fn()}
+        onSelectConflict={vi.fn()}
+        activePlaysetSlug="default"
+        actionCompletedToken={0}
+        onFilterCleared={onFilterCleared}
+      />,
+    );
+    expect(await screen.findByText("tech_patched")).toBeInTheDocument();
+    third.rerender(
+      <ConflictsView
+        mods={SAMPLE_MODS}
+        modFilter={null}
+        onModFilterChange={vi.fn()}
+        onSelectConflict={vi.fn()}
+        activePlaysetSlug="default"
+        actionCompletedToken={1}
+        onFilterCleared={onFilterCleared}
+      />,
+    );
+    await waitFor(() => expect(api.listConflicts).toHaveBeenCalledTimes(6));
+    expect(onFilterCleared).not.toHaveBeenCalled();
   });
 });

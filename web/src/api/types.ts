@@ -985,6 +985,8 @@ export interface ToastAction {
   onClick: () => void | Promise<void>;
 }
 
+export type DisableModResult = { ok: true } | { ok: false; error: string };
+
 export type ScriptDocCtx = "effect" | "trigger";
 
 export type ScriptDocProblem =
