@@ -1,13 +1,14 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
-import { api } from "../api/client";
+import { api, ApiError } from "../api/client";
 import type {
   BaselineReport,
   ModSummary,
   PlaysetDetail,
   StatusResponse,
   TechTreeResponse,
+  WhatIfReport,
 } from "../api/types";
 
 vi.mock("../api/client", () => {
@@ -43,6 +44,8 @@ vi.mock("../api/client", () => {
       syncWorkshop: vi.fn(),
       createPlayset: vi.fn(),
       activatePlayset: vi.fn(),
+      updatePlayset: vi.fn(),
+      runWhatIfSimulation: vi.fn(),
     },
   };
 });
@@ -467,5 +470,227 @@ describe("App smoke tests", () => {
     await new Promise((r) => setTimeout(r, 30));
 
     expect(screen.queryByText("Stale ignored delisted finding")).not.toBeInTheDocument();
+  });
+
+  it("preserves separators and unrelated items when toggling a mod in Load Order", async () => {
+    const betaMod: ModSummary = {
+      ...SAMPLE_MOD,
+      registry_id: "mod_2",
+      name: "Beta Mod",
+      remote_file_id: "67890",
+    };
+    const playsetWithSeparator: PlaysetDetail = {
+      ...SAMPLE_PLAYSET,
+      items: [
+        {
+          type: "separator",
+          registry_id: null,
+          enabled: true,
+          note: "",
+          id: "sep_core",
+          title: "Core",
+          collapsed: false,
+          color: "cyan",
+        },
+        {
+          type: "mod",
+          registry_id: "mod_1",
+          enabled: true,
+          note: "keep note",
+          id: null,
+          title: null,
+          collapsed: false,
+          color: null,
+        },
+        {
+          type: "mod",
+          registry_id: "mod_2",
+          enabled: false,
+          note: "",
+          id: null,
+          title: null,
+          collapsed: false,
+          color: null,
+        },
+      ],
+    };
+    const updatedPlayset: PlaysetDetail = {
+      ...playsetWithSeparator,
+      items: playsetWithSeparator.items.map((item) =>
+        item.registry_id === "mod_1" ? { ...item, enabled: false } : item,
+      ),
+    };
+
+    vi.mocked(api.getStatus).mockResolvedValue(makeStatus());
+    vi.mocked(api.listMods).mockResolvedValue({ mods: [SAMPLE_MOD, betaMod] });
+    vi.mocked(api.getPlayset)
+      .mockResolvedValueOnce(playsetWithSeparator)
+      .mockResolvedValue(updatedPlayset);
+    vi.mocked(api.updatePlayset).mockResolvedValue(updatedPlayset);
+
+    render(<App />);
+    const alphaCheckbox = await screen.findByLabelText("Enable Alpha Mod");
+    expect(alphaCheckbox).toBeChecked();
+
+    fireEvent.click(alphaCheckbox);
+
+    await waitFor(() => {
+      expect(api.updatePlayset).toHaveBeenCalledWith("default", {
+        items: updatedPlayset.items,
+      });
+    });
+    expect(await screen.findByLabelText("Enable Alpha Mod")).not.toBeChecked();
+    expect(screen.getByLabelText("Enable Beta Mod")).not.toBeChecked();
+    expect(screen.getByText("Core")).toBeInTheDocument();
+  });
+
+  it("rolls back activePlayset immediately on failed PUT before follow-up refreshAll resolves", async () => {
+    vi.mocked(api.getStatus).mockResolvedValue(makeStatus());
+    vi.mocked(api.updatePlayset).mockRejectedValueOnce(new ApiError(500, "Disk full"));
+
+    render(<App />);
+    const checkbox = await screen.findByLabelText("Enable Alpha Mod");
+    expect(checkbox).toBeChecked();
+
+    let resolveRefetch: (val: StatusResponse) => void = () => {};
+    vi.mocked(api.getStatus).mockImplementationOnce(
+      () =>
+        new Promise<StatusResponse>((resolve) => {
+          resolveRefetch = resolve;
+        }),
+    );
+
+    fireEvent.click(checkbox);
+
+    const toast = await screen.findByRole("status");
+    expect(toast).toHaveTextContent("Disk full");
+    expect(screen.getByLabelText("Enable Alpha Mod")).toBeChecked();
+
+    resolveRefetch(makeStatus());
+  });
+
+  it("does not roll back state or refetch when an earlier superseded PUT fails", async () => {
+    const betaMod: ModSummary = {
+      ...SAMPLE_MOD,
+      registry_id: "mod_2",
+      name: "Beta Mod",
+      remote_file_id: "67890",
+    };
+    const twoModPlayset: PlaysetDetail = {
+      ...SAMPLE_PLAYSET,
+      items: [
+        {
+          type: "mod",
+          registry_id: "mod_1",
+          enabled: true,
+          note: "",
+          id: null,
+          title: null,
+          collapsed: false,
+          color: null,
+        },
+        {
+          type: "mod",
+          registry_id: "mod_2",
+          enabled: true,
+          note: "",
+          id: null,
+          title: null,
+          collapsed: false,
+          color: null,
+        },
+      ],
+    };
+    const bothDisabledPlayset: PlaysetDetail = {
+      ...twoModPlayset,
+      items: twoModPlayset.items.map((item) => ({ ...item, enabled: false })),
+    };
+
+    let rejectFirstPut: (err: Error) => void = () => {};
+    vi.mocked(api.getStatus).mockResolvedValue(makeStatus());
+    vi.mocked(api.listMods).mockResolvedValue({ mods: [SAMPLE_MOD, betaMod] });
+    vi.mocked(api.getPlayset)
+      .mockResolvedValueOnce(twoModPlayset)
+      .mockResolvedValue(bothDisabledPlayset);
+    vi.mocked(api.updatePlayset)
+      .mockImplementationOnce(
+        () =>
+          new Promise<PlaysetDetail>((_, reject) => {
+            rejectFirstPut = reject;
+          }),
+      )
+      .mockResolvedValueOnce(bothDisabledPlayset);
+
+    render(<App />);
+    const alphaCheckbox = await screen.findByLabelText("Enable Alpha Mod");
+    const betaCheckbox = await screen.findByLabelText("Enable Beta Mod");
+    expect(alphaCheckbox).toBeChecked();
+    expect(betaCheckbox).toBeChecked();
+
+    // Request 1 (slow, will fail) disables mod_1
+    fireEvent.click(alphaCheckbox);
+    // Request 2 (fast, succeeds) disables mod_2 on top of optimistic state
+    fireEvent.click(betaCheckbox);
+
+    await waitFor(() => {
+      expect(api.updatePlayset).toHaveBeenCalledTimes(2);
+    });
+    await waitFor(() => {
+      expect(vi.mocked(api.getPlayset).mock.calls.length).toBeGreaterThanOrEqual(2);
+    });
+    const getPlaysetCallsBeforeFailure = vi.mocked(api.getPlayset).mock.calls.length;
+
+    rejectFirstPut(new ApiError(500, "Stale failure"));
+
+    const toast = await screen.findByRole("status");
+    expect(toast).toHaveTextContent("Stale failure");
+    expect(screen.getByLabelText("Enable Alpha Mod")).not.toBeChecked();
+    expect(screen.getByLabelText("Enable Beta Mod")).not.toBeChecked();
+    expect(vi.mocked(api.getPlayset)).toHaveBeenCalledTimes(getPlaysetCallsBeforeFailure);
+  });
+
+  it("reports failure without success toast when follow-up refreshAll fails after PUT resolves", async () => {
+    const whatIfReport: WhatIfReport = {
+      summary: {
+        baseline_mod_conflicts: 1,
+        simulated_mod_conflicts: 0,
+        delta_mod_conflicts: -1,
+        new_conflicts_count: 0,
+        resolved_conflicts_count: 1,
+        winner_changed_count: 0,
+        new_audit_errors: 0,
+        resolved_audit_errors: 0,
+      },
+      new_conflicts: [],
+      resolved_conflicts: [],
+      winner_changed: [],
+      audit_delta: {
+        new_findings: [],
+        resolved_findings: [],
+      },
+      simulated_enabled_order: ["mod_1"],
+    };
+
+    vi.mocked(api.getStatus).mockResolvedValue(makeStatus());
+    vi.mocked(api.runWhatIfSimulation).mockResolvedValue(whatIfReport);
+    vi.mocked(api.updatePlayset).mockResolvedValue(SAMPLE_PLAYSET);
+
+    render(<App />);
+    expect(await screen.findByText("Alpha Mod")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("tab", { name: /Validate/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /What-If Sandbox/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /Run Simulation/i }));
+    const applyBtn = await screen.findByRole("button", { name: /Apply Simulation to Playset/i });
+
+    vi.mocked(api.getStatus).mockRejectedValueOnce(
+      new ApiError(503, "State refresh unavailable"),
+    );
+
+    fireEvent.click(applyBtn);
+
+    const toast = await screen.findByRole("status");
+    expect(toast).toHaveTextContent("State refresh unavailable");
+    expect(toast).not.toHaveTextContent(/Applied simulated load order/i);
   });
 });
