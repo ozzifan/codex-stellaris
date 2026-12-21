@@ -965,3 +965,54 @@ export interface ToastAction {
   label: string;
   onClick: () => void | Promise<void>;
 }
+
+export type ScriptDocCtx = "effect" | "trigger";
+
+export type ScriptDocProblem =
+  | "unknown"
+  | "wrong_kind"
+  | "capitalisation"
+  | "unsure"
+  | "elsewhere"
+  | "bom";
+
+export interface ScriptDocFindingDto {
+  file: string;
+  line: number;
+  name: string;
+  kind: ScriptDocProblem;
+  ctx: ScriptDocCtx;
+  uncertain: boolean;
+  mod_name: string;
+  registry_id: string;
+}
+
+export interface ScriptDocReportDto {
+  scanned: boolean;
+  docs_available: boolean;
+  docs_stale: boolean;
+  vanilla_available: boolean;
+  docs_source: string | null;
+  playset_slug: string | null;
+  game_version: string | null;
+  installed_game_version: string | null;
+  generated_at: string;
+  elapsed_ms: number;
+  scanned_mod_count: number;
+  scanned_file_count: number;
+  skipped_file_count: number;
+  truncated: boolean;
+  total_findings: number;
+  summary: {
+    total: number;
+    certain: number;
+    uncertain: number;
+    unknown: number;
+    wrong_kind: number;
+    capitalisation: number;
+    unsure: number;
+    elsewhere: number;
+    bom: number;
+  };
+  findings: ScriptDocFindingDto[];
+}

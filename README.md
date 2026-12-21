@@ -51,12 +51,13 @@ Codex: Stellaris lets you resolve Tier 1 and Tier 2 conflicts into one or more l
 
 ## Validate & What-If Sandbox
 
-The **Validate** tab provides diagnostics and simulation before you commit changes to your playset or Paradox Launcher. It never writes game or launcher files; the only thing it saves is your **Ignore** choices, in `playsets/.triage/<slug>.json`:
+The **Validate** tab provides diagnostics and simulation before you commit changes to your playset or Paradox Launcher. It never writes game or launcher files; the only things it saves are your **Ignore** choices in `playsets/.triage/<slug>.json` and the versioned vanilla script-documentation context cache in `.stellariscodex_cache/`:
 
 - **Baseline Health Audit:** Scores your active playset (`0–100` health score) across dependencies (with version-suffix & token-Jaccard normalization so optional `.mod` `dependencies` hints don't emit false errors), missing/shadowed mods, `replace_path` clobbers, silent `vanilla_wins` `FIOS` overrides, major/minor `supported_version` gaps, unpublished Codex patches, unregistered local mods, and cached `user_dir/logs/error.log` mod attribution (filtering benign `game_singleobjectdatabase.h:170` duplicate-key lines), with per-finding **Ignore** / **Un-ignore** and **Show Ignored** triage bound to evidence hashes so findings automatically re-surface when their underlying evidence changes (such as a newly affected `error.log` file path, a new undeployed patch commit, or a changed target version).
 - **Disabled-Mod Triage:** Scans and caches disabled/unlisted mods on demand into `Blocked`, `Conflict`, `Caution`, and `Clean` risk tiers—separating gameplay collisions (`common/`, `events/`, `interface/`, `localisation/replace/`) from non-gameplay asset overlaps and combining `.mod` version checks with cached Steam Workshop confirmation (`Confirmed`, `Author Warning`, `Delisted`, `Stale`).
 - **Read-Only What-If Sandbox:** Simulates adding disabled mods (`Bottom`, `Top`, or `Target #`), disabling active mods, or reordering layers using the real `resolve_world_index` engine—reporting new/resolved conflicts, winner changes, and audit deltas without mutating any saved playset or Paradox file until you explicitly click **Apply Simulation to Playset**.
 - **Script Impact Analyzer:** On-demand, epoch-cached static analyzer (`validate/script_impact.py`) that scans active mod overrides for broken script references—missing reachable `inline_script` targets and technology references (`missing_reference`), Tier-1 shadowed definitions still called by surviving scripts (`broken_reference`), dropped `set_country_flag`/`set_variable`/chained-event producers (`dropped_producer`), and overridden dependencies (`overridden_dependency`)—with grouped `affected_mod -> winning_mod` override summaries, expandable `relpath:line` call-site snippets, and evidence-bound **Ignore** / **Show Ignored** triage.
+- **Script Documentation Check:** On-demand, epoch-cached checker (`validate/script_docs.py`, `validate/script_check.py`) that compares active mod scripts against Stellaris's `logs/script_documentation/` (`effects.log`, `triggers.log`, `scopes.log`) plus vanilla and active-mod scripted effects/triggers—learning vanilla effect/trigger block containers, expanding `inline_script` invocations, flagging unknown/misplaced names and UTF-8 BOMs, warning when logs are older than the installed game executable, and clearly noting that it checks names only (not scopes, values, or changed behaviour). Also callable directly as a standalone Python function (`check_mod_script_docs`) without starting the server.
 
 ---
 
@@ -196,7 +197,7 @@ run.py / stellaris_codex/__main__.py
   ├── index/                 # rules.py, vfs.py, cache.py, resolver.py (Tier 1 & Tier 2 engine)
   ├── catalog/               # loca.py, categories.py, parser.py, tech_tree.py (Encyclopedia & Tech Whiteboard)
   ├── patch/                 # materializer.py, smart_merge.py, workspace.py, deploy.py (Git-backed Patch Builder & Smart Merge)
-  ├── validate/              # rules.py, baseline.py, candidates.py, whatif.py, script_impact.py (Audit, What-If & Script Impact)
+  ├── validate/              # rules.py, baseline.py, candidates.py, whatif.py, script_impact.py, script_docs.py, script_check.py (Audit, What-If, Script Impact & Script Docs)
   ├── api/app.py             # FastAPI REST endpoints & SPA static serving
   └── static/                # Pre-built Vite/React/Tailwind production bundle
 web/                         # React + TypeScript + Tailwind frontend source

@@ -37,6 +37,7 @@ import type {
   ResolveConflictRequest,
   RestorePlaysetSnapshotResponse,
   RevertPatchResponse,
+  ScriptDocReportDto,
   ScriptImpactReportDto,
   SendCatalogToPatchRequest,
   StatusResponse,
@@ -567,6 +568,16 @@ export const api = {
     });
   },
 
+  fetchScriptDocs(): Promise<ScriptDocReportDto> {
+    return requestJson<ScriptDocReportDto>("/api/validate/script-docs");
+  },
+
+  scanScriptDocs(): Promise<ScriptDocReportDto> {
+    return requestJson<ScriptDocReportDto>("/api/validate/script-docs/scan", {
+      method: "POST",
+    });
+  },
+
   ignoreFindings(payload: ValidateIgnoreRequest): Promise<ValidateIgnoreResponse> {
     return requestJson<ValidateIgnoreResponse>("/api/validate/ignore", {
       method: "POST",
@@ -731,3 +742,5 @@ export const scanValidateCandidates = () => api.scanValidateCandidates();
 export const runWhatIfSimulation = (req: WhatIfRequest) => api.runWhatIfSimulation(req);
 export const fetchScriptImpact = (includeIgnored = false) => api.fetchScriptImpact(includeIgnored);
 export const scanScriptImpact = (includeIgnored = false) => api.scanScriptImpact(includeIgnored);
+export const fetchScriptDocs = () => api.fetchScriptDocs();
+export const scanScriptDocs = () => api.scanScriptDocs();

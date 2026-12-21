@@ -4,6 +4,7 @@ import {
   AlertCircle,
   AlertTriangle,
   ArrowRight,
+  BookOpen,
   CheckCircle2,
   CloudDownload,
   Code2,
@@ -18,6 +19,7 @@ import {
 import { api, ApiError } from "../api/client";
 import { ScriptImpactPanel } from "../components/ScriptImpactPanel";
 import { BaselineAuditPanel } from "../components/validate/BaselineAuditPanel";
+import { ScriptDocPanel } from "../components/validate/ScriptDocPanel";
 import type {
   AuditFinding,
   BaselineReport,
@@ -32,7 +34,7 @@ import type {
   WhatIfReport,
 } from "../api/types";
 
-type ValidateSubTab = "baseline" | "triage" | "whatif" | "script-impact";
+type ValidateSubTab = "baseline" | "triage" | "whatif" | "script-impact" | "script-docs";
 type WhatIfResultTab = "new" | "resolved" | "winners" | "audit";
 
 interface ValidateViewProps {
@@ -456,6 +458,19 @@ export function ValidateView({
           >
             <Code2 className="h-3.5 w-3.5" />
             Script Impact
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setSubTab("script-docs")}
+            className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition ${
+              subTab === "script-docs"
+                ? "bg-cyan-500/20 text-cyan-200 ring-1 ring-cyan-500/40"
+                : "text-slate-400 hover:bg-slate-800 hover:text-slate-200"
+            }`}
+          >
+            <BookOpen className="h-3.5 w-3.5" />
+            Script Docs
           </button>
         </div>
 
@@ -1183,6 +1198,13 @@ export function ValidateView({
           activePlaysetSlug={activePlayset?.slug ?? null}
           onInspectMod={onInspectMod}
           onJumpToConflicts={onJumpToConflicts}
+        />
+      )}
+
+      {subTab === "script-docs" && (
+        <ScriptDocPanel
+          activePlaysetSlug={activePlayset?.slug ?? null}
+          onInspectMod={onInspectMod}
         />
       )}
     </div>

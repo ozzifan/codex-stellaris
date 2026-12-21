@@ -4,6 +4,9 @@ All notable changes to **Codex: Stellaris** will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+- **Script Documentation Check (`validate/script_docs.py`, `validate/script_check.py`, `GET /api/validate/script-docs`, `POST /api/validate/script-docs/scan`, `ScriptDocPanel.tsx`):** Checks active mod scripts against Stellaris's generated `logs/script_documentation/` (`effects.log`, `triggers.log`, `scopes.log`) plus vanilla and enabled-mod `scripted_effects` / `scripted_triggers`, learning vanilla effect/trigger block containers (cached per installed game version in `.stellariscodex_cache/`), expanding `inline_script` calls, flagging `unknown`, `wrong_kind`, `bom`, and uncertain (`capitalisation`, `unsure`, `elsewhere`) findings, warning when logs are older than the installed Stellaris executable, and exposing a standalone server-free Python API (`check_mod_script_docs`) for checking individual mod folders against live installations or vanilla snapshot archives.
+
 ### Fixed
 - **Stale index after patch redeploy or Re-index (`api/state.py`, `api/routers/patches.py`):** Redeploying, undeploying, or deleting a deployed patch now invalidates and rebuilds that patch's manifest so Conflicts & Overrides and the Catalog immediately reflect the newly deployed files without slowing down deploys on large playsets, and **Re-index** (`POST /api/reindex`) now clears in-memory mod manifests so updated files in any enabled mod are picked up from disk.
 - **Catalog "Send to Patch" targeting a deleted patch (`EntityInspectorDrawer.tsx`):** The target patch selection now reconciles with the current patch list when patches are deleted or refreshed (falling back to the first remaining patch or disabling the button when none exist, while preserving valid selections and newly created patches).
