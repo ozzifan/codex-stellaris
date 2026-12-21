@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import dataclasses
 import json
 import sqlite3
 from pathlib import Path
@@ -4138,8 +4139,9 @@ def test_send_to_patch_records_source_and_skips_codex_patch_winner(tmp_path: Pat
     assert r_again.status_code == 200
     e_again = r_again.json()["entry"]
     assert not e_again["source_registry_id"].startswith("mod/codex_patch_")
-    assert e_again["source_registry_id"] == "vanilla"
-    assert e_again["source_relpath"] == "common/buildings/00_b.txt"
+    # The patch overrides Mod A, so Mod A (not vanilla) is the tracked source
+    assert e_again["source_registry_id"] == "mod/ugc_683230077.mod"
+    assert e_again["source_relpath"] == "common/buildings/zz_b.txt"
 
     saved_entries = {e.entry_id: e for e in state.workspace.load_entries("cat")}
     assert (
@@ -4237,7 +4239,15 @@ def test_get_patch_detail_staleness_and_readiness_gates(tmp_path: Path, monkeypa
     assert e1["staleness"]["status"] == "source_changed"
     assert e1["staleness"]["current_hash"]
 
-    # GET /api/validate/baseline emits patch_source_changed
+    # The patch is not in the active playset yet, so the audit skips it
+    base = client.get("/api/validate/baseline").json()
+    assert not any(f["code"] == "patch_source_changed" for f in base["findings"])
+
+    # Once the patch is enabled in the active playset, the audit reports it
+    active = app.state.codex.get_active_playset()
+    items = [dataclasses.asdict(it) for it in active.items]
+    items.append({"type": "mod", "registry_id": "mod/codex_patch_stale-api.mod", "enabled": True})
+    assert client.put(f"/api/playsets/{active.slug}", json={"items": items}).status_code == 200
     base = client.get("/api/validate/baseline").json()
     stale_findings = [f for f in base["findings"] if f["code"] == "patch_source_changed"]
     assert len(stale_findings) == 1
@@ -4302,6 +4312,11 @@ def test_resave_rule_roundtrip_event_chains_and_put_guards(tmp_path: Path):
     assert e_legacy["staleness"]["status"] == "rule_changed"
     assert e_legacy["staleness"]["live_rule"] == "LIOS"
 
+    # The audit only checks patches enabled in the active playset
+    active = app.state.codex.get_active_playset()
+    items = [dataclasses.asdict(it) for it in active.items]
+    items.append({"type": "mod", "registry_id": "mod/codex_patch_chains.mod", "enabled": True})
+    assert client.put(f"/api/playsets/{active.slug}", json={"items": items}).status_code == 200
     base_before = client.get("/api/validate/baseline").json()
     assert any(f["code"] == "patch_source_changed" for f in base_before["findings"])
 

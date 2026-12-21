@@ -14,6 +14,7 @@ MIT License).
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -904,7 +905,23 @@ def _context_cache_path(cache_dir: Path, version: str) -> Path:
     return cache_dir / f"script-doc-context-r{CONTEXT_RULES_VERSION}-{_safe_cache_version(version)}.json"
 
 
-def _load_cached_context(path: Path, expected_version: str) -> LearnedVanillaContext | None:
+def _docs_fingerprint(docs: ScriptDocs) -> str:
+    """Digest of the documented effect and trigger names the context was learned from.
+
+    The learned `allowed`/`seen` sets depend on which names the docs list, so a cache
+    learned from stale docs must not be reused once the docs are regenerated.
+    """
+    h = hashlib.sha256()
+    for name in sorted(docs.effects):
+        h.update(f"e\t{name}\n".encode("utf-8"))
+    for name in sorted(docs.triggers):
+        h.update(f"t\t{name}\n".encode("utf-8"))
+    return h.hexdigest()
+
+
+def _load_cached_context(
+    path: Path, expected_version: str, expected_docs_fingerprint: str
+) -> LearnedVanillaContext | None:
     try:
         raw = path.read_text(encoding="utf-8")
         data = json.loads(raw)
@@ -913,6 +930,8 @@ def _load_cached_context(path: Path, expected_version: str) -> LearnedVanillaCon
         if data.get("version") != expected_version:
             return None
         if data.get("rules_version") != CONTEXT_RULES_VERSION:
+            return None
+        if data.get("docs_fingerprint") != expected_docs_fingerprint:
             return None
 
         raw_anchors = data["anchors"]
@@ -966,10 +985,11 @@ def _load_cached_context(path: Path, expected_version: str) -> LearnedVanillaCon
     )
 
 
-def _save_cached_context(path: Path, ctx: LearnedVanillaContext) -> None:
+def _save_cached_context(path: Path, ctx: LearnedVanillaContext, docs_fingerprint: str) -> None:
     payload = {
         "version": ctx.version,
         "rules_version": ctx.rules_version,
+        "docs_fingerprint": docs_fingerprint,
         "anchors": ctx.anchors,
         "allowed": {
             f"{anchor}\t{kind}": sorted(keys)
@@ -1005,10 +1025,11 @@ def ensure_vanilla_context(
     """Load the cached vanilla context for the installed version, or learn and cache it."""
     installed_version = _resolve_installed_version(game_dir, snapshot_zip, version)
     can_cache = cache_dir is not None and not read_only and bool(installed_version)
+    docs_fp = _docs_fingerprint(docs)
 
     if can_cache and cache_dir is not None:
         cache_path = _context_cache_path(Path(cache_dir), installed_version)
-        cached = _load_cached_context(cache_path, installed_version)
+        cached = _load_cached_context(cache_path, installed_version, docs_fp)
         if cached is not None:
             return cached
 
@@ -1019,7 +1040,9 @@ def ensure_vanilla_context(
         version=installed_version,
     )
     if can_cache and cache_dir is not None:
-        _save_cached_context(_context_cache_path(Path(cache_dir), installed_version), learned)
+        _save_cached_context(
+            _context_cache_path(Path(cache_dir), installed_version), learned, docs_fp
+        )
     return learned
 
 
@@ -1071,6 +1094,26 @@ def _judge_key(
     if key_l in context.seen:
         return ("unsure", True)
     return ("unknown", False)
+
+
+def _shown_by_default(finding: ScriptDocFinding) -> bool:
+    """Certain findings and `elsewhere` ("Not defined in this playset") show without
+    **Show Uncertain**; the other uncertain kinds are hidden until it is ticked."""
+    return not finding.uncertain or finding.kind == "elsewhere"
+
+
+def _cap_findings(sorted_findings: list[ScriptDocFinding], limit: int) -> list[ScriptDocFinding]:
+    """Keep at most `limit` findings, giving room to those shown by default first.
+
+    A plain slice of the sorted list would let hidden-by-default uncertain findings
+    crowd out every `elsewhere` finding, which sorts last.
+    """
+    if len(sorted_findings) <= limit:
+        return sorted_findings
+    shown = [f for f in sorted_findings if _shown_by_default(f)]
+    hidden = [f for f in sorted_findings if not _shown_by_default(f)]
+    kept = shown[:limit] + hidden[: max(0, limit - len(shown))]
+    return _sort_findings(kept)
 
 
 def _sort_findings(findings: list[ScriptDocFinding]) -> list[ScriptDocFinding]:
@@ -1405,7 +1448,7 @@ def analyze_playset_script_docs(
             summary["certain"] += 1
 
     truncated = len(sorted_findings) > MAX_REPORT_FINDINGS
-    capped = sorted_findings[:MAX_REPORT_FINDINGS]
+    capped = _cap_findings(sorted_findings, MAX_REPORT_FINDINGS)
     elapsed_ms = max(0, int((time.monotonic() - started) * 1000))
 
     return ScriptDocReport(

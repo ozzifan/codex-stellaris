@@ -365,13 +365,20 @@ def _audit_patch_staleness_findings(
     world_index: WorldIndex,
     descriptors: dict[str, ModDescriptor],
     compat_version: str | None,
+    enabled_reg_set: set[str],
 ) -> None:
-    """Emit one `patch_source_changed` warning per patch with stale entries (excluding `unknown`)."""
+    """Emit one `patch_source_changed` warning per patch with stale entries (excluding `unknown`).
+
+    Only patches enabled in the active playset are checked: a patch built for another
+    playset would otherwise report every entry as `source_not_in_playset`.
+    """
     installed_ids = set(descriptors.keys())
     digest_cache: DigestCache = {}
     for patch in patches:
         slug = str(patch.get("slug") or "")
         reg_id = str(patch.get("registry_id") or f"mod/codex_patch_{slug}.mod")
+        if reg_id not in enabled_reg_set:
+            continue
         patch_name = str(patch.get("name") or slug)
         try:
             entries = patch_workspace.load_entries(slug)
@@ -769,6 +776,7 @@ def audit_baseline(
                 world_index,
                 descriptors,
                 compat_version,
+                set(enabled_regs),
             )
 
     # Unregistered local mods in launcher-v2.sqlite
