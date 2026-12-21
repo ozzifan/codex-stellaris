@@ -24,6 +24,16 @@ from stellaris_codex.validate.rules import (
 
 _SEVERITY_RANK: dict[Severity, int] = {"error": 0, "warning": 1, "info": 2}
 _ERROR_LOG_FILE_RE = re.compile(r'\bfile:\s*(?:"([^"]+)"|([^\s,;]+))', re.IGNORECASE)
+_BARE_ROOTS = (
+    "common|events|interface|localisation|localization|gfx|map|prescripted_countries"
+    "|flags|music|sound|fonts|missions|situation_log"
+)
+_BARE_EXTS = "txt|yml|gui|gfx|asset|dds|png|tga|mesh|anim|shader|csv|wav|ogg|fnt"
+_BARE_SEG = r'[^\s"<>|,;/]+'
+_ERROR_LOG_BARE_PATH_RE = re.compile(
+    rf"(?<![\w/])((?:{_BARE_ROOTS})/(?:{_BARE_SEG}/)*{_BARE_SEG}(?: {_BARE_SEG})*?\.(?:{_BARE_EXTS}))(?!\w)",
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True)
@@ -50,6 +60,22 @@ def _is_benign_error_log_line(line: str) -> bool:
 
 def _norm_relpath(relpath: str) -> str:
     return relpath.replace("\\", "/").lstrip("/").lower()
+
+
+def extract_error_log_path(line: str) -> str | None:
+    """Return the normalized game-relative path an error.log line names, or None.
+
+    Tries the `file:` marker first (`_ERROR_LOG_FILE_RE`, groups 1/2), then a bare
+    game path such as `at common/scripted_effects/x.txt:10`.
+    """
+    match = _ERROR_LOG_FILE_RE.search(line)
+    if match:
+        raw = match.group(1) or match.group(2) or ""
+    else:
+        bare = _ERROR_LOG_BARE_PATH_RE.search(line)
+        raw = bare.group(1) if bare else ""
+    norm = _norm_relpath(raw.strip())
+    return norm or None
 
 
 def parse_error_log_cached(
@@ -84,11 +110,7 @@ def parse_error_log_cached(
     for line in text.splitlines():
         if _is_benign_error_log_line(line):
             continue
-        match = _ERROR_LOG_FILE_RE.search(line)
-        if not match:
-            continue
-        raw_path = match.group(1) or match.group(2) or ""
-        norm_path = _norm_relpath(raw_path.strip())
+        norm_path = extract_error_log_path(line)
         if not norm_path:
             continue
         relpath_counts[norm_path] = relpath_counts.get(norm_path, 0) + 1

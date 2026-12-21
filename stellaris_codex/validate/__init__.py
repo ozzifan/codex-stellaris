@@ -1,5 +1,6 @@
 """Read-only validation, disabled-mod triage, script doc checks, and What-If simulation."""
 
+from stellaris_codex.validate.baseline import extract_error_log_path
 from stellaris_codex.validate.rules import (
     AuditFinding,
     RiskTier,
@@ -46,6 +47,7 @@ __all__ = [
     "check_mod_script_docs",
     "classify_version_detail",
     "ensure_vanilla_context",
+    "extract_error_log_path",
     "extract_game_codename",
     "is_asset_path",
     "is_gameplay_path",
