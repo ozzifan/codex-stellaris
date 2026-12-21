@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { api } from "../api/client";
 import { EntityInspectorDrawer } from "../components/EntityInspectorDrawer";
-import type { CatalogEntityDetail, PatchSummary } from "../api/types";
+import type { CatalogEntityDetail, DisableModResult, PatchSummary } from "../api/types";
 
 vi.mock("../api/client", () => {
   class ApiError extends Error {
@@ -302,5 +302,179 @@ describe("EntityInspectorDrawer patch selection", () => {
         source_layer: 0,
       });
     });
+  });
+});
+
+describe("EntityInspectorDrawer inline Disable buttons", () => {
+  const multiLayerDetail: CatalogEntityDetail = {
+    ...sampleDetail,
+    winner_layer: 2,
+    winner_mod: "Beta Mod",
+    winner_registry_id: "mod/ugc_202.mod",
+    layer_count: 3,
+    timeline: [
+      {
+        layer_index: 0,
+        mod_name: "Vanilla",
+        registry_id: "vanilla",
+        relpath: "common/technology/00_phys.txt",
+        start_line: 10,
+        end_line: 15,
+      },
+      {
+        layer_index: 1,
+        mod_name: "Alpha Mod",
+        registry_id: "mod/ugc_101.mod",
+        relpath: "common/technology/01_alpha.txt",
+        start_line: 1,
+        end_line: 10,
+      },
+      {
+        layer_index: 2,
+        mod_name: "Beta Mod",
+        registry_id: "mod/ugc_202.mod",
+        relpath: "common/technology/99_beta.txt",
+        start_line: 1,
+        end_line: 10,
+      },
+    ],
+  };
+
+  it("never renders Disable on Vanilla (L0), stops propagation, locks Send to Patch while in flight, surfaces error, and closes on ok", async () => {
+    vi.mocked(api.getCatalogEntity).mockResolvedValue(multiLayerDetail);
+    let resolveFirst: (val: DisableModResult) => void = () => {};
+    const onDisableMod = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise<DisableModResult>((resolve) => {
+            resolveFirst = resolve;
+          }),
+      )
+      .mockResolvedValueOnce({ ok: true });
+    const onClose = vi.fn();
+
+    render(
+      <EntityInspectorDrawer
+        target={target}
+        patches={[makePatch("only-patch", "Only Patch")]}
+        onClose={onClose}
+        onSentToPatch={vi.fn()}
+        enabledModIds={new Set(["vanilla", "mod/ugc_101.mod", "mod/ugc_202.mod"])}
+        onDisableMod={onDisableMod}
+      />,
+    );
+
+    const disableButtons = await screen.findAllByRole("button", { name: /^Disable$/i });
+    expect(disableButtons).toHaveLength(2);
+    expect(disableButtons[0]).toHaveAttribute("title", 'Disable "Alpha Mod" in active playset');
+    expect(disableButtons[1]).toHaveAttribute("title", 'Disable "Beta Mod" in active playset');
+
+    // Initial selected layer is winner (L2 - Beta Mod)
+    const alphaRow = disableButtons[0].closest("div.cursor-pointer")!;
+    const betaRow = disableButtons[1].closest("div.cursor-pointer")!;
+    expect(betaRow).toHaveTextContent("Selected for Patch");
+
+    // Clicking Disable on Alpha Mod must NOT switch selectedLayer away from Beta Mod
+    fireEvent.click(disableButtons[0]);
+    expect(onDisableMod).toHaveBeenCalledWith("mod/ugc_101.mod");
+    expect(betaRow).toHaveTextContent("Selected for Patch");
+    expect(alphaRow).not.toHaveTextContent("Selected for Patch");
+
+    // Send to Patch controls and sibling Disable buttons are locked while in flight
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: /send to patch/i })).toBeDisabled();
+      expect(screen.getByRole("button", { name: /new patch/i })).toBeDisabled();
+      expect(screen.getByRole("combobox")).toBeDisabled();
+      for (const btn of disableButtons) {
+        expect(btn).toBeDisabled();
+      }
+    });
+
+    resolveFirst({ ok: false, error: "Could not disable Alpha Mod" });
+    expect(await screen.findByText("Could not disable Alpha Mod")).toBeInTheDocument();
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Retry succeeds and closes drawer
+    fireEvent.click(disableButtons[1]);
+    await waitFor(() => {
+      expect(onDisableMod).toHaveBeenLastCalledWith("mod/ugc_202.mod");
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it("ignores a stale disable result after rerendering with a different target", async () => {
+    const targetB = { category: "common/technology", object_id: "tech_shields_2" };
+    vi.mocked(api.getCatalogEntity).mockImplementation(async (_cat, objId) => ({
+      ...multiLayerDetail,
+      object_id: objId,
+      name: objId === "tech_shields_2" ? "Deflectors" : "Blue Lasers",
+    }));
+
+    let resolveDisable: (val: DisableModResult) => void = () => {};
+    const onDisableMod = vi.fn(
+      () =>
+        new Promise<DisableModResult>((resolve) => {
+          resolveDisable = resolve;
+        }),
+    );
+    const onClose = vi.fn();
+
+    const { rerender } = render(
+      <EntityInspectorDrawer
+        target={target}
+        patches={[makePatch("only-patch", "Only Patch")]}
+        onClose={onClose}
+        onSentToPatch={vi.fn()}
+        enabledModIds={new Set(["mod/ugc_101.mod", "mod/ugc_202.mod"])}
+        onDisableMod={onDisableMod}
+      />,
+    );
+
+    const disableButtons = await screen.findAllByRole("button", { name: /^Disable$/i });
+    fireEvent.click(disableButtons[0]);
+
+    rerender(
+      <EntityInspectorDrawer
+        target={targetB}
+        patches={[makePatch("only-patch", "Only Patch")]}
+        onClose={onClose}
+        onSentToPatch={vi.fn()}
+        enabledModIds={new Set(["mod/ugc_101.mod", "mod/ugc_202.mod"])}
+        onDisableMod={onDisableMod}
+      />,
+    );
+
+    expect(await screen.findByRole("heading", { name: "Deflectors" })).toBeInTheDocument();
+
+    resolveDisable({ ok: true });
+    await waitFor(() => {
+      expect(screen.getAllByRole("button", { name: /^Disable$/i })[0]).not.toBeDisabled();
+    });
+    expect(onClose).not.toHaveBeenCalled();
+
+    let resolveErr: (val: DisableModResult) => void = () => {};
+    onDisableMod.mockImplementationOnce(
+      () =>
+        new Promise<DisableModResult>((resolve) => {
+          resolveErr = resolve;
+        }),
+    );
+    fireEvent.click(screen.getAllByRole("button", { name: /^Disable$/i })[0]);
+    rerender(
+      <EntityInspectorDrawer
+        target={target}
+        patches={[makePatch("only-patch", "Only Patch")]}
+        onClose={onClose}
+        onSentToPatch={vi.fn()}
+        enabledModIds={new Set(["mod/ugc_101.mod", "mod/ugc_202.mod"])}
+        onDisableMod={onDisableMod}
+      />,
+    );
+    resolveErr({ ok: false, error: "Stale entity disable failure" });
+    await waitFor(() => {
+      expect(screen.getAllByRole("button", { name: /^Disable$/i })[0]).not.toBeDisabled();
+    });
+    expect(screen.queryByText("Stale entity disable failure")).not.toBeInTheDocument();
   });
 });

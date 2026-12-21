@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { ModalShell } from "./ModalShell";
 import {
   AlertCircle,
+  Ban,
   BookOpen,
   ChevronDown,
   ChevronRight,
@@ -16,7 +17,7 @@ import {
   X,
 } from "lucide-react";
 import { api, ApiError } from "../api/client";
-import type { CatalogEntityDetail, PatchSummary } from "../api/types";
+import type { CatalogEntityDetail, DisableModResult, PatchSummary } from "../api/types";
 
 export interface InspectedCatalogTarget {
   category: string;
@@ -29,6 +30,8 @@ interface EntityInspectorDrawerProps {
   onClose: () => void;
   onSentToPatch: (message: string) => Promise<void> | void;
   onOpenPatchBuilder?: () => void;
+  enabledModIds?: Set<string>;
+  onDisableMod?: (registryId: string) => Promise<DisableModResult>;
 }
 
 function renderStatValue(val: unknown): string {
@@ -51,6 +54,8 @@ export function EntityInspectorDrawer({
   onClose,
   onSentToPatch,
   onOpenPatchBuilder,
+  enabledModIds,
+  onDisableMod,
 }: EntityInspectorDrawerProps) {
   const [detail, setDetail] = useState<CatalogEntityDetail | null>(null);
   const [loading, setLoading] = useState(false);
@@ -59,10 +64,14 @@ export function EntityInspectorDrawer({
   const [showRaw, setShowRaw] = useState(false);
   const [selectedSlug, setSelectedSlug] = useState<string>("");
   const pendingCreatedSlugRef = useRef<string | null>(null);
+  const targetKey = target ? `${target.category}:${target.object_id}` : "";
+  const activeTargetKeyRef = useRef(targetKey);
+  activeTargetKeyRef.current = targetKey;
   const [selectedLayer, setSelectedLayer] = useState<number | null>(null);
   const [creatingPatch, setCreatingPatch] = useState(false);
   const [newPatchName, setNewPatchName] = useState("");
   const [sending, setSending] = useState(false);
+  const [disabling, setDisabling] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
   const [sendSuccess, setSendSuccess] = useState<string | null>(null);
 
@@ -124,6 +133,27 @@ export function EntityInspectorDrawer({
   }, [target]);
 
   if (!target) return null;
+
+  const handleDisableMod = async (registryId: string) => {
+    if (!onDisableMod || disabling) return;
+    const reqKey = activeTargetKeyRef.current;
+    setDisabling(true);
+    setSendError(null);
+    try {
+      const res = await onDisableMod(registryId);
+      if (activeTargetKeyRef.current !== reqKey) return;
+      if (!res.ok) {
+        setSendError(res.error);
+        return;
+      }
+      onClose();
+    } catch (err) {
+      if (activeTargetKeyRef.current !== reqKey) return;
+      setSendError(err instanceof ApiError ? err.detail : "Failed to disable mod.");
+    } finally {
+      setDisabling(false);
+    }
+  };
 
   const handleSendToPatch = async () => {
     if (!detail) return;
@@ -364,11 +394,35 @@ export function EntityInspectorDrawer({
                               : ""}
                           </div>
                         </div>
-                        {isSelected && (
-                          <span className="shrink-0 text-[10px] font-medium text-cyan-300">
-                            Selected for Patch
-                          </span>
-                        )}
+                        <div className="flex shrink-0 items-center gap-2">
+                          {isSelected && (
+                            <span className="shrink-0 text-[10px] font-medium text-cyan-300">
+                              Selected for Patch
+                            </span>
+                          )}
+                          {onDisableMod &&
+                            entry.layer_index > 0 &&
+                            entry.registry_id &&
+                            enabledModIds?.has(entry.registry_id) && (
+                              <button
+                                type="button"
+                                disabled={disabling}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void handleDisableMod(entry.registry_id);
+                                }}
+                                title={`Disable "${entry.mod_name}" in active playset`}
+                                className="inline-flex items-center gap-1 rounded border border-rose-500/35 bg-rose-500/10 px-2 py-0.5 text-[11px] font-medium text-rose-200 transition hover:bg-rose-500/20 disabled:cursor-not-allowed disabled:opacity-50"
+                              >
+                                {disabling ? (
+                                  <Loader2 className="h-3 w-3 animate-spin" />
+                                ) : (
+                                  <Ban className="h-3 w-3" />
+                                )}
+                                Disable
+                              </button>
+                            )}
+                        </div>
                       </div>
                     );
                   })}
@@ -384,8 +438,9 @@ export function EntityInspectorDrawer({
                   </div>
                   <button
                     type="button"
+                    disabled={disabling || sending}
                     onClick={() => setCreatingPatch((v) => !v)}
-                    className="inline-flex items-center gap-1 text-[11px] font-medium text-cyan-300 hover:text-cyan-200"
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-cyan-300 hover:text-cyan-200 disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     <Plus className="h-3 w-3" />
                     {creatingPatch ? "Use Existing Patch" : "New Patch..."}
@@ -396,16 +451,18 @@ export function EntityInspectorDrawer({
                   {creatingPatch ? (
                     <input
                       type="text"
+                      disabled={disabling || sending}
                       value={newPatchName}
                       onChange={(e) => setNewPatchName(e.target.value)}
                       placeholder="New patch name (e.g. My Balance Patch)"
-                      className="flex-1 rounded-md border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-100 placeholder-slate-500 focus:border-cyan-500 focus:outline-none"
+                      className="flex-1 rounded-md border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-100 placeholder-slate-500 focus:border-cyan-500 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
                     />
                   ) : (
                     <select
+                      disabled={disabling || sending}
                       value={selectedSlug}
                       onChange={(e) => setSelectedSlug(e.target.value)}
-                      className="flex-1 rounded-md border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-100 focus:border-cyan-500 focus:outline-none"
+                      className="flex-1 rounded-md border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-100 focus:border-cyan-500 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       {patches.length === 0 && !selectedSlug && (
                         <option value="">No patches yet — click New Patch</option>
@@ -423,7 +480,7 @@ export function EntityInspectorDrawer({
 
                   <button
                     type="button"
-                    disabled={sending || (!creatingPatch && !selectedSlug)}
+                    disabled={sending || disabling || (!creatingPatch && !selectedSlug)}
                     onClick={() => void handleSendToPatch()}
                     className="inline-flex items-center justify-center gap-1.5 rounded-md bg-cyan-600 px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-cyan-500 disabled:cursor-not-allowed disabled:opacity-50"
                   >

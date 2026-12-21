@@ -7,6 +7,7 @@ import type {
   BaselineReport,
   ConflictDiffResponse,
   ConflictRecordDto,
+  DisableModResult,
   ModSummary,
   PatchSummary,
   ScriptImpactReportDto,
@@ -1498,5 +1499,314 @@ describe("Conflict triage, filtering, guarded Flip Order modal, and Validate ign
     await new Promise((r) => setTimeout(r, 30));
 
     expect(screen.queryByText("Stale ignored tech")).not.toBeInTheDocument();
+  });
+});
+
+describe("ConflictDiffDrawer inline Disable buttons", () => {
+  const samplePatch: PatchSummary = {
+    slug: "compat-patch",
+    name: "Compat Patch",
+    description: "",
+    supported_version: "4.5.*",
+    tags: [],
+    entry_count: 0,
+    latest_sha: null,
+    last_deployed_sha: null,
+    deployed: false,
+    needs_deploy: false,
+    registry_id: "mod/codex_patch_compat-patch.mod",
+  };
+
+  function makeVanillaAndTwoModsConflict(
+    overrides: Partial<ConflictRecordDto> = {},
+  ): ConflictRecordDto {
+    return {
+      conflict_id: "c_dis_1",
+      tier: "object",
+      scope: "mod_conflict",
+      rule: "LIOS",
+      category: "common/technology",
+      key: "tech_dis_1",
+      resolution_reason: "ASCII filename sorting (LIOS)",
+      identical: false,
+      winner_layer: 2,
+      losing_layers: [0, 1],
+      accepted: false,
+      resolution_fingerprint: "fp_dis_1",
+      timeline: [
+        {
+          layer_index: 0,
+          mod_name: "Vanilla",
+          registry_id: "vanilla",
+          relpath: "common/technology/00_vanilla.txt",
+          start_line: 1,
+          end_line: 10,
+          status: "overridden",
+          normalized_hash: "hv",
+        },
+        {
+          layer_index: 1,
+          mod_name: "Alpha Overhaul",
+          registry_id: "mod/ugc_101.mod",
+          relpath: "common/technology/01_alpha.txt",
+          start_line: 1,
+          end_line: 10,
+          status: "overridden",
+          normalized_hash: "ha",
+        },
+        {
+          layer_index: 2,
+          mod_name: "Beta Balance",
+          registry_id: "mod/ugc_202.mod",
+          relpath: "common/technology/99_beta.txt",
+          start_line: 1,
+          end_line: 10,
+          status: "winner",
+          normalized_hash: "hb",
+        },
+      ],
+      ...overrides,
+    };
+  }
+
+  it("never renders Disable on Vanilla (L0), calls onDisableMod for mod layers, and closes on success", async () => {
+    const conflict = makeVanillaAndTwoModsConflict();
+    vi.mocked(api.getConflictDiff).mockResolvedValue({
+      conflict_id: conflict.conflict_id,
+      left_layer: 1,
+      right_layer: 2,
+      left_text: "a = 1",
+      right_text: "a = 2",
+      timeline: conflict.timeline,
+    });
+    const onDisableMod = vi.fn().mockResolvedValue({ ok: true });
+    const onClose = vi.fn();
+
+    render(
+      <ConflictDiffDrawer
+        conflict={conflict}
+        patches={[samplePatch]}
+        onClose={onClose}
+        onResolved={vi.fn()}
+        enabledModIds={new Set(["vanilla", "mod/ugc_101.mod", "mod/ugc_202.mod"])}
+        onDisableMod={onDisableMod}
+      />,
+    );
+
+    const disableButtons = await screen.findAllByRole("button", { name: /^Disable$/i });
+    expect(disableButtons).toHaveLength(2);
+    expect(disableButtons[0]).toHaveAttribute(
+      "title",
+      'Disable "Alpha Overhaul" in active playset',
+    );
+    expect(disableButtons[1]).toHaveAttribute(
+      "title",
+      'Disable "Beta Balance" in active playset',
+    );
+
+    fireEvent.click(disableButtons[0]);
+    await waitFor(() => {
+      expect(onDisableMod).toHaveBeenCalledWith("mod/ugc_101.mod");
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it("renders exact error string inline and keeps drawer open on disable failure", async () => {
+    const conflict = makeVanillaAndTwoModsConflict();
+    vi.mocked(api.getConflictDiff).mockResolvedValue({
+      conflict_id: conflict.conflict_id,
+      left_layer: 1,
+      right_layer: 2,
+      left_text: "a = 1",
+      right_text: "a = 2",
+      timeline: conflict.timeline,
+    });
+    const onDisableMod = vi
+      .fn()
+      .mockResolvedValue({ ok: false, error: "Cannot save playset: read-only" });
+    const onClose = vi.fn();
+
+    render(
+      <ConflictDiffDrawer
+        conflict={conflict}
+        patches={[samplePatch]}
+        onClose={onClose}
+        onResolved={vi.fn()}
+        enabledModIds={new Set(["mod/ugc_101.mod", "mod/ugc_202.mod"])}
+        onDisableMod={onDisableMod}
+      />,
+    );
+
+    const disableButtons = await screen.findAllByRole("button", { name: /^Disable$/i });
+    fireEvent.click(disableButtons[1]);
+
+    expect(await screen.findByText("Cannot save playset: read-only")).toBeInTheDocument();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("disables Take Left, Take Right, Manual Merge / Edit, Accept Resolution, Create, and sibling Disable buttons while disabling", async () => {
+    const conflict = makeVanillaAndTwoModsConflict();
+    vi.mocked(api.getConflictDiff).mockResolvedValue({
+      conflict_id: conflict.conflict_id,
+      left_layer: 1,
+      right_layer: 2,
+      left_text: "a = 1",
+      right_text: "a = 2",
+      timeline: conflict.timeline,
+    });
+    let resolveDisable: (val: DisableModResult) => void = () => {};
+    const onDisableMod = vi.fn(
+      () =>
+        new Promise<DisableModResult>((resolve) => {
+          resolveDisable = resolve;
+        }),
+    );
+
+    const { rerender } = render(
+      <ConflictDiffDrawer
+        conflict={conflict}
+        patches={[samplePatch]}
+        onClose={vi.fn()}
+        onResolved={vi.fn()}
+        enabledModIds={new Set(["mod/ugc_101.mod", "mod/ugc_202.mod"])}
+        onDisableMod={onDisableMod}
+      />,
+    );
+
+    const manualMergeBtn = await screen.findByRole("button", { name: /Manual Merge \/ Edit/i });
+    await waitFor(() => expect(manualMergeBtn).not.toBeDisabled());
+
+    const takeLeftBtn = screen.getByRole("button", { name: /Take Left/i });
+    const takeRightBtn = screen.getByRole("button", { name: /Take Right/i });
+    const acceptBtn = screen.getByRole("button", { name: /Accept Resolution/i });
+    const disableButtons = screen.getAllByRole("button", { name: /^Disable$/i });
+
+    fireEvent.click(disableButtons[0]);
+
+    await waitFor(() => {
+      expect(takeLeftBtn).toBeDisabled();
+      expect(takeRightBtn).toBeDisabled();
+      expect(manualMergeBtn).toBeDisabled();
+      expect(acceptBtn).toBeDisabled();
+      for (const btn of disableButtons) {
+        expect(btn).toBeDisabled();
+      }
+    });
+
+    // Switch Target Patch dropdown to + New Patch... and verify inline Create button is also disabled
+    fireEvent.change(screen.getByRole("combobox", { name: "Target Patch" }), {
+      target: { value: "__new__" },
+    });
+    fireEvent.change(screen.getByPlaceholderText("New patch name..."), {
+      target: { value: "Temp Patch" },
+    });
+    expect(screen.getByRole("button", { name: /^Create$/i })).toBeDisabled();
+
+    resolveDisable({ ok: false, error: "Aborted" });
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: /^Create$/i })).not.toBeDisabled();
+      expect(acceptBtn).not.toBeDisabled();
+    });
+
+    // Also confirm re-rendering cleanly restores
+    rerender(
+      <ConflictDiffDrawer
+        conflict={conflict}
+        patches={[samplePatch]}
+        onClose={vi.fn()}
+        onResolved={vi.fn()}
+        enabledModIds={new Set(["mod/ugc_101.mod", "mod/ugc_202.mod"])}
+        onDisableMod={onDisableMod}
+      />,
+    );
+  });
+
+  it("ignores a stale disable result after rerendering with a different conflict", async () => {
+    const conflictA = makeVanillaAndTwoModsConflict({
+      conflict_id: "c_a",
+      resolution_fingerprint: "fp_a",
+      key: "tech_conflict_a",
+    });
+    const conflictB = makeVanillaAndTwoModsConflict({
+      conflict_id: "c_b",
+      resolution_fingerprint: "fp_b",
+      key: "tech_conflict_b",
+    });
+    vi.mocked(api.getConflictDiff).mockImplementation(async (id) => ({
+      conflict_id: id,
+      left_layer: 1,
+      right_layer: 2,
+      left_text: "a = 1",
+      right_text: "a = 2",
+      timeline: conflictA.timeline,
+    }));
+
+    let resolveDisable: (val: DisableModResult) => void = () => {};
+    const onDisableMod = vi.fn(
+      () =>
+        new Promise<DisableModResult>((resolve) => {
+          resolveDisable = resolve;
+        }),
+    );
+    const onClose = vi.fn();
+
+    const { rerender } = render(
+      <ConflictDiffDrawer
+        conflict={conflictA}
+        patches={[samplePatch]}
+        onClose={onClose}
+        onResolved={vi.fn()}
+        enabledModIds={new Set(["mod/ugc_101.mod", "mod/ugc_202.mod"])}
+        onDisableMod={onDisableMod}
+      />,
+    );
+
+    const disableButtons = await screen.findAllByRole("button", { name: /^Disable$/i });
+    fireEvent.click(disableButtons[0]);
+
+    // User switches drawer to conflict B before conflict A's disable finishes
+    rerender(
+      <ConflictDiffDrawer
+        conflict={conflictB}
+        patches={[samplePatch]}
+        onClose={onClose}
+        onResolved={vi.fn()}
+        enabledModIds={new Set(["mod/ugc_101.mod", "mod/ugc_202.mod"])}
+        onDisableMod={onDisableMod}
+      />,
+    );
+
+    expect(await screen.findByRole("heading", { name: "tech_conflict_b" })).toBeInTheDocument();
+
+    resolveDisable({ ok: true });
+    await waitFor(() => {
+      expect(screen.getAllByRole("button", { name: /^Disable$/i })[0]).not.toBeDisabled();
+    });
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Also verify stale error does not leak onto the newly opened conflict
+    let resolveErr: (val: DisableModResult) => void = () => {};
+    onDisableMod.mockImplementationOnce(
+      () =>
+        new Promise<DisableModResult>((resolve) => {
+          resolveErr = resolve;
+        }),
+    );
+    fireEvent.click(screen.getAllByRole("button", { name: /^Disable$/i })[0]);
+    rerender(
+      <ConflictDiffDrawer
+        conflict={conflictA}
+        patches={[samplePatch]}
+        onClose={onClose}
+        onResolved={vi.fn()}
+        enabledModIds={new Set(["mod/ugc_101.mod", "mod/ugc_202.mod"])}
+        onDisableMod={onDisableMod}
+      />,
+    );
+    resolveErr({ ok: false, error: "Stale disable failure" });
+    await waitFor(() => {
+      expect(screen.getAllByRole("button", { name: /^Disable$/i })[0]).not.toBeDisabled();
+    });
+    expect(screen.queryByText("Stale disable failure")).not.toBeInTheDocument();
   });
 });

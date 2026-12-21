@@ -25,6 +25,7 @@ import type {
   BaselineReport,
   CandidateScore,
   CandidatesReport,
+  DisableModResult,
   ModSummary,
   PlaysetDetail,
   RiskTier,
@@ -51,6 +52,8 @@ interface ValidateViewProps {
   onJumpToPatchBuilder: () => void;
   onRefreshSteam: () => Promise<void>;
   onApplySimulatedOrder: (simulatedEnabledOrder: string[]) => Promise<void>;
+  enabledModIds?: Set<string>;
+  onDisableMod?: (registryId: string) => Promise<DisableModResult>;
 }
 
 const TIER_OPTIONS: { value: RiskTier | "all"; label: string }[] = [
@@ -138,6 +141,8 @@ export function ValidateView({
   onJumpToPatchBuilder,
   onRefreshSteam,
   onApplySimulatedOrder,
+  enabledModIds,
+  onDisableMod,
 }: ValidateViewProps) {
   const [subTab, setSubTab] = useState<ValidateSubTab>("baseline");
 
@@ -506,6 +511,8 @@ export function ValidateView({
           onJumpToPatchBuilder={onJumpToPatchBuilder}
           showIgnored={baselineShowIgnored}
           onToggleShowIgnored={onToggleBaselineShowIgnored}
+          enabledModIds={enabledModIds}
+          onDisableMod={onDisableMod}
         />
       )}
 

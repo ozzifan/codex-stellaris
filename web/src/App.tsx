@@ -642,7 +642,11 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
         return res;
       }
 
-      const stillEnabled = activePlaysetRef.current?.items.some(
+      const targetSlug = current.slug;
+      if (activePlaysetRef.current?.slug !== targetSlug) {
+        return { ok: true };
+      }
+      const stillEnabled = activePlaysetRef.current.items.some(
         (item) => item.type === "mod" && item.registry_id === registryId && item.enabled,
       );
       if (stillEnabled) {
@@ -652,7 +656,6 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
         };
       }
 
-      const targetSlug = current.slug;
       const modName = mods.find((m) => m.registry_id === registryId)?.name ?? registryId;
       showToast("ok", `Disabled "${modName}" in "${current.name}".`, {
         label: "Undo",
@@ -679,10 +682,6 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
     },
     [handleUpdateItems, mods, showToast],
   );
-
-  // Wired into ValidateView, ConflictDiffDrawer, and EntityInspectorDrawer in Task 2.
-  void enabledModIds;
-  void handleDisableMod;
 
   const handleApplySimulatedOrder = async (simulatedEnabledOrder: string[]) => {
     if (!activePlayset) return;
@@ -1060,6 +1059,8 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
             onJumpToPatchBuilder={() => setActiveTab("patches")}
             onRefreshSteam={handleRefreshSteam}
             onApplySimulatedOrder={handleApplySimulatedOrder}
+            enabledModIds={enabledModIds}
+            onDisableMod={handleDisableMod}
           />
         )}
       </main>
@@ -1098,6 +1099,8 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
           await refreshTriageStatus();
           setConflictRefreshToken((n) => n + 1);
         }}
+        enabledModIds={enabledModIds}
+        onDisableMod={handleDisableMod}
       />
 
       <EntityInspectorDrawer
@@ -1109,6 +1112,8 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
           showToast("ok", msg);
         }}
         onOpenPatchBuilder={() => setActiveTab("patches")}
+        enabledModIds={enabledModIds}
+        onDisableMod={handleDisableMod}
       />
     </div>
   );

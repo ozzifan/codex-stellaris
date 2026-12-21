@@ -1,6 +1,7 @@
 import { useState } from "react";
 import {
   AlertCircle,
+  Ban,
   Eye,
   EyeOff,
   Info,
@@ -14,7 +15,28 @@ import {
   X,
 } from "lucide-react";
 import { api, ApiError } from "../../api/client";
-import type { AuditFinding, BaselineReport, ModSummary } from "../../api/types";
+import type {
+  AuditFinding,
+  BaselineReport,
+  DisableModResult,
+  ModSummary,
+} from "../../api/types";
+
+const DISABLE_ELIGIBLE_CODES = new Set([
+  "missing_descriptor",
+  "missing_mod_files",
+  "dead_mod",
+  "replace_path_clobber",
+  "vanilla_wins_fios",
+  "major_version_older",
+  "minor_version_older",
+  "version_invalid",
+  "version_newer",
+  "workshop_delisted",
+  "duplicate_workshop_id",
+  "duplicate_mod_name",
+  "engine_log_errors",
+]);
 
 const SEVERITY_OPTIONS = [
   { value: "all", label: "All Severities" },
@@ -62,6 +84,8 @@ interface BaselineAuditPanelProps {
   onJumpToPatchBuilder: () => void;
   showIgnored?: boolean;
   onToggleShowIgnored?: (next: boolean) => void;
+  enabledModIds?: Set<string>;
+  onDisableMod?: (registryId: string) => Promise<DisableModResult>;
 }
 
 export function BaselineAuditPanel({
@@ -82,10 +106,29 @@ export function BaselineAuditPanel({
   onJumpToPatchBuilder,
   showIgnored = false,
   onToggleShowIgnored,
+  enabledModIds,
+  onDisableMod,
 }: BaselineAuditPanelProps) {
   const [ignoringId, setIgnoringId] = useState<string | null>(null);
   const [ignoreError, setIgnoreError] = useState<string | null>(null);
+  const [disabling, setDisabling] = useState(false);
   const ignoredCount = baselineReport?.ignored_count ?? 0;
+
+  const handleDisableMod = async (registryId: string) => {
+    if (!onDisableMod || disabling) return;
+    setDisabling(true);
+    setIgnoreError(null);
+    try {
+      const res = await onDisableMod(registryId);
+      if (!res.ok) {
+        setIgnoreError(res.error);
+      }
+    } catch (err) {
+      setIgnoreError(err instanceof ApiError ? err.detail : "Failed to disable mod.");
+    } finally {
+      setDisabling(false);
+    }
+  };
 
   const handleToggleIgnore = async (finding: AuditFinding) => {
     setIgnoringId(finding.finding_id);
@@ -350,15 +393,37 @@ export function BaselineAuditPanel({
                   <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
                     {finding.registry_ids.map((regId) => {
                       const mod = modNameMap.get(regId);
+                      const label = mod?.name ?? regId;
+                      const showDisable =
+                        Boolean(onDisableMod) &&
+                        DISABLE_ELIGIBLE_CODES.has(finding.code) &&
+                        Boolean(enabledModIds?.has(regId));
                       return (
-                        <button
-                          key={regId}
-                          type="button"
-                          onClick={() => onInspectMod(regId)}
-                          className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-800/80 px-2 py-0.5 text-[11px] text-slate-200 hover:border-cyan-500/50 hover:text-cyan-200"
-                        >
-                          <span>{mod?.name ?? regId}</span>
-                        </button>
+                        <div key={regId} className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => onInspectMod(regId)}
+                            className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-800/80 px-2 py-0.5 text-[11px] text-slate-200 hover:border-cyan-500/50 hover:text-cyan-200"
+                          >
+                            <span>{label}</span>
+                          </button>
+                          {showDisable && (
+                            <button
+                              type="button"
+                              disabled={disabling}
+                              onClick={() => void handleDisableMod(regId)}
+                              title={`Disable "${label}" in active playset`}
+                              className="inline-flex items-center gap-1 rounded border border-rose-500/35 bg-rose-500/10 px-1.5 py-0.5 text-[11px] font-medium text-rose-200 transition hover:bg-rose-500/20 disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                              {disabling ? (
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                              ) : (
+                                <Ban className="h-3 w-3" />
+                              )}
+                              Disable
+                            </button>
+                          )}
+                        </div>
                       );
                     })}
                   </div>
