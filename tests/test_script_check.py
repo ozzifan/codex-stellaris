@@ -154,6 +154,16 @@ def _build_vanilla(game_dir: Path, *, version: str = "4.6.2") -> None:
         plain_c = 3
         plain_d = 4
     }
+    tied_dual_block = {
+        custom_tooltip = "t1"
+        custom_tooltip = "t2"
+        custom_tooltip = "t3"
+        custom_tooltip = "t4"
+        switch = { trigger = is_ai }
+        switch = { trigger = is_ai }
+        switch = { trigger = is_ai }
+        switch = { trigger = is_ai }
+    }
     vanilla_seen_anywhere = 42
 }
 """,
@@ -236,6 +246,7 @@ def test_vanilla_learning_thresholds_and_self_scan_invariant(tmp_path: Path) -> 
     assert ctx.anchors.get("on_custom_action") == "effect"
     assert "too_small_block" not in ctx.anchors
     assert "mixed_block" not in ctx.anchors
+    assert "tied_dual_block" not in ctx.anchors
     assert "custom_plain_setting" in ctx.allowed[("on_custom_action", "effect")]
 
     # Self-scan invariant: scanning vanilla against its own learned context has 0 certain findings
@@ -510,7 +521,7 @@ def test_standalone_snapshot_zip_extra_mods_cache_parity_and_errors(tmp_path: Pa
 
     # Corrupt / wrong-shape cache recovers cleanly
     for cf in cache_dir.glob("script-doc-context-*.json"):
-        cf.write_text('{"version": "Corona Borealis v4.6.2 (9281)", "rules_version": 1, "anchors": []}', encoding="utf-8")
+        cf.write_text('{"version": "Corona Borealis v4.6.2 (9281)", "rules_version": 2, "anchors": []}', encoding="utf-8")
     recovered = check_mod_script_docs(
         mod_dir, snapshot_zip=snap_zip, extra_mod_dirs=[dep_mod], cache_dir=cache_dir
     )

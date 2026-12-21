@@ -43,10 +43,82 @@ const KIND_LABELS: Record<ScriptDocProblem, { label: string; cls: string }> = {
     cls: "border-slate-600 bg-slate-800/80 text-slate-300",
   },
   elsewhere: {
-    label: "Elsewhere",
+    label: "Not in Playset",
     cls: "border-sky-500/40 bg-sky-500/15 text-sky-300",
   },
 };
+
+function FindingsTable({
+  findings,
+  onInspectMod,
+}: {
+  findings: ScriptDocReportDto["findings"];
+  onInspectMod?: (registryId: string) => void;
+}) {
+  return (
+    <div className="overflow-x-auto rounded-lg border border-slate-800 bg-slate-950/60">
+      <table className="w-full text-left text-xs">
+        <thead className="border-b border-slate-800 bg-slate-900/80 text-[11px] text-slate-400 uppercase">
+          <tr>
+            <th className="px-3 py-2">Mod</th>
+            <th className="px-3 py-2">File:Line</th>
+            <th className="px-3 py-2">Name</th>
+            <th className="px-3 py-2">Context</th>
+            <th className="px-3 py-2">Kind</th>
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-slate-800/70">
+          {findings.map((f, idx) => {
+            const badge = KIND_LABELS[f.kind];
+            return (
+              <tr
+                key={`${f.registry_id}-${f.file}-${f.line}-${f.name}-${idx}`}
+                className="hover:bg-slate-900/50"
+              >
+                <td className="px-3 py-2 text-slate-200">
+                  {f.registry_id && onInspectMod ? (
+                    <button
+                      type="button"
+                      onClick={() => onInspectMod(f.registry_id)}
+                      className="text-left font-medium text-cyan-300 hover:underline"
+                    >
+                      {f.mod_name || f.registry_id}
+                    </button>
+                  ) : (
+                    <span>{f.mod_name || "—"}</span>
+                  )}
+                </td>
+                <td className="px-3 py-2 font-mono text-[11px] text-slate-300">
+                  {f.file}:{f.line}
+                </td>
+                <td className="px-3 py-2 font-mono text-[11px] font-semibold text-slate-100">
+                  {f.name}
+                </td>
+                <td className="px-3 py-2 font-mono text-[11px] text-slate-400">
+                  {f.ctx}
+                </td>
+                <td className="px-3 py-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span
+                      className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${badge.cls}`}
+                    >
+                      {badge.label}
+                    </span>
+                    {f.uncertain && f.kind !== "elsewhere" && (
+                      <span className="rounded border border-slate-600 bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300">
+                        Uncertain
+                      </span>
+                    )}
+                  </div>
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+}
 
 export function ScriptDocPanel({
   activePlaysetSlug,
@@ -131,19 +203,25 @@ export function ScriptDocPanel({
     return Array.from(set).sort((a, b) => a.localeCompare(b));
   }, [report]);
 
-  const filteredFindings = useMemo(() => {
-    if (!report) return [];
+  const { mainFindings, notInPlaysetFindings } = useMemo(() => {
+    if (!report) return { mainFindings: [], notInPlaysetFindings: [] };
     const q = searchText.trim().toLowerCase();
-    return report.findings.filter((f) => {
-      if (!showUncertain && f.uncertain) return false;
-      if (modFilter !== "all" && f.mod_name !== modFilter) return false;
-      if (kindFilter !== "all" && f.kind !== kindFilter) return false;
+    const main: ScriptDocReportDto["findings"] = [];
+    const notInPlayset: ScriptDocReportDto["findings"] = [];
+    for (const f of report.findings) {
+      if (modFilter !== "all" && f.mod_name !== modFilter) continue;
+      if (kindFilter !== "all" && f.kind !== kindFilter) continue;
       if (q) {
         const hay = `${f.name} ${f.file} ${f.mod_name}`.toLowerCase();
-        if (!hay.includes(q)) return false;
+        if (!hay.includes(q)) continue;
       }
-      return true;
-    });
+      if (f.kind === "elsewhere") {
+        notInPlayset.push(f);
+      } else if (showUncertain || !f.uncertain) {
+        main.push(f);
+      }
+    }
+    return { mainFindings: main, notInPlaysetFindings: notInPlayset };
   }, [report, showUncertain, modFilter, kindFilter, searchText]);
 
   const vanillaMissing = report !== null && !report.vanilla_available;
@@ -273,8 +351,11 @@ export function ScriptDocPanel({
               <span className="rounded border border-rose-500/40 bg-rose-500/15 px-2 py-0.5 font-mono text-rose-200">
                 BOM: {report.summary.bom}
               </span>
+              <span className="rounded border border-sky-500/40 bg-sky-500/15 px-2 py-0.5 font-mono text-sky-200">
+                Not in Playset: {report.summary.elsewhere}
+              </span>
               <span className="rounded border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 font-mono text-amber-200">
-                Uncertain: {report.summary.uncertain}
+                Uncertain: {report.summary.capitalisation + report.summary.unsure}
               </span>
               {report.truncated && (
                 <span className="rounded border border-amber-500/40 bg-amber-950/60 px-2 py-0.5 text-amber-200">
@@ -332,7 +413,7 @@ export function ScriptDocPanel({
               <option value="bom">UTF-8 BOM</option>
               <option value="capitalisation">Capitalisation</option>
               <option value="unsure">Unsure</option>
-              <option value="elsewhere">Elsewhere</option>
+              <option value="elsewhere">Not in Playset</option>
             </select>
 
             <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-200 select-none">
@@ -346,8 +427,8 @@ export function ScriptDocPanel({
             </label>
           </div>
 
-          {/* Findings table */}
-          {filteredFindings.length === 0 ? (
+          {/* Findings tables */}
+          {mainFindings.length === 0 && notInPlaysetFindings.length === 0 ? (
             <div className="flex flex-col items-center justify-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-950/20 py-10 text-xs text-emerald-200">
               <ShieldCheck className="h-5 w-5 text-emerald-400" />
               <span>
@@ -357,66 +438,29 @@ export function ScriptDocPanel({
               </span>
             </div>
           ) : (
-            <div className="overflow-x-auto rounded-lg border border-slate-800 bg-slate-950/60">
-              <table className="w-full text-left text-xs">
-                <thead className="border-b border-slate-800 bg-slate-900/80 text-[11px] text-slate-400 uppercase">
-                  <tr>
-                    <th className="px-3 py-2">Mod</th>
-                    <th className="px-3 py-2">File:Line</th>
-                    <th className="px-3 py-2">Name</th>
-                    <th className="px-3 py-2">Context</th>
-                    <th className="px-3 py-2">Kind</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-800/70">
-                  {filteredFindings.map((f, idx) => {
-                    const badge = KIND_LABELS[f.kind];
-                    return (
-                      <tr
-                        key={`${f.registry_id}-${f.file}-${f.line}-${f.name}-${idx}`}
-                        className="hover:bg-slate-900/50"
-                      >
-                        <td className="px-3 py-2 text-slate-200">
-                          {f.registry_id && onInspectMod ? (
-                            <button
-                              type="button"
-                              onClick={() => onInspectMod(f.registry_id)}
-                              className="text-left font-medium text-cyan-300 hover:underline"
-                            >
-                              {f.mod_name || f.registry_id}
-                            </button>
-                          ) : (
-                            <span>{f.mod_name || "—"}</span>
-                          )}
-                        </td>
-                        <td className="px-3 py-2 font-mono text-[11px] text-slate-300">
-                          {f.file}:{f.line}
-                        </td>
-                        <td className="px-3 py-2 font-mono text-[11px] font-semibold text-slate-100">
-                          {f.name}
-                        </td>
-                        <td className="px-3 py-2 font-mono text-[11px] text-slate-400">
-                          {f.ctx}
-                        </td>
-                        <td className="px-3 py-2">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span
-                              className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${badge.cls}`}
-                            >
-                              {badge.label}
-                            </span>
-                            {f.uncertain && (
-                              <span className="rounded border border-slate-600 bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300">
-                                Uncertain
-                              </span>
-                            )}
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+            <div className="space-y-4">
+              {mainFindings.length > 0 && (
+                <FindingsTable findings={mainFindings} onInspectMod={onInspectMod} />
+              )}
+
+              {notInPlaysetFindings.length > 0 && (
+                <section className="space-y-2">
+                  <div className="rounded-lg border border-sky-500/30 bg-sky-950/25 px-3.5 py-2 text-xs">
+                    <div className="font-semibold text-sky-200">
+                      Not defined in this playset ({notInPlaysetFindings.length})
+                    </div>
+                    <p className="mt-0.5 text-[11px] text-sky-200/80">
+                      Call-shaped names not defined by vanilla or any enabled mod. May be
+                      removed in this game version or belong to an optional mod that is
+                      not enabled.
+                    </p>
+                  </div>
+                  <FindingsTable
+                    findings={notInPlaysetFindings}
+                    onInspectMod={onInspectMod}
+                  />
+                </section>
+              )}
             </div>
           )}
         </>

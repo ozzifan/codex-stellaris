@@ -50,7 +50,7 @@ KIND_ORDER: dict[ScriptProblem, int] = {
     "elsewhere": 5,
 }
 
-CONTEXT_RULES_VERSION: int = 1
+CONTEXT_RULES_VERSION: int = 2
 MIN_CHILDREN: int = 8
 MATCH_PERCENT: int = 85
 MAX_INLINE_DEPTH: int = 16
@@ -759,7 +759,7 @@ def _learn_anchors_from_tallies(
         total = eff + trig + both + other
         if total < MIN_CHILDREN:
             continue
-        if (eff + both) * 100 >= MATCH_PERCENT * total and eff >= trig:
+        if (eff + both) * 100 >= MATCH_PERCENT * total and eff > trig:
             learned[anchor_l] = "effect"
         elif (trig + both) * 100 >= MATCH_PERCENT * total and trig > eff:
             learned[anchor_l] = "trigger"
