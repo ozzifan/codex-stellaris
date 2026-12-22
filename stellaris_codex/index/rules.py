@@ -243,7 +243,8 @@ _BASE_RULES["common/technology"] = RuleSpec(
     "LIOS", "LIOS with partial field merge for matching technology keys."
 )
 # Probed 4.6.2 (9281): the last file wins per field, omitted fields survive, and
-# advanced_authority_swap blocks from every file are kept.
+# advanced_authority_swap blocks from every file are kept. Swaps do not stack: the
+# first one whose trigger passes applies, so a later file cannot change an earlier swap.
 _BASE_RULES["common/governments/authorities"] = RuleSpec(
     "LIOS", "LIOS with partial field merge for matching authority keys."
 )
