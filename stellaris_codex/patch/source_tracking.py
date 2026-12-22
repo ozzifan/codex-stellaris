@@ -22,16 +22,24 @@ def pick_source_provenance(
     timeline: Sequence[ProvenanceEntry],
     preferred_layer: int | None,
 ) -> ProvenanceEntry | None:
-    """The preferred layer's entry if it is not a Codex patch; otherwise the first
-    non-patch entry in timeline order; otherwise None."""
+    """The preferred layer's entry if it is not a Codex patch; otherwise the highest
+    non-patch layer below it (the mod the patch overrides); otherwise the highest
+    non-patch layer; otherwise None.
+
+    Falling back to the *highest* layer matters: the lowest non-patch layer is usually
+    vanilla, and tracking vanilla would miss changes to the mod the patch really overrides.
+    """
+    non_patch = [p for p in timeline if not is_codex_patch_registry_id(p.registry_id)]
+    if not non_patch:
+        return None
     if preferred_layer is not None:
         preferred = next((p for p in timeline if p.layer_index == preferred_layer), None)
         if preferred is not None and not is_codex_patch_registry_id(preferred.registry_id):
             return preferred
-    for prov in timeline:
-        if not is_codex_patch_registry_id(prov.registry_id):
-            return prov
-    return None
+        below = [p for p in non_patch if p.layer_index < preferred_layer]
+        if below:
+            return max(below, key=lambda p: p.layer_index)
+    return max(non_patch, key=lambda p: p.layer_index)
 
 
 def object_hash_in_layer(

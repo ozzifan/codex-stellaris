@@ -2265,14 +2265,43 @@ def test_audit_baseline_patch_source_changed_counts_gates_and_evidence(tmp_path:
     descriptors = {
         "mod/src.mod": ModDescriptor("mod/src.mod", "Source Mod", path=mod_dir, supported_version="4.5.*"),
     }
+    for slug in ("stale-pack", "unknown-only", "other-playset"):
+        reg = f"mod/codex_patch_{slug}.mod"
+        (tmp_path / f"deployed_{slug}").mkdir()
+        descriptors[reg] = ModDescriptor(reg, slug, path=tmp_path / f"deployed_{slug}")
     playset = Playset(
         slug="main",
         name="Main",
         source="manual",
         updated_at="",
-        items=[PlaysetItem(type="mod", registry_id="mod/src.mod", enabled=True)],
+        items=[
+            PlaysetItem(type="mod", registry_id="mod/src.mod", enabled=True),
+            PlaysetItem(type="mod", registry_id="mod/codex_patch_stale-pack.mod", enabled=True),
+            PlaysetItem(type="mod", registry_id="mod/codex_patch_unknown-only.mod", enabled=True),
+            # Present but disabled: must be skipped like a patch from another playset.
+            PlaysetItem(type="mod", registry_id="mod/codex_patch_other-playset.mod", enabled=False),
+        ],
     )
     gv = GameVersionInfo("Cygnus v4.5.4", "4.5.4", "4.5")
+
+    # A patch for another playset: its source mod is not in this playset, so every
+    # entry would be source_not_in_playset. It must not produce a finding here.
+    ws.create_patch(name="Other Playset", slug="other-playset")
+    ws.upsert_entry(
+        "other-playset",
+        PatchEntry(
+            entry_id="o1",
+            tier="object",
+            category="common/buildings",
+            key="b_other",
+            rule="LIOS",
+            source_relpath="common/buildings/00_other.txt",
+            target_filename="zz_codex_patch_other-playset.txt",
+            content="b_other = {}\n",
+            source_registry_id="mod/elsewhere.mod",
+            source_hash="h",
+        ),
+    )
 
     report, _ = audit_baseline(
         playset=playset,
@@ -2369,15 +2398,23 @@ def test_whatif_patch_source_changed_with_active_playset_and_none_playset(tmp_pa
         ],
         compat_version="4.5",
     )
+    patch_dir = tmp_path / "deployed_patch_a"
+    patch_dir.mkdir()
     descriptors = {
         "mod/a.mod": ModDescriptor("mod/a.mod", "Mod A", path=mod_a, supported_version="4.5.*"),
+        "mod/codex_patch_patch-a.mod": ModDescriptor(
+            "mod/codex_patch_patch-a.mod", "Patch A", path=patch_dir
+        ),
     }
     playset = Playset(
         slug="main",
         name="Main",
         source="manual",
         updated_at="",
-        items=[PlaysetItem(type="mod", registry_id="mod/a.mod", enabled=True)],
+        items=[
+            PlaysetItem(type="mod", registry_id="mod/a.mod", enabled=True),
+            PlaysetItem(type="mod", registry_id="mod/codex_patch_patch-a.mod", enabled=True),
+        ],
     )
     gv = GameVersionInfo("Cygnus v4.5.4", "4.5.4", "4.5")
 

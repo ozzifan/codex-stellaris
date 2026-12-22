@@ -607,3 +607,61 @@ def test_playset_scan_zip_mod_deleted_zip_stale_docs_and_500_cap(tmp_path: Path)
     )
     assert report_missing.scanned is True
     assert report_missing.skipped_file_count == 1
+
+
+def test_cached_context_is_relearned_when_docs_change(tmp_path: Path) -> None:
+    """A context learned from stale docs must not be reused after the docs are regenerated."""
+    import dataclasses
+
+    game_dir = tmp_path / "game"
+    user_dir = tmp_path / "user"
+    _build_vanilla(game_dir)
+    _write_docs(user_dir)
+    cache_dir = tmp_path / "cache"
+
+    new_docs = load_script_docs(user_dir)
+    assert new_docs is not None
+    # Old docs: the same logs, but from before `add_resource` was documented.
+    old_effects = {k: v for k, v in new_docs.effects.items() if k != "add_resource"}
+    old_docs = dataclasses.replace(new_docs, effects=old_effects)
+
+    stale_ctx = ensure_vanilla_context(old_docs, game_dir=game_dir, cache_dir=cache_dir)
+    fresh_ctx = learn_vanilla_context(new_docs, game_dir=game_dir)
+    assert stale_ctx != fresh_ctx  # the docs really do change what is learned
+
+    # Same game version, regenerated docs: the stale cache must be ignored.
+    after_regen = ensure_vanilla_context(new_docs, game_dir=game_dir, cache_dir=cache_dir)
+    assert after_regen == fresh_ctx
+
+    # And the cache now holds the fresh context, reused on the next run.
+    assert ensure_vanilla_context(new_docs, game_dir=game_dir, cache_dir=cache_dir) == fresh_ctx
+    assert len(list(cache_dir.glob("script-doc-context-*.json"))) == 1
+
+
+def test_report_cap_keeps_findings_shown_by_default() -> None:
+    """Hidden-by-default uncertain findings must not crowd `elsewhere` out of a capped report."""
+    from stellaris_codex.validate.script_check import ScriptDocFinding, _cap_findings, _sort_findings
+
+    def make(kind: str, n: int, uncertain: bool) -> list[ScriptDocFinding]:
+        return [
+            ScriptDocFinding(
+                file=f"events/{kind}.txt", line=i + 1, name=f"{kind}_{i}", kind=kind,  # type: ignore[arg-type]
+                ctx="effect", uncertain=uncertain, mod_name="Mod",
+            )
+            for i in range(n)
+        ]
+
+    findings = _sort_findings(
+        make("unknown", 300, False) + make("unsure", 250, True) + make("elsewhere", 40, True)
+    )
+    capped = _cap_findings(findings, 500)
+    assert len(capped) == 500
+    kinds = [f.kind for f in capped]
+    assert kinds.count("unknown") == 300
+    assert kinds.count("elsewhere") == 40
+    assert kinds.count("unsure") == 160
+    assert capped == _sort_findings(capped)  # still in report order
+
+    # Under the cap nothing changes
+    small = _sort_findings(make("unsure", 3, True) + make("elsewhere", 2, True))
+    assert _cap_findings(small, 500) == small

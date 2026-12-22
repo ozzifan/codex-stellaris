@@ -461,7 +461,22 @@ def test_source_tracking_helpers():
     )
 
     assert pick_source_provenance((p_vanilla, p_mod, p_patch), 1) == p_mod
-    assert pick_source_provenance((p_vanilla, p_mod, p_patch), 2) == p_vanilla
+    assert pick_source_provenance((p_vanilla, p_mod, p_patch), 0) == p_vanilla
+    # A winning Codex patch: record the mod it overrides, not vanilla
+    assert pick_source_provenance((p_vanilla, p_mod, p_patch), 2) == p_mod
+    assert pick_source_provenance((p_vanilla, p_mod, p_patch), None) == p_mod
+    # A patch below every mod falls back to the highest non-patch layer
+    p_low_patch = ProvenanceEntry(
+        layer_index=0, mod_name="Patch", registry_id="mod/codex_patch_low.mod",
+        relpath="common/buildings/zz_codex_low.txt", start_line=1, end_line=1,
+        status="overridden", normalized_hash="hp",
+    )
+    p_mod_hi = ProvenanceEntry(
+        layer_index=3, mod_name="ModB", registry_id="mod/ugc_2.mod",
+        relpath="common/buildings/zz_c.txt", start_line=1, end_line=1,
+        status="winner", normalized_hash="h3",
+    )
+    assert pick_source_provenance((p_low_patch, p_mod_hi), 0) == p_mod_hi
     assert pick_source_provenance((p_patch,), 2) is None
 
 

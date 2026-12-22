@@ -89,10 +89,10 @@ source_hash: str = ""          # see 4.2
 | `POST /api/patches/{slug}/resolve-conflict`, file tier | `registry_id` of the chosen `ProvenanceEntry` | `sha256(raw_bytes)` of the bytes actually copied (already read in the router) |
 | `POST /api/catalog/send-to-patch` with a conflict timeline | the selected `ProvenanceEntry` | its `normalized_hash` |
 | `POST /api/catalog/send-to-patch`, single layer (no timeline) | the winner's layer | the `ObjectDef.normalized_hash` in that layer's own `manifest.files[source_relpath.lower()]` whose `start_line` matches the winner |
-| `POST /api/patches/{slug}/tech-layout` | keep the existing entry's fields if it has them; otherwise the first timeline/winner layer that is not a Codex patch | that layer's `normalized_hash` |
+| `POST /api/patches/{slug}/tech-layout` | keep the existing entry's fields if it has them; otherwise the highest timeline layer below the winner that is not a Codex patch | that layer's `normalized_hash` |
 | `POST /api/patches/{slug}/entries` (custom) | `""` | `""` |
 
-- **Never record a Codex patch as a source.** If the chosen or winning layer is any `mod/codex_patch_*.mod`, take the first non-patch layer in the timeline instead, or leave both fields empty. (A deployed patch's `~zz_codex_…` file is often the winner; recording it would make the entry its own source.)
+- **Never record a Codex patch as a source.** If the chosen or winning layer is any `mod/codex_patch_*.mod`, take the highest non-patch layer below it in the timeline instead (the mod the patch overrides; falling back to the highest non-patch layer), or leave both fields empty. Taking the first non-patch layer would usually pick vanilla and miss changes to the overridden mod. (A deployed patch's `~zz_codex_…` file is often the winner; recording it would make the entry its own source.)
 - Editing an entry's content does **not** change `source_hash`: it records what was copied, not what the patch contains.
 
 ### 4.3 Staleness check (`patch/staleness.py`, new, server-free)
