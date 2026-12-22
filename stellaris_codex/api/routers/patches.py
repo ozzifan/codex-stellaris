@@ -31,6 +31,7 @@ from stellaris_codex.patch.materializer import (
     PatchEntry,
     choose_target_filename,
     extract_referenced_local_vars,
+    reject_blocked_object_rule,
 )
 from stellaris_codex.patch.source_tracking import (
     is_codex_patch_registry_id,
@@ -367,6 +368,7 @@ def create_patch_entry(
             )
             rule = spec.rule
         if req.target_filename is not None:
+            reject_blocked_object_rule(rule, req.category)
             target_filename = req.target_filename
         else:
             target_filename = choose_target_filename(
