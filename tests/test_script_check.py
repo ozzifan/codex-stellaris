@@ -22,6 +22,7 @@ from stellaris_codex.validate.script_check import (
     _check_mod_files,
     build_script_tree,
 )
+from stellaris_codex.validate.script_docs import ScriptDocEntry, ScriptDocs
 
 _EFFECTS_LOG = """[12:00:00][effects.cpp:1]:
 == EFFECT DOCUMENTATION ==
@@ -665,3 +666,32 @@ def test_report_cap_keeps_findings_shown_by_default() -> None:
     # Under the cap nothing changes
     small = _sort_findings(make("unsure", 3, True) + make("elsewhere", 2, True))
     assert _cap_findings(small, 500) == small
+
+
+def test_policy_option_holds_settings_but_event_option_holds_effects(tmp_path: Path):
+    def entries(*names):
+        return {n: ScriptDocEntry(name=n, text=n) for n in names}
+
+    docs = ScriptDocs(
+        effects=entries("add_energy"),
+        triggers=entries("in_breach_of", "is_at_war"),
+        scopes=frozenset(),
+        source_label="test",
+        effects_mtime=None,
+        game_binary_mtime=None,
+        is_stale=False,
+    )
+    game, mod = tmp_path / "game", tmp_path / "mod"
+    policy = "p = { option = { name = a in_breach_of = { { key = r } } %s } }\n"
+    for root, extra in ((game, ""), (mod, "potential = { bogus_trigger > 5 }")):
+        (root / "common/policies").mkdir(parents=True)
+        (root / "common/policies/p.txt").write_text(policy % extra, encoding="utf-8")
+    (mod / "events").mkdir()
+    (mod / "events/e.txt").write_text(
+        "country_event = { id = t.1 option = { is_at_war = yes } }\n", encoding="utf-8"
+    )
+    found = {(f.file, f.name, f.kind) for f in check_mod_script_docs(mod, docs=docs, game_dir=game)}
+    assert found == {
+        ("common/policies/p.txt", "bogus_trigger", "unknown"),
+        ("events/e.txt", "is_at_war", "wrong_kind"),
+    }

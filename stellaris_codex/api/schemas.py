@@ -115,7 +115,7 @@ class CreatePatchEntryRequest(BaseModel):
     tier: Literal["file", "object"] = "object"
     category: str
     key: str
-    rule: str = "LIOS"
+    rule: str | None = None
     content: str = ""
     target_filename: str | None = None
     source_mod: str = "Custom"

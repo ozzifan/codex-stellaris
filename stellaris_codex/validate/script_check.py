@@ -51,7 +51,7 @@ KIND_ORDER: dict[ScriptProblem, int] = {
     "elsewhere": 5,
 }
 
-CONTEXT_RULES_VERSION: int = 2
+CONTEXT_RULES_VERSION: int = 3
 MIN_CHILDREN: int = 8
 MATCH_PERCENT: int = 85
 MAX_INLINE_DEPTH: int = 16
@@ -531,6 +531,9 @@ def _child_context(
     # 7. switch preserves context for its case blocks
     if key_l == "switch" and ctx is not None:
         return ("switch", ctx)
+    # A policy option holds settings, not effects like an event option
+    if anchor == "<common/policies>" and key_l == "option":
+        return ("<policy_option>", None)
     # 8. Dual-documented names (in both effects and triggers) resolve by current ctx before iterators
     if ctx is not None and key_l in known.effects_lower and key_l in known.triggers_lower:
         if _is_iterator(known, key_l):
