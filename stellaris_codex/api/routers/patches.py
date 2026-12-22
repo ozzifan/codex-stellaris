@@ -357,7 +357,15 @@ def create_patch_entry(
         entry_id = hashlib.sha256(
             f"{req.tier}:{req.category}:{req.key}".encode("utf-8")
         ).hexdigest()[:16]
-        rule = "LOAD_ORDER" if req.tier == "file" else req.rule
+        if req.tier == "file":
+            rule = "LOAD_ORDER"
+        elif req.rule is not None:
+            rule = req.rule
+        else:
+            _, spec = lookup_folder_rule(
+                f"{req.category.rstrip('/')}/x.txt", compat_version=state._compat_version()
+            )
+            rule = spec.rule
         if req.target_filename is not None:
             target_filename = req.target_filename
         else:

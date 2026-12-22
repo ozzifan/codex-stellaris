@@ -164,7 +164,7 @@ export function PatchBuilderView({
   const [customTier, setCustomTier] = useState<"object" | "file">("object");
   const [customCategory, setCustomCategory] = useState("common/buildings");
   const [customKey, setCustomKey] = useState("");
-  const [customRule, setCustomRule] = useState("LIOS");
+  const [customRule, setCustomRule] = useState("");
   const [customTargetFilename, setCustomTargetFilename] = useState("");
   const [customContent, setCustomContent] = useState("");
 
@@ -487,7 +487,7 @@ export function PatchBuilderView({
         tier: customTier,
         category: customCategory.trim(),
         key: customKey.trim(),
-        rule: customTier === "file" ? "LOAD_ORDER" : customRule,
+        ...(customTier === "file" ? { rule: "LOAD_ORDER" } : customRule ? { rule: customRule } : {}),
         target_filename: customTargetFilename.trim() || null,
         content: customContent,
       });
@@ -866,10 +866,12 @@ export function PatchBuilderView({
                       />
                       {customTier === "object" ? (
                         <select
+                          aria-label="Load rule"
                           value={customRule}
                           onChange={(e) => setCustomRule(e.target.value)}
                           className="rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 font-mono text-xs text-slate-100"
                         >
+                          <option value="">Auto (folder rule)</option>
                           <option value="LIOS">LIOS</option>
                           <option value="FIOS">FIOS</option>
                           <option value="LOCA_REPLACE">LOCA_REPLACE</option>

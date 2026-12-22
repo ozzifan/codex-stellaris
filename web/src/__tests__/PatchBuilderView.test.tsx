@@ -20,6 +20,7 @@ vi.mock("../api/client", () => {
     api: {
       getPatch: vi.fn(),
       getPatchesHistory: vi.fn(),
+      createPatchEntry: vi.fn(),
       updatePatchEntry: vi.fn(),
       deletePatchEntry: vi.fn(),
     },
@@ -348,5 +349,71 @@ describe("PatchBuilderView staleness badges and Re-save", () => {
     await waitFor(() => expect(onToast).toHaveBeenCalledWith("err", "Cannot choose filename"));
     expect(screen.getAllByText("Rule changed").length).toBeGreaterThanOrEqual(1);
     expect(screen.getByDisplayValue("unsaved text")).toBeTruthy();
+  });
+
+  it("omits rule when Add Custom Entry stays on Auto (folder rule)", async () => {
+    vi.mocked(api.getPatchesHistory).mockResolvedValue({ commits: [] } as never);
+    vi.mocked(api.getPatch).mockResolvedValue(detail("p", []));
+    vi.mocked(api.createPatchEntry).mockResolvedValue({
+      entry: entry("e2", "x = { }\n", "t2", {
+        tier: "object",
+        category: "common/component_templates",
+        key: "X",
+        rule: "FIOS",
+        target_filename: "!00_codex_p.txt",
+      }),
+      patch: detail("p", []),
+    } as never);
+
+    renderView();
+    fireEvent.click(await screen.findByRole("button", { name: "Add Custom Entry" }));
+    fireEvent.change(screen.getByPlaceholderText("Category (e.g. common/buildings)"), {
+      target: { value: "common/component_templates" },
+    });
+    fireEvent.change(screen.getByPlaceholderText("Object key or relpath"), {
+      target: { value: "X" },
+    });
+    const ruleSelect = screen.getByLabelText("Load rule") as HTMLSelectElement;
+    expect(ruleSelect.value).toBe("");
+    fireEvent.click(screen.getByRole("button", { name: "Add & Commit" }));
+
+    await waitFor(() => expect(api.createPatchEntry).toHaveBeenCalled());
+    const payload = vi.mocked(api.createPatchEntry).mock.calls[0][1];
+    expect(payload).not.toHaveProperty("rule");
+    expect(payload.category).toBe("common/component_templates");
+    expect(payload.key).toBe("X");
+  });
+
+  it("sends explicit rule when overriding Auto (folder rule) in Add Custom Entry", async () => {
+    vi.mocked(api.getPatchesHistory).mockResolvedValue({ commits: [] } as never);
+    vi.mocked(api.getPatch).mockResolvedValue(detail("p", []));
+    vi.mocked(api.createPatchEntry).mockResolvedValue({
+      entry: entry("e3", "x = { }\n", "t3", {
+        tier: "object",
+        category: "common/buildings",
+        key: "Y",
+        rule: "FIOS",
+        target_filename: "!00_codex_p.txt",
+      }),
+      patch: detail("p", []),
+    } as never);
+
+    renderView();
+    fireEvent.click(await screen.findByRole("button", { name: "Add Custom Entry" }));
+    fireEvent.change(screen.getByPlaceholderText("Category (e.g. common/buildings)"), {
+      target: { value: "common/buildings" },
+    });
+    fireEvent.change(screen.getByPlaceholderText("Object key or relpath"), {
+      target: { value: "Y" },
+    });
+    fireEvent.change(screen.getByLabelText("Load rule"), { target: { value: "FIOS" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add & Commit" }));
+
+    await waitFor(() => expect(api.createPatchEntry).toHaveBeenCalled());
+    expect(vi.mocked(api.createPatchEntry).mock.calls[0][1]).toMatchObject({
+      category: "common/buildings",
+      key: "Y",
+      rule: "FIOS",
+    });
   });
 });

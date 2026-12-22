@@ -4359,5 +4359,44 @@ def test_resave_rule_roundtrip_event_chains_and_put_guards(tmp_path: Path):
     assert r_file_rule.status_code == 400
 
 
+@pytest.mark.parametrize(
+    ("category", "rule", "prefix"),
+    [
+        ("common/component_templates", "FIOS", "!00_"),
+        ("common/buildings", "LIOS", "~zz_"),
+    ],
+)
+def test_custom_entry_uses_folder_rule_when_rule_is_omitted(tmp_path: Path, category, rule, prefix):
+    game, user, data = _setup_fixture_env(tmp_path)
+    app = create_app(paths=discover_paths(game_dir=game, user_dir=user), data_root=data)
+    client = TestClient(app, base_url="http://127.0.0.1:8765", headers={"X-Codex-Request": "1"})
+    assert client.post("/api/patches", json={"name": "P", "slug": "p"}).status_code == 200
+    res = client.post(
+        "/api/patches/p/entries",
+        json={"tier": "object", "category": category, "key": "X", "content": "x = { }\n"},
+    )
+    assert res.status_code == 200, res.text
+    entry = res.json()["entry"]
+    assert entry["rule"] == rule
+    assert entry["target_filename"].startswith(prefix)
+
+
+def test_custom_entry_in_duplicates_folder_is_refused_when_rule_is_omitted(tmp_path: Path):
+    game, user, data = _setup_fixture_env(tmp_path)
+    app = create_app(paths=discover_paths(game_dir=game, user_dir=user), data_root=data)
+    client = TestClient(app, base_url="http://127.0.0.1:8765", headers={"X-Codex-Request": "1"})
+    assert client.post("/api/patches", json={"name": "P", "slug": "p"}).status_code == 200
+    res = client.post(
+        "/api/patches/p/entries",
+        json={
+            "tier": "object",
+            "category": "common/start_screen_messages",
+            "key": "X",
+            "content": "x = { }\n",
+        },
+    )
+    assert res.status_code == 400
+
+
 
 
