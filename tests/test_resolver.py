@@ -37,7 +37,7 @@ def test_rules_longest_prefix_and_version_aware_traits():
     _, spec_prescripted = lookup_folder_rule("prescripted_countries/00_prescripted.txt", "4.5")
     _, spec_unk = lookup_folder_rule("common/some_future_folder/foo.txt", "4.5")
     assert spec_civics.rule == "LIOS"
-    assert spec_auth.rule == "FIOS"
+    assert spec_auth.rule == "LIOS"
     assert spec_traits_45.rule == "FIOS"
     assert spec_traits_46.rule == "LIOS"
     assert spec_loc_rep.rule == "LOCA_REPLACE"
@@ -53,7 +53,7 @@ def test_probed_folder_rules():
     assert lookup_folder_rule("common/start_screen_messages/00_ssm.txt", "4.6")[1].rule == "DUPL"
     assert lookup_folder_rule("common/scripted_loc/00_loc.txt", "4.6")[1].rule == "FIOS"
     assert lookup_folder_rule("common/ship_behaviors/00_b.txt", "4.6")[1].rule == "FIOS"
-    assert lookup_folder_rule("common/governments/authorities/00_auth.txt", "4.6")[1].rule == "FIOS"
+    assert lookup_folder_rule("common/governments/authorities/00_auth.txt", "4.6")[1].rule == "LIOS"
     cat, _ = lookup_folder_rule("common/event_chains/sub/00_chains.txt", "4.6")
     assert cat == "common/event_chains"
 
@@ -80,6 +80,19 @@ def test_event_chains_fios_named_patch_loses_to_vanilla(tmp_path: Path):
     assert c.rule == "LIOS"
     assert c.winner_layer == 0
     assert c.scope == "vanilla_wins"
+
+
+def test_authorities_last_file_wins(tmp_path: Path):
+    vanilla = _make_layer(tmp_path, "Vanilla", 0, {
+        "common/governments/authorities/00_authorities.txt": "auth_x = { election_type = none }\n",
+    })
+    mod = _make_layer(tmp_path, "ModA", 1, {
+        "common/governments/authorities/zz_mod.txt": "auth_x = { election_type = democratic }\n",
+    })
+    idx = resolve_world_index([vanilla, mod], compat_version="4.6")
+    c = next(c for c in idx.conflicts if c.tier == "object" and c.key == "auth_x")
+    assert c.winner_layer == 1
+    assert c.scope == "vanilla_override"
 
 
 def test_start_screen_messages_are_dupl(tmp_path: Path):

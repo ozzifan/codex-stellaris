@@ -90,7 +90,7 @@ When two mods use **different filenames** inside the same folder (for example, `
 
 In folders where every block is named after its type (such as `weapon_component_template` in `common/component_templates/`), the object ID is the block's `key` or `name` field.
 
-- **`LIOS` (Last In, Only Served):** Most `common/` folders (buildings, technologies, civics, districts, edicts, defines, etc., plus `common/traits` on Stellaris 4.6+). The **last** filename in ASCII order (`z_` beats `a_`) wins for that object ID.
+- **`LIOS` (Last In, Only Served):** Most `common/` folders (buildings, technologies, civics, districts, edicts, defines, etc., plus `common/traits` on Stellaris 4.6+). The **last** filename in ASCII order (`z_` beats `a_`) wins for that object ID. In `common/technology` and `common/governments/authorities`, fields the last file leaves out keep their earlier value.
 - **`FIOS` (First In, Only Served):** Folders such as `events/`, `common/component_templates/`, `common/scripted_variables/`, `common/solar_system_initializers/`, and `common/traits/` (before Stellaris 4.6). The **first** filename in ASCII order (`00_` beats `zz_`) wins for that object ID.
 - **`MERGE` (Additive Merge):** Folders where blocks with the same key are merged additively across files rather than one overwriting the other (`common/on_actions`, `common/country_limits/ownership_limits`, and `common/random_names/base`).
 - **`DUPL` (Duplicate Allowed):** Folders where duplicate definitions are permitted or handled independently by the engine (`common/name_lists`, `common/diplo_phrases`, `common/strategic_resources`, `common/terraform`).

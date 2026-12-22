@@ -5,6 +5,7 @@ All notable changes to **Codex: Stellaris** will be documented in this file.
 ## [Unreleased]
 
 ### Fixed
+- **Government authorities use the last file, not the first (`index/rules.py`):** `common/governments/authorities` now uses LIOS, as observed on Stellaris 4.6.2: the last file wins for each field it sets, and fields it leaves out keep their earlier value. Conflicts & Overrides previously named the wrong winner, and object patches got a `!00_` filename that loads too early. Existing authority patch entries are flagged as **rule changed**; use **Re-save with current rule** in Patch Builder, then redeploy. Accepted authority conflicts whose winner flips will reappear as unreviewed.
 - **Custom patch entry filename override bypassing `MERGE`/`DUPL` refusal (`patch/materializer.py`, `api/routers/patches.py`):** `POST /api/patches/{slug}/entries` now rejects blocked object-tier rules (`MERGE`, `DUPL`, `REPLACE_PATH`) even when `target_filename` is supplied, via a shared `reject_blocked_object_rule` helper (manual non-blocked rules like `LIOS` and file-tier entries are still accepted). Existing entries already saved this way are not modified or flagged—delete them and re-add them as a full-file override.
 
 ## [0.1.0-beta.5] - 2026-12-22

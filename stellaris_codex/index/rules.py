@@ -207,7 +207,6 @@ _FIOS_FOLDERS: tuple[str, ...] = (
     "common/component_sets",
     "common/component_templates",
     "common/global_ship_designs",
-    "common/governments/authorities",
     "common/scripted_loc",  # Probed 4.6.2 (9281): only the 00_ copy was validated -> FIOS confirmed
     "common/scripted_variables",
     "common/ship_behaviors",
@@ -242,6 +241,11 @@ for _p in _LIOS_COMMON_FOLDERS:
     _BASE_RULES[_p] = RuleSpec("LIOS")
 _BASE_RULES["common/technology"] = RuleSpec(
     "LIOS", "LIOS with partial field merge for matching technology keys."
+)
+# Probed 4.6.2 (9281): the last file wins per field, omitted fields survive, and
+# advanced_authority_swap blocks from every file are kept.
+_BASE_RULES["common/governments/authorities"] = RuleSpec(
+    "LIOS", "LIOS with partial field merge for matching authority keys."
 )
 _BASE_RULES["prescripted_countries"] = RuleSpec("LIOS", "Prescripted empires")
 for _p in _FIOS_FOLDERS:
