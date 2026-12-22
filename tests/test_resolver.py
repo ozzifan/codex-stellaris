@@ -5,6 +5,7 @@ from stellaris_codex.index.cache import LayerManifest, build_or_load_layer_manif
 from stellaris_codex.index.vfs import build_vfs_plan
 from stellaris_codex.model.types import FileEntry
 from stellaris_codex.index.resolver import read_layer_lines, resolve_world_index, VfsLayerInput
+from stellaris_codex.patch.materializer import choose_target_filename
 
 
 def _make_layer(tmp_path: Path, name: str, idx: int, files: dict[str, str], replace_paths: list[str] | None = None) -> VfsLayerInput:
@@ -93,6 +94,14 @@ def test_authorities_last_file_wins(tmp_path: Path):
     c = next(c for c in idx.conflicts if c.tier == "object" and c.key == "auth_x")
     assert c.winner_layer == 1
     assert c.scope == "vanilla_override"
+
+
+def test_authorities_patch_filename_sorts_last():
+    category, spec = lookup_folder_rule("common/governments/authorities/zz_mod.txt", "4.6")
+    existing = ["00_authorities.txt", "zz_mod.txt"]
+    name = choose_target_filename(spec.rule, category, "demo", existing, "common/governments/authorities/zz_mod.txt")
+    assert name == "~zz_codex_demo.txt"
+    assert max([*existing, name], key=str.encode) == name
 
 
 def test_start_screen_messages_are_dupl(tmp_path: Path):
