@@ -4,6 +4,9 @@ All notable changes to **Codex: Stellaris** will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- **Custom patch entry filename override bypassing `MERGE`/`DUPL` refusal (`patch/materializer.py`, `api/routers/patches.py`):** `POST /api/patches/{slug}/entries` now rejects blocked object-tier rules (`MERGE`, `DUPL`, `REPLACE_PATH`) even when `target_filename` is supplied, via a shared `reject_blocked_object_rule` helper (manual non-blocked rules like `LIOS` and file-tier entries are still accepted). Existing entries already saved this way are not modified or flagged—delete them and re-add them as a full-file override.
+
 ## [0.1.0-beta.5] - 2026-12-22
 
 Fifth public pre-release, for testing. Python package version `0.1.0b5`.

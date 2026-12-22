@@ -165,16 +165,9 @@ def _select_lios_filename(
     return candidate
 
 
-def choose_target_filename(
-    rule: str,
-    category: str,
-    slug: str,
-    existing_basenames: list[str],
-    source_relpath: str = "",
-) -> str:
-    """Choose a deterministic winning filename (or exact relpath for LOAD_ORDER)."""
+def reject_blocked_object_rule(rule: str, category: str) -> None:
+    """Raise when a folder's rule makes object-level new files load twice."""
     rule_upper = rule.strip().upper()
-
     if rule_upper in _BLOCKED_OBJECT_RULES:
         raise FilenameSelectionError(
             status_code=400,
@@ -184,6 +177,18 @@ def choose_target_filename(
                 "Use a Tier 1 full-file override instead."
             ),
         )
+
+
+def choose_target_filename(
+    rule: str,
+    category: str,
+    slug: str,
+    existing_basenames: list[str],
+    source_relpath: str = "",
+) -> str:
+    """Choose a deterministic winning filename (or exact relpath for LOAD_ORDER)."""
+    rule_upper = rule.strip().upper()
+    reject_blocked_object_rule(rule, category)
 
     if rule_upper == "LOAD_ORDER":
         return _validate_safe_relpath(source_relpath)

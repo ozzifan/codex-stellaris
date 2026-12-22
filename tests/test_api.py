@@ -4398,5 +4398,32 @@ def test_custom_entry_in_duplicates_folder_is_refused_when_rule_is_omitted(tmp_p
     assert res.status_code == 400
 
 
+@pytest.mark.parametrize(
+    ("payload", "status"),
+    [
+        ({"category": "common/on_actions"}, 400),
+        ({"category": "common/start_screen_messages"}, 400),
+        ({"category": "common/on_actions", "rule": "MERGE"}, 400),
+        ({"category": "common/component_templates"}, 200),
+        ({"tier": "file", "category": "common/on_actions"}, 200),
+    ],
+)
+def test_custom_entry_with_typed_filename_keeps_the_folder_refusal(tmp_path: Path, payload, status):
+    game, user, data = _setup_fixture_env(tmp_path)
+    app = create_app(paths=discover_paths(game_dir=game, user_dir=user), data_root=data)
+    client = TestClient(app, base_url="http://127.0.0.1:8765", headers={"X-Codex-Request": "1"})
+    assert client.post("/api/patches", json={"name": "P", "slug": "p"}).status_code == 200
+    is_file = payload.get("tier") == "file"
+    name = "common/on_actions/00_on_actions.txt" if is_file else "zz_mine.txt"
+    res = client.post(
+        "/api/patches/p/entries",
+        json={"key": "X", "content": "x = { }\n", "target_filename": name, **payload},
+    )
+    assert res.status_code == status, res.text
+    if status == 400:
+        assert "full-file override" in res.json()["detail"]["reason"]
+        assert client.get("/api/patches/p").json()["entries"] == []
+
+
 
 
