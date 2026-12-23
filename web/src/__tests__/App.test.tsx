@@ -73,6 +73,9 @@ vi.mock("../api/client", () => {
       deleteModLink: vi.fn(),
       markModLinkChecked: vi.fn(),
       updateModNotes: vi.fn(),
+      listCampaignSaves: vi.fn(),
+      restoreCampaignSave: vi.fn(),
+      resumeCampaignSave: vi.fn(),
     },
   };
 });
@@ -247,6 +250,10 @@ describe("App smoke tests", () => {
     });
     vi.mocked(api.refreshSteam).mockResolvedValue({
       refreshed_count: 1,
+      warnings: [],
+    });
+    vi.mocked(api.listCampaignSaves).mockResolvedValue({
+      campaigns: [],
       warnings: [],
     });
   });
@@ -2125,6 +2132,10 @@ describe("Simple/Advanced UI mode", () => {
       refreshed_count: 1,
       warnings: [],
     });
+    vi.mocked(api.listCampaignSaves).mockResolvedValue({
+      campaigns: [],
+      warnings: [],
+    });
   });
 
   afterEach(() => {
@@ -2385,7 +2396,7 @@ describe("Simple/Advanced UI mode", () => {
     );
     expect(screen.getByDisplayValue("tech_alpha = { cost = 999 }")).toBeInTheDocument();
 
-    // 3. jumpToTab via Manage links -> View Mod Conflicts: cancel preserves edits
+    // 3. jumpToTab via Manage links -> View Mod Conflicts: cancel preserves edits AND keeps drawer open
     fireEvent.click(manageLinksBtn);
     const viewConflictsBtn = await screen.findByRole("button", { name: /View Mod Conflicts/i });
     confirmSpy.mockReturnValueOnce(false);
@@ -2394,6 +2405,7 @@ describe("Simple/Advanced UI mode", () => {
       "You have unsaved changes to this entry. Discard them?",
     );
     expect(screen.getByDisplayValue("tech_alpha = { cost = 999 }")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /View Mod Conflicts/i })).toBeInTheDocument();
 
     // 4. Confirm switch to Load Order, trigger a fresh Manage links toast, then confirm jumpToTab from Patch Builder -> Back to Patch Builder
     confirmSpy.mockReturnValueOnce(true);
@@ -2466,5 +2478,28 @@ describe("Simple/Advanced UI mode", () => {
     confirmSpy.mockReturnValueOnce(true);
     fireEvent.click(screen.getByRole("tab", { name: /Load Order/i }));
     expect(await screen.findByText("Alpha Mod")).toBeInTheDocument();
+  });
+
+  it("shows Resume button and opens CampaignResumeModal in both Simple and Advanced modes", async () => {
+    vi.mocked(api.getStatus).mockResolvedValue(makeStatus());
+    window.localStorage.setItem("codex.uiMode", "simple");
+
+    render(<App />);
+    expect(await screen.findByText("Alpha Mod")).toBeInTheDocument();
+
+    // Simple mode
+    const simpleResumeBtn = screen.getByRole("button", { name: "Resume" });
+    fireEvent.click(simpleResumeBtn);
+    expect(await screen.findByRole("dialog", { name: "Resume Campaign" })).toBeInTheDocument();
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "Resume Campaign" })).not.toBeInTheDocument();
+    });
+
+    // Switch to Advanced mode
+    fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
+    const advResumeBtn = await screen.findByRole("button", { name: "Resume" });
+    fireEvent.click(advResumeBtn);
+    expect(await screen.findByRole("dialog", { name: "Resume Campaign" })).toBeInTheDocument();
   });
 });
