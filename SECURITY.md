@@ -2,7 +2,7 @@
 
 ## Local-Server Threat Model
 
-**Codex: Stellaris** runs a local FastAPI web server on `127.0.0.1:8765` by default. Because it reads and writes Paradox Launcher files (`dlc_load.json`, `launcher-v2.sqlite`), synchronizes Steam Workshop `ugc_<id>.mod` descriptors, and deploys patch mods to your local `<user_dir>/mod/` directory, it includes:
+**Codex: Stellaris** runs a local FastAPI web server on `127.0.0.1:8765` by default. Because it reads and writes Paradox Launcher files (`dlc_load.json`, `launcher-v2.sqlite`, and `<user_dir>/continue_game.json`), synchronizes Steam Workshop `ugc_<id>.mod` descriptors, and deploys patch mods to your local `<user_dir>/mod/` directory, it includes:
 
 - **Host allowlist:** restricts accepted `Host` headers to `127.0.0.1`, `localhost`, and `[::1]` by default to prevent DNS-rebinding attacks. When bound to `0.0.0.0` or `::`, DNS-rebinding protection remains active for loopback, the machine's hostname, and local network interface IPs; pass `--allow-host <hostname>` to authorize additional custom hostnames (avoid `--allow-host '*'`, which disables `Host` checking).
 - **CSRF guard:** mutating `/api/*` requests verify same-origin headers, reject `Sec-Fetch-Site: cross-site`, and require `X-Codex-Request: 1`.
