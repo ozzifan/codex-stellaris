@@ -1065,7 +1065,11 @@ describe("Views smoke tests", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /Move Dependents Down/i }));
     await waitFor(() => {
-      expect(api.previewFixDependencies).toHaveBeenCalledWith("default", "move_dependents_down");
+      expect(api.previewFixDependencies).toHaveBeenCalledWith(
+        "default",
+        "move_dependents_down",
+        true,
+      );
     });
     expect(await screen.findByText("Resolved: 1")).toBeInTheDocument();
 
@@ -1075,6 +1079,49 @@ describe("Views smoke tests", () => {
     });
     expect(onApplied).toHaveBeenCalledTimes(1);
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("FixDependenciesModal omits what-if conflict delta and passes false in Simple Mode", async () => {
+    vi.mocked(api.previewFixDependencies).mockResolvedValueOnce({
+      strategy_requested: "minimal",
+      strategy_used: "move_requirements_up",
+      moves: [
+        {
+          registry_id: "mod_patch",
+          mod_name: "UI Patch",
+          from_pos: 3,
+          to_pos: 12,
+          direction: "down",
+          anchor_registry_id: "mod_ui",
+          anchor_mod_name: "UI Overhaul Dynamic",
+          match_kind: "jaccard",
+          dependencies: ["UI Overhaul"],
+        },
+      ],
+      reordered_items: [],
+      baseline_enabled_order: ["mod_patch", "mod_ui"],
+      plan_enabled_order: ["mod_ui", "mod_patch"],
+      initial_late_count: 1,
+      remaining_late_count: 0,
+      cycles: [],
+      whatif_summary: null,
+      simulated_enabled_order: ["mod_ui", "mod_patch"],
+    });
+
+    render(
+      <FixDependenciesModal
+        open={true}
+        playsetSlug="default"
+        playsetName="Default"
+        simpleMode={true}
+        onClose={vi.fn()}
+        onApplied={vi.fn()}
+      />,
+    );
+
+    expect(await screen.findByText("UI Overhaul Dynamic")).toBeInTheDocument();
+    expect(api.previewFixDependencies).toHaveBeenCalledWith("default", "minimal", false);
+    expect(screen.queryByText(/What-If Conflict Delta/i)).not.toBeInTheDocument();
   });
 
   it("TopBar lets the user select a target game version or reset to Auto", async () => {
