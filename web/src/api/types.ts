@@ -99,6 +99,8 @@ export interface PlaysetDetail {
   source: string;
   updated_at: string;
   items: PlaysetItemDto[];
+  link_moves?: LinkMoveDto[];
+  link_warnings?: string[];
 }
 
 export interface CreatePlaysetResponse extends PlaysetDetail {
@@ -138,6 +140,8 @@ export interface ApplyPlaysetResponse {
   sqlite_updated: boolean;
   backups: string[];
   skipped_unregistered_mods: string[];
+  link_moves?: LinkMoveDto[];
+  link_warnings?: string[];
 }
 
 export interface SteamMetaDto {
@@ -338,6 +342,10 @@ export interface RelativeReorderResponse {
   }[];
   replace_path_crossings: number;
   invalidates_caches: boolean;
+  link_moves?: LinkMoveDto[];
+  link_warnings?: string[];
+  undone_by_link?: boolean;
+  undone_by_link_detail?: string | null;
 }
 
 export type MergeFieldStatus =
@@ -500,6 +508,8 @@ export interface DeployPatchResponse {
   mod_file: string;
   last_deployed_sha: string | null;
   last_deployed_at: string;
+  link_moves?: LinkMoveDto[];
+  link_warnings?: string[];
 }
 
 export interface UndeployPatchResponse {
@@ -650,6 +660,8 @@ export interface WhatIfReport {
     resolved_findings: AuditFinding[];
   };
   simulated_enabled_order: string[];
+  link_moves?: LinkMoveDto[];
+  link_warnings?: string[];
 }
 
 export interface CatalogCategory {
@@ -859,7 +871,75 @@ export type SnapshotReason =
   | "manual"
   | "pre_restore"
   | "pre_fix_deps"
-  | "pre_reorder_conflict";
+  | "pre_reorder_conflict"
+  | "pre_enforce_links";
+
+export type ModLinkSource = "user" | "steam" | "patch";
+
+export interface LinkMoveDto {
+  registry_id: string;
+  mod_name: string;
+  anchor_registry_id: string;
+  anchor_mod_name: string;
+  from_pos: number;
+  to_pos: number;
+}
+
+export interface LoadAfterLinkDto {
+  target: string;
+  target_name: string;
+  source: ModLinkSource;
+  quote: string;
+  mod_updated: number | null;
+  target_updated: number | null;
+  mod_updated_changed: boolean;
+  target_updated_changed: boolean;
+  check_again: boolean;
+  in_cycle: boolean;
+}
+
+export interface LoadBeforeLinkDto {
+  dependent: string;
+  dependent_name: string;
+  source: ModLinkSource;
+  check_again: boolean;
+  in_cycle: boolean;
+}
+
+export interface ModRecordDto {
+  registry_id: string;
+  notes: string;
+  load_after: LoadAfterLinkDto[];
+  load_before: LoadBeforeLinkDto[];
+  check_again_count: number;
+  in_cycle: boolean;
+}
+
+export interface ModRecordsResponse {
+  records: Record<string, ModRecordDto>;
+  warnings: string[];
+}
+
+export interface PairOutcomeDto {
+  both_enabled: boolean;
+  moved: boolean;
+  total: number;
+  a_wins: number;
+  b_wins_needs_patch: number;
+  other_wins: number;
+  winners_changed: number;
+}
+
+export interface CreateModLinkResponse extends ModRecordsResponse {
+  link_moves: LinkMoveDto[];
+  playset_updated: boolean;
+  pair_outcome: PairOutcomeDto;
+  warning?: string;
+}
+
+export interface DeleteModLinkResponse extends ModRecordsResponse {
+  removed: boolean;
+}
 
 export interface PlaysetSnapshotDto {
   snapshot_id: string;

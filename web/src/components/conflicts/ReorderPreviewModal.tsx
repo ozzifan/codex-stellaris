@@ -120,6 +120,8 @@ export function ReorderPreviewModal({
     preview &&
       (preview.new_late_dependencies.length > 0 || preview.replace_path_crossings > 0),
   );
+  const undoneByLink = Boolean(preview?.undone_by_link);
+  const linkRefused = undoneByLink || Boolean(applyError);
 
   const handleSelectLoser = (nextReg: string) => {
     setSelectedLoserReg(nextReg);
@@ -151,13 +153,17 @@ export function ReorderPreviewModal({
       onClose();
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) {
-        // The playset or its warnings changed since the preview: refresh it so the user sees
-        // the current impact (and the override checkbox if it is now needed) before retrying.
-        setOverrideChecked(false);
-        setRefreshNotice(
-          "The load order changed since this preview, so it has been refreshed. Check it and apply again.",
-        );
-        setPreviewNonce((n) => n + 1);
+        if (err.preview?.undone_by_link === true) {
+          setApplyError(err.detail);
+        } else {
+          // The playset or its warnings changed since the preview: refresh it so the user sees
+          // the current impact (and the override checkbox if it is now needed) before retrying.
+          setOverrideChecked(false);
+          setRefreshNotice(
+            "The load order changed since this preview, so it has been refreshed. Check it and apply again.",
+          );
+          setPreviewNonce((n) => n + 1);
+        }
       } else {
         setApplyError(err instanceof ApiError ? err.detail : "Failed to apply load-order move.");
       }
@@ -377,6 +383,39 @@ export function ReorderPreviewModal({
               </div>
             )}
 
+            {preview.undone_by_link && (
+              <div className="flex items-start gap-2 rounded-lg border border-amber-500/50 bg-amber-950/40 p-3.5 text-amber-100">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+                <div className="space-y-1">
+                  <div className="font-semibold text-amber-200">
+                    Blocked by Always Load After Link
+                  </div>
+                  <p className="text-[11px] text-amber-200/90">
+                    {preview.undone_by_link_detail ||
+                      "This reorder would be undone by an active Always Load After link."}
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {!preview.undone_by_link && (preview.link_moves?.length ?? 0) > 0 && (
+              <div className="flex items-start gap-2 rounded-lg border border-cyan-500/35 bg-cyan-950/30 px-3 py-2 text-[11px] text-cyan-100">
+                <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-cyan-400" />
+                <div className="space-y-1">
+                  <div className="font-semibold text-cyan-200">
+                    Linked mod(s) that will move along
+                  </div>
+                  <ul className="list-inside list-disc space-y-0.5 text-cyan-100/90">
+                    {(preview.link_moves ?? []).map((m) => (
+                      <li key={`${m.registry_id}->${m.anchor_registry_id}`}>
+                        {m.mod_name} below {m.anchor_mod_name}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              </div>
+            )}
+
             {hasViolations && (
               <div className="space-y-2.5 rounded-lg border border-rose-500/50 bg-rose-950/40 p-3.5 text-rose-100">
                 <div className="flex items-start gap-2">
@@ -458,6 +497,7 @@ export function ReorderPreviewModal({
             applying ||
             previewLoading ||
             !preview ||
+            linkRefused ||
             (hasViolations && !overrideChecked)
           }
           onClick={() => void handleApply()}

@@ -20,6 +20,7 @@ import {
   Hash,
   History,
   Layers,
+  Link2,
   MoreHorizontal,
   Pencil,
   Plus,
@@ -33,6 +34,8 @@ import {
 } from "lucide-react";
 import { api, ApiError } from "../api/client";
 import type {
+  ModRecordDto,
+  ModRecordsResponse,
   ModSummary,
   ParadoxStatus,
   PlaysetDetail,
@@ -40,6 +43,7 @@ import type {
   PlaysetSummary,
   VersionStatus,
 } from "../api/types";
+import { appendLinkMovesSummary, formatPairOutcomeToast } from "../utils/modRecords";
 import { FixDependenciesModal } from "../components/FixDependenciesModal";
 import type { ImportMode } from "../components/ImportModal";
 import { ModContextMenu } from "../components/ModContextMenu";
@@ -61,7 +65,13 @@ interface LoadOrderViewProps {
   busyAction: string | null;
   playsets?: PlaysetSummary[];
   paradoxStatus?: ParadoxStatus | null;
-  onUpdateItems: (items: PlaysetItemDto[]) => Promise<void>;
+  modRecords?: Record<string, ModRecordDto>;
+  onModRecordsChanged?: (res: ModRecordsResponse) => void;
+  onRefreshAll?: () => Promise<void> | void;
+  onUpdateItems: (
+    items: PlaysetItemDto[],
+    options?: { draggedRegistryId?: string },
+  ) => Promise<void>;
   onOpenImport: (mode: ImportMode) => void;
   onRefreshSteam: () => Promise<void>;
   onSyncWorkshop?: () => Promise<void>;
@@ -188,6 +198,9 @@ export function LoadOrderView({
   busyAction,
   playsets = [],
   paradoxStatus = null,
+  modRecords = {},
+  onModRecordsChanged,
+  onRefreshAll,
   onUpdateItems,
   onOpenImport,
   onRefreshSteam,
@@ -236,6 +249,11 @@ export function LoadOrderView({
   const [undoing, setUndoing] = useState(false);
   const [toolError, setToolError] = useState<string | null>(null);
   const [toolNotice, setToolNotice] = useState<string | null>(null);
+  const [pickLinkMode, setPickLinkMode] = useState<{
+    sourceRegistryId: string;
+    direction: "after" | "before";
+  } | null>(null);
+  const [linking, setLinking] = useState(false);
 
   const modsById = useMemo(() => {
     const map = new Map<string, ModSummary>();
@@ -255,6 +273,7 @@ export function LoadOrderView({
     setAddModSearch("");
     setSelectedAddModId("");
     setContextMenu(null);
+    setPickLinkMode(null);
   }, [playset?.slug]);
 
   const presentRegistryIds = useMemo(() => {
@@ -409,7 +428,8 @@ export function LoadOrderView({
     const next = [...items];
     const [moved] = next.splice(fromIdx, 1);
     next.splice(toIdx, 0, moved);
-    void onUpdateItems(next);
+    const draggedRegistryId = moved.type === "mod" ? (moved.registry_id ?? undefined) : undefined;
+    void onUpdateItems(next, draggedRegistryId ? { draggedRegistryId } : undefined);
   };
 
   const moveToTargetPosition = (fromIdx: number, rawPos: string) => {
@@ -567,6 +587,48 @@ export function LoadOrderView({
       mod: rowItem.registry_id ? modsById.get(rowItem.registry_id) : undefined,
     };
   }, [contextMenu, items, modsById]);
+
+  useEffect(() => {
+    if (!pickLinkMode) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !linking && !activeContextMenu) {
+        setPickLinkMode(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [pickLinkMode, linking, activeContextMenu]);
+
+  const handlePickRowTarget = async (clickedRegId: string) => {
+    if (!pickLinkMode || linking || !clickedRegId) return;
+    if (clickedRegId === pickLinkMode.sourceRegistryId) return;
+    const modA =
+      pickLinkMode.direction === "after" ? pickLinkMode.sourceRegistryId : clickedRegId;
+    const modB =
+      pickLinkMode.direction === "after" ? clickedRegId : pickLinkMode.sourceRegistryId;
+    const modAName = modsById.get(modA)?.name ?? modA;
+    const modBName = modsById.get(modB)?.name ?? modB;
+    setLinking(true);
+    try {
+      const res = await api.createModLink(modA, modB);
+      onModRecordsChanged?.(res);
+      if (res.playset_updated) {
+        await onRefreshAll?.();
+      }
+      const baseMsg = formatPairOutcomeToast(modAName, modBName, res.pair_outcome);
+      const msg = res.warning ? `${baseMsg} (${res.warning})` : baseMsg;
+      if (onNotify) onNotify("ok", msg);
+      else setToolNotice(msg);
+      setPickLinkMode(null);
+    } catch (err) {
+      const detail = err instanceof ApiError ? err.detail : "Failed to create load-after link.";
+      if (onNotify) onNotify("err", detail);
+      else setToolError(detail);
+      setPickLinkMode(null);
+    } finally {
+      setLinking(false);
+    }
+  };
 
   const openContextMenuAt = (
     index: number,
@@ -857,6 +919,32 @@ export function LoadOrderView({
             className="rounded p-0.5 text-emerald-300 hover:bg-emerald-500/20"
           >
             <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
+      {pickLinkMode && (
+        <div
+          role="status"
+          className="sticky top-2 z-20 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-cyan-500/50 bg-slate-900/95 px-3.5 py-2 text-xs text-cyan-100 shadow-lg backdrop-blur-xs"
+        >
+          <div className="flex items-center gap-2">
+            <Link2 className="h-3.5 w-3.5 shrink-0 text-cyan-400" />
+            <span>
+              {linking
+                ? "Saving link..."
+                : pickLinkMode.direction === "after"
+                  ? `Click the mod that ${modsById.get(pickLinkMode.sourceRegistryId)?.name ?? pickLinkMode.sourceRegistryId} should always load after. Press Esc to cancel.`
+                  : `Click the mod that ${modsById.get(pickLinkMode.sourceRegistryId)?.name ?? pickLinkMode.sourceRegistryId} should always load before. Press Esc to cancel.`}
+            </span>
+          </div>
+          <button
+            type="button"
+            disabled={linking}
+            onClick={() => setPickLinkMode(null)}
+            className="rounded border border-slate-700 bg-slate-800 px-2.5 py-1 text-[11px] font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-50"
+          >
+            Cancel
           </button>
         </div>
       )}
@@ -1156,13 +1244,19 @@ export function LoadOrderView({
               const workshopId = resolveSteamWorkshopId(regId, mod);
               const priority = priorityByIndex.get(index);
               const modTags = getModTags(mod);
+              const record = regId ? modRecords[regId] : undefined;
+              const loadAfterLinks = record?.load_after ?? [];
+              const hasLinkWarning = Boolean(
+                record && (record.check_again_count > 0 || record.in_cycle),
+              );
+              const isPickSource = pickLinkMode?.sourceRegistryId === regId;
 
               return (
                 <div
                   key={`${regId}-${index}`}
                   data-mod-row-id={regId || undefined}
                   tabIndex={0}
-                  draggable
+                  draggable={!pickLinkMode}
                   onDragStart={() => setDragIndex(index)}
                   onDragOver={(e) => {
                     e.preventDefault();
@@ -1181,7 +1275,14 @@ export function LoadOrderView({
                     setDragIndex(null);
                     setDragOverIndex(null);
                   }}
-                  onClick={() => regId && onInspectMod(regId)}
+                  onClick={() => {
+                    if (!regId) return;
+                    if (pickLinkMode) {
+                      if (!isPickSource) void handlePickRowTarget(regId);
+                      return;
+                    }
+                    onInspectMod(regId);
+                  }}
                   onContextMenu={(e) => {
                     e.preventDefault();
                     openContextMenuAt(
@@ -1208,9 +1309,15 @@ export function LoadOrderView({
                       );
                     }
                   }}
-                  className={`grid cursor-pointer grid-cols-[28px_46px_32px_1fr_auto] items-center gap-2 px-3 py-2 text-xs transition hover:bg-slate-800/50 focus:outline-none focus:ring-1 focus:ring-inset focus:ring-cyan-400/70 ${
-                    !item.enabled ? "opacity-55" : ""
-                  } ${isDropTarget ? "ring-2 ring-inset ring-cyan-400" : ""}`}
+                  className={`grid grid-cols-[28px_46px_32px_1fr_auto] items-center gap-2 px-3 py-2 text-xs transition focus:outline-none focus:ring-1 focus:ring-inset focus:ring-cyan-400/70 ${
+                    isPickSource
+                      ? "cursor-not-allowed opacity-45 ring-1 ring-inset ring-cyan-500/40"
+                      : pickLinkMode
+                        ? "cursor-crosshair hover:bg-cyan-950/40"
+                        : "cursor-pointer hover:bg-slate-800/50"
+                  } ${!item.enabled ? "opacity-55" : ""} ${
+                    isDropTarget ? "ring-2 ring-inset ring-cyan-400" : ""
+                  }`}
                 >
                   {/* Drag handle */}
                   <div
@@ -1282,6 +1389,27 @@ export function LoadOrderView({
                           <AlertTriangle className="h-3 w-3" />
                           Warning ({mod.parse_warnings.length})
                         </span>
+                      )}
+
+                      {loadAfterLinks.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onInspectMod(regId);
+                          }}
+                          title="Inspect load-after links"
+                          className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-medium transition ${
+                            hasLinkWarning
+                              ? "border-amber-500/40 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25"
+                              : "border-cyan-500/35 bg-cyan-500/10 text-cyan-200 hover:bg-cyan-500/20"
+                          }`}
+                        >
+                          <Link2 className="h-2.5 w-2.5" />
+                          {loadAfterLinks.length === 1
+                            ? `After ${loadAfterLinks[0].target_name || loadAfterLinks[0].target}`
+                            : `After ${loadAfterLinks.length} mods`}
+                        </button>
                       )}
                     </div>
 
@@ -1362,6 +1490,20 @@ export function LoadOrderView({
                     )}
 
                     <div className="flex items-center gap-0.5 border-l border-slate-800 pl-1.5">
+                      <button
+                        type="button"
+                        title="Always load after..."
+                        disabled={!regId || linking}
+                        onClick={() =>
+                          setPickLinkMode({
+                            sourceRegistryId: regId,
+                            direction: "after",
+                          })
+                        }
+                        className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-cyan-300 disabled:opacity-30"
+                      >
+                        <Link2 className="h-3.5 w-3.5" />
+                      </button>
                       <button
                         type="button"
                         title="Move to Top"
@@ -1576,7 +1718,12 @@ export function LoadOrderView({
         initialLeftSnapshot={compareLeftSnapshot}
         onActivatedPlayset={async (created) => {
           const warn = created.triage_warning ? ` (${created.triage_warning})` : "";
-          await onPlaysetChanged?.(`Created and loaded playset "${created.name}".${warn}`);
+          await onPlaysetChanged?.(
+            appendLinkMovesSummary(
+              `Created and loaded playset "${created.name}".${warn}`,
+              created.link_moves,
+            ),
+          );
         }}
         onClose={() => setCompareOpen(false)}
       />
@@ -1646,6 +1793,18 @@ export function LoadOrderView({
             }
           }}
           onPickSection={() => setPickingSepForIndex(activeContextMenu.index)}
+          onPickLoadAfter={() =>
+            setPickLinkMode({
+              sourceRegistryId: activeContextMenu.registryId,
+              direction: "after",
+            })
+          }
+          onPickLoadBefore={() =>
+            setPickLinkMode({
+              sourceRegistryId: activeContextMenu.registryId,
+              direction: "before",
+            })
+          }
           onRemoveFromPlayset={() => removeItem(activeContextMenu.index)}
         />
       )}

@@ -34,6 +34,10 @@ const REASON_BADGE: Record<string, { label: string; cls: string }> = {
     label: "Pre-Flip Order",
     cls: "border-amber-500/40 bg-amber-500/15 text-amber-300",
   },
+  pre_enforce_links: {
+    label: "Pre-Link Enforce",
+    cls: "border-amber-500/40 bg-amber-500/15 text-amber-300",
+  },
 };
 
 function formatTimestamp(iso: string): string {

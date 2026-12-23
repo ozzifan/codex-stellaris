@@ -15,6 +15,8 @@ import type {
   BaselineReport,
   ConflictRecordDto,
   DisableModResult,
+  ModRecordDto,
+  ModRecordsResponse,
   ModSummary,
   ParadoxStatus,
   PatchSummary,
@@ -39,6 +41,7 @@ import { LoadOrderView } from "./views/LoadOrderView";
 import { PatchBuilderView } from "./views/PatchBuilderView";
 import { TechWhiteboardView } from "./views/TechWhiteboardView";
 import { ValidateView, type ValidateSubTab } from "./views/ValidateView";
+import { appendLinkMovesSummary, formatLinkMovesSummary } from "./utils/modRecords";
 
 type ActiveTab = "load-order" | "conflicts" | "patches" | "validate" | "catalog";
 
@@ -234,6 +237,11 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
   activePlaysetRef.current = activePlayset;
   const pendingDisabledIdsRef = useRef<Set<string>>(new Set());
   const [mods, setMods] = useState<ModSummary[]>([]);
+  const [modRecords, setModRecords] = useState<Record<string, ModRecordDto>>({});
+  const modRecordsRef = useRef<Record<string, ModRecordDto>>({});
+  modRecordsRef.current = modRecords;
+  const [, setModRecordWarnings] = useState<string[]>([]);
+  const lastWarnedRecordsKeyRef = useRef<string>("");
   const [patches, setPatches] = useState<PatchSummary[]>([]);
   const [baselineReport, setBaselineReport] = useState<BaselineReport | null>(null);
   const [baselineLoading, setBaselineLoading] = useState(false);
@@ -288,6 +296,30 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
     setToast({ kind, text, action });
   }, []);
 
+  const surfaceModRecordWarnings = useCallback(
+    (warnings: string[]) => {
+      setModRecordWarnings(warnings);
+      const key = warnings.join("\n");
+      if (!key) {
+        lastWarnedRecordsKeyRef.current = "";
+        return;
+      }
+      if (key === lastWarnedRecordsKeyRef.current) return;
+      lastWarnedRecordsKeyRef.current = key;
+      showToast("err", warnings.join(" | "));
+    },
+    [showToast],
+  );
+
+  const applyModRecordsSnapshot = useCallback(
+    (res: ModRecordsResponse) => {
+      modRecordsRef.current = res.records;
+      setModRecords(res.records);
+      surfaceModRecordWarnings(res.warnings);
+    },
+    [surfaceModRecordWarnings],
+  );
+
   const refreshBaseline = useCallback(async (includeIgnored?: boolean) => {
     const inc = includeIgnored ?? baselineIncludeIgnoredRef.current;
     const seq = ++baselineReqSeqRef.current;
@@ -332,20 +364,35 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
     > => {
       const baselineSeq = ++baselineReqSeqRef.current;
       try {
-        const [statusRes, listRes, modsRes, patchesRes, baselineRes] = await Promise.all([
-          api.getStatus(),
-          api.listPlaysets(),
-          api.listMods(),
-          api.listPatches().catch(() => ({ patches: [] as PatchSummary[] })),
-          (baselineIncludeIgnoredRef.current
-            ? api.fetchValidateBaseline(true)
-            : api.fetchValidateBaseline()
-          ).catch(() => null),
-        ]);
+        const [statusRes, listRes, modsRes, patchesRes, baselineRes, recordsResult] =
+          await Promise.all([
+            api.getStatus(),
+            api.listPlaysets(),
+            api.listMods(),
+            api.listPatches().catch(() => ({ patches: [] as PatchSummary[] })),
+            (baselineIncludeIgnoredRef.current
+              ? api.fetchValidateBaseline(true)
+              : api.fetchValidateBaseline()
+            ).catch(() => null),
+            api.getModRecords().then(
+              (data) => ({ ok: true as const, data }),
+              (err) => ({
+                ok: false as const,
+                detail: err instanceof ApiError ? err.detail : "unavailable",
+              }),
+            ),
+          ]);
         setStatus(statusRes);
         setPlaysets(listRes.playsets);
         setMods(modsRes.mods);
         setPatches(patchesRes.patches);
+        if (recordsResult.ok) {
+          applyModRecordsSnapshot(recordsResult.data);
+        } else {
+          surfaceModRecordWarnings([
+            `Mod records unavailable, links not enforced: ${recordsResult.detail}`,
+          ]);
+        }
         const baselineOk = baselineRes !== null;
         if (baselineSeq === baselineReqSeqRef.current && baselineRes) {
           setBaselineReport(baselineRes);
@@ -371,7 +418,7 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
         }
       }
     },
-    [showToast],
+    [applyModRecordsSnapshot, showToast, surfaceModRecordWarnings],
   );
 
   const refreshAllVoid = useCallback(async () => {
@@ -442,8 +489,14 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
   const handleSelectPlayset = async (slug: string) => {
     setBusyAction("activate");
     try {
-      await api.activatePlayset(slug);
+      const res = await api.activatePlayset(slug);
       await refreshAll();
+      if (res.link_moves && res.link_moves.length > 0) {
+        showToast(
+          "ok",
+          appendLinkMovesSummary(`Activated "${res.name}".`, res.link_moves),
+        );
+      }
     } catch (err) {
       showToast("err", err instanceof ApiError ? err.detail : "Failed to switch playset.");
     } finally {
@@ -455,10 +508,13 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
     setBusyAction("create");
     try {
       const created = await api.createPlayset({ name, clone_from: cloneFrom });
-      await api.activatePlayset(created.slug);
+      const res = await api.activatePlayset(created.slug);
       await refreshAll();
       const warn = created.triage_warning ? ` (${created.triage_warning})` : "";
-      showToast("ok", `Created playset "${created.name}".${warn}`);
+      showToast(
+        "ok",
+        appendLinkMovesSummary(`Created playset "${created.name}".${warn}`, res.link_moves),
+      );
     } catch (err) {
       showToast("err", err instanceof ApiError ? err.detail : "Failed to create playset.");
     } finally {
@@ -531,7 +587,7 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
         skipped.length > 0
           ? ` Ready for Direct Executable launch via dlc_load.json. Unregistered in launcher SQLite (${skipped.join(", ")}): if launching via Paradox Launcher / Steam, open Paradox Launcher once to register, close it, then click Apply again.`
           : "";
-      showToast("ok", `${baseMsg}${skippedNote}`);
+      showToast("ok", appendLinkMovesSummary(`${baseMsg}${skippedNote}`, res.link_moves));
     } catch (err) {
       showToast(
         "err",
@@ -581,7 +637,11 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
   const handleUpdateItems = useCallback(
     async (
       items: PlaysetItemDto[],
-      options?: { optimistic?: boolean; requireBaselineOk?: boolean },
+      options?: {
+        optimistic?: boolean;
+        requireBaselineOk?: boolean;
+        draggedRegistryId?: string;
+      },
     ): Promise<DisableModResult> => {
       const prevPlayset = activePlaysetRef.current;
       if (!prevPlayset) {
@@ -605,13 +665,55 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
         setActivePlayset(optimisticPlayset);
       }
       try {
-        await api.updatePlayset(prevPlayset.slug, { items: nextItems });
+        const res = await api.updatePlayset(prevPlayset.slug, { items: nextItems });
         if (seq !== updateSeqRef.current) {
           return { ok: false, error: "Update was superseded by a newer change." };
         }
         const refreshed = await refreshAll();
         if (!refreshed.ok) {
           return { ok: false, error: refreshed.error };
+        }
+        if (res.link_warnings && res.link_warnings.length > 0) {
+          surfaceModRecordWarnings(res.link_warnings);
+        }
+        if (res.link_moves && res.link_moves.length > 0) {
+          const directMove = options?.draggedRegistryId
+            ? res.link_moves.find((m) => m.registry_id === options.draggedRegistryId)
+            : undefined;
+          if (directMove) {
+            const linkCount = modRecordsRef.current[directMove.registry_id]?.load_after.length ?? 0;
+            const text = `Kept ${directMove.mod_name} below ${directMove.anchor_mod_name} (linked)`;
+            if (linkCount === 1) {
+              showToast("ok", text, {
+                label: "Remove link",
+                onClick: async () => {
+                  try {
+                    const delRes = await api.deleteModLink(
+                      directMove.registry_id,
+                      directMove.anchor_registry_id,
+                    );
+                    applyModRecordsSnapshot(delRes);
+                    showToast(
+                      "ok",
+                      `Removed link: ${directMove.mod_name} after ${directMove.anchor_mod_name}. Drag again to reorder.`,
+                    );
+                  } catch (err) {
+                    showToast(
+                      "err",
+                      err instanceof ApiError ? err.detail : "Failed to remove link.",
+                    );
+                  }
+                },
+              });
+            } else {
+              showToast("ok", text, {
+                label: "Manage links",
+                onClick: () => setInspectedModId(directMove.registry_id),
+              });
+            }
+          } else {
+            showToast("ok", formatLinkMovesSummary(res.link_moves));
+          }
         }
         if (options?.requireBaselineOk && !refreshed.baselineOk) {
           return { ok: false, error: "Failed to refresh baseline health." };
@@ -628,7 +730,7 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
         return { ok: false, error: msg };
       }
     },
-    [refreshAll, showToast],
+    [applyModRecordsSnapshot, refreshAll, showToast, surfaceModRecordWarnings],
   );
 
   const enabledModIds = useMemo(() => {
@@ -1048,8 +1150,11 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
             busyAction={busyAction}
             playsets={playsets}
             paradoxStatus={paradoxStatus}
-            onUpdateItems={async (items) => {
-              await handleUpdateItems(items);
+            modRecords={modRecords}
+            onModRecordsChanged={applyModRecordsSnapshot}
+            onRefreshAll={refreshAllVoid}
+            onUpdateItems={async (items, options) => {
+              await handleUpdateItems(items, options);
             }}
             onOpenImport={(mode) => {
               setImportMode(mode);
@@ -1134,6 +1239,10 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
       <ModInspectorDrawer
         registryId={inspectedModId}
         fallbackMod={inspectedFallbackMod}
+        allMods={mods}
+        modRecord={inspectedModId ? (modRecords[inspectedModId] ?? null) : null}
+        onModRecordsChanged={applyModRecordsSnapshot}
+        onRefreshAll={refreshAllVoid}
         onClose={() => setInspectedModId(null)}
         onViewConflicts={(regId) => {
           setInspectedModId(null);

@@ -1,16 +1,27 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ModalShell } from "./ModalShell";
 import {
   AlertTriangle,
+  Check,
   ExternalLink,
   FolderArchive,
   FolderOpen,
   Globe,
+  Link2,
+  Plus,
   Swords,
+  Trash2,
   X,
 } from "lucide-react";
-import { api } from "../api/client";
-import type { ModDetail, ModSummary, VersionStatus } from "../api/types";
+import { api, ApiError } from "../api/client";
+import type {
+  ModDetail,
+  ModRecordDto,
+  ModRecordsResponse,
+  ModSummary,
+  VersionStatus,
+} from "../api/types";
+import { formatPairOutcomeToast } from "../utils/modRecords";
 import {
   resolveSteamWorkshopId,
   steamClientLinkHandlers,
@@ -21,6 +32,10 @@ import {
 interface ModInspectorDrawerProps {
   registryId: string | null;
   fallbackMod: ModSummary | null;
+  allMods?: ModSummary[];
+  modRecord?: ModRecordDto | null;
+  onModRecordsChanged?: (res: ModRecordsResponse) => void;
+  onRefreshAll?: () => Promise<void> | void;
   onClose: () => void;
   onViewConflicts: (registryId: string) => void;
   onNotify?: (kind: "ok" | "err", text: string) => void;
@@ -66,12 +81,48 @@ function formatEpoch(ts: number | string | null | undefined): string {
 export function ModInspectorDrawer({
   registryId,
   fallbackMod,
+  allMods = [],
+  modRecord = null,
+  onModRecordsChanged,
+  onRefreshAll,
   onClose,
   onViewConflicts,
   onNotify,
 }: ModInspectorDrawerProps) {
   const [detail, setDetail] = useState<ModDetail | null>(fallbackMod);
   const [loading, setLoading] = useState(false);
+
+  const [draftNotes, setDraftNotes] = useState("");
+  const lastSyncedNotesRef = useRef<{ registryId: string | null; notes: string }>({
+    registryId: null,
+    notes: "",
+  });
+  const [recordBusy, setRecordBusy] = useState<string | null>(null);
+  const [recordError, setRecordError] = useState<string | null>(null);
+  const [linkSearch, setLinkSearch] = useState("");
+  const [selectedTargetId, setSelectedTargetId] = useState("");
+
+  const incomingNotes = modRecord?.notes ?? "";
+  useEffect(() => {
+    if (!registryId) {
+      lastSyncedNotesRef.current = { registryId: null, notes: "" };
+      setDraftNotes("");
+      setRecordError(null);
+      setLinkSearch("");
+      setSelectedTargetId("");
+      return;
+    }
+    if (lastSyncedNotesRef.current.registryId !== registryId) {
+      lastSyncedNotesRef.current = { registryId, notes: incomingNotes };
+      setDraftNotes(incomingNotes);
+      setRecordError(null);
+      setLinkSearch("");
+      setSelectedTargetId("");
+    } else if (lastSyncedNotesRef.current.notes !== incomingNotes) {
+      lastSyncedNotesRef.current = { registryId, notes: incomingNotes };
+      setDraftNotes(incomingNotes);
+    }
+  }, [registryId, incomingNotes]);
 
   useEffect(() => {
     if (!registryId) {
@@ -97,11 +148,109 @@ export function ModInspectorDrawer({
     };
   }, [registryId, fallbackMod]);
 
+  const existingTargets = useMemo(
+    () => new Set((modRecord?.load_after ?? []).map((l) => l.target)),
+    [modRecord?.load_after],
+  );
+
+  const linkCandidates = useMemo(() => {
+    if (!registryId) return [];
+    const q = linkSearch.trim().toLowerCase();
+    return allMods
+      .filter((m) => m.registry_id !== registryId && !existingTargets.has(m.registry_id))
+      .filter(
+        (m) =>
+          !q ||
+          m.name.toLowerCase().includes(q) ||
+          m.registry_id.toLowerCase().includes(q),
+      )
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }, [allMods, registryId, existingTargets, linkSearch]);
+
+  const resolvedTargetId = useMemo(() => {
+    if (
+      selectedTargetId &&
+      linkCandidates.some((m) => m.registry_id === selectedTargetId)
+    ) {
+      return selectedTargetId;
+    }
+    return linkCandidates[0]?.registry_id ?? "";
+  }, [linkCandidates, selectedTargetId]);
+
   if (!registryId) return null;
 
   const mod = detail ?? fallbackMod;
   const workshopId = resolveSteamWorkshopId(registryId, mod);
   const vBadge = mod ? versionBadgeClasses(mod.version_status) : null;
+  const loadAfter = modRecord?.load_after ?? [];
+  const loadBefore = modRecord?.load_before ?? [];
+
+  const handleSaveNotes = async () => {
+    setRecordBusy("notes");
+    setRecordError(null);
+    try {
+      const res = await api.updateModNotes(registryId, draftNotes);
+      onModRecordsChanged?.(res);
+      onNotify?.("ok", `Saved notes for ${mod?.name ?? registryId}.`);
+    } catch (err) {
+      setRecordError(err instanceof ApiError ? err.detail : "Failed to save notes.");
+    } finally {
+      setRecordBusy(null);
+    }
+  };
+
+  const handleAddLink = async () => {
+    if (!resolvedTargetId) return;
+    const targetName =
+      allMods.find((m) => m.registry_id === resolvedTargetId)?.name ?? resolvedTargetId;
+    setRecordBusy("add-link");
+    setRecordError(null);
+    try {
+      const res = await api.createModLink(registryId, resolvedTargetId);
+      onModRecordsChanged?.(res);
+      if (res.playset_updated) {
+        await onRefreshAll?.();
+      }
+      setLinkSearch("");
+      setSelectedTargetId("");
+      const baseToast = formatPairOutcomeToast(
+        mod?.name ?? registryId,
+        targetName,
+        res.pair_outcome,
+      );
+      onNotify?.("ok", res.warning ? `${baseToast} (${res.warning})` : baseToast);
+    } catch (err) {
+      setRecordError(err instanceof ApiError ? err.detail : "Failed to add link.");
+    } finally {
+      setRecordBusy(null);
+    }
+  };
+
+  const handleRemoveLink = async (sourceId: string, targetId: string, key: string) => {
+    setRecordBusy(key);
+    setRecordError(null);
+    try {
+      const res = await api.deleteModLink(sourceId, targetId);
+      onModRecordsChanged?.(res);
+    } catch (err) {
+      setRecordError(err instanceof ApiError ? err.detail : "Failed to remove link.");
+    } finally {
+      setRecordBusy(null);
+    }
+  };
+
+  const handleMarkChecked = async (targetId: string) => {
+    setRecordBusy(`check:${targetId}`);
+    setRecordError(null);
+    try {
+      const res = await api.markModLinkChecked(registryId, targetId);
+      onModRecordsChanged?.(res);
+    } catch (err) {
+      setRecordError(err instanceof ApiError ? err.detail : "Failed to mark link checked.");
+    } finally {
+      setRecordBusy(null);
+    }
+  };
 
   return (
     <ModalShell
@@ -130,6 +279,224 @@ export function ModInspectorDrawer({
         </div>
 
         <div className="flex-1 space-y-5 overflow-y-auto p-5 text-xs">
+          {/* Mod Record (always editable even for uninstalled mods) */}
+          <section className="space-y-3 rounded-lg border border-slate-800 bg-slate-950/70 p-3.5">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="inline-flex items-center gap-1.5 text-[11px] font-semibold tracking-wider text-slate-300 uppercase">
+                <Link2 className="h-3.5 w-3.5 text-cyan-400" />
+                Mod Record &amp; Load-After Links
+              </h3>
+              {modRecord?.in_cycle && (
+                <span className="rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300">
+                  In Cycle
+                </span>
+              )}
+            </div>
+
+            {recordError && (
+              <div className="rounded border border-rose-500/40 bg-rose-950/40 px-2.5 py-2 text-[11px] text-rose-200">
+                {recordError}
+              </div>
+            )}
+
+            {/* Always loads after */}
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-medium text-slate-400">
+                Always loads after ({loadAfter.length})
+              </div>
+              {loadAfter.length === 0 ? (
+                <p className="text-[11px] text-slate-500">No outgoing load-after links.</p>
+              ) : (
+                <ul className="space-y-1.5">
+                  {loadAfter.map((link) => (
+                    <li
+                      key={link.target}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded border border-slate-800 bg-slate-900/70 px-2.5 py-1.5"
+                    >
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="truncate font-medium text-slate-100">
+                            {link.target_name || link.target}
+                          </span>
+                          <span className="rounded border border-slate-700 bg-slate-800 px-1.5 py-0.2 font-mono text-[10px] text-slate-300">
+                            {link.source}
+                          </span>
+                          {link.in_cycle && (
+                            <span className="rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.2 text-[10px] font-medium text-amber-300">
+                              Cycle
+                            </span>
+                          )}
+                          {link.check_again && (
+                            <span className="rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.2 text-[10px] font-medium text-amber-300">
+                              Updated — check again
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1">
+                        {link.check_again && (
+                          <button
+                            type="button"
+                            disabled={recordBusy !== null}
+                            onClick={() => void handleMarkChecked(link.target)}
+                            className="inline-flex items-center gap-1 rounded border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-200 hover:bg-amber-500/25 disabled:opacity-50"
+                          >
+                            <Check className="h-3 w-3" />
+                            Mark checked
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={recordBusy !== null}
+                          onClick={() =>
+                            void handleRemoveLink(
+                              registryId,
+                              link.target,
+                              `rm-after:${link.target}`,
+                            )
+                          }
+                          className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-800 px-2 py-0.5 text-[10px] text-rose-300 hover:bg-rose-950/50 disabled:opacity-50"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                          Remove
+                        </button>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+
+            {/* Inline add link picker */}
+            {allMods.length > 0 && (
+              <div className="space-y-1.5 border-t border-slate-800/80 pt-2.5">
+                <div className="text-[11px] font-medium text-slate-400">
+                  Add load-after link
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <input
+                    type="text"
+                    value={linkSearch}
+                    onChange={(e) => setLinkSearch(e.target.value)}
+                    placeholder="Filter mods..."
+                    aria-label="Filter mods to link after"
+                    className="h-7 w-32 rounded border border-slate-700 bg-slate-900 px-2 text-[11px] text-slate-100 placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none"
+                  />
+                  <select
+                    aria-label="Select target mod to load after"
+                    value={resolvedTargetId}
+                    onChange={(e) => setSelectedTargetId(e.target.value)}
+                    className="h-7 min-w-[140px] flex-1 rounded border border-slate-700 bg-slate-900 px-2 text-[11px] text-slate-100 focus:border-cyan-500 focus:outline-none"
+                  >
+                    {linkCandidates.length === 0 ? (
+                      <option value="">No matching mods</option>
+                    ) : (
+                      linkCandidates.map((m) => (
+                        <option key={m.registry_id} value={m.registry_id}>
+                          {m.name}
+                        </option>
+                      ))
+                    )}
+                  </select>
+                  <button
+                    type="button"
+                    disabled={!resolvedTargetId || recordBusy !== null}
+                    onClick={() => void handleAddLink()}
+                    className="inline-flex h-7 items-center gap-1 rounded bg-cyan-600 px-2.5 text-[11px] font-semibold text-white hover:bg-cyan-500 disabled:opacity-50"
+                  >
+                    <Plus className="h-3 w-3" />
+                    Add link
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Loaded before (reverse links) */}
+            {loadBefore.length > 0 && (
+              <div className="space-y-1.5 border-t border-slate-800/80 pt-2.5">
+                <div className="text-[11px] font-medium text-slate-400">
+                  Loaded before ({loadBefore.length})
+                </div>
+                <ul className="space-y-1.5">
+                  {loadBefore.map((dep) => (
+                    <li
+                      key={dep.dependent}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded border border-slate-800 bg-slate-900/70 px-2.5 py-1.5"
+                    >
+                      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                        <span className="truncate font-medium text-slate-200">
+                          {dep.dependent_name || dep.dependent}
+                        </span>
+                        <span className="rounded border border-slate-700 bg-slate-800 px-1.5 py-0.2 font-mono text-[10px] text-slate-300">
+                          {dep.source}
+                        </span>
+                        {dep.in_cycle && (
+                          <span className="rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.2 text-[10px] font-medium text-amber-300">
+                            Cycle
+                          </span>
+                        )}
+                        {dep.check_again && (
+                          <span className="rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.2 text-[10px] font-medium text-amber-300">
+                            Updated — check again
+                          </span>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        disabled={recordBusy !== null}
+                        onClick={() =>
+                          void handleRemoveLink(
+                            dep.dependent,
+                            registryId,
+                            `rm-before:${dep.dependent}`,
+                          )
+                        }
+                        className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-800 px-2 py-0.5 text-[10px] text-rose-300 hover:bg-rose-950/50 disabled:opacity-50"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                        Remove
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {/* Notes */}
+            <div className="space-y-1.5 border-t border-slate-800/80 pt-2.5">
+              <div className="flex items-center justify-between">
+                <label
+                  htmlFor="mod-record-notes"
+                  className="text-[11px] font-medium text-slate-400"
+                >
+                  Notes
+                </label>
+                <span className="font-mono text-[10px] text-slate-500">
+                  {draftNotes.length}/10000
+                </span>
+              </div>
+              <textarea
+                id="mod-record-notes"
+                rows={3}
+                maxLength={10000}
+                value={draftNotes}
+                onChange={(e) => setDraftNotes(e.target.value)}
+                placeholder="Personal notes for this mod across playsets..."
+                className="w-full rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none"
+              />
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  disabled={recordBusy !== null}
+                  onClick={() => void handleSaveNotes()}
+                  className="rounded bg-cyan-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-cyan-500 disabled:opacity-50"
+                >
+                  {recordBusy === "notes" ? "Saving..." : "Save Notes"}
+                </button>
+              </div>
+            </div>
+          </section>
+
           {!mod ? (
             <div className="space-y-3">
               <div className="rounded-lg border border-slate-800 bg-slate-950 p-4 text-slate-400">

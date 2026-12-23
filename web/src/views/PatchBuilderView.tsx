@@ -20,6 +20,7 @@ import {
   X,
 } from "lucide-react";
 import { api, ApiError } from "../api/client";
+import { appendLinkMovesSummary } from "../utils/modRecords";
 import type {
   EntryStalenessDto,
   ParadoxStatus,
@@ -359,7 +360,13 @@ export function PatchBuilderView({
       const res = await api.deployPatch(slug);
       await onRefresh();
       await loadPatchDetail(slug);
-      onToast("ok", `Deployed "${slug}" (${res.registry_id}). Remember to Apply to Paradox.`);
+      onToast(
+        "ok",
+        appendLinkMovesSummary(
+          `Deployed "${slug}" (${res.registry_id}). Remember to Apply to Paradox.`,
+          res.link_moves,
+        ),
+      );
     } catch (err) {
       onToast("err", err instanceof ApiError ? err.detail : "Failed to deploy patch.");
     } finally {

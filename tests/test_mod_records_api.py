@@ -425,6 +425,13 @@ def test_post_link_validation_enforcement_partial_failure_and_pair_outcome(
 
     client, app = _make_client(game, user, data)
     state = app.state.codex
+    tick = [0]
+
+    def _fake_now() -> str:
+        tick[0] += 1
+        return f"2026-01-01T00:00:{tick[0]:02d}Z"
+
+    monkeypatch.setattr("stellaris_codex.api.routers.mod_records._utc_now_iso", _fake_now)
     # Create active playset: [A, B, C] (D not enabled)
     ps_res = client.post(
         "/api/playsets",
@@ -489,9 +496,9 @@ def test_post_link_validation_enforcement_partial_failure_and_pair_outcome(
     assert any(s["reason"] == "pre_enforce_links" for s in snaps)
     ps_after = client.get("/api/playsets/main").json()
     assert _enabled_order(ps_after["items"]) == ["mod/ugc_222.mod", "mod/ugc_111.mod", "mod/ugc_333.mod"]
-    assert ps_after["updated_at"] >= old_updated_at
+    assert ps_after["updated_at"] != old_updated_at
 
-    # Pair outcome: A wins b_ab (LIOS), B wins tech_x (FIOS), C wins b_1 (third mod)
+    # Pair outcome: A wins b_ab (LIOS), B wins trait_x (FIOS), C wins b_1 (third mod)
     # MERGE (on_a) and identical (b_id) are excluded.
     po = body["pair_outcome"]
     assert po["both_enabled"] is True
