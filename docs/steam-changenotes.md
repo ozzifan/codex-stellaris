@@ -91,6 +91,20 @@ characters, and the release check refuses them.
 [/list]
 ```
 
+## [0.1.0-beta.6]
+
+```text
+[b]0.1.0-beta.6[/b]
+[list]
+[*][b]Resume a campaign.[/b] The new [b]Resume[/b] button lists your recent campaigns and shows how each one's mods differ from your current playset. [b]Restore & Launch[/b] brings the mods back and continues the save, without overwriting your existing playsets.
+[*][b]Simple and Advanced mode.[/b] Simple mode hides the conflict and patch tools, so Codex works as a plain mod manager. Codex starts in Advanced if you already have patches, otherwise in Simple. Switch at any time in the top bar.
+[*][b]"Always load after" links and mod notes.[/b] Link a mod to the mods it must load after, and Codex keeps that order when you save, apply to Paradox or deploy a patch. You can also keep notes on each mod.
+[*][b]Load order tips from Steam.[/b] Codex reads load order advice in Workshop descriptions and suggests links that you can accept or reject. Nothing moves until you accept.
+[*]Government authority conflicts now show the correct winner: the last mod wins, not the first. If you have patch entries for authorities, use [b]Re-save with current rule[/b] in Patch Builder, then deploy the patch again.
+[*]Custom patch entries with your own file name can no longer skip the check for folders that need a full-file override. Delete any such entry you already have and add it again as a full-file override.
+[/list]
+```
+
 ## [Unreleased]
 
 Nothing yet.

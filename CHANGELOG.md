@@ -4,6 +4,10 @@ All notable changes to **Codex: Stellaris** will be documented in this file.
 
 ## [Unreleased]
 
+## [0.1.0-beta.6] - 2026-12-24
+
+Sixth public pre-release, for testing. Python package version `0.1.0b6`.
+
 ### Added
 - **Campaign Resume Picker & Non-Destructive Playset Restore (`playsets/saves.py`, `api/routers/saves.py`, `CampaignResumeModal.tsx`, `TopBar.tsx`, `App.tsx`):** Added a **Resume** button in `TopBar` (visible in both Simple and Advanced modes) opening `CampaignResumeModal`, which lists recent Stellaris campaigns with `diff_vs_current`, `probably_renamed`, `version_mismatch`, and missing/ambiguous mod warnings. Applying to Paradox records applied playsets in `<data_root>/campaign_records.json` (with a pre-overwrite auto-link scan). Drifted recorded orders and `.sav` fallbacks restore into reusable `campaign_dir`-keyed campaign playsets (`source: "campaign"`) without overwriting existing playsets. **Restore & Launch** writes `<user_dir>/continue_game.json` (`save games/<campaign_dir>/<save_stem>`) and launches `stellaris.exe -continuelastsave` with pre-flight guards, rollback, and partial-failure reporting.
 - **Simple / Advanced Mode Toggle (`TopBar.tsx`, `App.tsx`, `LoadOrderView.tsx`, `PatchBuilderView.tsx`):** Added a persistent `Simple | Advanced` toggle in `TopBar` defaulting to **Advanced** when patches exist and **Simple** otherwise. Simple Mode hides the four analysis tabs (`Conflicts & Overrides`, `Patch Builder`, `Validate`, `Catalog`) and conflict/VFS clutter while keeping load-order management, `"always load after"` links, Steam description suggestions, and **Refresh mods**. Also adds a unified unsaved-edit guard across all `PatchBuilderView` forms, neutral startup indexing copy, simplified Simple Mode link toasts, and `include_whatif=false` on dependency-fix preview.
