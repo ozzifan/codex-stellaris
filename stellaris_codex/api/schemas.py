@@ -342,3 +342,66 @@ class StatusResponse(BaseModel):
     indexing: dict[str, Any] = Field(default_factory=dict)
     last_workshop_sync: WorkshopSyncSummary | None = None
 
+
+class SaveCampaignRequest(BaseModel):
+    campaign_dir: str
+    save_filename: str
+
+
+class RenamedModMatchDto(BaseModel):
+    save_name: str
+    matched_name: str
+    registry_id: str
+
+
+class DiffVsCurrentDto(BaseModel):
+    added_count: int
+    removed_count: int
+    reordered: bool
+    matches_current: bool
+
+
+class CampaignSaveSummaryDto(BaseModel):
+    campaign_dir: str
+    save_filename: str
+    empire_name: str
+    in_game_date: str
+    game_version: str
+    version_mismatch: bool
+    ironman: bool
+    mtime_epoch: float
+    is_continue_target: bool
+    mod_count: int
+    match_kind: Literal["recorded_playset", "recorded_order", "exact_playset_match", "sav_fallback"]
+    matched_playset_slug: str | None = None
+    matched_playset_name: str | None = None
+    target_playset_name: str | None = None
+    missing_mod_names: list[str] = Field(default_factory=list)
+    ambiguous_mod_names: list[str] = Field(default_factory=list)
+    probably_renamed: list[RenamedModMatchDto] = Field(default_factory=list)
+    diff_vs_current: DiffVsCurrentDto
+
+
+class CampaignSavesListResponse(BaseModel):
+    campaigns: list[CampaignSaveSummaryDto] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+
+
+class RestoreCampaignResponse(BaseModel):
+    status: str
+    match_kind: Literal["recorded_playset", "recorded_order", "exact_playset_match", "sav_fallback"]
+    active_slug: str
+    active_playset_name: str
+    enabled_count: int
+    missing_mod_names: list[str] = Field(default_factory=list)
+    ambiguous_mod_names: list[str] = Field(default_factory=list)
+    probably_renamed: list[RenamedModMatchDto] = Field(default_factory=list)
+    link_moves: list[dict[str, Any]] = Field(default_factory=list)
+    link_warnings: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+
+
+class ResumeCampaignResponse(RestoreCampaignResponse):
+    launched: bool
+    skipped_unregistered_mods: list[str] = Field(default_factory=list)
+
