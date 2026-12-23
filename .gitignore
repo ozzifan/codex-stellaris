@@ -3,6 +3,9 @@
 /codex_patches/
 /backups/
 /config.json
+/mod_records.json
+/mod_records.json.lock
+/mod_records.json.corrupt.*
 
 __pycache__/
 *.py[cod]

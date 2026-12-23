@@ -8,6 +8,7 @@ import {
   Eye,
   FolderSymlink,
   Globe,
+  Link2,
   Power,
   RefreshCw,
   Swords,
@@ -76,6 +77,8 @@ export interface ModContextMenuProps {
   onMoveToBottom: () => void;
   onSendToTargetSection: () => void;
   onPickSection: () => void;
+  onPickLoadAfter?: () => void;
+  onPickLoadBefore?: () => void;
   onRemoveFromPlayset: () => void;
 }
 
@@ -111,6 +114,8 @@ export function ModContextMenu({
   onMoveToBottom,
   onSendToTargetSection,
   onPickSection,
+  onPickLoadAfter,
+  onPickLoadBefore,
   onRemoveFromPlayset,
 }: ModContextMenuProps) {
   const menuRef = useRef<HTMLDivElement | null>(null);
@@ -407,6 +412,36 @@ export function ModContextMenu({
           <Swords className="h-3.5 w-3.5 shrink-0 text-amber-400" />
           <span>View Mod Conflicts</span>
         </button>
+
+        {onPickLoadAfter && (
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              onClose();
+              onPickLoadAfter();
+            }}
+            className={ITEM_CLASS}
+          >
+            <Link2 className="h-3.5 w-3.5 shrink-0 text-cyan-400" />
+            <span>Always load after...</span>
+          </button>
+        )}
+
+        {onPickLoadBefore && (
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              onClose();
+              onPickLoadBefore();
+            }}
+            className={ITEM_CLASS}
+          >
+            <Link2 className="h-3.5 w-3.5 shrink-0 text-cyan-400" />
+            <span>Always load before...</span>
+          </button>
+        )}
 
         <div role="separator" className="my-1 border-t border-slate-800" />
 

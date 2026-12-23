@@ -9,16 +9,20 @@ import type {
   CatalogEntityDetail,
   ConflictDiffResponse,
   ConflictListResponse,
+  CreateModLinkResponse,
   CreatePatchEntryRequest,
   CreatePlaysetResponse,
+  DeleteModLinkResponse,
   DependencyFixApplyResponse,
   DependencyFixPreviewResponse,
   DependencyFixStrategy,
   DeployPatchResponse,
   ExportPlaysetResponse,
   ImportCollectionResponse,
+  LinkMoveDto,
   MergePreviewResponse,
   ModDetail,
+  ModRecordsResponse,
   ModSummary,
   ParadoxPlaysetsResponse,
   ParadoxStatus,
@@ -61,13 +65,20 @@ export class ApiError extends Error {
   status: number;
   detail: string;
   blockingRelpath: string | null;
+  preview: Record<string, unknown> | null;
 
-  constructor(status: number, detail: string, blockingRelpath: string | null = null) {
+  constructor(
+    status: number,
+    detail: string,
+    blockingRelpath: string | null = null,
+    preview: Record<string, unknown> | null = null,
+  ) {
     super(detail);
     this.name = "ApiError";
     this.status = status;
     this.detail = detail;
     this.blockingRelpath = blockingRelpath;
+    this.preview = preview;
   }
 }
 
@@ -85,13 +96,18 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   if (!res.ok) {
     let detail = `HTTP ${res.status}`;
     let blockingRelpath: string | null = null;
+    let preview: Record<string, unknown> | null = null;
     const rawText = await res.text().catch(() => "");
     if (rawText) {
       try {
         const data = JSON.parse(rawText) as {
           detail?:
             | string
-            | { reason?: string; blocking_relpath?: string | null }
+            | {
+                reason?: string;
+                blocking_relpath?: string | null;
+                preview?: Record<string, unknown> | null;
+              }
             | Array<{ loc?: unknown[]; msg?: string }>;
         };
         if (typeof data?.detail === "string" && data.detail) {
@@ -112,12 +128,19 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
           if (typeof data.detail.blocking_relpath === "string") {
             blockingRelpath = data.detail.blocking_relpath;
           }
+          if (
+            data.detail.preview &&
+            typeof data.detail.preview === "object" &&
+            !Array.isArray(data.detail.preview)
+          ) {
+            preview = data.detail.preview;
+          }
         }
       } catch {
         detail = rawText;
       }
     }
-    throw new ApiError(res.status, detail, blockingRelpath);
+    throw new ApiError(res.status, detail, blockingRelpath, preview);
   }
 
   return (await res.json()) as T;
@@ -205,11 +228,20 @@ export const api = {
     );
   },
 
-  activatePlayset(slug: string): Promise<{ active_slug: string; name: string }> {
-    return requestJson<{ active_slug: string; name: string }>(
-      `/api/playsets/${encodeURIComponent(slug)}/activate`,
-      { method: "POST" },
-    );
+  activatePlayset(
+    slug: string,
+  ): Promise<{
+    active_slug: string;
+    name: string;
+    link_moves?: LinkMoveDto[];
+    link_warnings?: string[];
+  }> {
+    return requestJson<{
+      active_slug: string;
+      name: string;
+      link_moves?: LinkMoveDto[];
+      link_warnings?: string[];
+    }>(`/api/playsets/${encodeURIComponent(slug)}/activate`, { method: "POST" });
   },
 
   exportPlaysetJson(slug: string, includeTriage = false): Promise<ExportPlaysetResponse> {
@@ -732,6 +764,50 @@ export const api = {
         body: JSON.stringify({ strategy }),
       },
     );
+  },
+
+  getModRecords(): Promise<ModRecordsResponse> {
+    return requestJson<ModRecordsResponse>("/api/mod-records");
+  },
+
+  createModLink(registryId: string, targetRegistryId: string): Promise<CreateModLinkResponse> {
+    return requestJson<CreateModLinkResponse>("/api/mod-records/links", {
+      method: "POST",
+      body: JSON.stringify({
+        registry_id: registryId,
+        target_registry_id: targetRegistryId,
+      }),
+    });
+  },
+
+  deleteModLink(registryId: string, targetRegistryId: string): Promise<DeleteModLinkResponse> {
+    const qs = new URLSearchParams({
+      registry_id: registryId,
+      target_registry_id: targetRegistryId,
+    });
+    return requestJson<DeleteModLinkResponse>(`/api/mod-records/links?${qs.toString()}`, {
+      method: "DELETE",
+    });
+  },
+
+  markModLinkChecked(registryId: string, targetRegistryId: string): Promise<ModRecordsResponse> {
+    return requestJson<ModRecordsResponse>("/api/mod-records/links/mark-checked", {
+      method: "POST",
+      body: JSON.stringify({
+        registry_id: registryId,
+        target_registry_id: targetRegistryId,
+      }),
+    });
+  },
+
+  updateModNotes(registryId: string, notes: string): Promise<ModRecordsResponse> {
+    return requestJson<ModRecordsResponse>("/api/mod-records/notes", {
+      method: "PUT",
+      body: JSON.stringify({
+        registry_id: registryId,
+        notes,
+      }),
+    });
   },
 };
 

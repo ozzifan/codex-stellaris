@@ -77,4 +77,96 @@ describe("api client error handling (M7)", () => {
       }),
     );
   });
+
+  it("extracts detail.preview onto ApiError on 409 responses", async () => {
+    const preview = { undone_by_link: true, undone_by_link_detail: "Blocked by link" };
+    globalThis.fetch = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ detail: { reason: "Link refused", preview } }), {
+        status: 409,
+        headers: { "Content-Type": "application/json" },
+      }),
+    ) as unknown as typeof fetch;
+
+    await expect(
+      api.reorderPlaysetRelative("main", {
+        registry_id: "mod/a.mod",
+        relation: "before",
+        target_registry_id: "mod/b.mod",
+        dry_run: false,
+      }),
+    ).rejects.toMatchObject({
+      name: "ApiError",
+      status: 409,
+      detail: "Link refused",
+      preview,
+    });
+  });
+
+  it("calls all 5 mod-records endpoints with encoded query strings and X-Codex-Request header", async () => {
+    const fetchMock = vi.fn().mockImplementation(() =>
+      Promise.resolve(
+        new Response(JSON.stringify({ records: {}, warnings: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      ),
+    );
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    await api.getModRecords();
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      "/api/mod-records",
+      expect.objectContaining({
+        headers: expect.objectContaining({ "X-Codex-Request": "1" }),
+      }),
+    );
+
+    await api.createModLink("mod/a.mod", "mod/b.mod");
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      "/api/mod-records/links",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({
+          registry_id: "mod/a.mod",
+          target_registry_id: "mod/b.mod",
+        }),
+        headers: expect.objectContaining({ "X-Codex-Request": "1" }),
+      }),
+    );
+
+    await api.deleteModLink("mod/a.mod", "mod/b.mod");
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      "/api/mod-records/links?registry_id=mod%2Fa.mod&target_registry_id=mod%2Fb.mod",
+      expect.objectContaining({
+        method: "DELETE",
+        headers: expect.objectContaining({ "X-Codex-Request": "1" }),
+      }),
+    );
+
+    await api.markModLinkChecked("mod/a.mod", "mod/b.mod");
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      "/api/mod-records/links/mark-checked",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({
+          registry_id: "mod/a.mod",
+          target_registry_id: "mod/b.mod",
+        }),
+        headers: expect.objectContaining({ "X-Codex-Request": "1" }),
+      }),
+    );
+
+    await api.updateModNotes("mod/a.mod", "hello notes");
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      "/api/mod-records/notes",
+      expect.objectContaining({
+        method: "PUT",
+        body: JSON.stringify({
+          registry_id: "mod/a.mod",
+          notes: "hello notes",
+        }),
+        headers: expect.objectContaining({ "X-Codex-Request": "1" }),
+      }),
+    );
+  });
 });

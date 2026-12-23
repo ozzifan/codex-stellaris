@@ -41,6 +41,10 @@ from stellaris_codex.patch.source_tracking import (
 )
 from stellaris_codex.patch.staleness import check_entry_staleness
 from stellaris_codex.patch.workspace import validate_entry_id
+from stellaris_codex.playsets.mod_records import (
+    ModRecordsSchemaError,
+    ModRecordsUnavailableError,
+)
 
 router = APIRouter()
 tech_layout_router = APIRouter()
@@ -160,6 +164,7 @@ def delete_patch(
     state: CodexState = Depends(get_codex_state),
 ) -> dict[str, Any]:
     valid = _validate_slug_or_400(slug)
+    patch_reg_id = f"mod/codex_patch_{valid}.mod"
     with _patch_http_errors(), state._lock:
         if undeploy:
             if state.paths.user_dir is None:
@@ -172,10 +177,28 @@ def delete_patch(
                 state.active_slug,
             )
             state.workspace.delete_patch(valid)
-            state._reindex_unlocked(full=False, invalidate_mods=(f"mod/codex_patch_{valid}.mod",))
-            return {"deleted": valid, **undep}
+            record_warning: str | None = None
+            try:
+                state.record_store.delete_mod_and_inbound_links(patch_reg_id)
+            except (OSError, ModRecordsSchemaError) as exc:
+                record_warning = f"Patch deleted, but failed to clean up mod records: {exc}"
+            state._reindex_unlocked(full=False, invalidate_mods=(patch_reg_id,))
+            return {
+                "deleted": valid,
+                **undep,
+                **({"warning": record_warning} if record_warning else {}),
+            }
         state.workspace.delete_patch(valid)
-        return {"deleted": valid, "undeployed": False}
+        record_warning = None
+        try:
+            state.record_store.delete_mod_and_inbound_links(patch_reg_id)
+        except (OSError, ModRecordsSchemaError) as exc:
+            record_warning = f"Patch deleted, but failed to clean up mod records: {exc}"
+        return {
+            "deleted": valid,
+            "undeployed": False,
+            **({"warning": record_warning} if record_warning else {}),
+        }
 
 
 @router.post("/api/patches/{slug}/resolve-conflict")
@@ -486,15 +509,21 @@ def deploy_patch_endpoint(
     if state.paths.user_dir is None:
         raise HTTPException(status_code=400, detail="Stellaris user_dir is not configured.")
     with _patch_http_errors(), state._lock:
+        try:
+            loaded_records = state.record_store.load()
+        except (ModRecordsUnavailableError, ModRecordsSchemaError) as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
         result = deploy_patch(
             state.workspace,
             valid,
             state.paths.user_dir,
             state.store,
             state.active_slug,
+            acyclic_links=loaded_records.acyclic_links,
+            descriptors=state.descriptor_map,
         )
         state._reindex_unlocked(full=False, invalidate_mods=(f"mod/codex_patch_{valid}.mod",))
-        return result
+        return {**result, "link_warnings": list(loaded_records.warnings)}
 
 
 @router.post("/api/patches/{slug}/undeploy")

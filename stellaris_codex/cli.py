@@ -231,6 +231,9 @@ def _run_cli(args: argparse.Namespace, paths) -> int:
             if hasattr(state, "effective_game_version")
             else state.paths.game_version
         )
+        acyclic_links, link_warnings = state.load_acyclic_links_safe()
+        for warn in link_warnings:
+            print(f"Link warning: {warn}")
         report, _ = audit_baseline(
             playset=active_ps,
             world_index=state.world_index,
@@ -240,6 +243,7 @@ def _run_cli(args: argparse.Namespace, paths) -> int:
             user_dir=state.paths.user_dir,
             patch_workspace=state.workspace,
             include_error_log=True,
+            acyclic_links=acyclic_links,
         )
         candidates_report = scan_candidates(
             playset=active_ps,

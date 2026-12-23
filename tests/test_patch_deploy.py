@@ -307,3 +307,118 @@ def test_deployed_patch_wins_conflict_in_world_index(
     )
     assert conflict.winner_layer == 3
     assert "~zz_codex_compat.txt" in conflict.resolution_reason
+
+
+def test_deploy_patch_link_insertion_and_enforcement(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from stellaris_codex.model.types import ModDescriptor
+
+    _clear_process_status(monkeypatch)
+    ws = PatchWorkspace(tmp_path / "codex_patches")
+    for slug, name in [
+        ("linked", "Linked Patch"),
+        ("unlinked", "Unlinked Patch"),
+        ("dislink", "Disabled Link Patch"),
+    ]:
+        ws.create_patch(name=name, slug=slug)
+
+    user_dir = tmp_path / "paradox_user"
+    store = PlaysetStore(tmp_path / "playsets")
+    store.save_playset(
+        Playset(
+            slug="main",
+            name="Main",
+            source="manual",
+            updated_at="2026-12-14T00:00:00Z",
+            items=[
+                PlaysetItem(type="mod", registry_id="mod/t1.mod", enabled=True),
+                PlaysetItem(type="mod", registry_id="mod/mid.mod", enabled=True),
+                PlaysetItem(type="mod", registry_id="mod/t2.mod", enabled=True),
+                PlaysetItem(type="mod", registry_id="mod/end.mod", enabled=True),
+                PlaysetItem(type="mod", registry_id="mod/dis.mod", enabled=False),
+            ],
+        )
+    )
+    descs = {
+        "mod/t1.mod": ModDescriptor(registry_id="mod/t1.mod", name="Target 1"),
+        "mod/t2.mod": ModDescriptor(registry_id="mod/t2.mod", name="Target 2"),
+        "mod/mid.mod": ModDescriptor(registry_id="mod/mid.mod", name="Mid"),
+        "mod/end.mod": ModDescriptor(registry_id="mod/end.mod", name="End"),
+        "mod/codex_patch_linked.mod": ModDescriptor(
+            registry_id="mod/codex_patch_linked.mod", name="Linked Patch"
+        ),
+    }
+
+    # First deploy of linked patch inserts immediately after lowest enabled target (t2)
+    links = {
+        "mod/codex_patch_linked.mod": ["mod/t1.mod", "mod/t2.mod"],
+        "mod/codex_patch_dislink.mod": ["mod/dis.mod", "mod/missing.mod"],
+    }
+    res_linked = deploy_patch(
+        ws, "linked", user_dir, store, active_slug="main", acyclic_links=links, descriptors=descs
+    )
+    assert res_linked["link_moves"] == []
+    assert [it.registry_id for it in store.get_playset("main").items] == [
+        "mod/t1.mod",
+        "mod/mid.mod",
+        "mod/t2.mod",
+        "mod/codex_patch_linked.mod",
+        "mod/end.mod",
+        "mod/dis.mod",
+    ]
+
+    # Unlinked patch and patch linked only to disabled/missing targets append at bottom
+    deploy_patch(
+        ws, "unlinked", user_dir, store, active_slug="main", acyclic_links=links, descriptors=descs
+    )
+    deploy_patch(
+        ws, "dislink", user_dir, store, active_slug="main", acyclic_links=links, descriptors=descs
+    )
+    assert [it.registry_id for it in store.get_playset("main").items][-2:] == [
+        "mod/codex_patch_unlinked.mod",
+        "mod/codex_patch_dislink.mod",
+    ]
+
+    # Re-deploy while already below target keeps position with no link_moves
+    res_keep = deploy_patch(
+        ws, "linked", user_dir, store, active_slug="main", acyclic_links=links, descriptors=descs
+    )
+    assert res_keep["link_moves"] == []
+
+    # Move patch above target (with a filler so net position changes) and add a follower mod linked after the patch
+    ps = store.get_playset("main")
+    ps.items = [
+        PlaysetItem(type="mod", registry_id="mod/after_patch.mod", enabled=True),
+        PlaysetItem(type="mod", registry_id="mod/codex_patch_linked.mod", enabled=True),
+        PlaysetItem(type="mod", registry_id="mod/filler.mod", enabled=True),
+        PlaysetItem(type="mod", registry_id="mod/t2.mod", enabled=True),
+    ]
+    store.save_playset(ps)
+    links_with_follower = {
+        "mod/codex_patch_linked.mod": ["mod/t2.mod"],
+        "mod/after_patch.mod": ["mod/codex_patch_linked.mod"],
+    }
+    # descriptors=None falls back to registry_id
+    res_moved = deploy_patch(
+        ws,
+        "linked",
+        user_dir,
+        store,
+        active_slug="main",
+        acyclic_links=links_with_follower,
+        descriptors=None,
+    )
+    assert [it.registry_id for it in store.get_playset("main").items] == [
+        "mod/filler.mod",
+        "mod/t2.mod",
+        "mod/codex_patch_linked.mod",
+        "mod/after_patch.mod",
+    ]
+    moved_ids = [m["registry_id"] for m in res_moved["link_moves"]]
+    assert "mod/codex_patch_linked.mod" in moved_ids
+    assert "mod/after_patch.mod" in moved_ids
+    for m in res_moved["link_moves"]:
+        assert m["mod_name"] == m["registry_id"]
+        assert m["anchor_mod_name"] == m["anchor_registry_id"]

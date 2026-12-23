@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from collections.abc import Mapping, Sequence
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
@@ -17,6 +18,7 @@ from stellaris_codex.model.types import (
     PlaysetItem,
 )
 from stellaris_codex.patch.workspace import PatchWorkspace
+from stellaris_codex.playsets.mod_records import calculate_link_enforcement
 from stellaris_codex.validate.baseline import audit_baseline
 from stellaris_codex.validate.rules import AuditFinding
 
@@ -54,6 +56,7 @@ class WhatIfReport:
         default_factory=lambda: {"new_findings": [], "resolved_findings": []}
     )
     simulated_enabled_order: list[str] = field(default_factory=list)
+    link_moves: list[dict[str, Any]] = field(default_factory=list)
 
 
 def _winner_info(conflict: ConflictRecord) -> tuple[str, str]:
@@ -93,6 +96,8 @@ def simulate_whatif(
     user_dir: Path | None = None,
     patch_workspace: PatchWorkspace | None = None,
     manifests: dict[str, LayerManifest] | None = None,
+    *,
+    acyclic_links: Mapping[str, Sequence[str]] | None = None,
 ) -> WhatIfReport:
     """Simulate playset changes in memory and return conflict and audit deltas without mutating state."""
     compat_version = game_version.mods_compatibility_version if game_version else None
@@ -130,6 +135,19 @@ def simulate_whatif(
             sim_order.insert(clamped_idx, add.registry_id)
         else:
             sim_order.append(add.registry_id)
+
+    link_moves_out: list[dict[str, Any]] = []
+    if acyclic_links:
+        tmp_items = [PlaysetItem(type="mod", registry_id=rid, enabled=True) for rid in sim_order]
+        enforced_items, raw_link_moves = calculate_link_enforcement(
+            tmp_items, acyclic_links, descriptors
+        )
+        sim_order = [
+            item.registry_id
+            for item in enforced_items
+            if item.type == "mod" and item.enabled and item.registry_id
+        ]
+        link_moves_out = [asdict(m) for m in raw_link_moves]
 
     vanilla_layer = next(
         (layer for layer in baseline_world_index.layers if layer.layer_index == 0),
@@ -200,6 +218,7 @@ def simulate_whatif(
         patch_workspace=patch_workspace,
         include_error_log=False,
         index_ready=(playset is not None),
+        acyclic_links=acyclic_links,
     )
     sim_audit, _ = audit_baseline(
         playset=sim_playset,
@@ -211,6 +230,7 @@ def simulate_whatif(
         patch_workspace=patch_workspace,
         include_error_log=False,
         index_ready=(playset is not None),
+        acyclic_links=acyclic_links,
     )
 
     base_destructive = {
@@ -285,4 +305,5 @@ def simulate_whatif(
             "resolved_findings": resolved_findings,
         },
         simulated_enabled_order=sim_order,
+        link_moves=link_moves_out,
     )

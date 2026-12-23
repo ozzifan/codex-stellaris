@@ -40,6 +40,7 @@ router = APIRouter()
 
 def _audit_baseline_locked(state: CodexState, playset: Any) -> Any:
     steam_items = state.steam_client._load_cache().get("items", {})
+    acyclic_links, _ = state.load_acyclic_links_safe()
     report, updated_cache = audit_baseline(
         playset=playset,
         world_index=state.world_index,
@@ -51,6 +52,7 @@ def _audit_baseline_locked(state: CodexState, playset: Any) -> Any:
         include_error_log=True,
         error_log_cache=state.error_log_cache,
         index_ready=state.has_ready_index(),
+        acyclic_links=acyclic_links,
     )
     state.error_log_cache = updated_cache
     return report
@@ -184,6 +186,7 @@ def validate_whatif(
         game_version = state.effective_game_version()
         user_dir = state.paths.user_dir
         workspace = state.workspace
+        acyclic_links, _ = state.load_acyclic_links_safe()
 
     whatif_req = WhatIfRequest(
         add_mods=[
@@ -235,6 +238,7 @@ def validate_whatif(
             user_dir=user_dir,
             patch_workspace=workspace,
             manifests=extra_manifests,
+            acyclic_links=acyclic_links,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

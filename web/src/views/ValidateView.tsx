@@ -1098,6 +1098,21 @@ export function ValidateView({
                 </div>
               </div>
 
+              {(whatIfReport.link_moves?.length ?? 0) > 0 && (
+                <div className="rounded-lg border border-cyan-500/35 bg-cyan-950/30 px-3.5 py-2.5 text-xs text-cyan-100">
+                  <div className="font-semibold text-cyan-200">
+                    Linked mod(s) moved automatically in this simulation
+                  </div>
+                  <ul className="mt-1 list-inside list-disc space-y-0.5 text-[11px] text-cyan-100/90">
+                    {(whatIfReport.link_moves ?? []).map((m) => (
+                      <li key={`${m.registry_id}->${m.anchor_registry_id}`}>
+                        {m.mod_name} below {m.anchor_mod_name}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
               {/* Result Sub-tabs */}
               <div className="flex flex-wrap gap-1.5 border-b border-slate-800 pb-2">
                 <button

@@ -11,7 +11,15 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from stellaris_codex import __version__
-from stellaris_codex.api.routers import catalog, conflicts, patches, playsets, system, validate
+from stellaris_codex.api.routers import (
+    catalog,
+    conflicts,
+    mod_records,
+    patches,
+    playsets,
+    system,
+    validate,
+)
 from stellaris_codex.api.state import CodexState, IndexingProgress
 from stellaris_codex.model.types import StellarisPaths
 from stellaris_codex.playsets.paradox_sync import get_paradox_process_status
@@ -117,6 +125,7 @@ def create_app(
     _mount_router(app, catalog.router)
     _mount_router(app, patches.tech_layout_router)
     _mount_router(app, validate.router)
+    _mount_router(app, mod_records.router)
 
     static_dir = Path(__file__).resolve().parent.parent / "static"
     index_html = static_dir / "index.html"

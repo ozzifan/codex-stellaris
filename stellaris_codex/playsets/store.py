@@ -21,7 +21,14 @@ _UGC_RE = re.compile(r"ugc_(\d+)\.mod$", re.IGNORECASE)
 MAX_SNAPSHOTS_PER_PLAYSET = 25
 AUTO_EDIT_COALESCE_SECONDS = 10.0
 
-SnapshotReason = Literal["auto_edit", "manual", "pre_restore", "pre_fix_deps", "pre_reorder_conflict"]
+SnapshotReason = Literal[
+    "auto_edit",
+    "manual",
+    "pre_restore",
+    "pre_fix_deps",
+    "pre_reorder_conflict",
+    "pre_enforce_links",
+]
 
 
 @dataclass

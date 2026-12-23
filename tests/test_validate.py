@@ -2469,5 +2469,270 @@ def test_whatif_patch_source_changed_with_active_playset_and_none_playset(tmp_pa
     )
 
 
+def test_audit_baseline_acyclic_links_suppress_overridden_dependencies(tmp_path: Path) -> None:
+    from stellaris_codex.index.resolver import VfsLayerInput, resolve_world_index
+    from stellaris_codex.model.types import Playset, PlaysetItem
+    from stellaris_codex.validate.baseline import audit_baseline
+
+    mod_a = tmp_path / "mod_a"
+    mod_b = tmp_path / "mod_b"
+    mod_mid = tmp_path / "mod_mid"
+    for d in (mod_a, mod_b, mod_mid):
+        d.mkdir(parents=True)
+
+    m_empty = LayerManifest(layer_key="empty", source_kind="dir")
+    descriptors = {
+        "mod/a.mod": ModDescriptor(
+            registry_id="mod/a.mod",
+            name="Mod A",
+            path=mod_a,
+            dependencies=["Mod B"],
+        ),
+        "mod/mid.mod": ModDescriptor(
+            registry_id="mod/mid.mod",
+            name="Mod Mid",
+            path=mod_mid,
+        ),
+        "mod/b.mod": ModDescriptor(
+            registry_id="mod/b.mod",
+            name="Mod B",
+            path=mod_b,
+        ),
+        "mod/b_copy.mod": ModDescriptor(
+            registry_id="mod/b_copy.mod",
+            name="Mod B",
+            path=mod_b,
+        ),
+    }
+    playset = Playset(
+        slug="test",
+        name="Test",
+        source="manual",
+        updated_at="",
+        items=[
+            PlaysetItem(type="mod", registry_id="mod/a.mod", enabled=True),
+            PlaysetItem(type="mod", registry_id="mod/mid.mod", enabled=True),
+            PlaysetItem(type="mod", registry_id="mod/b.mod", enabled=True),
+            PlaysetItem(type="mod", registry_id="mod/b_copy.mod", enabled=False),
+        ],
+    )
+    wi = resolve_world_index(
+        [
+            VfsLayerInput(1, "mod/a.mod", "Mod A", mod_a, None, (), m_empty),
+            VfsLayerInput(2, "mod/mid.mod", "Mod Mid", mod_mid, None, (), m_empty),
+            VfsLayerInput(3, "mod/b.mod", "Mod B", mod_b, None, (), m_empty),
+        ],
+        compat_version="4.5",
+    )
+
+    # Control without links: late_dependency fires
+    ctrl, _ = audit_baseline(
+        playset=playset,
+        world_index=wi,
+        descriptors=descriptors,
+        steam_items={},
+        game_version=None,
+        user_dir=None,
+        include_error_log=False,
+    )
+    assert any(f.code == "late_dependency" for f in ctrl.findings)
+
+    # Direct link suppresses late_dependency (and disabled_dependency when no disabled duplicate)
+    direct, _ = audit_baseline(
+        playset=playset,
+        world_index=wi,
+        descriptors={k: v for k, v in descriptors.items() if k != "mod/b_copy.mod"},
+        steam_items={},
+        game_version=None,
+        user_dir=None,
+        include_error_log=False,
+        acyclic_links={"mod/b.mod": ["mod/a.mod"]},
+    )
+    assert not any(f.code in ("late_dependency", "disabled_dependency") for f in direct.findings)
+
+    # Two-hop chain through enabled mod suppresses late_dependency (and disabled_dependency
+    # when no disabled duplicate copy is present in descriptors)
+    two_hop, _ = audit_baseline(
+        playset=playset,
+        world_index=wi,
+        descriptors={k: v for k, v in descriptors.items() if k != "mod/b_copy.mod"},
+        steam_items={},
+        game_version=None,
+        user_dir=None,
+        include_error_log=False,
+        acyclic_links={"mod/b.mod": ["mod/mid.mod"], "mod/mid.mod": ["mod/a.mod"]},
+    )
+    assert not any(f.code in ("late_dependency", "disabled_dependency") for f in two_hop.findings)
+
+    # Two installed copies: one enabled+overridden, one disabled -> enabled copy is NOT late
+    # (disabled copy stays ignored by disabled_dependency when not linked)
+    copy_only = Playset(
+        slug="copy",
+        name="Copy",
+        source="manual",
+        updated_at="",
+        items=[
+            PlaysetItem(type="mod", registry_id="mod/a.mod", enabled=True),
+            PlaysetItem(type="mod", registry_id="mod/b.mod", enabled=True),
+            PlaysetItem(type="mod", registry_id="mod/b_copy.mod", enabled=False),
+        ],
+    )
+    wi_copy = resolve_world_index(
+        [
+            VfsLayerInput(1, "mod/a.mod", "Mod A", mod_a, None, (), m_empty),
+            VfsLayerInput(2, "mod/b.mod", "Mod B", mod_b, None, (), m_empty),
+        ],
+        compat_version="4.5",
+    )
+    two_copies, _ = audit_baseline(
+        playset=copy_only,
+        world_index=wi_copy,
+        descriptors=descriptors,
+        steam_items={},
+        game_version=None,
+        user_dir=None,
+        include_error_log=False,
+        acyclic_links={"mod/b.mod": ["mod/a.mod"]},
+    )
+    assert not any(f.code == "late_dependency" for f in two_copies.findings)
+
+    # Chain through a DISABLED mod must NOT suppress a real late dependency
+    playset_dis = Playset(
+        slug="dis",
+        name="Dis",
+        source="manual",
+        updated_at="",
+        items=[
+            PlaysetItem(type="mod", registry_id="mod/a.mod", enabled=True),
+            PlaysetItem(type="mod", registry_id="mod/mid.mod", enabled=False),
+            PlaysetItem(type="mod", registry_id="mod/b.mod", enabled=True),
+        ],
+    )
+    wi_dis = resolve_world_index(
+        [
+            VfsLayerInput(1, "mod/a.mod", "Mod A", mod_a, None, (), m_empty),
+            VfsLayerInput(2, "mod/b.mod", "Mod B", mod_b, None, (), m_empty),
+        ],
+        compat_version="4.5",
+    )
+    through_dis, _ = audit_baseline(
+        playset=playset_dis,
+        world_index=wi_dis,
+        descriptors={k: v for k, v in descriptors.items() if k != "mod/b_copy.mod"},
+        steam_items={},
+        game_version=None,
+        user_dir=None,
+        include_error_log=False,
+        acyclic_links={"mod/b.mod": ["mod/mid.mod"], "mod/mid.mod": ["mod/a.mod"]},
+    )
+    assert any(f.code == "late_dependency" for f in through_dis.findings)
+
+
+def test_simulate_whatif_enforces_links_forwards_to_audit_and_is_pure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from stellaris_codex.index.resolver import VfsLayerInput, resolve_world_index
+    from stellaris_codex.model.types import Playset, PlaysetItem
+    from stellaris_codex.validate import whatif as whatif_mod
+    from stellaris_codex.validate.whatif import WhatIfAddMod, WhatIfRequest, simulate_whatif
+
+    mod_base = tmp_path / "base"
+    mod_patch = tmp_path / "patch"
+    for d in (mod_base, mod_patch):
+        d.mkdir(parents=True)
+    cache_dir = tmp_path / "cache"
+    cache_dir.mkdir()
+    m_empty = LayerManifest(layer_key="empty", source_kind="dir")
+
+    descriptors = {
+        "mod/base.mod": ModDescriptor(
+            registry_id="mod/base.mod",
+            name="Base Mod",
+            path=mod_base,
+            dependencies=["Patch Mod"],
+        ),
+        "mod/patch.mod": ModDescriptor(
+            registry_id="mod/patch.mod",
+            name="Patch Mod",
+            path=mod_patch,
+        ),
+    }
+    orig_items = [PlaysetItem(type="mod", registry_id="mod/base.mod", enabled=True)]
+    playset = Playset(
+        slug="wi",
+        name="WI",
+        source="manual",
+        updated_at="",
+        items=list(orig_items),
+    )
+    wi = resolve_world_index(
+        [VfsLayerInput(1, "mod/base.mod", "Base Mod", mod_base, None, (), m_empty)],
+        compat_version="4.5",
+    )
+
+    seen_links: list[object] = []
+    orig_audit = whatif_mod.audit_baseline
+
+    def spy_audit(*args, **kwargs):
+        seen_links.append(kwargs.get("acyclic_links"))
+        return orig_audit(*args, **kwargs)
+
+    monkeypatch.setattr(whatif_mod, "audit_baseline", spy_audit)
+
+    links = {"mod/patch.mod": ["mod/base.mod"]}
+    report = simulate_whatif(
+        playset=playset,
+        baseline_world_index=wi,
+        descriptors=descriptors,
+        request=WhatIfRequest(add_mods=[WhatIfAddMod(registry_id="mod/patch.mod", placement="top")]),
+        cache_dir=cache_dir,
+        manifests={"mod/base.mod": m_empty, "mod/patch.mod": m_empty},
+        acyclic_links=links,
+    )
+    # Enforced below target, reported in link_moves, forwarded to both audit_baseline calls
+    assert report.simulated_enabled_order == ["mod/base.mod", "mod/patch.mod"]
+    assert len(report.link_moves) == 1
+    assert report.link_moves[0]["registry_id"] == "mod/patch.mod"
+    assert report.link_moves[0]["anchor_registry_id"] == "mod/base.mod"
+    assert seen_links == [links, links]
+    assert not any(
+        f.code in ("late_dependency", "disabled_dependency")
+        for f in report.audit_delta["new_findings"]
+    )
+    # Pure: original playset untouched
+    assert playset.items == orig_items
+
+    # Disabling the only enabled target prevents enforcement move
+    playset_both = Playset(
+        slug="wi2",
+        name="WI2",
+        source="manual",
+        updated_at="",
+        items=[
+            PlaysetItem(type="mod", registry_id="mod/patch.mod", enabled=True),
+            PlaysetItem(type="mod", registry_id="mod/base.mod", enabled=True),
+        ],
+    )
+    wi_both = resolve_world_index(
+        [
+            VfsLayerInput(1, "mod/patch.mod", "Patch Mod", mod_patch, None, (), m_empty),
+            VfsLayerInput(2, "mod/base.mod", "Base Mod", mod_base, None, (), m_empty),
+        ],
+        compat_version="4.5",
+    )
+    report_dis = simulate_whatif(
+        playset=playset_both,
+        baseline_world_index=wi_both,
+        descriptors=descriptors,
+        request=WhatIfRequest(disable_mods=["mod/base.mod"]),
+        cache_dir=cache_dir,
+        manifests={"mod/base.mod": m_empty, "mod/patch.mod": m_empty},
+        acyclic_links=links,
+    )
+    assert report_dis.simulated_enabled_order == ["mod/patch.mod"]
+    assert report_dis.link_moves == []
+
+
+
 
 

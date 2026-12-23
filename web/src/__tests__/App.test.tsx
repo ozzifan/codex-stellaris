@@ -19,13 +19,20 @@ vi.mock("../api/client", () => {
     status: number;
     detail: string;
     blockingRelpath: string | null;
+    preview: Record<string, unknown> | null;
 
-    constructor(status: number, detail: string, blockingRelpath: string | null = null) {
+    constructor(
+      status: number,
+      detail: string,
+      blockingRelpath: string | null = null,
+      preview: Record<string, unknown> | null = null,
+    ) {
       super(detail);
       this.name = "ApiError";
       this.status = status;
       this.detail = detail;
       this.blockingRelpath = blockingRelpath;
+      this.preview = preview;
     }
   }
 
@@ -57,6 +64,11 @@ vi.mock("../api/client", () => {
       activatePlayset: vi.fn(),
       updatePlayset: vi.fn(),
       runWhatIfSimulation: vi.fn(),
+      getModRecords: vi.fn(),
+      createModLink: vi.fn(),
+      deleteModLink: vi.fn(),
+      markModLinkChecked: vi.fn(),
+      updateModNotes: vi.fn(),
     },
   };
 });
@@ -218,6 +230,7 @@ describe("App smoke tests", () => {
       items: [],
     });
     vi.mocked(api.getTechTree).mockResolvedValue(SAMPLE_TECH_TREE);
+    vi.mocked(api.getModRecords).mockResolvedValue({ records: {}, warnings: [] });
   });
 
   afterEach(() => {

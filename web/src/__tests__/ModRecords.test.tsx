@@ -1,0 +1,721 @@
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import App from "../App";
+import { api, ApiError } from "../api/client";
+import type {
+  ModRecordDto,
+  ModSummary,
+  PlaysetDetail,
+  RelativeReorderResponse,
+  WhatIfReport,
+} from "../api/types";
+import { ModInspectorDrawer } from "../components/ModInspectorDrawer";
+import { PlaysetHistoryModal } from "../components/PlaysetHistoryModal";
+import { ReorderPreviewModal } from "../components/conflicts/ReorderPreviewModal";
+import { LoadOrderView } from "../views/LoadOrderView";
+import { PatchBuilderView } from "../views/PatchBuilderView";
+import { ValidateView } from "../views/ValidateView";
+
+vi.mock("../api/client", () => {
+  class MockApiError extends Error {
+    status: number;
+    detail: string;
+    blockingRelpath: string | null;
+    preview: Record<string, unknown> | null;
+
+    constructor(
+      status: number,
+      detail: string,
+      blockingRelpath: string | null = null,
+      preview: Record<string, unknown> | null = null,
+    ) {
+      super(detail);
+      this.name = "ApiError";
+      this.status = status;
+      this.detail = detail;
+      this.blockingRelpath = blockingRelpath;
+      this.preview = preview;
+    }
+  }
+
+  return {
+    ApiError: MockApiError,
+    api: {
+      getStatus: vi.fn(),
+      getParadoxStatus: vi.fn(),
+      listPlaysets: vi.fn(),
+      getPlayset: vi.fn(),
+      listMods: vi.fn(),
+      getModDetail: vi.fn(),
+      listPatches: vi.fn(),
+      getPatch: vi.fn(),
+      getPatchesHistory: vi.fn(),
+      deployPatch: vi.fn(),
+      fetchValidateBaseline: vi.fn(),
+      listConflicts: vi.fn(),
+      runWhatIfSimulation: vi.fn(),
+      createPlayset: vi.fn(),
+      activatePlayset: vi.fn(),
+      updatePlayset: vi.fn(),
+      reorderPlaysetRelative: vi.fn(),
+      listPlaysetSnapshots: vi.fn(),
+      getModRecords: vi.fn(),
+      createModLink: vi.fn(),
+      deleteModLink: vi.fn(),
+      markModLinkChecked: vi.fn(),
+      updateModNotes: vi.fn(),
+    },
+  };
+});
+
+function makeMod(registry_id: string, name: string): ModSummary {
+  return {
+    registry_id,
+    name,
+    supported_version: "v4.5.*",
+    version_status: "compatible",
+    remote_file_id: null,
+    tags: [],
+    picture: null,
+    version: "1.0",
+    path: `/mods/${name}`,
+    archive: null,
+    is_archive: false,
+    replace_path: [],
+    dependencies: [],
+    parse_warnings: [],
+    steam: null,
+    is_outdated: false,
+    win_count: 0,
+    loss_count: 0,
+  };
+}
+
+const MOD_A = makeMod("mod/a.mod", "Mod A");
+const MOD_B = makeMod("mod/b.mod", "Mod B");
+
+const TWO_MOD_PLAYSET: PlaysetDetail = {
+  slug: "main",
+  name: "Main",
+  source: "manual",
+  updated_at: "2026-12-23T00:00:00Z",
+  items: [
+    {
+      type: "mod",
+      registry_id: "mod/a.mod",
+      enabled: true,
+      note: "",
+      id: null,
+      title: null,
+      collapsed: false,
+      color: null,
+    },
+    {
+      type: "mod",
+      registry_id: "mod/b.mod",
+      enabled: true,
+      note: "",
+      id: null,
+      title: null,
+      collapsed: false,
+      color: null,
+    },
+  ],
+};
+
+function makeRecord(registry_id: string, overrides: Partial<ModRecordDto> = {}): ModRecordDto {
+  return {
+    registry_id,
+    notes: "",
+    load_after: [],
+    load_before: [],
+    check_again_count: 0,
+    in_cycle: false,
+    ...overrides,
+  };
+}
+
+function makeReorderPreview(
+  overrides: Partial<RelativeReorderResponse> = {},
+): RelativeReorderResponse {
+  return {
+    applied: false,
+    slug: "main",
+    moved: "mod/a.mod",
+    moved_name: "Mod A",
+    relation: "after",
+    target: "mod/b.mod",
+    target_name: "Mod B",
+    snapshot_id: null,
+    pair_conflicts_flipped: 1,
+    collateral_file_winner_changes: 0,
+    collateral_file_samples: [],
+    collateral_object_winner_changes: 0,
+    resurfaced_accepted_conflicts: 0,
+    new_late_dependencies: [],
+    replace_path_crossings: 0,
+    invalidates_caches: true,
+    ...overrides,
+  };
+}
+
+describe("Mod Records UI (Phase 4)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    window.history.replaceState({}, "", "/");
+    vi.mocked(api.getParadoxStatus).mockResolvedValue({
+      stellaris_running: false,
+      launcher_running: false,
+      blocked_apply: false,
+    });
+    vi.mocked(api.getStatus).mockResolvedValue({
+      paths: {
+        game_dir: "/game",
+        user_dir: "/user",
+        workshop_dir: "/ws",
+        appworkshop_acf: null,
+        errors: [],
+      },
+      game_version: {
+        version: "4.5.4",
+        raw_version: "v4.5.4",
+        mods_compatibility_version: "4.5",
+      },
+      active_playset_slug: "main",
+      active_playset_name: "Main",
+      has_unapplied_changes: false,
+      active_mods: 2,
+      total_mods: 2,
+      layer_count: 3,
+      file_count: 5,
+      object_count: 10,
+      mod_conflicts: 0,
+      vanilla_overrides: 0,
+      vanilla_wins: 0,
+      additive_merges: 0,
+      duplicate_ok: 0,
+      parse_warnings: [],
+      indexing: {
+        state: "ready",
+        phase: "ready",
+        completed_layers: 2,
+        total_layers: 2,
+        current_layer_name: "",
+        elapsed_ms: 10,
+        error: null,
+      },
+    });
+    vi.mocked(api.listPlaysets).mockResolvedValue({
+      active_slug: "main",
+      playsets: [
+        {
+          slug: "main",
+          name: "Main",
+          source: "manual",
+          updated_at: "2026-12-23T00:00:00Z",
+          mod_count: 2,
+          enabled_count: 2,
+        },
+      ],
+    });
+    vi.mocked(api.getPlayset).mockResolvedValue(TWO_MOD_PLAYSET);
+    vi.mocked(api.listMods).mockResolvedValue({ mods: [MOD_A, MOD_B] });
+    vi.mocked(api.getModDetail).mockImplementation((id) =>
+      Promise.resolve(id === "mod/a.mod" ? MOD_A : MOD_B),
+    );
+    vi.mocked(api.listPatches).mockResolvedValue({ patches: [] });
+    vi.mocked(api.fetchValidateBaseline).mockResolvedValue({
+      summary: { errors: 0, warnings: 0, infos: 0, total_findings: 0, health_score: 100 },
+      counts_by_code: {},
+      findings: [],
+      error_log_mtime: null,
+    });
+    vi.mocked(api.getModRecords).mockResolvedValue({ records: {}, warnings: [] });
+  });
+
+  it("LoadOrderView supports pick mode, source no-op, Escape with context menu open, and badge click", async () => {
+    const onInspectMod = vi.fn();
+    const onNotify = vi.fn();
+    const onModRecordsChanged = vi.fn();
+    const onRefreshAll = vi.fn().mockResolvedValue(undefined);
+
+    vi.mocked(api.createModLink).mockResolvedValue({
+      records: {},
+      warnings: [],
+      link_moves: [],
+      playset_updated: true,
+      pair_outcome: {
+        both_enabled: true,
+        moved: true,
+        total: 3,
+        a_wins: 2,
+        b_wins_needs_patch: 1,
+        other_wins: 0,
+        winners_changed: 1,
+      },
+    });
+
+    const recordA = makeRecord("mod/a.mod", {
+      load_after: [
+        {
+          target: "mod/b.mod",
+          target_name: "Mod B",
+          source: "user",
+          quote: "",
+          mod_updated: null,
+          target_updated: null,
+          mod_updated_changed: false,
+          target_updated_changed: false,
+          check_again: true,
+          in_cycle: false,
+        },
+      ],
+      check_again_count: 1,
+    });
+
+    const { rerender } = render(
+      <LoadOrderView
+        playset={TWO_MOD_PLAYSET}
+        mods={[MOD_A, MOD_B]}
+        busyAction={null}
+        modRecords={{ "mod/a.mod": recordA }}
+        onModRecordsChanged={onModRecordsChanged}
+        onRefreshAll={onRefreshAll}
+        onUpdateItems={async () => {}}
+        onOpenImport={() => {}}
+        onRefreshSteam={async () => {}}
+        onInspectMod={onInspectMod}
+        onNotify={onNotify}
+      />,
+    );
+
+    // Badge opens inspector without entering pick mode
+    fireEvent.click(screen.getByText("After Mod B"));
+    expect(onInspectMod).toHaveBeenCalledWith("mod/a.mod");
+
+    // Enter pick mode from row button
+    fireEvent.click(screen.getAllByTitle("Always load after...")[0]);
+    expect(
+      screen.getByText(/Click the mod that Mod A should always load after/i),
+    ).toBeInTheDocument();
+
+    // Source row click is a no-op
+    fireEvent.click(screen.getByText("Mod A"));
+    expect(api.createModLink).not.toHaveBeenCalled();
+
+    // Open context menu while picking; Escape should close menu only, not cancel pick mode
+    fireEvent.contextMenu(screen.getByText("Mod B"));
+    expect(screen.getByRole("menu")).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    expect(
+      screen.getByText(/Click the mod that Mod A should always load after/i),
+    ).toBeInTheDocument();
+
+    // Clicking target submits createModLink and shows pairwise outcome toast
+    fireEvent.click(screen.getByText("Mod B"));
+    await waitFor(() => {
+      expect(api.createModLink).toHaveBeenCalledWith("mod/a.mod", "mod/b.mod");
+    });
+    expect(onModRecordsChanged).toHaveBeenCalled();
+    expect(onRefreshAll).toHaveBeenCalled();
+    expect(onNotify).toHaveBeenCalledWith(
+      "ok",
+      expect.stringContaining("Mod A now wins 2 of 3 conflict(s) with Mod B."),
+    );
+
+    // Playset switch clears pick mode
+    fireEvent.click(screen.getAllByTitle("Always load after...")[0]);
+    expect(
+      screen.getByText(/Click the mod that Mod A should always load after/i),
+    ).toBeInTheDocument();
+    rerender(
+      <LoadOrderView
+        playset={{ ...TWO_MOD_PLAYSET, slug: "other" }}
+        mods={[MOD_A, MOD_B]}
+        busyAction={null}
+        modRecords={{ "mod/a.mod": recordA }}
+        onUpdateItems={async () => {}}
+        onOpenImport={() => {}}
+        onRefreshSteam={async () => {}}
+        onInspectMod={onInspectMod}
+        onNotify={onNotify}
+      />,
+    );
+    expect(
+      screen.queryByText(/Click the mod that Mod A should always load after/i),
+    ).not.toBeInTheDocument();
+  });
+
+  it("App shows Remove link for 1 link and Manage links for 2+ links on direct violation", async () => {
+    const recOne = makeRecord("mod/a.mod", {
+      load_after: [
+        {
+          target: "mod/b.mod",
+          target_name: "Mod B",
+          source: "user",
+          quote: "",
+          mod_updated: null,
+          target_updated: null,
+          mod_updated_changed: false,
+          target_updated_changed: false,
+          check_again: false,
+          in_cycle: false,
+        },
+      ],
+    });
+    vi.mocked(api.getModRecords).mockResolvedValue({
+      records: { "mod/a.mod": recOne },
+      warnings: [],
+    });
+    vi.mocked(api.updatePlayset).mockResolvedValue({
+      ...TWO_MOD_PLAYSET,
+      link_moves: [
+        {
+          registry_id: "mod/a.mod",
+          mod_name: "Mod A",
+          anchor_registry_id: "mod/b.mod",
+          anchor_mod_name: "Mod B",
+          from_pos: 1,
+          to_pos: 2,
+        },
+      ],
+    });
+    vi.mocked(api.deleteModLink).mockResolvedValue({
+      removed: true,
+      records: {},
+      warnings: [],
+    });
+
+    const { unmount } = render(<App />);
+    await screen.findByText("Mod A");
+    fireEvent.click(screen.getAllByTitle("Move Down")[0]);
+    const removeBtn = await screen.findByRole("button", { name: "Remove link" });
+    fireEvent.click(removeBtn);
+    await waitFor(() => {
+      expect(api.deleteModLink).toHaveBeenCalledWith("mod/a.mod", "mod/b.mod");
+    });
+    await screen.findByText(/Removed link: Mod A after Mod B/i);
+    unmount();
+
+    // 2+ links -> Manage links opens ModInspectorDrawer
+    const recTwo = makeRecord("mod/a.mod", {
+      load_after: [
+        recOne.load_after[0],
+        {
+          ...recOne.load_after[0],
+          target: "mod/c.mod",
+          target_name: "Mod C",
+        },
+      ],
+    });
+    vi.mocked(api.getModRecords).mockResolvedValue({
+      records: { "mod/a.mod": recTwo },
+      warnings: [],
+    });
+    render(<App />);
+    await screen.findByText("Mod A");
+    fireEvent.click(screen.getAllByTitle("Move Down")[0]);
+    const manageBtn = await screen.findByRole("button", { name: "Manage links" });
+    fireEvent.click(manageBtn);
+    await screen.findByText("Mod Record & Load-After Links");
+  });
+
+  it("App keeps working when getModRecords returns 503 and surfaces activate link_moves", async () => {
+    vi.mocked(api.getModRecords).mockRejectedValue(new ApiError(503, "locked"));
+    render(<App />);
+    await screen.findByText("Mod A");
+    await screen.findByText(/Mod records unavailable, links not enforced: locked/i);
+  });
+
+  it("ModInspectorDrawer keeps editable Mod Record above uninstalled branch and preserves unsaved notes", async () => {
+    const rec = makeRecord("mod/missing.mod", {
+      notes: "Original note",
+      load_after: [
+        {
+          target: "mod/b.mod",
+          target_name: "Mod B",
+          source: "patch",
+          quote: "",
+          mod_updated: null,
+          target_updated: 100,
+          mod_updated_changed: false,
+          target_updated_changed: true,
+          check_again: true,
+          in_cycle: false,
+        },
+      ],
+    });
+    vi.mocked(api.getModDetail).mockRejectedValue(new ApiError(404, "not found"));
+    vi.mocked(api.markModLinkChecked).mockResolvedValue({
+      records: {
+        "mod/missing.mod": makeRecord("mod/missing.mod", {
+          notes: "Original note",
+          load_after: [{ ...rec.load_after[0], check_again: false }],
+        }),
+      },
+      warnings: [],
+    });
+
+    const onModRecordsChanged = vi.fn();
+    const { rerender } = render(
+      <ModInspectorDrawer
+        registryId="mod/missing.mod"
+        fallbackMod={null}
+        allMods={[MOD_A, MOD_B]}
+        modRecord={rec}
+        onModRecordsChanged={onModRecordsChanged}
+        onClose={() => {}}
+        onViewConflicts={() => {}}
+      />,
+    );
+
+    const textarea = screen.getByLabelText("Notes") as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: "Unsaved edit" } });
+    fireEvent.click(screen.getByRole("button", { name: "Mark checked" }));
+    await waitFor(() => {
+      expect(api.markModLinkChecked).toHaveBeenCalledWith("mod/missing.mod", "mod/b.mod");
+    });
+
+    // Server returns same notes string -> unsaved draft stays intact
+    rerender(
+      <ModInspectorDrawer
+        registryId="mod/missing.mod"
+        fallbackMod={null}
+        allMods={[MOD_A, MOD_B]}
+        modRecord={makeRecord("mod/missing.mod", {
+          notes: "Original note",
+          load_after: [{ ...rec.load_after[0], check_again: false }],
+        })}
+        onModRecordsChanged={onModRecordsChanged}
+        onClose={() => {}}
+        onViewConflicts={() => {}}
+      />,
+    );
+    expect((screen.getByLabelText("Notes") as HTMLTextAreaElement).value).toBe("Unsaved edit");
+  });
+
+  it("ReorderPreviewModal disables Apply on undone_by_link and distinguishes link-refused 409", async () => {
+    vi.mocked(api.reorderPlaysetRelative).mockResolvedValueOnce(
+      makeReorderPreview({
+        undone_by_link: true,
+        undone_by_link_detail: "Mod A is linked after Mod B.",
+      }),
+    );
+
+    const conflict = {
+      conflict_id: "c1",
+      tier: "file" as const,
+      scope: "mod_conflict" as const,
+      rule: "LOAD_ORDER",
+      category: "common/buildings",
+      key: "common/buildings/00.txt",
+      resolution_reason: "",
+      identical: false,
+      winner_layer: 2,
+      losing_layers: [1],
+      timeline: [],
+    };
+    const winner = {
+      layer_index: 2,
+      mod_name: "Mod B",
+      registry_id: "mod/b.mod",
+      relpath: "common/buildings/00.txt",
+      start_line: null,
+      end_line: null,
+      status: "winner" as const,
+      normalized_hash: null,
+    };
+    const loser = { ...winner, layer_index: 1, mod_name: "Mod A", registry_id: "mod/a.mod", status: "overridden" as const };
+
+    const { unmount } = render(
+      <ReorderPreviewModal
+        conflict={conflict}
+        activePlaysetSlug="main"
+        winner={winner}
+        eligibleLosers={[loser]}
+        onClose={() => {}}
+        onApplied={() => {}}
+      />,
+    );
+    await screen.findByText("Mod A is linked after Mod B.");
+    expect(screen.getByRole("button", { name: "Apply Load-Order Move" })).toBeDisabled();
+    unmount();
+
+    // 409 with preview.undone_by_link displays err.detail directly and disables Apply
+    vi.mocked(api.reorderPlaysetRelative)
+      .mockResolvedValueOnce(makeReorderPreview())
+      .mockRejectedValueOnce(
+        new ApiError(409, "Link blocked at apply", null, { undone_by_link: true }),
+      );
+    render(
+      <ReorderPreviewModal
+        conflict={conflict}
+        activePlaysetSlug="main"
+        winner={winner}
+        eligibleLosers={[loser]}
+        onClose={() => {}}
+        onApplied={() => {}}
+      />,
+    );
+    const applyBtn = await screen.findByRole("button", { name: "Apply Load-Order Move" });
+    await waitFor(() => expect(applyBtn).not.toBeDisabled());
+    fireEvent.click(applyBtn);
+    await screen.findByText("Link blocked at apply");
+    expect(applyBtn).toBeDisabled();
+  });
+
+  it("ValidateView displays What-If link_moves notice", async () => {
+    const report: WhatIfReport = {
+      summary: {
+        baseline_mod_conflicts: 1,
+        simulated_mod_conflicts: 1,
+        delta_mod_conflicts: 0,
+        new_conflicts_count: 0,
+        resolved_conflicts_count: 0,
+        winner_changed_count: 0,
+        new_audit_errors: 0,
+        resolved_audit_errors: 0,
+      },
+      new_conflicts: [],
+      resolved_conflicts: [],
+      winner_changed: [],
+      audit_delta: { new_findings: [], resolved_findings: [] },
+      simulated_enabled_order: ["mod/b.mod", "mod/a.mod"],
+      link_moves: [
+        {
+          registry_id: "mod/a.mod",
+          mod_name: "Mod A",
+          anchor_registry_id: "mod/b.mod",
+          anchor_mod_name: "Mod B",
+          from_pos: 1,
+          to_pos: 2,
+        },
+      ],
+    };
+    vi.mocked(api.runWhatIfSimulation).mockResolvedValue(report);
+
+    render(
+      <ValidateView
+        activePlayset={TWO_MOD_PLAYSET}
+        mods={[MOD_A, MOD_B]}
+        baselineReport={null}
+        baselineLoading={false}
+        busyAction={null}
+        onRefreshBaseline={() => {}}
+        onInspectMod={() => {}}
+        onJumpToConflicts={() => {}}
+        onJumpToPatchBuilder={() => {}}
+        onRefreshSteam={async () => {}}
+        onApplySimulatedOrder={async () => {}}
+        subTab="whatif"
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Run Simulation/i }));
+    await screen.findByText(/Linked mod\(s\) moved automatically in this simulation/i);
+    expect(screen.getByText(/Mod A below Mod B/)).toBeInTheDocument();
+  });
+
+  it("PatchBuilderView appends link_moves summary to deploy toast", async () => {
+    const onToast = vi.fn();
+    vi.mocked(api.getPatch).mockResolvedValue({
+      meta: {
+        slug: "p1",
+        name: "Patch 1",
+        description: "",
+        supported_version: "v4.5.*",
+        tags: [],
+        created_at: "",
+        updated_at: "",
+      },
+      entries: [],
+      files: [],
+      latest_sha: "abc",
+      last_deployed_sha: null,
+      deployed: false,
+      needs_deploy: true,
+      registry_id: "mod/codex_patch_p1.mod",
+    });
+    vi.mocked(api.getPatchesHistory).mockResolvedValue({ commits: [] });
+    vi.mocked(api.deployPatch).mockResolvedValue({
+      deployed: true,
+      slug: "p1",
+      registry_id: "mod/codex_patch_p1.mod",
+      target_dir: "/user/mod/codex_patch_p1",
+      mod_file: "/user/mod/codex_patch_p1.mod",
+      last_deployed_sha: "abc",
+      last_deployed_at: "2026-12-23T00:00:00Z",
+      link_moves: [
+        {
+          registry_id: "mod/a.mod",
+          mod_name: "Mod A",
+          anchor_registry_id: "mod/b.mod",
+          anchor_mod_name: "Mod B",
+          from_pos: 1,
+          to_pos: 2,
+        },
+      ],
+    });
+
+    render(
+      <PatchBuilderView
+        patches={[
+          {
+            slug: "p1",
+            name: "Patch 1",
+            description: "",
+            supported_version: "v4.5.*",
+            tags: [],
+            entry_count: 0,
+            latest_sha: "abc",
+            last_deployed_sha: null,
+            deployed: false,
+            needs_deploy: true,
+            registry_id: "mod/codex_patch_p1.mod",
+          },
+        ]}
+        paradoxStatus={null}
+        onRefresh={async () => {}}
+        onToast={onToast}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /^Deploy$/i }));
+    await waitFor(() => {
+      expect(onToast).toHaveBeenCalledWith(
+        "ok",
+        expect.stringContaining("Moved Mod A below Mod B (linked)"),
+      );
+    });
+  });
+
+  it("PlaysetHistoryModal renders pre_enforce_links badge label", async () => {
+    vi.mocked(api.listPlaysetSnapshots).mockResolvedValue({
+      slug: "main",
+      snapshots: [
+        {
+          snapshot_id: "snap-1",
+          slug: "main",
+          name: "Main",
+          created_at: "2026-12-23T00:00:00Z",
+          reason: "pre_enforce_links",
+          label: "Before link enforcement",
+          mod_count: 2,
+          enabled_count: 2,
+          items: [],
+        },
+      ],
+    });
+
+    render(
+      <PlaysetHistoryModal
+        open={true}
+        playsetSlug="main"
+        playsetName="Main"
+        onClose={() => {}}
+        onRestored={() => {}}
+        onCompareSnapshot={() => {}}
+      />,
+    );
+    await screen.findByText("Pre-Link Enforce");
+  });
+});
