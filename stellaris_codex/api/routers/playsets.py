@@ -15,6 +15,7 @@ from stellaris_codex.api.deps import (
     get_codex_state,
     resolve_paradox_status_fn,
 )
+from stellaris_codex.api.routers.mod_records import enforce_links_and_save
 from stellaris_codex.api.schemas import (
     ApplyPlaysetResponse,
     CreatePlaysetRequest,
@@ -34,6 +35,7 @@ from stellaris_codex.index.resolver import VfsLayerInput, WorldIndex, resolve_wo
 from stellaris_codex.index.vfs import DigestCache
 from stellaris_codex.model.types import ConflictRecord, ModDescriptor, Playset, PlaysetItem
 from stellaris_codex.playsets.diff import diff_playsets
+from stellaris_codex.playsets.mod_records import calculate_link_enforcement
 from stellaris_codex.playsets.paradox_sync import (
     ParadoxRunningError,
     SchemaMismatchError,
@@ -97,11 +99,18 @@ def create_playset(
             except FileNotFoundError as exc:
                 raise HTTPException(status_code=404, detail=f"Source playset not found: {src_slug}") from exc
 
+        link_moves: list[dict[str, Any]] = []
+        link_warnings: list[str] = []
         if req.items is not None:
             try:
                 items = parse_and_validate_playset_items(req.items)
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
+            acyclic_links, link_warnings = state.load_acyclic_links_safe()
+            items, raw_moves = calculate_link_enforcement(
+                items, acyclic_links, state.descriptor_map
+            )
+            link_moves = [asdict(m) for m in raw_moves]
             source = f"merge:{src_slug}" if src_slug is not None else "manual"
         elif src_ps is not None and src_slug is not None:
             items = [PlaysetItem(**asdict(i)) for i in src_ps.items]
@@ -152,6 +161,8 @@ def create_playset(
         return {
             **asdict(ps),
             "activated": state.active_slug == ps.slug,
+            "link_moves": link_moves,
+            "link_warnings": link_warnings,
             **({"triage_warning": triage_warning} if triage_warning else {}),
         }
 
@@ -336,13 +347,20 @@ def update_playset(
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
+        acyclic_links, link_warnings = state.load_acyclic_links_safe()
+        link_moves: list[dict[str, Any]] = []
         if req.name is not None:
             ps.name = req.name.strip() or ps.name
         if req.items is not None:
             try:
-                ps.items = parse_and_validate_playset_items(req.items)
+                parsed_items = parse_and_validate_playset_items(req.items)
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
+            enforced_items, raw_moves = calculate_link_enforcement(
+                parsed_items, acyclic_links, state.descriptor_map
+            )
+            ps.items = enforced_items
+            link_moves = [asdict(m) for m in raw_moves]
         else:
             dups = find_duplicate_mod_registry_ids(ps.items)
             if dups:
@@ -356,7 +374,11 @@ def update_playset(
 
         if valid == state.active_slug:
             state.resolve_active()
-        return asdict(ps)
+        return {
+            **asdict(ps),
+            "link_moves": link_moves,
+            "link_warnings": link_warnings,
+        }
 
 
 @router.delete("/api/playsets/{slug}")
@@ -388,14 +410,26 @@ def delete_playset(slug: str, state: CodexState = Depends(get_codex_state)) -> d
 
 @router.post("/api/playsets/{slug}/activate")
 def activate_playset(slug: str, state: CodexState = Depends(get_codex_state)) -> dict[str, Any]:
-    valid = _validate_slug_or_400(slug)
-    try:
-        ps = state.store.get_playset(valid)
-    except FileNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    state._save_active_slug(valid)
-    state.resolve_active()
-    return {"active_slug": valid, "name": ps.name}
+    with state._lock:
+        valid = _validate_slug_or_400(slug)
+        try:
+            ps = state.store.get_playset(valid)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        ps, link_moves, link_warnings = enforce_links_and_save(
+            state,
+            ps,
+            label="Before enforcing load-after links",
+            resolve_if_active=False,
+        )
+        state._save_active_slug(valid)
+        state.resolve_active()
+        return {
+            "active_slug": valid,
+            "name": ps.name,
+            "link_moves": link_moves,
+            "link_warnings": link_warnings,
+        }
 
 
 @router.get("/api/playsets/{slug}/export/json")
@@ -418,22 +452,41 @@ def export_json_playset(
 
 @router.post("/api/playsets/{slug}/apply", response_model=ApplyPlaysetResponse)
 def apply_playset(slug: str, state: CodexState = Depends(get_codex_state)) -> dict[str, Any]:
-    valid = _validate_slug_or_400(slug)
-    if state.paths.user_dir is None:
-        raise HTTPException(status_code=400, detail="Stellaris user_dir is not configured.")
-    try:
-        ps = state.store.get_playset(valid)
-    except FileNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    with state._lock:
+        valid = _validate_slug_or_400(slug)
+        if state.paths.user_dir is None:
+            raise HTTPException(status_code=400, detail="Stellaris user_dir is not configured.")
+        try:
+            ps = state.store.get_playset(valid)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
 
-    try:
-        return apply_playset_to_paradox(ps, state.paths.user_dir)
-    except ParadoxRunningError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except SchemaMismatchError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-    except FileNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        if resolve_paradox_status_fn()().get("blocked_apply"):
+            raise HTTPException(
+                status_code=409,
+                detail="Cannot apply playset while Stellaris or Paradox Launcher is running.",
+            )
+
+        ps, link_moves, link_warnings = enforce_links_and_save(
+            state,
+            ps,
+            label="Before enforcing load-after links",
+            resolve_if_active=True,
+        )
+
+        try:
+            apply_result = apply_playset_to_paradox(ps, state.paths.user_dir)
+        except ParadoxRunningError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except SchemaMismatchError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return {
+            **apply_result,
+            "link_moves": link_moves,
+            "link_warnings": link_warnings,
+        }
 
 
 @router.get("/api/playsets/{slug}/snapshots")
@@ -495,7 +548,13 @@ def preview_fix_dependencies(
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
-    plan = plan_dependency_fix(ps, state.descriptor_map, strategy=req.strategy)
+    acyclic_links, link_warnings = state.load_acyclic_links_safe()
+    plan = plan_dependency_fix(
+        ps,
+        state.descriptor_map,
+        strategy=req.strategy,
+        acyclic_links=acyclic_links,
+    )
     whatif_summary: dict[str, int] | None = None
     simulated_enabled_order: list[str] | None = None
 
@@ -520,6 +579,7 @@ def preview_fix_dependencies(
             game_version=game_version,
             user_dir=user_dir,
             patch_workspace=workspace,
+            acyclic_links=acyclic_links,
         )
         whatif_summary = dict(report.summary)
         simulated_enabled_order = list(report.simulated_enabled_order)
@@ -528,6 +588,7 @@ def preview_fix_dependencies(
         **asdict(plan),
         "whatif_summary": whatif_summary,
         "simulated_enabled_order": simulated_enabled_order,
+        "link_warnings": link_warnings,
     }
 
 
@@ -543,9 +604,20 @@ def apply_fix_dependencies(
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
-    plan = plan_dependency_fix(ps, state.descriptor_map, strategy=req.strategy)
+    acyclic_links, link_warnings = state.load_acyclic_links_safe()
+    plan = plan_dependency_fix(
+        ps,
+        state.descriptor_map,
+        strategy=req.strategy,
+        acyclic_links=acyclic_links,
+    )
     if not plan.moves:
-        return {"applied": False, "plan": asdict(plan), "playset": asdict(ps)}
+        return {
+            "applied": False,
+            "plan": asdict(plan),
+            "playset": asdict(ps),
+            "link_warnings": link_warnings,
+        }
 
     state.store.create_snapshot(
         valid,
@@ -558,7 +630,12 @@ def apply_fix_dependencies(
     state.store.save_playset(ps, create_auto_snapshot=False)
     if valid == state.active_slug:
         state.resolve_active()
-    return {"applied": True, "plan": asdict(plan), "playset": asdict(ps)}
+    return {
+        "applied": True,
+        "plan": asdict(plan),
+        "playset": asdict(ps),
+        "link_warnings": link_warnings,
+    }
 
 
 def _is_codex_patch_registry_id(reg_id: str) -> bool:
@@ -775,8 +852,13 @@ def reorder_playset_relative(
             if i.type == "mod" and i.registry_id == target_reg
         )
         insert_idx = target_idx if req.relation == "before" else target_idx + 1
-        sim_items = list(remaining_items)
-        sim_items.insert(insert_idx, PlaysetItem(**asdict(moved_item)))
+        requested_items = list(remaining_items)
+        requested_items.insert(insert_idx, PlaysetItem(**asdict(moved_item)))
+        acyclic_links, link_warnings = state.load_acyclic_links_safe()
+        sim_items, raw_link_moves = calculate_link_enforcement(
+            requested_items, acyclic_links, state.descriptor_map
+        )
+        link_moves = [asdict(m) for m in raw_link_moves]
         sim_ps = Playset(
             slug=ps.slug,
             name=ps.name,
@@ -907,6 +989,7 @@ def reorder_playset_relative(
         user_dir=None,
         patch_workspace=None,
         include_error_log=False,
+        acyclic_links=acyclic_links,
     )
     sim_audit, _ = audit_baseline(
         playset=sim_ps,
@@ -917,6 +1000,7 @@ def reorder_playset_relative(
         user_dir=None,
         patch_workspace=None,
         include_error_log=False,
+        acyclic_links=acyclic_links,
     )
     base_late_pairs = {
         (f.registry_ids[0], f.registry_ids[1])
@@ -948,6 +1032,35 @@ def reorder_playset_relative(
         1 for rel in (set(base_rp) | set(sim_rp)) if base_rp.get(rel) != sim_rp.get(rel)
     )
 
+    # 6. Check whether link enforcement undid the requested relative placement
+    sim_enabled_order = [
+        i.registry_id
+        for i in sim_items
+        if i.type == "mod" and i.enabled and i.registry_id
+    ]
+    moved_pos = sim_enabled_order.index(moved_reg) if moved_reg in sim_enabled_order else -1
+    target_pos = sim_enabled_order.index(target_reg) if target_reg in sim_enabled_order else -1
+    if req.relation == "before":
+        undone_by_link = moved_pos != target_pos - 1
+    else:
+        undone_by_link = moved_pos != target_pos + 1
+
+    undone_by_link_detail: str | None = None
+    if undone_by_link:
+        enforcing_desc = ", ".join(
+            f"{m['mod_name']} after {m['anchor_mod_name']}" for m in link_moves
+        )
+        if enforcing_desc:
+            undone_by_link_detail = (
+                f"Cannot move {moved_name} {req.relation} {target_name}: "
+                f"enforced load-after link ({enforcing_desc}) moved it back."
+            )
+        else:
+            undone_by_link_detail = (
+                f"Cannot move {moved_name} {req.relation} {target_name}: "
+                "enforced load-after link prevents that placement."
+            )
+
     preview_payload: dict[str, Any] = {
         "applied": False,
         "slug": valid,
@@ -965,10 +1078,23 @@ def reorder_playset_relative(
         "new_late_dependencies": new_late_dependencies,
         "replace_path_crossings": replace_path_crossings,
         "invalidates_caches": True,
+        "link_moves": link_moves,
+        "link_warnings": link_warnings,
+        "undone_by_link": undone_by_link,
+        "undone_by_link_detail": undone_by_link_detail,
     }
 
     if req.dry_run:
         return preview_payload
+
+    if undone_by_link:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "reason": undone_by_link_detail,
+                "preview": preview_payload,
+            },
+        )
 
     if (new_late_dependencies or replace_path_crossings > 0) and not req.allow_dependency_violation:
         raise HTTPException(

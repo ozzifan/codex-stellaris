@@ -2550,8 +2550,8 @@ def test_audit_baseline_acyclic_links_suppress_overridden_dependencies(tmp_path:
     )
     assert not any(f.code in ("late_dependency", "disabled_dependency") for f in direct.findings)
 
-    # Two-hop chain through enabled mod suppresses late_dependency (and disabled duplicate copy
-    # still leaves late_dependency suppressed when only b.mod is enabled and overridden)
+    # Two-hop chain through enabled mod suppresses late_dependency (and disabled_dependency
+    # when no disabled duplicate copy is present in descriptors)
     two_hop, _ = audit_baseline(
         playset=playset,
         world_index=wi,

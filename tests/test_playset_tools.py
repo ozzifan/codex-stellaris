@@ -568,3 +568,41 @@ def test_sorter_move_requirements_up_clamp_and_pre_enforce_and_combined_reasons(
     assert [m.registry_id for m in plan_zero.moves] == ["mod/m.mod"]
 
 
+def test_sorter_minimal_tie_break_uses_total_move_count_with_links() -> None:
+    # Start: [D, X1, X2, R] with D depending on R, and X1 -> D, X2 -> D.
+    # Pre-enforce: already valid (X1 and X2 are below D).
+    # - move_requirements_up: [R, D, X1, X2] -> 1 move (R moves up).
+    # - move_dependents_down: D moves below R, dragging X1 and X2 below D -> 3 moves (D, X1, X2).
+    # Both achieve remaining_late_count == 0; minimal picks move_requirements_up.
+    descs = {
+        "mod/d.mod": _mod("mod/d.mod", "Dependent D", deps=["Req R"]),
+        "mod/x1.mod": _mod("mod/x1.mod", "Follower X1"),
+        "mod/x2.mod": _mod("mod/x2.mod", "Follower X2"),
+        "mod/r.mod": _mod("mod/r.mod", "Req R"),
+    }
+    ps = _playset(
+        "tie-break",
+        "Tie Break",
+        [
+            PlaysetItem(type="mod", registry_id="mod/d.mod", enabled=True),
+            PlaysetItem(type="mod", registry_id="mod/x1.mod", enabled=True),
+            PlaysetItem(type="mod", registry_id="mod/x2.mod", enabled=True),
+            PlaysetItem(type="mod", registry_id="mod/r.mod", enabled=True),
+        ],
+    )
+    links = {"mod/x1.mod": ["mod/d.mod"], "mod/x2.mod": ["mod/d.mod"]}
+
+    plan_up = plan_dependency_fix(ps, descs, strategy="move_requirements_up", acyclic_links=links)
+    plan_down = plan_dependency_fix(ps, descs, strategy="move_dependents_down", acyclic_links=links)
+    plan_min = plan_dependency_fix(ps, descs, strategy="minimal", acyclic_links=links)
+
+    assert plan_up.remaining_late_count == 0
+    assert plan_down.remaining_late_count == 0
+    assert len(plan_up.moves) == 1
+    assert len(plan_down.moves) == 3
+    assert plan_min.strategy_used == "move_requirements_up"
+    assert len(plan_min.moves) == 1
+    assert plan_min.plan_enabled_order == ["mod/r.mod", "mod/d.mod", "mod/x1.mod", "mod/x2.mod"]
+
+
+
