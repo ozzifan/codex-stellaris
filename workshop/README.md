@@ -16,7 +16,7 @@ The **Draft release** workflow builds a ready-to-copy kit for each release and
 attaches it to the workflow run as `steam-workshop-kit-<version>`. To build one
 locally:
 
-    python tools/release/build_workshop_kit.py 0.1.0-beta.5 kit-folder
+    python tools/release/build_workshop_kit.py 0.1.0-beta.6 kit-folder
 
 After an upload, check that it really arrived: the item page should show
 today's **Updated** date. The launcher can report "uploaded successfully" even
