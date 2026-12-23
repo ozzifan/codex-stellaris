@@ -403,3 +403,95 @@ def test_non_mutation_of_inputs_and_records_file(tmp_path: Path) -> None:
     assert descs == descs_snap
     assert loaded == loaded_snap
     assert records_path.read_bytes() == before_bytes
+
+
+def test_self_aliases_fix_hotfix_submod_and_immediate_adverbs() -> None:
+    descs = {
+        "mod/fix1.mod": _desc("mod/fix1.mod", "My Compat Fix", "100"),
+        "mod/fix2.mod": _desc("mod/fix2.mod", "Another Compat Fix", "101"),
+        "mod/sub.mod": _desc("mod/sub.mod", "Extra Submod", "102"),
+        "mod/hot.mod": _desc("mod/hot.mod", "Quick Hotfix", "103"),
+        "mod/base.mod": _desc("mod/base.mod", "Alpha Framework", "200"),
+    }
+    steam_items = {
+        "100": {
+            "title": "My Compat Fix",
+            "description": "Place this fix below Alpha Framework.",
+        },
+        "101": {
+            "title": "Another Compat Fix",
+            "description": "This fix must load below Alpha Framework.",
+        },
+        "102": {
+            "title": "Extra Submod",
+            "description": "Place immediately after Alpha Framework.",
+        },
+        "103": {
+            "title": "Quick Hotfix",
+            "description": "Load this hotfix directly below Alpha Framework.",
+        },
+    }
+    bundles = extract_steam_suggestions(descs, steam_items, _empty_records())
+    for mod_id in ("mod/fix1.mod", "mod/fix2.mod", "mod/sub.mod", "mod/hot.mod"):
+        sugs = bundles[mod_id].suggestions
+        assert len(sugs) == 1
+        assert (sugs[0].mod_registry_id, sugs[0].target_registry_id) == (
+            mod_id,
+            "mod/base.mod",
+        )
+
+
+def test_olist_quote_preserves_original_item_numbers_when_items_skipped() -> None:
+    descs = {
+        "mod/a.mod": _desc("mod/a.mod", "Alpha Framework", "100"),
+        "mod/b.mod": _desc("mod/b.mod", "Secrets of the Shroud", "200"),
+    }
+    steam_items = {
+        "100": {
+            "title": "Alpha Framework",
+            "description": (
+                "[h2]Load Order[/h2]\n"
+                "[olist]\n"
+                "[*]Alpha Framework\n"
+                "[*]Uninstalled Mod One\n"
+                "[*]Uninstalled Mod Two\n"
+                "[*]Secrets of the Shroud\n"
+                "[/olist]"
+            ),
+        },
+    }
+    bundles = extract_steam_suggestions(descs, steam_items, _empty_records())
+    sugs = bundles["mod/b.mod"].suggestions
+    assert len(sugs) == 1
+    assert sugs[0].quote == "Load Order list: 1. Alpha Framework -> 4. Secrets of the Shroud"
+
+
+def test_excluded_load_order_headings_reverse_bottom_to_top_changelog() -> None:
+    descs = {
+        "mod/a.mod": _desc("mod/a.mod", "Alpha Framework", "100"),
+        "mod/b.mod": _desc("mod/b.mod", "Beta Expansion", "200"),
+    }
+    steam_items = {
+        "100": {
+            "title": "Alpha Framework",
+            "description": (
+                "[h2]Load order (bottom to top)[/h2]\n"
+                "[olist]\n"
+                "[*]Beta Expansion\n"
+                "[*]Alpha Framework\n"
+                "[/olist]\n\n"
+                "[h2]Reverse Load Order[/h2]\n"
+                "[olist]\n"
+                "[*]Beta Expansion\n"
+                "[*]Alpha Framework\n"
+                "[/olist]\n\n"
+                "[h2]Load Order Changelog[/h2]\n"
+                "[olist]\n"
+                "[*]Alpha Framework\n"
+                "[*]Beta Expansion\n"
+                "[/olist]"
+            ),
+        },
+    }
+    bundles = extract_steam_suggestions(descs, steam_items, _empty_records())
+    assert bundles == {}

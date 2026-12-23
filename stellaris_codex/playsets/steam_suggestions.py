@@ -127,7 +127,7 @@ _VERB_STEM = (
 
 _TRIGGER_RE = re.compile(
     rf"(?:\bload\s*order\b"
-    rf"|\b{_VERB_STEM}\s+(?:\w+\s+){{0,2}}?(?:after|below|under|above|before|last|at\s+the\s+bottom)\b"
+    rf"|\b{_VERB_STEM}\s+(?:\w+\s+){{0,3}}?(?:after|below|under|above|before|last|at\s+the\s+bottom)\b"
     rf"|\bbottom\s+of\s+(?:the\s+|your\s+)?load\s*order\b"
     rf"|\bprioriti[sz](?:e|ed|es)\s+over\b"
     rf"|\b(?:below|above|after|before)\s+this\b)",
@@ -179,8 +179,8 @@ _NEGATED_DIRECTIVE_RES = (
 
 _CLAUSE_START = r"(?:^|[,;:\-\u2013\u2014]|\b(?:please|just|always|then|and|so)\b)\s*"
 _MODAL = r"(?:(?:must|should|needs?\s+to|has\s+to|have\s+to|will|can)\s+)?"
-_SELF_SUBJ = r"(?:«SELF»|this(?:\s+(?:mod|patch))?)"
-_SELF_OBJ = r"(?:«SELF»|this(?:\s+(?:mod|patch))?|it)"
+_SELF_SUBJ = r"(?:«SELF»|this(?:\s+(?:mod|patch|fix|hotfix|submod))?)"
+_SELF_OBJ = r"(?:«SELF»|this(?:\s+(?:mod|patch|fix|hotfix|submod))?|it)"
 _OTHER_FILLER = (
     r"(?:\s*\([^)]{1,20}\))?"
     r"(?:\s*,?\s*then)?"
@@ -191,7 +191,7 @@ _OTHER_FILLER = (
 # Direction patterns evaluated against token-normalized sentence text (containing «OTHER» and «SELF»).
 _PAT_1_SELF_AFTER = re.compile(
     rf"{_CLAUSE_START}(?:{_SELF_SUBJ}\s+{_MODAL})?{_VERB_STEM}"
-    rf"(?:\s+{_SELF_OBJ})?\s+(?:after|below|under)\s+«OTHER»",
+    rf"(?:\s+{_SELF_OBJ})?\s+(?:(?:immediately|directly|right)\s+)?(?:after|below|under)\s+«OTHER»",
     re.IGNORECASE,
 )
 _PAT_2_SELF_PRIO = re.compile(
@@ -420,18 +420,34 @@ def _render_tokens(text: str, token_map: list[tuple[str | None, str]]) -> str:
     return _TOKEN_RE.sub(lambda m: token_map[int(m.group(1))][1], text)
 
 
+_EXCLUDED_LOAD_ORDER_HEADING_RE = re.compile(
+    r"\b(?:bottom\s+to\s+top|reverse|changelog)\b",
+    re.IGNORECASE,
+)
+
+
 def _is_load_order_heading(line: str) -> bool:
     stripped = line.strip()
     if not stripped:
         return False
+    heading_text: str | None = None
     hm = _HEADING_BBCODE_RE.search(stripped)
-    if hm and "load order" in _INLINE_BBCODE_RE.sub("", hm.group(1)).casefold():
-        return True
-    bm = _BOLD_HEADING_RE.match(stripped)
-    if bm and "load order" in _INLINE_BBCODE_RE.sub("", bm.group(1)).casefold():
-        return True
-    plain = _INLINE_BBCODE_RE.sub("", stripped).strip()
-    return bool(_PLAIN_LOAD_ORDER_HEADING_RE.match(plain))
+    if hm:
+        heading_text = _INLINE_BBCODE_RE.sub("", hm.group(1))
+    else:
+        bm = _BOLD_HEADING_RE.match(stripped)
+        if bm:
+            heading_text = _INLINE_BBCODE_RE.sub("", bm.group(1))
+        else:
+            plain = _INLINE_BBCODE_RE.sub("", stripped).strip()
+            if _PLAIN_LOAD_ORDER_HEADING_RE.match(plain):
+                heading_text = plain
+    if heading_text is None:
+        return False
+    folded = heading_text.casefold()
+    if "load order" not in folded:
+        return False
+    return _EXCLUDED_LOAD_ORDER_HEADING_RE.search(heading_text) is None
 
 
 def _resolve_olist_item_mod(
@@ -567,21 +583,21 @@ def _extract_pass_a_olist(
             j += 1
 
         if len(raw_items) >= 2:
-            resolved_mods: list[str] = []
-            for item in raw_items:
+            resolved_mods: list[tuple[int, str]] = []
+            for item_num, item in enumerate(raw_items, start=1):
                 mod_id = _resolve_olist_item_mod(
                     item, current_reg_id, token_map, name_re, name_to_regs, self_re
                 )
-                if mod_id is not None and (not resolved_mods or resolved_mods[-1] != mod_id):
-                    resolved_mods.append(mod_id)
+                if mod_id is not None and (not resolved_mods or resolved_mods[-1][1] != mod_id):
+                    resolved_mods.append((item_num, mod_id))
             for idx in range(1, len(resolved_mods)):
-                prev_id = resolved_mods[idx - 1]
-                cur_id = resolved_mods[idx]
+                prev_num, prev_id = resolved_mods[idx - 1]
+                cur_num, cur_id = resolved_mods[idx]
                 if prev_id == cur_id:
                     continue
                 quote = _truncate_quote(
-                    f"Load Order list: {idx}. {_display_name(prev_id, descriptors)}"
-                    f" -> {idx + 1}. {_display_name(cur_id, descriptors)}"
+                    f"Load Order list: {prev_num}. {_display_name(prev_id, descriptors)}"
+                    f" -> {cur_num}. {_display_name(cur_id, descriptors)}"
                 )
                 results.append((cur_id, prev_id, quote))
 
