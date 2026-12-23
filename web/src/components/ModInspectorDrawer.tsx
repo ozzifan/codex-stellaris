@@ -43,6 +43,7 @@ interface ModInspectorDrawerProps {
   onClose: () => void;
   onViewConflicts: (registryId: string) => void;
   onNotify?: (kind: "ok" | "err", text: string) => void;
+  simpleMode?: boolean;
 }
 
 function versionBadgeClasses(status: VersionStatus): { label: string; cls: string } {
@@ -93,6 +94,7 @@ export function ModInspectorDrawer({
   onClose,
   onViewConflicts,
   onNotify,
+  simpleMode = false,
 }: ModInspectorDrawerProps) {
   const [detail, setDetail] = useState<ModDetail | null>(fallbackMod);
   const [loading, setLoading] = useState(false);
@@ -225,6 +227,7 @@ export function ModInspectorDrawer({
         mod?.name ?? registryId,
         targetName,
         res.pair_outcome,
+        { simpleMode },
       );
       onNotify?.("ok", res.warning ? `${baseToast} (${res.warning})` : baseToast);
     } catch (err) {
@@ -272,7 +275,9 @@ export function ModInspectorDrawer({
       if (res.playset_updated) {
         await onRefreshAll?.();
       }
-      const baseToast = formatPairOutcomeToast(s.mod_name, s.target_name, res.pair_outcome);
+      const baseToast = formatPairOutcomeToast(s.mod_name, s.target_name, res.pair_outcome, {
+        simpleMode,
+      });
       onNotify?.("ok", res.warning ? `${baseToast} (${res.warning})` : baseToast);
     } catch (err) {
       setRecordError(err instanceof ApiError ? err.detail : "Failed to accept suggestion.");
@@ -714,14 +719,16 @@ export function ModInspectorDrawer({
 
               {/* Action bar */}
               <div className="flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  onClick={() => onViewConflicts(mod.registry_id)}
-                  className="inline-flex items-center gap-1.5 rounded-md bg-cyan-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-cyan-500"
-                >
-                  <Swords className="h-3.5 w-3.5" />
-                  View Mod Conflicts ({mod.win_count + mod.loss_count})
-                </button>
+                {!simpleMode && (
+                  <button
+                    type="button"
+                    onClick={() => onViewConflicts(mod.registry_id)}
+                    className="inline-flex items-center gap-1.5 rounded-md bg-cyan-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-cyan-500"
+                  >
+                    <Swords className="h-3.5 w-3.5" />
+                    View Mod Conflicts ({mod.win_count + mod.loss_count})
+                  </button>
+                )}
                 {workshopId && (
                   <>
                     <a
@@ -763,12 +770,16 @@ export function ModInspectorDrawer({
                   <dd className="font-mono text-slate-200">
                     {mod.remote_file_id ?? workshopId ?? "—"}
                   </dd>
-                  <dt className="text-slate-400">Conflicts</dt>
-                  <dd className="text-slate-200">
-                    <span className="text-emerald-400">{mod.win_count} wins</span>
-                    {" / "}
-                    <span className="text-rose-400">{mod.loss_count} overridden</span>
-                  </dd>
+                  {!simpleMode && (
+                    <>
+                      <dt className="text-slate-400">Conflicts</dt>
+                      <dd className="text-slate-200">
+                        <span className="text-emerald-400">{mod.win_count} wins</span>
+                        {" / "}
+                        <span className="text-rose-400">{mod.loss_count} overridden</span>
+                      </dd>
+                    </>
+                  )}
                   <dt className="text-slate-400">Location</dt>
                   <dd className="break-all font-mono text-[11px] text-slate-300">
                     {mod.archive ?? mod.path ?? "—"}
@@ -793,7 +804,7 @@ export function ModInspectorDrawer({
               </section>
 
               {/* replace_path */}
-              {mod.replace_path.length > 0 && (
+              {!simpleMode && mod.replace_path.length > 0 && (
                 <section className="space-y-2 rounded-lg border border-indigo-500/30 bg-indigo-950/20 p-3.5">
                   <h3 className="text-[11px] font-semibold tracking-wider text-indigo-300 uppercase">
                     replace_path Directives ({mod.replace_path.length})

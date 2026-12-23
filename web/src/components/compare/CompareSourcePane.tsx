@@ -24,6 +24,7 @@ interface CompareSourcePaneProps {
   loading: boolean;
   disabled?: boolean;
   stageDisabled?: boolean;
+  simpleMode?: boolean;
   dragPayloadRef: MutableRefObject<CompareDragPayload | null>;
   onStageSingleMod: (registryId: string) => void;
   onAlignMod: (registryId: string) => void;
@@ -46,7 +47,7 @@ function renderLeftStatusPill(ann: LeftRowAnnotation) {
 export function CompareSourcePane(props: CompareSourcePaneProps) {
   const {
     leftItems, modsById, comparison, selectedIds, onSelectedIdsChange,
-    pinnedSectionTitle, loading, disabled = false, stageDisabled = false,
+    pinnedSectionTitle, loading, disabled = false, stageDisabled = false, simpleMode = false,
     dragPayloadRef, onStageSingleMod, onAlignMod, onStageMissing,
   } = props;
   const actionDisabled = disabled || stageDisabled;
@@ -299,7 +300,7 @@ export function CompareSourcePane(props: CompareSourcePaneProps) {
                     <span className="truncate font-medium text-slate-100">{displayName}</span>
                     {!ann.installed && <span className="rounded border border-amber-500/40 bg-amber-950/50 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">Not Installed</span>}
                     {mod?.supported_version && <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-400">{mod.supported_version}</span>}
-                    {conflictTotal > 0 && (
+                    {!simpleMode && conflictTotal > 0 && (
                       <span title={`${mod?.win_count ?? 0}W / ${mod?.loss_count ?? 0}L in active playset`} className="rounded border border-amber-500/35 bg-amber-500/10 px-1.5 py-0.5 font-mono text-[10px] text-amber-200">
                         {conflictTotal} {conflictTotal === 1 ? "conflict" : "conflicts"}
                       </span>

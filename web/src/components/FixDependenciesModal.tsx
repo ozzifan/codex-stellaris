@@ -11,6 +11,7 @@ interface FixDependenciesModalProps {
   open: boolean;
   playsetSlug: string | null;
   playsetName: string;
+  simpleMode?: boolean;
   onClose: () => void;
   onApplied: (message: string) => Promise<void> | void;
 }
@@ -37,6 +38,7 @@ export function FixDependenciesModal({
   open,
   playsetSlug,
   playsetName,
+  simpleMode = false,
   onClose,
   onApplied,
 }: FixDependenciesModalProps) {
@@ -52,7 +54,7 @@ export function FixDependenciesModal({
     setLoading(true);
     setErrorMsg(null);
     api
-      .previewFixDependencies(playsetSlug, strategy)
+      .previewFixDependencies(playsetSlug, strategy, !simpleMode)
       .then((res) => {
         if (!cancelled) setPreview(res);
       })
@@ -70,7 +72,7 @@ export function FixDependenciesModal({
     return () => {
       cancelled = true;
     };
-  }, [open, playsetSlug, strategy]);
+  }, [open, playsetSlug, strategy, simpleMode]);
 
   if (!open) return null;
 

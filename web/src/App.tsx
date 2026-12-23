@@ -364,7 +364,6 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
     },
     [effectiveUiMode, confirmLeaveActiveTab],
   );
-  void handleSetUiMode;
 
   const showToast = useCallback((kind: "ok" | "err", text: string, action?: ToastAction) => {
     setToast({ kind, text, action });
@@ -1081,6 +1080,9 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
         playsets={playsets}
         activeSlug={status?.active_playset_slug ?? null}
         busyAction={busyAction}
+        uiMode={effectiveUiMode}
+        modeChromeReady={modeChromeReady}
+        onSetUiMode={handleSetUiMode}
         onSelectPlayset={(slug) => void handleSelectPlayset(slug)}
         onCreatePlayset={handleCreatePlayset}
         onDeletePlayset={handleDeletePlayset}
@@ -1306,6 +1308,7 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
               if (message) showToast("ok", message);
             }}
             onNotify={showToast}
+            simpleMode={simpleMode}
           />
         ) : activeTab === "conflicts" ? (
           <ConflictsView
@@ -1386,6 +1389,7 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
           jumpToTab("conflicts");
         }}
         onNotify={showToast}
+        simpleMode={simpleMode}
       />
 
       <ConflictDiffDrawer
