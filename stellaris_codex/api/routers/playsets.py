@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
+import logging
 from pathlib import Path
+import time
 from typing import Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
@@ -44,6 +46,12 @@ from stellaris_codex.playsets.paradox_sync import (
     import_from_sqlite,
     list_sqlite_playsets,
 )
+from stellaris_codex.playsets.saves import (
+    CampaignRecordsSchemaError,
+    LastAppliedRecord,
+    apply_auto_link_candidates,
+    collect_auto_link_candidates,
+)
 from stellaris_codex.playsets.sorter import build_whatif_reorders, plan_dependency_fix
 from stellaris_codex.playsets.steam_api import extract_collection_id
 from stellaris_codex.playsets.store import (
@@ -60,6 +68,7 @@ from stellaris_codex.validate.baseline import audit_baseline
 from stellaris_codex.validate.whatif import WhatIfRequest, simulate_whatif
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 
 @router.get("/api/playsets", response_model=PlaysetsListResponse)
@@ -452,10 +461,39 @@ def export_json_playset(
 
 @router.post("/api/playsets/{slug}/apply", response_model=ApplyPlaysetResponse)
 def apply_playset(slug: str, state: CodexState = Depends(get_codex_state)) -> dict[str, Any]:
+    valid = _validate_slug_or_400(slug)
+    user_dir = state.paths.user_dir
+    if user_dir is None:
+        raise HTTPException(status_code=400, detail="Stellaris user_dir is not configured.")
+    try:
+        state.store.get_playset(valid)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    if resolve_paradox_status_fn()().get("blocked_apply"):
+        raise HTTPException(
+            status_code=409,
+            detail="Cannot apply playset while Stellaris or Paradox Launcher is running.",
+        )
+
+    last_applied: LastAppliedRecord | None = None
+    try:
+        last_applied = state.campaign_store.load().last_applied
+    except Exception as exc:
+        logger.warning("Failed to load campaign records before apply scan: %s", exc)
+
+    try:
+        candidates, existing_dirs, scan_warnings = collect_auto_link_candidates(
+            user_dir, last_applied
+        )
+        for warning in scan_warnings:
+            logger.warning("Campaign auto-link scan warning: %s", warning)
+    except Exception as exc:
+        logger.warning("Failed to scan save games for campaign auto-link: %s", exc)
+        candidates = []
+        existing_dirs = set()
+
     with state._lock:
-        valid = _validate_slug_or_400(slug)
-        if state.paths.user_dir is None:
-            raise HTTPException(status_code=400, detail="Stellaris user_dir is not configured.")
         try:
             ps = state.store.get_playset(valid)
         except FileNotFoundError as exc:
@@ -475,13 +513,42 @@ def apply_playset(slug: str, state: CodexState = Depends(get_codex_state)) -> di
         )
 
         try:
-            apply_result = apply_playset_to_paradox(ps, state.paths.user_dir)
+            apply_result = apply_playset_to_paradox(ps, user_dir)
         except ParadoxRunningError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except SchemaMismatchError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+        try:
+            records_data = state.campaign_store.load()
+            apply_auto_link_candidates(records_data, candidates, existing_dirs)
+            enabled_mod_ids = [
+                item.registry_id
+                for item in ps.items
+                if item.type == "mod" and item.enabled and item.registry_id
+            ]
+            mod_names = {
+                reg_id: (
+                    state.descriptor_map[reg_id].name
+                    if reg_id in state.descriptor_map
+                    else reg_id
+                )
+                for reg_id in enabled_mod_ids
+            }
+            records_data.last_applied = LastAppliedRecord(
+                playset_slug=ps.slug,
+                applied_at=time.time(),
+                enabled_mod_ids=enabled_mod_ids,
+                mod_names=mod_names,
+            )
+            state.campaign_store.save(records_data)
+        except CampaignRecordsSchemaError as exc:
+            logger.warning("Skipping campaign record update due to schema mismatch: %s", exc)
+        except Exception as exc:
+            logger.warning("Failed to update campaign records after apply: %s", exc)
+
         return {
             **apply_result,
             "link_moves": link_moves,
@@ -558,7 +625,7 @@ def preview_fix_dependencies(
     whatif_summary: dict[str, int] | None = None
     simulated_enabled_order: list[str] | None = None
 
-    if valid == state.active_slug and plan.moves:
+    if req.include_whatif and valid == state.active_slug and plan.moves:
         with state._lock:
             world_index = state.world_index
             descriptors = dict(state.descriptor_map)

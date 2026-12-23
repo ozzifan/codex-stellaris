@@ -82,6 +82,7 @@ interface LoadOrderViewProps {
   onViewConflicts?: (registryId: string) => void;
   onPlaysetChanged?: (message?: string) => Promise<void> | void;
   onNotify?: (kind: "ok" | "err", text: string) => void;
+  simpleMode?: boolean;
 }
 
 const SEPARATOR_COLORS: Record<
@@ -213,6 +214,7 @@ export function LoadOrderView({
   onViewConflicts,
   onPlaysetChanged,
   onNotify,
+  simpleMode = false,
 }: LoadOrderViewProps) {
   const [search, setSearch] = useState("");
   const [quickFilter, setQuickFilter] = useState<QuickFilter>("all");
@@ -268,6 +270,12 @@ export function LoadOrderView({
   }, [mods]);
 
   const items = useMemo(() => playset?.items ?? [], [playset?.items]);
+
+  useEffect(() => {
+    if (simpleMode && quickFilter === "conflicts") {
+      setQuickFilter("all");
+    }
+  }, [simpleMode, quickFilter]);
 
   useEffect(() => {
     setTargetSepKey(null);
@@ -619,7 +627,9 @@ export function LoadOrderView({
       if (res.playset_updated) {
         await onRefreshAll?.();
       }
-      const baseMsg = formatPairOutcomeToast(modAName, modBName, res.pair_outcome);
+      const baseMsg = formatPairOutcomeToast(modAName, modBName, res.pair_outcome, {
+        simpleMode,
+      });
       const msg = res.warning ? `${baseMsg} (${res.warning})` : baseMsg;
       if (onNotify) onNotify("ok", msg);
       else setToolNotice(msg);
@@ -667,7 +677,7 @@ export function LoadOrderView({
     { id: "all", label: "All" },
     { id: "enabled", label: "Enabled" },
     { id: "disabled", label: "Disabled" },
-    { id: "conflicts", label: "Has Conflicts" },
+    ...(simpleMode ? [] : [{ id: "conflicts" as const, label: "Has Conflicts" }]),
     { id: "outdated", label: "Outdated" },
   ];
 
@@ -1366,7 +1376,7 @@ export function LoadOrderView({
 
                       {mod && renderVersionBadge(mod.version_status, mod.supported_version)}
 
-                      {mod && mod.replace_path.length > 0 && (
+                      {!simpleMode && mod && mod.replace_path.length > 0 && (
                         <span
                           title={`replace_path: ${mod.replace_path.join(", ")}`}
                           className="inline-flex items-center gap-1 rounded border border-indigo-500/40 bg-indigo-500/15 px-1.5 py-0.5 text-[10px] text-indigo-300"
@@ -1474,7 +1484,7 @@ export function LoadOrderView({
                     onClick={(e) => e.stopPropagation()}
                     className="flex items-center gap-2"
                   >
-                    {mod && (mod.win_count > 0 || mod.loss_count > 0) && (
+                    {!simpleMode && mod && (mod.win_count > 0 || mod.loss_count > 0) && (
                       <div className="flex items-center gap-1 font-mono text-[11px]">
                         {mod.win_count > 0 && (
                           <span
@@ -1736,6 +1746,7 @@ export function LoadOrderView({
         initialLeftSlug={compareLeftSlug}
         initialRightSlug={compareRightSlug}
         initialLeftSnapshot={compareLeftSnapshot}
+        simpleMode={simpleMode}
         onActivatedPlayset={async (created) => {
           const warn = created.triage_warning ? ` (${created.triage_warning})` : "";
           await onPlaysetChanged?.(
@@ -1752,6 +1763,7 @@ export function LoadOrderView({
         open={fixDepsOpen}
         playsetSlug={playset?.slug ?? null}
         playsetName={playset?.name ?? ""}
+        simpleMode={simpleMode}
         onClose={() => setFixDepsOpen(false)}
         onApplied={async (msg) => {
           await onPlaysetChanged?.(msg);
@@ -1774,6 +1786,7 @@ export function LoadOrderView({
           blockedApply={Boolean(paradoxStatus?.blocked_apply)}
           canSyncWorkshop={Boolean(onSyncWorkshop)}
           canViewConflicts={Boolean(onViewConflicts)}
+          hideViewConflicts={Boolean(simpleMode)}
           returnFocusTo={activeContextMenu.returnFocusTo}
           onClose={() => setContextMenu(null)}
           onSteamOpenError={(detail) => {

@@ -3,6 +3,7 @@ import type {
   AcceptConflictsResponse,
   ApplyPlaysetResponse,
   BaselineReport,
+  CampaignSavesListResponse,
   CandidatesReport,
   CatalogCategory,
   CatalogEntriesResponse,
@@ -40,7 +41,9 @@ import type {
   RelativeReorderRequest,
   RelativeReorderResponse,
   ResolveConflictRequest,
+  RestoreCampaignResponse,
   RestorePlaysetSnapshotResponse,
+  ResumeCampaignResponse,
   RevertPatchResponse,
   ScriptDocReportDto,
   ScriptImpactReportDto,
@@ -744,12 +747,13 @@ export const api = {
   previewFixDependencies(
     slug: string,
     strategy: DependencyFixStrategy = "minimal",
+    includeWhatIf = true,
   ): Promise<DependencyFixPreviewResponse> {
     return requestJson<DependencyFixPreviewResponse>(
       `/api/playsets/${encodeURIComponent(slug)}/fix-dependencies/preview`,
       {
         method: "POST",
-        body: JSON.stringify({ strategy }),
+        body: JSON.stringify({ strategy, include_whatif: includeWhatIf }),
       },
     );
   },
@@ -831,6 +835,38 @@ export const api = {
       body: JSON.stringify({
         registry_id: registryId,
         notes,
+      }),
+    });
+  },
+
+  listCampaignSaves(limit = 8): Promise<CampaignSavesListResponse> {
+    return requestJson<CampaignSavesListResponse>(
+      `/api/saves/campaigns?limit=${encodeURIComponent(String(limit))}`,
+    );
+  },
+
+  restoreCampaignSave(
+    campaignDir: string,
+    saveFilename: string,
+  ): Promise<RestoreCampaignResponse> {
+    return requestJson<RestoreCampaignResponse>("/api/saves/restore", {
+      method: "POST",
+      body: JSON.stringify({
+        campaign_dir: campaignDir,
+        save_filename: saveFilename,
+      }),
+    });
+  },
+
+  resumeCampaignSave(
+    campaignDir: string,
+    saveFilename: string,
+  ): Promise<ResumeCampaignResponse> {
+    return requestJson<ResumeCampaignResponse>("/api/saves/resume", {
+      method: "POST",
+      body: JSON.stringify({
+        campaign_dir: campaignDir,
+        save_filename: saveFilename,
       }),
     });
   },

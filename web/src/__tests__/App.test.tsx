@@ -47,6 +47,7 @@ vi.mock("../api/client", () => {
       listMods: vi.fn(),
       getModDetail: vi.fn(),
       listPatches: vi.fn(),
+      getPatch: vi.fn(),
       fetchValidateBaseline: vi.fn(),
       listConflicts: vi.fn(),
       acceptConflicts: vi.fn(),
@@ -72,6 +73,9 @@ vi.mock("../api/client", () => {
       deleteModLink: vi.fn(),
       markModLinkChecked: vi.fn(),
       updateModNotes: vi.fn(),
+      listCampaignSaves: vi.fn(),
+      restoreCampaignSave: vi.fn(),
+      resumeCampaignSave: vi.fn(),
     },
   };
 });
@@ -198,10 +202,15 @@ const SAMPLE_TECH_TREE: TechTreeResponse = {
   ],
 };
 
+function seedAdvancedMode(): void {
+  window.localStorage.setItem("codex.uiMode", "advanced");
+}
+
 describe("App smoke tests", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     window.history.replaceState({}, "", "/");
+    seedAdvancedMode();
 
     vi.mocked(api.getParadoxStatus).mockResolvedValue({
       stellaris_running: false,
@@ -241,6 +250,10 @@ describe("App smoke tests", () => {
     });
     vi.mocked(api.refreshSteam).mockResolvedValue({
       refreshed_count: 1,
+      warnings: [],
+    });
+    vi.mocked(api.listCampaignSaves).mockResolvedValue({
+      campaigns: [],
       warnings: [],
     });
   });
@@ -1434,6 +1447,7 @@ describe("Return-to-Origin tab navigation & auto-return", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     window.history.replaceState({}, "", "/");
+    seedAdvancedMode();
     vi.mocked(api.getStatus).mockResolvedValue(makeStatus());
     vi.mocked(api.getParadoxStatus).mockResolvedValue({
       stellaris_running: false,
@@ -1983,5 +1997,509 @@ describe("Return-to-Origin tab navigation & auto-return", () => {
     } finally {
       warnSpy.mockRestore();
     }
+  });
+});
+
+describe("Simple/Advanced UI mode", () => {
+  const SIMPLE_PATCH: PatchSummary = {
+    slug: "test-patch",
+    name: "Test Patch",
+    registry_id: "mod/test-patch.mod",
+    description: "Test patch description",
+    supported_version: "3.14.*",
+    tags: [],
+    entry_count: 1,
+    latest_sha: "abc1234",
+    last_deployed_sha: "abc1234",
+    deployed: true,
+    needs_deploy: false,
+  };
+
+  const SIMPLE_PATCH_DETAIL = {
+    meta: {
+      slug: "test-patch",
+      name: "Test Patch",
+      description: "Test patch description",
+      created_at: "2026-12-23T00:00:00Z",
+      updated_at: "2026-12-23T00:00:00Z",
+      supported_version: "3.14.*",
+      tags: [],
+    },
+    entries: [
+      {
+        entry_id: "entry_1",
+        tier: "object" as const,
+        category: "common/technology",
+        key: "tech_alpha",
+        rule: "LIOS",
+        conflict_id: null,
+        source_mod: "Alpha Mod",
+        source_relpath: "common/technology/00_alpha.txt",
+        target_filename: "zz_codex_tech.txt",
+        content_kind: "text" as const,
+        local_vars: {},
+        content: "tech_alpha = { cost = 100 }",
+        blob_path: null,
+        updated_at: "2026-12-23T00:00:00Z",
+      },
+    ],
+    files: ["common/technology/zz_codex_tech.txt"],
+    latest_sha: "abc1234",
+    last_deployed_sha: "abc1234",
+    deployed: true,
+    needs_deploy: false,
+    registry_id: "mod/test-patch.mod",
+  };
+
+  const CONFLICT_MOD: ModSummary = {
+    ...SAMPLE_MOD,
+    registry_id: "mod_1",
+    name: "Alpha Mod",
+    win_count: 3,
+    loss_count: 1,
+    replace_path: ["common/technology"],
+  };
+
+  const SECOND_MOD: ModSummary = {
+    ...SAMPLE_MOD,
+    registry_id: "mod_2",
+    name: "Beta Mod",
+    win_count: 1,
+    loss_count: 2,
+    replace_path: [],
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    window.localStorage.clear();
+    window.history.replaceState({}, "", "/");
+    vi.mocked(api.getStatus).mockResolvedValue(
+      makeStatus({ mod_conflicts: 3, vanilla_overrides: 2, active_mods: 2, total_mods: 2 }),
+    );
+    vi.mocked(api.getParadoxStatus).mockResolvedValue({
+      stellaris_running: false,
+      launcher_running: false,
+      blocked_apply: false,
+    });
+    vi.mocked(api.listPlaysets).mockResolvedValue({
+      active_slug: "default",
+      playsets: [
+        {
+          slug: "default",
+          name: "Default Playset",
+          source: "manual",
+          updated_at: "2026-12-15T00:00:00Z",
+          mod_count: 2,
+          enabled_count: 2,
+        },
+      ],
+    });
+    vi.mocked(api.getPlayset).mockResolvedValue({
+      ...SAMPLE_PLAYSET,
+      items: [
+        ...SAMPLE_PLAYSET.items,
+        {
+          type: "mod",
+          registry_id: "mod_2",
+          enabled: true,
+          note: "",
+          id: null,
+          title: null,
+          collapsed: false,
+          color: null,
+        },
+      ],
+    });
+    vi.mocked(api.listMods).mockResolvedValue({ mods: [CONFLICT_MOD, SECOND_MOD] });
+    vi.mocked(api.getModDetail).mockResolvedValue(CONFLICT_MOD);
+    vi.mocked(api.listPatches).mockResolvedValue({ patches: [] });
+    vi.mocked(api.getPatch).mockResolvedValue(SIMPLE_PATCH_DETAIL);
+    vi.mocked(api.fetchValidateBaseline).mockResolvedValue(SAMPLE_BASELINE);
+    vi.mocked(api.listConflicts).mockResolvedValue({
+      total: 0,
+      limit: 50,
+      offset: 0,
+      items: [],
+    });
+    vi.mocked(api.getTechTree).mockResolvedValue(SAMPLE_TECH_TREE);
+    vi.mocked(api.getModRecords).mockResolvedValue({ records: {}, warnings: [] });
+    vi.mocked(api.getModSuggestions).mockResolvedValue({
+      mods: {},
+      total_suggestions: 0,
+      warnings: [],
+    });
+    vi.mocked(api.refreshSteam).mockResolvedValue({
+      refreshed_count: 1,
+      warnings: [],
+    });
+    vi.mocked(api.listCampaignSaves).mockResolvedValue({
+      campaigns: [],
+      warnings: [],
+    });
+  });
+
+  afterEach(() => {
+    window.localStorage.clear();
+    window.history.replaceState({}, "", "/");
+    vi.restoreAllMocks();
+  });
+
+  it("hides tabs, mode toggle, and mode subtitle while listPatches is pending, then reveals them on resolve", async () => {
+    let resolvePatches!: (val: { patches: PatchSummary[] }) => void;
+    vi.mocked(api.listPatches).mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolvePatches = resolve;
+      }),
+    );
+
+    render(<App />);
+
+    // ReadinessGate resolves immediately; MainApp waits on listPatches
+    await waitFor(() => {
+      expect(api.listPatches).toHaveBeenCalledTimes(1);
+    });
+    expect(screen.queryByRole("tablist", { name: "Workspace sections" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "Interface mode" })).not.toBeInTheDocument();
+    expect(screen.queryByText("Load Order Manager")).not.toBeInTheDocument();
+    expect(screen.queryByText("VFS Load Order & Conflict Analyzer")).not.toBeInTheDocument();
+
+    resolvePatches({ patches: [] });
+
+    expect(await screen.findByRole("tablist", { name: "Workspace sections" })).toBeInTheDocument();
+    expect(screen.getByRole("group", { name: "Interface mode" })).toBeInTheDocument();
+    expect(screen.getByText("Load Order Manager")).toBeInTheDocument();
+  });
+
+  it("resolves empty localStorage + [] patches to simple and persists simple", async () => {
+    vi.mocked(api.listPatches).mockResolvedValueOnce({ patches: [] });
+
+    render(<App />);
+
+    expect(await screen.findByText("Load Order Manager")).toBeInTheDocument();
+    expect(window.localStorage.getItem("codex.uiMode")).toBe("simple");
+    expect(screen.getByRole("button", { name: "Simple" })).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("resolves empty localStorage + non-empty patches to advanced and persists advanced", async () => {
+    vi.mocked(api.listPatches).mockResolvedValueOnce({ patches: [SIMPLE_PATCH] });
+
+    render(<App />);
+
+    expect(await screen.findByText("VFS Load Order & Conflict Analyzer")).toBeInTheDocument();
+    expect(window.localStorage.getItem("codex.uiMode")).toBe("advanced");
+    expect(screen.getByRole("button", { name: "Advanced" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+  });
+
+  it("does not persist simple when listPatches fails initially, then resolves and persists after retry", async () => {
+    vi.mocked(api.listPatches)
+      .mockRejectedValueOnce(new ApiError(500, "Patches failed to load"))
+      .mockResolvedValueOnce({ patches: [] });
+
+    render(<App />);
+
+    expect(await screen.findByText("Patches failed to load")).toBeInTheDocument();
+    expect(screen.getByText("VFS Load Order & Conflict Analyzer")).toBeInTheDocument();
+    expect(screen.getByRole("group", { name: "Interface mode" })).toBeInTheDocument();
+    expect(window.localStorage.getItem("codex.uiMode")).toBeNull();
+
+    // Trigger refreshAll via Refresh Steam button
+    fireEvent.click(screen.getByRole("button", { name: /Refresh Steam/i }));
+
+    expect(await screen.findByText("Load Order Manager")).toBeInTheDocument();
+    expect(window.localStorage.getItem("codex.uiMode")).toBe("simple");
+  });
+
+  it("keeps all 5 tabs and mode toggle usable on persistent listPatches rejection without persisting uiMode", async () => {
+    vi.mocked(api.listPatches).mockRejectedValue(new ApiError(500, "Persistent patch error"));
+
+    render(<App />);
+
+    expect(await screen.findByText("Persistent patch error")).toBeInTheDocument();
+    expect(screen.getAllByRole("tab")).toHaveLength(5);
+    expect(screen.getByRole("group", { name: "Interface mode" })).toBeInTheDocument();
+    expect(window.localStorage.getItem("codex.uiMode")).toBeNull();
+  });
+
+  it("survives Storage.prototype.setItem throwing during startup and mode toggling", async () => {
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("QuotaExceededError");
+    });
+    vi.mocked(api.listPatches).mockResolvedValueOnce({ patches: [] });
+
+    render(<App />);
+
+    expect(await screen.findByText("Load Order Manager")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
+    expect(await screen.findByText("VFS Load Order & Conflict Analyzer")).toBeInTheDocument();
+    expect(screen.getAllByRole("tab")).toHaveLength(5);
+  });
+
+  it("never overrides stored uiMode when patches.length changes later", async () => {
+    window.localStorage.setItem("codex.uiMode", "simple");
+    vi.mocked(api.listPatches)
+      .mockResolvedValueOnce({ patches: [] })
+      .mockResolvedValueOnce({ patches: [SIMPLE_PATCH] });
+
+    render(<App />);
+
+    expect(await screen.findByText("Load Order Manager")).toBeInTheDocument();
+    expect(window.localStorage.getItem("codex.uiMode")).toBe("simple");
+
+    fireEvent.click(screen.getByRole("button", { name: /Refresh Steam/i }));
+    await waitFor(() => {
+      expect(api.listPatches).toHaveBeenCalledTimes(2);
+    });
+    expect(screen.getByText("Load Order Manager")).toBeInTheDocument();
+    expect(window.localStorage.getItem("codex.uiMode")).toBe("simple");
+  });
+
+  it("hides Advanced tabs, conflict pills, Has Conflicts filter, badges, and View Mod Conflicts menu item in Simple Mode", async () => {
+    window.localStorage.setItem("codex.uiMode", "advanced");
+    vi.mocked(api.listPatches).mockResolvedValue({ patches: [SIMPLE_PATCH] });
+
+    render(<App />);
+    expect(await screen.findByText("Alpha Mod")).toBeInTheDocument();
+
+    // Activate Has Conflicts filter in Advanced Mode first
+    const hasConflictsBtn = screen.getByRole("button", { name: "Has Conflicts" });
+    fireEvent.click(hasConflictsBtn);
+    expect(screen.getByRole("button", { name: "Re-index" })).toBeInTheDocument();
+    expect(screen.getByText("Mod Conflicts")).toBeInTheDocument();
+    expect(screen.getByText("Vanilla Overrides")).toBeInTheDocument();
+
+    // Switch to Simple Mode
+    fireEvent.click(screen.getByRole("button", { name: "Simple" }));
+
+    expect(screen.getAllByRole("tab")).toHaveLength(1);
+    expect(screen.getByRole("tab", { name: /Load Order/i })).toBeInTheDocument();
+    expect(screen.queryByRole("tab", { name: /Conflicts/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("tab", { name: /Patch Builder/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("tab", { name: /Validate/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("tab", { name: /Catalog/i })).not.toBeInTheDocument();
+    expect(screen.queryByText("Mod Conflicts")).not.toBeInTheDocument();
+    expect(screen.queryByText("Vanilla Overrides")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Has Conflicts" })).not.toBeInTheDocument();
+    expect(screen.queryByText("+3")).not.toBeInTheDocument();
+    expect(screen.queryByText("-1")).not.toBeInTheDocument();
+    expect(screen.queryByText(/replace_path/i)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Refresh mods" })).toBeInTheDocument();
+
+    // Both mods are visible again because Has Conflicts filter reset to All
+    expect(screen.getByText("Alpha Mod")).toBeInTheDocument();
+    expect(screen.getByText("Beta Mod")).toBeInTheDocument();
+
+    // Right-click mod row -> View Mod Conflicts menu item is completely absent
+    fireEvent.contextMenu(screen.getByText("Alpha Mod"));
+    expect(await screen.findByRole("menu")).toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: /View Mod Conflicts/i })).not.toBeInTheDocument();
+  });
+
+  it("prompts before discarding dirty PatchBuilderView entry editor on tab switch, Simple switch, jumpToTab, and returnToOriginTab", async () => {
+    window.localStorage.setItem("codex.uiMode", "advanced");
+    vi.mocked(api.listPatches).mockResolvedValue({ patches: [SIMPLE_PATCH] });
+    const confirmSpy = vi.spyOn(window, "confirm");
+
+    // Set up a direct link violation so we can open ModInspectorDrawer via "Manage links"
+    vi.mocked(api.getModRecords).mockResolvedValue({
+      records: {
+        mod_1: {
+          registry_id: "mod_1",
+          notes: "",
+          load_after: [
+            {
+              target: "mod_2",
+              target_name: "Beta Mod",
+              source: "user",
+              quote: "",
+              mod_updated: null,
+              target_updated: null,
+              mod_updated_changed: false,
+              target_updated_changed: false,
+              check_again: false,
+              in_cycle: false,
+            },
+            {
+              target: "mod_3",
+              target_name: "Gamma Mod",
+              source: "user",
+              quote: "",
+              mod_updated: null,
+              target_updated: null,
+              mod_updated_changed: false,
+              target_updated_changed: false,
+              check_again: false,
+              in_cycle: false,
+            },
+          ],
+          load_before: [],
+          check_again_count: 0,
+          in_cycle: false,
+        },
+      },
+      warnings: [],
+    });
+    vi.mocked(api.updatePlayset).mockResolvedValue({
+      ...SAMPLE_PLAYSET,
+      items: [
+        ...SAMPLE_PLAYSET.items,
+        {
+          type: "mod",
+          registry_id: "mod_2",
+          enabled: true,
+          note: "",
+          id: null,
+          title: null,
+          collapsed: false,
+          color: null,
+        },
+      ],
+      link_moves: [
+        {
+          registry_id: "mod_1",
+          mod_name: "Alpha Mod",
+          anchor_registry_id: "mod_2",
+          anchor_mod_name: "Beta Mod",
+          from_pos: 1,
+          to_pos: 2,
+        },
+      ],
+    });
+
+    render(<App />);
+    expect(await screen.findByText("Alpha Mod")).toBeInTheDocument();
+
+    // Move Down triggers link_moves toast -> keep toast alive while we dirty Patch Builder
+    fireEvent.click(screen.getAllByTitle("Move Down")[0]);
+    const manageLinksBtn = await screen.findByRole("button", { name: "Manage links" });
+
+    // Open Patch Builder and dirty the entry editor
+    fireEvent.click(screen.getByRole("tab", { name: /Patch Builder/i }));
+    const editor = await screen.findByDisplayValue("tech_alpha = { cost = 100 }");
+    fireEvent.change(editor, { target: { value: "tech_alpha = { cost = 999 }" } });
+
+    // 1. Normal tab change: cancel keeps edits, tab stays on Patch Builder
+    confirmSpy.mockReturnValueOnce(false);
+    fireEvent.click(screen.getByRole("tab", { name: /Catalog/i }));
+    expect(confirmSpy).toHaveBeenCalledWith(
+      "You have unsaved changes to this entry. Discard them?",
+    );
+    expect(screen.getByDisplayValue("tech_alpha = { cost = 999 }")).toBeInTheDocument();
+
+    // 2. Advanced -> Simple: cancel keeps edits and stays Advanced
+    confirmSpy.mockReturnValueOnce(false);
+    fireEvent.click(screen.getByRole("button", { name: "Simple" }));
+    expect(confirmSpy).toHaveBeenCalledWith(
+      "You have unsaved changes to this entry. Discard them?",
+    );
+    expect(screen.getByDisplayValue("tech_alpha = { cost = 999 }")).toBeInTheDocument();
+
+    // 3. jumpToTab via Manage links -> View Mod Conflicts: cancel preserves edits AND keeps drawer open
+    fireEvent.click(manageLinksBtn);
+    const viewConflictsBtn = await screen.findByRole("button", { name: /View Mod Conflicts/i });
+    confirmSpy.mockReturnValueOnce(false);
+    fireEvent.click(viewConflictsBtn);
+    expect(confirmSpy).toHaveBeenCalledWith(
+      "You have unsaved changes to this entry. Discard them?",
+    );
+    expect(screen.getByDisplayValue("tech_alpha = { cost = 999 }")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /View Mod Conflicts/i })).toBeInTheDocument();
+
+    // 4. Confirm switch to Load Order, trigger a fresh Manage links toast, then confirm jumpToTab from Patch Builder -> Back to Patch Builder
+    confirmSpy.mockReturnValueOnce(true);
+    fireEvent.click(screen.getByRole("tab", { name: /Load Order/i }));
+    expect(await screen.findByText("Alpha Mod")).toBeInTheDocument();
+    fireEvent.click(screen.getAllByTitle("Move Down")[0]);
+    const manageLinksBtn2 = await screen.findByRole("button", { name: "Manage links" });
+    fireEvent.click(screen.getByRole("tab", { name: /Patch Builder/i }));
+    expect(await screen.findByDisplayValue("tech_alpha = { cost = 100 }")).toBeInTheDocument();
+    fireEvent.click(manageLinksBtn2);
+    const viewConflictsBtn2 = await screen.findByRole("button", { name: /View Mod Conflicts/i });
+    fireEvent.click(viewConflictsBtn2);
+    expect(await screen.findByRole("button", { name: /Back to Patch Builder/i })).toBeInTheDocument();
+
+    // Return to Patch Builder via returnToOriginTab
+    fireEvent.click(screen.getByRole("button", { name: /Back to Patch Builder/i }));
+    const editorAgain = await screen.findByDisplayValue("tech_alpha = { cost = 100 }");
+    fireEvent.change(editorAgain, { target: { value: "tech_alpha = { cost = 500 }" } });
+
+    confirmSpy.mockReturnValueOnce(true);
+    fireEvent.click(screen.getByRole("tab", { name: /Load Order/i }));
+    expect(await screen.findByText("Alpha Mod")).toBeInTheDocument();
+  });
+
+  it("prompts before discarding dirty Add Custom Entry and New Patch forms", async () => {
+    window.localStorage.setItem("codex.uiMode", "advanced");
+    vi.mocked(api.listPatches).mockResolvedValue({ patches: [SIMPLE_PATCH] });
+    const confirmSpy = vi.spyOn(window, "confirm");
+
+    render(<App />);
+    expect(await screen.findByText("Alpha Mod")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("tab", { name: /Patch Builder/i }));
+    expect(await screen.findByDisplayValue("tech_alpha = { cost = 100 }")).toBeInTheDocument();
+
+    // Dirty Add Custom Entry via customRule
+    fireEvent.click(screen.getByRole("button", { name: /Add Custom Entry/i }));
+    fireEvent.change(screen.getByLabelText("Load rule"), { target: { value: "FIOS" } });
+    confirmSpy.mockReturnValueOnce(false);
+    fireEvent.click(screen.getByRole("tab", { name: /Load Order/i }));
+    expect(confirmSpy).toHaveBeenCalledWith(
+      "You have unsaved changes to this entry. Discard them?",
+    );
+
+    // Dirty Add Custom Entry via customTargetFilename
+    fireEvent.change(screen.getByLabelText("Load rule"), { target: { value: "" } });
+    fireEvent.change(
+      screen.getByPlaceholderText(/Target filename override/i),
+      { target: { value: "zz_custom.txt" } },
+    );
+    confirmSpy.mockReturnValueOnce(false);
+    fireEvent.click(screen.getByRole("tab", { name: /Load Order/i }));
+    expect(confirmSpy).toHaveBeenCalledTimes(2);
+
+    // Reset Add Custom Entry, then dirty New Patch via newPatchSlug
+    fireEvent.change(
+      screen.getByPlaceholderText(/Target filename override/i),
+      { target: { value: "" } },
+    );
+    fireEvent.click(screen.getByRole("button", { name: /New Patch/i }));
+    fireEvent.change(
+      screen.getByPlaceholderText(/Slug \(optional/i),
+      { target: { value: "my-slug" } },
+    );
+    confirmSpy.mockReturnValueOnce(false);
+    fireEvent.click(screen.getByRole("tab", { name: /Load Order/i }));
+    expect(confirmSpy).toHaveBeenCalledTimes(3);
+
+    // Confirm discard completes the tab switch
+    confirmSpy.mockReturnValueOnce(true);
+    fireEvent.click(screen.getByRole("tab", { name: /Load Order/i }));
+    expect(await screen.findByText("Alpha Mod")).toBeInTheDocument();
+  });
+
+  it("shows Resume button and opens CampaignResumeModal in both Simple and Advanced modes", async () => {
+    vi.mocked(api.getStatus).mockResolvedValue(makeStatus());
+    window.localStorage.setItem("codex.uiMode", "simple");
+
+    render(<App />);
+    expect(await screen.findByText("Alpha Mod")).toBeInTheDocument();
+
+    // Simple mode
+    const simpleResumeBtn = screen.getByRole("button", { name: "Resume" });
+    fireEvent.click(simpleResumeBtn);
+    expect(await screen.findByRole("dialog", { name: "Resume Campaign" })).toBeInTheDocument();
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "Resume Campaign" })).not.toBeInTheDocument();
+    });
+
+    // Switch to Advanced mode
+    fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
+    const advResumeBtn = await screen.findByRole("button", { name: "Resume" });
+    fireEvent.click(advResumeBtn);
+    expect(await screen.findByRole("dialog", { name: "Resume Campaign" })).toBeInTheDocument();
   });
 });

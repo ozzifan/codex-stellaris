@@ -9,9 +9,13 @@ import type {
   RelativeReorderResponse,
   WhatIfReport,
 } from "../api/types";
+import { IndexingProgressCard } from "../components/IndexingProgressCard";
 import { ModInspectorDrawer } from "../components/ModInspectorDrawer";
 import { PlaysetHistoryModal } from "../components/PlaysetHistoryModal";
+import { CompareSourcePane } from "../components/compare/CompareSourcePane";
 import { ReorderPreviewModal } from "../components/conflicts/ReorderPreviewModal";
+import { formatPairOutcomeToast } from "../utils/modRecords";
+import { computeStageComparison } from "../utils/playsetStaging";
 import { LoadOrderView } from "../views/LoadOrderView";
 import { PatchBuilderView } from "../views/PatchBuilderView";
 import { ValidateView } from "../views/ValidateView";
@@ -1026,5 +1030,114 @@ describe("Mod Records UI (Phase 4)", () => {
     expect(onModRecordsChanged).not.toHaveBeenCalled();
     expect(acceptBtn).not.toBeDisabled();
     expect(rejectBtn).not.toBeDisabled();
+  });
+});
+
+describe("Simple Mode helpers and surfaces", () => {
+  it("formatPairOutcomeToast uses neutral copy in Simple Mode", () => {
+    const msg = formatPairOutcomeToast(
+      "A",
+      "B",
+      {
+        both_enabled: true,
+        moved: true,
+        total: 3,
+        a_wins: 2,
+        b_wins_needs_patch: 1,
+        other_wins: 0,
+        winners_changed: 1,
+      },
+      { simpleMode: true },
+    );
+    expect(msg).toBe("A now always loads after B.");
+    expect(msg).not.toMatch(/conflict|patch|winner|file name|first-wins/i);
+  });
+
+  it("IndexingProgressCard renders neutral copy and masks resolving conflict detail", () => {
+    render(
+      <IndexingProgressCard
+        progress={{
+          state: "indexing",
+          phase: "resolving",
+          completed_layers: 5,
+          total_layers: 5,
+          current_layer_name: "Resolving VFS & object conflicts",
+          elapsed_ms: 1200,
+          error: null,
+        }}
+        onRetry={() => {}}
+      />,
+    );
+
+    expect(screen.getByText("Building mod index")).toBeInTheDocument();
+    expect(screen.getByText("Finalizing mod index...")).toBeInTheDocument();
+    expect(screen.queryByText(/Resolving VFS & object conflicts/i)).not.toBeInTheDocument();
+  });
+
+  it("CompareSourcePane hides conflict count badge in Simple Mode and shows it in Advanced Mode", () => {
+    const conflictMod: ModSummary = {
+      ...makeMod("mod/conflict.mod", "Conflict Mod"),
+      win_count: 2,
+      loss_count: 1,
+    };
+    const leftItems = [
+      {
+        type: "mod" as const,
+        registry_id: "mod/conflict.mod",
+        enabled: true,
+        note: "",
+        id: null,
+        title: null,
+        collapsed: false,
+        color: null,
+      },
+    ];
+    const modsById = new Map<string, ModSummary>([["mod/conflict.mod", conflictMod]]);
+    const comparison = computeStageComparison({
+      leftItems,
+      baseRightItems: [],
+      stagedRightItems: [],
+      modsById,
+    });
+    const dragPayloadRef = { current: null };
+
+    const { rerender } = render(
+      <CompareSourcePane
+        leftItems={leftItems}
+        modsById={modsById}
+        comparison={comparison}
+        selectedIds={new Set()}
+        onSelectedIdsChange={() => {}}
+        pinnedSectionTitle={null}
+        loading={false}
+        simpleMode={true}
+        dragPayloadRef={dragPayloadRef}
+        onStageSingleMod={() => {}}
+        onAlignMod={() => {}}
+        onStageMissing={() => {}}
+      />,
+    );
+
+    expect(screen.getByText("Conflict Mod")).toBeInTheDocument();
+    expect(screen.queryByText("3 conflicts")).not.toBeInTheDocument();
+
+    rerender(
+      <CompareSourcePane
+        leftItems={leftItems}
+        modsById={modsById}
+        comparison={comparison}
+        selectedIds={new Set()}
+        onSelectedIdsChange={() => {}}
+        pinnedSectionTitle={null}
+        loading={false}
+        simpleMode={false}
+        dragPayloadRef={dragPayloadRef}
+        onStageSingleMod={() => {}}
+        onAlignMod={() => {}}
+        onStageMissing={() => {}}
+      />,
+    );
+
+    expect(screen.getByText("3 conflicts")).toBeInTheDocument();
   });
 });

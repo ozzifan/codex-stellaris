@@ -1150,3 +1150,67 @@ export interface ScriptDocReportDto {
   };
   findings: ScriptDocFindingDto[];
 }
+
+export type CampaignMatchKind =
+  | "recorded_playset"
+  | "recorded_order"
+  | "exact_playset_match"
+  | "sav_fallback";
+
+export interface RenamedModMatchDto {
+  save_name: string;
+  matched_name: string;
+  registry_id: string;
+}
+
+export interface DiffVsCurrentDto {
+  added_count: number;
+  removed_count: number;
+  reordered: boolean;
+  matches_current: boolean;
+}
+
+export interface CampaignSaveSummaryDto {
+  campaign_dir: string;
+  save_filename: string;
+  empire_name: string;
+  in_game_date: string;
+  game_version: string;
+  version_mismatch: boolean;
+  ironman: boolean;
+  mtime_epoch: number;
+  is_continue_target: boolean;
+  mod_count: number;
+  match_kind: CampaignMatchKind;
+  matched_playset_slug: string | null;
+  matched_playset_name: string | null;
+  target_playset_name: string | null;
+  missing_mod_names: string[];
+  ambiguous_mod_names: string[];
+  probably_renamed: RenamedModMatchDto[];
+  diff_vs_current: DiffVsCurrentDto;
+}
+
+export interface CampaignSavesListResponse {
+  campaigns: CampaignSaveSummaryDto[];
+  warnings: string[];
+}
+
+export interface RestoreCampaignResponse {
+  status: string;
+  match_kind: CampaignMatchKind;
+  active_slug: string;
+  active_playset_name: string;
+  enabled_count: number;
+  missing_mod_names: string[];
+  ambiguous_mod_names: string[];
+  probably_renamed: RenamedModMatchDto[];
+  link_moves: Record<string, unknown>[];
+  link_warnings: string[];
+  warnings: string[];
+}
+
+export interface ResumeCampaignResponse extends RestoreCampaignResponse {
+  launched: boolean;
+  skipped_unregistered_mods: string[];
+}

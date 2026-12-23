@@ -117,6 +117,7 @@ interface PlaysetCompareModalProps {
   initialRightSlug?: string;
   initialLeftSnapshot?: string;
   initialRightSnapshot?: string;
+  simpleMode?: boolean;
   onActivatedPlayset?: (created: CreatePlaysetResponse) => Promise<void> | void;
   onClose: () => void;
 }
@@ -130,6 +131,7 @@ export function PlaysetCompareModal({
   initialRightSlug,
   initialLeftSnapshot,
   initialRightSnapshot,
+  simpleMode = false,
   onActivatedPlayset,
   onClose,
 }: PlaysetCompareModalProps) {
@@ -763,6 +765,7 @@ export function PlaysetCompareModal({
             loading={leftLoading}
             disabled={creating}
             stageDisabled={stageLocked}
+            simpleMode={simpleMode}
             dragPayloadRef={dragPayloadRef}
             onStageSingleMod={(regId) => {
               if (stageLocked) return;

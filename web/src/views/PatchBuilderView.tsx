@@ -100,6 +100,7 @@ interface PatchBuilderViewProps {
   paradoxStatus: ParadoxStatus | null;
   onRefresh: () => Promise<void>;
   onToast: (kind: "ok" | "err", text: string) => void;
+  onDirtyChange?: (dirty: boolean) => void;
 }
 
 type MainSubTab = "entries" | "history";
@@ -138,6 +139,7 @@ export function PatchBuilderView({
   paradoxStatus,
   onRefresh,
   onToast,
+  onDirtyChange,
 }: PatchBuilderViewProps) {
   const [selectedSlug, setSelectedSlug] = useState<string | null>(null);
   const [patchDetail, setPatchDetail] = useState<PatchDetail | null>(null);
@@ -178,6 +180,32 @@ export function PatchBuilderView({
   const [loadingDiff, setLoadingDiff] = useState(false);
 
   const blockedApply = paradoxStatus?.blocked_apply ?? false;
+
+  const hasUnsavedWork =
+    editorDirty ||
+    (showAddEntryForm &&
+      Boolean(
+        customKey.trim() ||
+          customContent.trim() ||
+          customTargetFilename.trim() ||
+          customRule ||
+          customCategory.trim() !== "common/buildings",
+      )) ||
+    (showNewPatchForm &&
+      Boolean(newPatchName.trim() || newPatchSlug.trim() || newPatchDesc.trim()));
+
+  const onDirtyChangeRef = useRef(onDirtyChange);
+  onDirtyChangeRef.current = onDirtyChange;
+
+  useEffect(() => {
+    onDirtyChangeRef.current?.(hasUnsavedWork);
+  }, [hasUnsavedWork]);
+
+  useEffect(() => {
+    return () => {
+      onDirtyChangeRef.current?.(false);
+    };
+  }, []);
 
   // Auto-select first patch when patches load
   useEffect(() => {

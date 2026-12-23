@@ -17,6 +17,7 @@ from stellaris_codex.api.routers import (
     mod_records,
     patches,
     playsets,
+    saves,
     system,
     validate,
 )
@@ -126,6 +127,7 @@ def create_app(
     _mount_router(app, patches.tech_layout_router)
     _mount_router(app, validate.router)
     _mount_router(app, mod_records.router)
+    _mount_router(app, saves.router)
 
     static_dir = Path(__file__).resolve().parent.parent / "static"
     index_html = static_dir / "index.html"

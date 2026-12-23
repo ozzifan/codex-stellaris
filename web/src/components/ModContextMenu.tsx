@@ -65,6 +65,7 @@ export interface ModContextMenuProps {
   blockedApply: boolean;
   canSyncWorkshop: boolean;
   canViewConflicts: boolean;
+  hideViewConflicts?: boolean;
   returnFocusTo: HTMLElement | null;
   onClose: () => void;
   onSteamOpenError?: (detail: string) => void;
@@ -102,6 +103,7 @@ export function ModContextMenu({
   blockedApply,
   canSyncWorkshop,
   canViewConflicts,
+  hideViewConflicts = false,
   returnFocusTo,
   onClose,
   onSteamOpenError,
@@ -397,21 +399,23 @@ export function ModContextMenu({
           <span>Inspect Mod Details</span>
         </button>
 
-        <button
-          type="button"
-          role="menuitem"
-          disabled={viewConflictsDisabled}
-          aria-disabled={viewConflictsDisabled}
-          onClick={() => {
-            if (viewConflictsDisabled) return;
-            onClose();
-            onViewConflicts();
-          }}
-          className={viewConflictsDisabled ? DISABLED_CLASS : ITEM_CLASS}
-        >
-          <Swords className="h-3.5 w-3.5 shrink-0 text-amber-400" />
-          <span>View Mod Conflicts</span>
-        </button>
+        {!hideViewConflicts && (
+          <button
+            type="button"
+            role="menuitem"
+            disabled={viewConflictsDisabled}
+            aria-disabled={viewConflictsDisabled}
+            onClick={() => {
+              if (viewConflictsDisabled) return;
+              onClose();
+              onViewConflicts();
+            }}
+            className={viewConflictsDisabled ? DISABLED_CLASS : ITEM_CLASS}
+          >
+            <Swords className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+            <span>View Mod Conflicts</span>
+          </button>
+        )}
 
         {onPickLoadAfter && (
           <button

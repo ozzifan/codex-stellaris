@@ -1113,9 +1113,12 @@ def test_api_route_table_order_and_operation_ids(tmp_path: Path):
         ("PUT", "/api/mod-records/notes"),
         ("GET", "/api/mod-records/suggestions"),
         ("POST", "/api/mod-records/suggestions/dismiss"),
+        ("GET", "/api/saves/campaigns"),
+        ("POST", "/api/saves/restore"),
+        ("POST", "/api/saves/resume"),
     ]
 
-    assert len(api_routes) == 72
+    assert len(api_routes) == 75
     assert api_routes == expected_api_routes
 
     # Route-order invariants
@@ -1124,7 +1127,7 @@ def test_api_route_table_order_and_operation_ids(tmp_path: Path):
     assert api_routes.index(("GET", "/api/patches/history")) < api_routes.index(("GET", "/api/patches/{slug}"))
     assert all_routes[-1] == ("GET", "/{full_path:path}")
 
-    # OpenAPI operationIds present and unique for all 72 /api/* operations
+    # OpenAPI operationIds present and unique for all 75 /api/* operations
     schema = app.openapi()
     operation_ids: list[str] = []
     for method, path in expected_api_routes:
@@ -1132,7 +1135,7 @@ def test_api_route_table_order_and_operation_ids(tmp_path: Path):
         op_id = op.get("operationId")
         assert isinstance(op_id, str) and op_id
         operation_ids.append(op_id)
-    assert len(set(operation_ids)) == 72
+    assert len(set(operation_ids)) == 75
 
 
 def test_corrupt_patch_entry_is_listed_and_deletable_over_http(tmp_path: Path):
@@ -1350,6 +1353,8 @@ def test_codex_state_stale_tmp_cleanup_and_progress_transitions(tmp_path: Path, 
 
     assert by_hook["resolve"]["state"] == "indexing"
     assert by_hook["resolve"]["phase"] == "resolving"
+    assert by_hook["resolve"]["current_layer_name"] == "Finalizing mod index"
+    assert "conflicts" not in by_hook["resolve"]["current_layer_name"].lower()
     assert by_hook["resolve"]["completed_layers"] == 1
     assert by_hook["resolve"]["total_layers"] == 1
 
@@ -1641,7 +1646,9 @@ def test_conflict_merge_preview_and_dual_layer_var_resolution(tmp_path: Path):
     }
 
 
-def test_playset_snapshots_compare_and_fix_dependencies(tmp_path: Path):
+def test_playset_snapshots_compare_and_fix_dependencies(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
     game, user, data = _setup_fixture_env(tmp_path)
     # Add dependencies={"NSC3"} to OtherMod (mod/ugc_999999999.mod) so placing it before NSC3 is late
     mod2_desc = user / "mod" / "ugc_999999999.mod"
@@ -1757,6 +1764,21 @@ def test_playset_snapshots_compare_and_fix_dependencies(tmp_path: Path):
     assert "resolved_conflicts_count" in p_json["whatif_summary"]
     assert "winner_changed_count" in p_json["whatif_summary"]
     assert p_json["simulated_enabled_order"] == p_json["plan_enabled_order"]
+
+    # 4b. Fix-dependencies preview with include_whatif=False skips simulate_whatif
+    def _fail_whatif(*_args, **_kwargs):
+        raise AssertionError("should not run")
+
+    monkeypatch.setattr("stellaris_codex.api.routers.playsets.simulate_whatif", _fail_whatif)
+    preview_fast = client.post(
+        "/api/playsets/main-ps/fix-dependencies/preview",
+        json={"strategy": "minimal", "include_whatif": False},
+    )
+    assert preview_fast.status_code == 200
+    pf_json = preview_fast.json()
+    assert len(pf_json["moves"]) == 1
+    assert pf_json["whatif_summary"] is None
+    assert pf_json["simulated_enabled_order"] is None
 
     # 5. Fix-dependencies apply -> saves pre_fix_deps, reorders items, clears late dependencies
     applied = client.post(

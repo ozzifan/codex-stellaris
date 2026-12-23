@@ -35,6 +35,7 @@ from stellaris_codex.playsets.paradox_sync import (
     import_from_dlc_load,
     import_from_sqlite,
 )
+from stellaris_codex.playsets.saves import CampaignRecordStore
 from stellaris_codex.playsets.steam_api import SteamWorkshopClient
 from stellaris_codex.playsets.store import PlaysetStore, _atomic_write_json, _slugify_name
 from stellaris_codex.playsets.triage import (
@@ -87,6 +88,7 @@ class CodexState:
         self.store = PlaysetStore(self.playsets_dir)
         self.triage_store = PlaysetTriageStore(self.playsets_dir, read_only=self.read_only)
         self.record_store = ModRecordStore(self.data_root, read_only=self.read_only)
+        self.campaign_store = CampaignRecordStore(self.data_root)
         self._digest_cache: DigestCache = {}
         self.workspace = PatchWorkspace(self.data_root / "codex_patches")
         self.steam_client = SteamWorkshopClient(self.cache_dir / "steam_meta.json")
@@ -663,9 +665,9 @@ class CodexState:
             if report_progress:
                 with self._progress_lock:
                     self.progress.phase = "resolving"
-                    self.progress.current_layer_name = "Resolving VFS & object conflicts"
+                    self.progress.current_layer_name = "Finalizing mod index"
                 if log_stderr:
-                    print("[codex] Resolving VFS & object conflicts...", file=sys.stderr)
+                    print("[codex] Finalizing mod index...", file=sys.stderr)
 
             new_index = resolve_world_index(
                 layers,

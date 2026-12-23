@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   Copy,
   Download,
+  History,
   Play,
   Plus,
   RefreshCw,
@@ -12,6 +13,7 @@ import {
 } from "lucide-react";
 import { api } from "../api/client";
 import type { ParadoxStatus, PlaysetSummary, StatusResponse } from "../api/types";
+import type { UiMode } from "../App";
 import { ModalShell } from "./ModalShell";
 
 interface TopBarProps {
@@ -20,6 +22,9 @@ interface TopBarProps {
   playsets: PlaysetSummary[];
   activeSlug: string | null;
   busyAction: string | null;
+  uiMode?: UiMode | null;
+  modeChromeReady?: boolean;
+  onSetUiMode?: (mode: UiMode) => void;
   onSelectPlayset: (slug: string) => void;
   onCreatePlayset: (name: string, cloneFrom?: string) => Promise<void>;
   onDeletePlayset: (slug: string) => Promise<void>;
@@ -27,6 +32,7 @@ interface TopBarProps {
   onReindex: (full: boolean) => Promise<void>;
   onApplyToParadox: (slug: string) => Promise<void>;
   onLaunch: (mode: "steam" | "direct") => Promise<void>;
+  onOpenResume?: () => void;
   onSetTargetVersion?: (targetVersion: string | null) => Promise<void>;
 }
 
@@ -36,6 +42,9 @@ export function TopBar({
   playsets,
   activeSlug,
   busyAction,
+  uiMode,
+  modeChromeReady,
+  onSetUiMode,
   onSelectPlayset,
   onCreatePlayset,
   onDeletePlayset,
@@ -43,8 +52,13 @@ export function TopBar({
   onReindex,
   onApplyToParadox,
   onLaunch,
+  onOpenResume,
   onSetTargetVersion,
 }: TopBarProps) {
+  const resolved = modeChromeReady !== false && uiMode !== null && uiMode !== undefined;
+  const simpleMode = resolved && uiMode === "simple";
+  const showToggle = resolved && Boolean(onSetUiMode);
+  const pendingResolution = modeChromeReady === false || uiMode === null;
   const [internalParadoxStatus, setInternalParadoxStatus] = useState<ParadoxStatus>({
     stellaris_running: false,
     launcher_running: false,
@@ -250,9 +264,11 @@ export function TopBar({
                   </div>
                 )}
               </div>
-              <p className="text-[11px] text-slate-400">
-                VFS Load Order &amp; Conflict Analyzer
-              </p>
+              {!pendingResolution && (
+                <p className="text-[11px] text-slate-400">
+                  {simpleMode ? "Load Order Manager" : "VFS Load Order & Conflict Analyzer"}
+                </p>
+              )}
             </div>
           </div>
 
@@ -342,25 +358,62 @@ export function TopBar({
               {status?.active_mods ?? 0}
             </span>
           </div>
-          <div
-            title={conflictsTitle}
-            className="flex items-center gap-1.5 rounded-full border border-amber-500/30 bg-amber-500/10 px-3 py-1 text-xs"
-          >
-            <span className="text-amber-200/80">Mod Conflicts</span>
-            <span className="font-mono font-semibold text-amber-300">
-              {unreviewedConflicts}
-            </span>
-          </div>
-          <div className="flex items-center gap-1.5 rounded-full border border-indigo-500/30 bg-indigo-500/10 px-3 py-1 text-xs">
-            <span className="text-indigo-200/80">Vanilla Overrides</span>
-            <span className="font-mono font-semibold text-indigo-300">
-              {status?.vanilla_overrides ?? 0}
-            </span>
-          </div>
+          {!pendingResolution && !simpleMode && (
+            <>
+              <div
+                title={conflictsTitle}
+                className="flex items-center gap-1.5 rounded-full border border-amber-500/30 bg-amber-500/10 px-3 py-1 text-xs"
+              >
+                <span className="text-amber-200/80">Mod Conflicts</span>
+                <span className="font-mono font-semibold text-amber-300">
+                  {unreviewedConflicts}
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 rounded-full border border-indigo-500/30 bg-indigo-500/10 px-3 py-1 text-xs">
+                <span className="text-indigo-200/80">Vanilla Overrides</span>
+                <span className="font-mono font-semibold text-indigo-300">
+                  {status?.vanilla_overrides ?? 0}
+                </span>
+              </div>
+            </>
+          )}
         </div>
 
         {/* Primary Action Buttons */}
         <div className="flex flex-wrap items-center gap-2">
+          {showToggle && onSetUiMode && (
+            <div
+              role="group"
+              aria-label="Interface mode"
+              className="inline-flex h-8 items-center rounded-md border border-slate-700 bg-slate-950 p-0.5 text-xs"
+            >
+              <button
+                type="button"
+                aria-pressed={uiMode === "simple"}
+                onClick={() => onSetUiMode("simple")}
+                className={`rounded px-2.5 py-1 text-[11px] font-medium transition ${
+                  uiMode === "simple"
+                    ? "bg-cyan-600/25 text-cyan-200 ring-1 ring-cyan-500/40"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                Simple
+              </button>
+              <button
+                type="button"
+                aria-pressed={uiMode === "advanced"}
+                onClick={() => onSetUiMode("advanced")}
+                className={`rounded px-2.5 py-1 text-[11px] font-medium transition ${
+                  uiMode === "advanced"
+                    ? "bg-cyan-600/25 text-cyan-200 ring-1 ring-cyan-500/40"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                Advanced
+              </button>
+            </div>
+          )}
+
           <button
             type="button"
             onClick={() => void onReindex(false)}
@@ -370,7 +423,7 @@ export function TopBar({
             <RefreshCw
               className={`h-3.5 w-3.5 ${busyAction === "reindex" ? "animate-spin text-cyan-400" : ""}`}
             />
-            Re-index
+            {pendingResolution ? "Refresh" : simpleMode ? "Refresh mods" : "Re-index"}
           </button>
 
           <button
@@ -396,6 +449,19 @@ export function TopBar({
               </span>
             )}
           </button>
+
+          {onOpenResume && (
+            <button
+              type="button"
+              onClick={onOpenResume}
+              disabled={busyAction !== null}
+              title="Restore playset and resume a recent campaign"
+              className="inline-flex h-8 items-center gap-1.5 rounded-md border border-slate-700 bg-slate-800 px-3 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-50"
+            >
+              <History className="h-3.5 w-3.5" />
+              Resume
+            </button>
+          )}
 
           <div className="relative">
             <button

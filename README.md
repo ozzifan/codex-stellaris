@@ -14,6 +14,8 @@
 
 ## Features
 
+- **Simple / Advanced Mode Toggle:** Switch between **Simple** and **Advanced** mode from the top bar (defaults to **Advanced** when patch mods exist and **Simple** otherwise, persisted in browser storage). **Simple** hides the analysis tabs (**Conflicts & Overrides**, **Patch Builder**, **Validate**, **Catalog**) and conflict/VFS clutter while keeping load-order management, `"always load after"` links, Steam description suggestions, **Resume**, and **Refresh mods**.
+- **Campaign Resume Picker (`campaign_records.json`):** Click **Resume** in the top bar to browse recent Stellaris campaigns with current-playset diff counts (`+N / -M / reordered`), `probably_renamed`, `version_mismatch`, and missing/ambiguous mod warnings. Applying to Paradox records the active playset in `campaign_records.json`; drifted recorded orders and `.sav` fallbacks restore non-destructively into reusable campaign playsets (`source: "campaign"`), and **Restore & Launch** writes `<user_dir>/continue_game.json` and launches `stellaris.exe -continuelastsave` with pre-flight guards and partial-failure reporting.
 - **Playsets & MO2-Style Separators:** Create, duplicate, reorder, and filter named playsets (`playsets/<slug>.json`; each mod can appear only once per playset) with collapsible, color-coded section separators, an inline **Add Mod** picker (inserting into a targeted section or before trailing Codex patches), and a keyboard-accessible right-click context menu (**Open in Steam**, **Open in Browser**, **Copy Workshop ID**, **Always load after...** / **Always load before...**, load-order & section actions).
 - **Mod Records & `"Always Load After"` Links (`mod_records.json`):** Attach durable per-mod notes and `"always load after"` links across playsets via row pick mode or the **Mod Inspector** drawer (with `Updated — check again` Steam update alerts and **Mark checked**). Cached Steam Workshop descriptions are parsed on demand to surface opt-in **Suggested Links** (`N tip(s)` chips on Load Order rows, **Accept** / **Reject** in the drawer), cycle-conflict warnings, and read-only **Load-Order Advice** without ever moving mods automatically. Linked mods automatically stay below their enabled targets on playset saves, activations, **Apply to Paradox**, **Flip Order…**, **What-If**, **Fix Late Deps**, and patch deployments—with one-click **Remove link** / **Manage links** toasts on direct drag violations and honest feedback when filename or `FIOS` rules still decide conflicts.
 - **Playset Snapshots, Undo & Side-by-Side Compare Builder:** Automatic ring-buffer JSON snapshots (`playsets/.snapshots/<slug>/`, up to 25 per playset with 10-second `auto_edit` coalescing and named manual checkpoints), 1-click **Undo** / **Restore**, and a two-pane **Side-by-Side Compare & Staging Builder** between any two playsets or snapshots—featuring relative-order filtering (`Only in Left`, `Order Differs`, `Added to Stage`), multi-select order-preserving drag-and-drop into exact rows or MO2 section separators, `Stage Missing →` and `Align →` neighbor placement, 30-step in-memory Undo/Reset, a live **Diff Summary** (`Moved`, `Added`, `Removed`, `Toggled`) toggle, and atomic **Create & Load Playset** that saves and activates the merged result while inheriting conflict-acceptance and validation-ignore triage from the target playset's current `.triage/<slug>.json` sidecar (including when staging from a historical snapshot of that playset).
@@ -163,7 +165,7 @@ python -m stellaris_codex
 | `--game-dir` | auto | Override the Stellaris game installation directory |
 | `--user-dir` | auto | Override the Paradox Interactive Stellaris user data directory |
 | `--workshop-dir` | auto | Override the Steam Workshop `281990` content directory |
-| `--data-root` | cwd | Directory where Codex stores `playsets/`, `mod_records.json` (plus `mod_records.json.lock`), and `.stellariscodex_cache/` |
+| `--data-root` | cwd | Directory where Codex stores `playsets/`, `mod_records.json` (plus `mod_records.json.lock`), `campaign_records.json`, and `.stellariscodex_cache/` |
 | `--target-version` | `auto` | Override target Stellaris compatibility version (e.g. `4.6` or `auto`) |
 
 ### Configuration & Path Discovery Precedence
@@ -195,7 +197,7 @@ run.py / stellaris_codex/__main__.py
   ├── env.py                 # Cross-platform path & game version discovery
   ├── model/types.py         # Core dataclasses (ModDescriptor, Playset, ConflictRecord, etc.)
   ├── formats/               # Parsers & sync: descriptor.py, workshop_sync.py, clausewitz.py, localisation.py, vdf.py
-  ├── playsets/              # store.py, mod_records.py, steam_suggestions.py, triage.py, paradox_sync.py, steam_api.py, diff.py, sorter.py
+  ├── playsets/              # store.py, saves.py, mod_records.py, steam_suggestions.py, triage.py, paradox_sync.py, steam_api.py, diff.py, sorter.py
   ├── index/                 # rules.py, vfs.py, cache.py, resolver.py (Tier 1 & Tier 2 engine)
   ├── catalog/               # loca.py, categories.py, parser.py, tech_tree.py (Encyclopedia & Tech Whiteboard)
   ├── patch/                 # materializer.py, smart_merge.py, workspace.py, deploy.py (Git-backed Patch Builder & Smart Merge)

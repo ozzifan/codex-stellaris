@@ -27,6 +27,7 @@ import type {
   StatusResponse,
   ToastAction,
 } from "./api/types";
+import { CampaignResumeModal } from "./components/CampaignResumeModal";
 import { ConflictDiffDrawer } from "./components/ConflictDiffDrawer";
 import {
   EntityInspectorDrawer,
@@ -45,6 +46,27 @@ import { ValidateView, type ValidateSubTab } from "./views/ValidateView";
 import { appendLinkMovesSummary, formatLinkMovesSummary } from "./utils/modRecords";
 
 type ActiveTab = "load-order" | "conflicts" | "patches" | "validate" | "catalog";
+
+export type UiMode = "simple" | "advanced";
+
+const UI_MODE_KEY = "codex.uiMode";
+
+function readStoredUiMode(): UiMode | null {
+  try {
+    const raw = window.localStorage.getItem(UI_MODE_KEY);
+    return raw === "simple" || raw === "advanced" ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredUiMode(mode: UiMode): void {
+  try {
+    window.localStorage.setItem(UI_MODE_KEY, mode);
+  } catch {
+    // Storage can be unavailable (private mode).
+  }
+}
 
 const TAB_LABELS: Record<ActiveTab, string> = {
   "load-order": "Load Order",
@@ -239,6 +261,15 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
   const [returnTab, setReturnTab] = useState<ActiveTab | null>(null);
   const [validateSubTab, setValidateSubTab] = useState<ValidateSubTab>("baseline");
   const [conflictModFilter, setConflictModFilter] = useState<string | null>(null);
+  const [uiMode, setUiMode] = useState<UiMode | null>(() => readStoredUiMode());
+  const uiModeRef = useRef<UiMode | null>(uiMode);
+  uiModeRef.current = uiMode;
+  const [patchesLoadFailed, setPatchesLoadFailed] = useState(false);
+  const [patchEditorDirty, setPatchEditorDirty] = useState(false);
+
+  const modeChromeReady = uiMode !== null || patchesLoadFailed;
+  const effectiveUiMode: UiMode | null = uiMode ?? (patchesLoadFailed ? "advanced" : null);
+  const simpleMode = effectiveUiMode === "simple";
 
   const [status, setStatus] = useState<StatusResponse | null>(null);
   const [paradoxStatus, setParadoxStatus] = useState<ParadoxStatus | null>(null);
@@ -273,37 +304,68 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
 
   const [importOpen, setImportOpen] = useState(false);
   const [importMode, setImportMode] = useState<ImportMode>("paradox");
+  const [resumeOpen, setResumeOpen] = useState(false);
   const [inspectedModId, setInspectedModId] = useState<string | null>(null);
   const [inspectedEntity, setInspectedEntity] = useState<InspectedCatalogTarget | null>(null);
   const [selectedConflict, setSelectedConflict] = useState<ConflictRecordDto | null>(null);
   const [conflictRefreshToken, setConflictRefreshToken] = useState(0);
   const [conflictActionToken, setConflictActionToken] = useState(0);
 
+  const confirmLeaveActiveTab = useCallback(() => {
+    if (activeTab === "patches" && patchEditorDirty) {
+      return window.confirm("You have unsaved changes to this entry. Discard them?");
+    }
+    return true;
+  }, [activeTab, patchEditorDirty]);
+
   const jumpToTab = useCallback(
-    (target: ActiveTab) => {
+    (target: ActiveTab): boolean => {
       if (activeTab !== target) {
+        if (!confirmLeaveActiveTab()) return false;
         setReturnTab(activeTab);
         setActiveTab(target);
       }
+      return true;
     },
-    [activeTab],
+    [activeTab, confirmLeaveActiveTab],
   );
 
   const returnToOriginTab = useCallback(() => {
     if (returnTab !== null) {
+      if (!confirmLeaveActiveTab()) return;
       setActiveTab(returnTab);
       setReturnTab(null);
     }
-  }, [returnTab]);
+  }, [returnTab, confirmLeaveActiveTab]);
 
   const handleSelectTab = useCallback(
     (tab: ActiveTab) => {
       if (tab !== activeTab) {
+        if (!confirmLeaveActiveTab()) return;
         setActiveTab(tab);
         setReturnTab(null);
       }
     },
-    [activeTab],
+    [activeTab, confirmLeaveActiveTab],
+  );
+
+  const handleSetUiMode = useCallback(
+    (next: UiMode) => {
+      if (next === effectiveUiMode) return;
+      if (next === "simple" && !confirmLeaveActiveTab()) return;
+      uiModeRef.current = next;
+      setUiMode(next);
+      setPatchesLoadFailed(false);
+      writeStoredUiMode(next);
+      if (next === "simple") {
+        setActiveTab("load-order");
+        setReturnTab(null);
+        setSelectedConflict(null);
+        setInspectedEntity(null);
+        setInspectedModId(null);
+      }
+    },
+    [effectiveUiMode, confirmLeaveActiveTab],
   );
 
   const showToast = useCallback((kind: "ok" | "err", text: string, action?: ToastAction) => {
@@ -399,12 +461,18 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
     > => {
       const baselineSeq = ++baselineReqSeqRef.current;
       try {
-        const [statusRes, listRes, modsRes, patchesRes, baselineRes, recordsResult] =
+        const [statusRes, listRes, modsRes, patchesResult, baselineRes, recordsResult] =
           await Promise.all([
             api.getStatus(),
             api.listPlaysets(),
             api.listMods(),
-            api.listPatches().catch(() => ({ patches: [] as PatchSummary[] })),
+            api.listPatches().then(
+              (data) => ({ ok: true as const, patches: data.patches }),
+              (err) => ({
+                ok: false as const,
+                error: err instanceof ApiError ? err.detail : "Failed to load patches.",
+              }),
+            ),
             (baselineIncludeIgnoredRef.current
               ? api.fetchValidateBaseline(true)
               : api.fetchValidateBaseline()
@@ -420,7 +488,19 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
         setStatus(statusRes);
         setPlaysets(listRes.playsets);
         setMods(modsRes.mods);
-        setPatches(patchesRes.patches);
+        if (patchesResult.ok) {
+          setPatches(patchesResult.patches);
+          setPatchesLoadFailed(false);
+          if (uiModeRef.current === null) {
+            const next: UiMode = patchesResult.patches.length > 0 ? "advanced" : "simple";
+            uiModeRef.current = next;
+            setUiMode(next);
+            writeStoredUiMode(next);
+          }
+        } else {
+          setPatchesLoadFailed(true);
+          showToast("err", patchesResult.error);
+        }
         if (recordsResult.ok) {
           applyModRecordsSnapshot(recordsResult.data);
         } else {
@@ -1003,6 +1083,9 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
         playsets={playsets}
         activeSlug={status?.active_playset_slug ?? null}
         busyAction={busyAction}
+        uiMode={effectiveUiMode}
+        modeChromeReady={modeChromeReady}
+        onSetUiMode={handleSetUiMode}
         onSelectPlayset={(slug) => void handleSelectPlayset(slug)}
         onCreatePlayset={handleCreatePlayset}
         onDeletePlayset={handleDeletePlayset}
@@ -1010,6 +1093,7 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
         onReindex={handleReindex}
         onApplyToParadox={handleApplyToParadox}
         onLaunch={handleLaunch}
+        onOpenResume={() => setResumeOpen(true)}
         onSetTargetVersion={handleSetTargetVersion}
       />
 
@@ -1059,135 +1143,143 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
         )}
 
         {/* Navigation Tabs */}
-        <div className="flex items-center justify-between gap-2 border-b border-slate-800">
-          <nav className="flex gap-1" role="tablist" aria-label="Workspace sections">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === "load-order"}
-              onClick={() => handleSelectTab("load-order")}
-              className={`inline-flex items-center gap-2 border-b-2 px-4 py-2.5 text-xs font-semibold transition ${
-                activeTab === "load-order"
-                  ? "border-cyan-400 text-cyan-300"
-                  : "border-transparent text-slate-400 hover:text-slate-200"
-              }`}
-            >
-              <Layers className="h-3.5 w-3.5" />
-              Load Order
-            </button>
-
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === "conflicts"}
-              onClick={() => handleSelectTab("conflicts")}
-              className={`inline-flex items-center gap-2 border-b-2 px-4 py-2.5 text-xs font-semibold transition ${
-                activeTab === "conflicts"
-                  ? "border-cyan-400 text-cyan-300"
-                  : "border-transparent text-slate-400 hover:text-slate-200"
-              }`}
-            >
-              <Swords className="h-3.5 w-3.5" />
-              Conflicts &amp; Overrides
-              {status && (
-                <span
-                  title={conflictsTitle}
-                  className="rounded-full bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-amber-300"
-                >
-                  {unreviewedConflicts}
-                </span>
-              )}
-            </button>
-
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === "patches"}
-              onClick={() => handleSelectTab("patches")}
-              className={`inline-flex items-center gap-2 border-b-2 px-4 py-2.5 text-xs font-semibold transition ${
-                activeTab === "patches"
-                  ? "border-cyan-400 text-cyan-300"
-                  : "border-transparent text-slate-400 hover:text-slate-200"
-              }`}
-            >
-              <Wrench className="h-3.5 w-3.5" />
-              Patch Builder
-              <span className="rounded-full bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-cyan-300">
-                {patches.length}
-              </span>
-              {unpublishedPatchCount > 0 && (
-                <span
-                  title={`${unpublishedPatchCount} patch(es) with unpublished changes`}
-                  className="rounded-full border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] text-amber-300"
-                >
-                  {unpublishedPatchCount} pending
-                </span>
-              )}
-            </button>
-
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === "validate"}
-              onClick={() => handleSelectTab("validate")}
-              className={`inline-flex items-center gap-2 border-b-2 px-4 py-2.5 text-xs font-semibold transition ${
-                activeTab === "validate"
-                  ? "border-cyan-400 text-cyan-300"
-                  : "border-transparent text-slate-400 hover:text-slate-200"
-              }`}
-            >
-              <ShieldCheck className="h-3.5 w-3.5" />
-              Validate
-              {baselineIssueCount > 0 && (
-                <span
-                  title={`${baselineErrors} error(s), ${baselineWarnings} warning(s)`}
-                  className={`rounded-full border px-1.5 py-0.5 font-mono text-[10px] ${
-                    baselineErrors > 0
-                      ? "border-rose-500/40 bg-rose-500/15 text-rose-300"
-                      : "border-amber-500/40 bg-amber-500/15 text-amber-300"
-                  }`}
-                >
-                  {baselineIssueCount}
-                </span>
-              )}
-            </button>
-
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === "catalog"}
-              onClick={() => handleSelectTab("catalog")}
-              className={`inline-flex items-center gap-2 border-b-2 px-4 py-2.5 text-xs font-semibold transition ${
-                activeTab === "catalog"
-                  ? "border-cyan-400 text-cyan-300"
-                  : "border-transparent text-slate-400 hover:text-slate-200"
-              }`}
-            >
-              <BookOpen className="h-3.5 w-3.5" />
-              Catalog
-            </button>
-          </nav>
-
-          <div className="flex items-center gap-3">
-            {returnTab !== null && (
+        {modeChromeReady && (
+          <div className="flex items-center justify-between gap-2 border-b border-slate-800">
+            <nav className="flex gap-1" role="tablist" aria-label="Workspace sections">
               <button
                 type="button"
-                onClick={returnToOriginTab}
-                className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-cyan-500/40 bg-cyan-500/10 px-2.5 py-1 text-[11px] font-semibold text-cyan-200 transition hover:bg-cyan-500/20"
+                role="tab"
+                aria-selected={activeTab === "load-order"}
+                onClick={() => handleSelectTab("load-order")}
+                className={`inline-flex items-center gap-2 border-b-2 px-4 py-2.5 text-xs font-semibold transition ${
+                  activeTab === "load-order"
+                    ? "border-cyan-400 text-cyan-300"
+                    : "border-transparent text-slate-400 hover:text-slate-200"
+                }`}
               >
-                <ArrowLeft className="h-3.5 w-3.5" />
-                Back to {TAB_LABELS[returnTab]}
+                <Layers className="h-3.5 w-3.5" />
+                Load Order
               </button>
-            )}
-            {status && (
-              <div className="hidden text-[11px] text-slate-400 sm:block">
-                Indexed{" "}
-                <span className="font-mono text-slate-200">{status.file_count}</span> files /{" "}
-                <span className="font-mono text-slate-200">{status.object_count}</span> objects
+
+              {!simpleMode && (
+                <>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={activeTab === "conflicts"}
+                    onClick={() => handleSelectTab("conflicts")}
+                    className={`inline-flex items-center gap-2 border-b-2 px-4 py-2.5 text-xs font-semibold transition ${
+                      activeTab === "conflicts"
+                        ? "border-cyan-400 text-cyan-300"
+                        : "border-transparent text-slate-400 hover:text-slate-200"
+                    }`}
+                  >
+                    <Swords className="h-3.5 w-3.5" />
+                    Conflicts &amp; Overrides
+                    {status && (
+                      <span
+                        title={conflictsTitle}
+                        className="rounded-full bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-amber-300"
+                      >
+                        {unreviewedConflicts}
+                      </span>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={activeTab === "patches"}
+                    onClick={() => handleSelectTab("patches")}
+                    className={`inline-flex items-center gap-2 border-b-2 px-4 py-2.5 text-xs font-semibold transition ${
+                      activeTab === "patches"
+                        ? "border-cyan-400 text-cyan-300"
+                        : "border-transparent text-slate-400 hover:text-slate-200"
+                    }`}
+                  >
+                    <Wrench className="h-3.5 w-3.5" />
+                    Patch Builder
+                    <span className="rounded-full bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-cyan-300">
+                      {patches.length}
+                    </span>
+                    {unpublishedPatchCount > 0 && (
+                      <span
+                        title={`${unpublishedPatchCount} patch(es) with unpublished changes`}
+                        className="rounded-full border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] text-amber-300"
+                      >
+                        {unpublishedPatchCount} pending
+                      </span>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={activeTab === "validate"}
+                    onClick={() => handleSelectTab("validate")}
+                    className={`inline-flex items-center gap-2 border-b-2 px-4 py-2.5 text-xs font-semibold transition ${
+                      activeTab === "validate"
+                        ? "border-cyan-400 text-cyan-300"
+                        : "border-transparent text-slate-400 hover:text-slate-200"
+                    }`}
+                  >
+                    <ShieldCheck className="h-3.5 w-3.5" />
+                    Validate
+                    {baselineIssueCount > 0 && (
+                      <span
+                        title={`${baselineErrors} error(s), ${baselineWarnings} warning(s)`}
+                        className={`rounded-full border px-1.5 py-0.5 font-mono text-[10px] ${
+                          baselineErrors > 0
+                            ? "border-rose-500/40 bg-rose-500/15 text-rose-300"
+                            : "border-amber-500/40 bg-amber-500/15 text-amber-300"
+                        }`}
+                      >
+                        {baselineIssueCount}
+                      </span>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={activeTab === "catalog"}
+                    onClick={() => handleSelectTab("catalog")}
+                    className={`inline-flex items-center gap-2 border-b-2 px-4 py-2.5 text-xs font-semibold transition ${
+                      activeTab === "catalog"
+                        ? "border-cyan-400 text-cyan-300"
+                        : "border-transparent text-slate-400 hover:text-slate-200"
+                    }`}
+                  >
+                    <BookOpen className="h-3.5 w-3.5" />
+                    Catalog
+                  </button>
+                </>
+              )}
+            </nav>
+
+            {!simpleMode && (
+              <div className="flex items-center gap-3">
+                {returnTab !== null && (
+                  <button
+                    type="button"
+                    onClick={returnToOriginTab}
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-cyan-500/40 bg-cyan-500/10 px-2.5 py-1 text-[11px] font-semibold text-cyan-200 transition hover:bg-cyan-500/20"
+                  >
+                    <ArrowLeft className="h-3.5 w-3.5" />
+                    Back to {TAB_LABELS[returnTab]}
+                  </button>
+                )}
+                {status && (
+                  <div className="hidden text-[11px] text-slate-400 sm:block">
+                    Indexed{" "}
+                    <span className="font-mono text-slate-200">{status.file_count}</span> files /{" "}
+                    <span className="font-mono text-slate-200">{status.object_count}</span> objects
+                  </div>
+                )}
               </div>
             )}
           </div>
-        </div>
+        )}
 
         {/* Active View */}
         {activeTab === "load-order" ? (
@@ -1220,6 +1312,7 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
               if (message) showToast("ok", message);
             }}
             onNotify={showToast}
+            simpleMode={simpleMode}
           />
         ) : activeTab === "conflicts" ? (
           <ConflictsView
@@ -1241,6 +1334,7 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
             paradoxStatus={paradoxStatus}
             onRefresh={refreshAllVoid}
             onToast={showToast}
+            onDirtyChange={setPatchEditorDirty}
           />
         ) : activeTab === "catalog" ? (
           <CatalogView
@@ -1284,6 +1378,14 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
         }}
       />
 
+      <CampaignResumeModal
+        open={resumeOpen}
+        paradoxStatus={paradoxStatus}
+        onClose={() => setResumeOpen(false)}
+        onChanged={refreshAllVoid}
+        onToast={showToast}
+      />
+
       <ModInspectorDrawer
         registryId={inspectedModId}
         fallbackMod={inspectedFallbackMod}
@@ -1294,11 +1396,13 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
         onRefreshAll={refreshAllVoid}
         onClose={() => setInspectedModId(null)}
         onViewConflicts={(regId) => {
-          setInspectedModId(null);
-          setConflictModFilter(regId);
-          jumpToTab("conflicts");
+          if (jumpToTab("conflicts")) {
+            setInspectedModId(null);
+            setConflictModFilter(regId);
+          }
         }}
         onNotify={showToast}
+        simpleMode={simpleMode}
       />
 
       <ConflictDiffDrawer
