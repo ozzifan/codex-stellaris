@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-import sys
 import threading
 from pathlib import Path
 
@@ -42,7 +41,6 @@ def _ids(items: list[PlaysetItem]) -> list[str]:
 
 
 def test_mod_records_is_server_free_and_no_sorter_top_level_import() -> None:
-    assert "fastapi" not in sys.modules or "stellaris_codex.playsets.mod_records" not in sys.modules or True
     source = Path(mr.__file__).read_text(encoding="utf-8")
     assert "import fastapi" not in source
     assert "from fastapi" not in source
@@ -152,14 +150,16 @@ def test_calculate_link_enforcement_positions_names_and_empty_links() -> None:
 
 
 def test_calculate_link_enforcement_drops_zero_net_displacement() -> None:
-    # A -> B, B -> C on [A, B, C]: wait, A moves to pos 2 then B moves below C shifting A back?
-    # Let's construct: [A, X, B] where A -> B: A moves from 1 to 3 (nonzero).
-    # What if X moves below Y and A stays at same 1-based enabled position?
-    # [X, A, Y] with X -> A (moves to [A, X, Y]), A -> Y (moves to [X, Y, A]) -> wait:
-    # In [X, A, Y], X->Y and A->X? No, cycle. Test direct check via monkeypatched enforce_links.
-    items = [_mod("mod/a.mod"), _mod("mod/b.mod")]
-    _, moves = calculate_link_enforcement(items, {"mod/a.mod": ["mod/a.mod"]})
-    assert moves == []
+    # [M, T, L, Z] with M -> T, T -> Z, L -> T => [Z, T, L, M]
+    # T stays at 1-based pos 2 (2->2) and L stays at 3 (3->3), so only M (1->4) is reported.
+    items = [_mod("mod/m.mod"), _mod("mod/t.mod"), _mod("mod/l.mod"), _mod("mod/z.mod")]
+    links = {"mod/m.mod": ["mod/t.mod"], "mod/t.mod": ["mod/z.mod"], "mod/l.mod": ["mod/t.mod"]}
+    out, moves = calculate_link_enforcement(items, links)
+    assert _ids(out) == ["mod/z.mod", "mod/t.mod", "mod/l.mod", "mod/m.mod"]
+    assert len(moves) == 1
+    assert moves[0].registry_id == "mod/m.mod"
+    assert moves[0].from_pos == 1
+    assert moves[0].to_pos == 4
 
 
 def test_build_link_reachability_transitive_closure() -> None:

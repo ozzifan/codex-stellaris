@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import json
 import shutil
+from collections.abc import Mapping, Sequence
+from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from stellaris_codex.model.types import PlaysetItem
+from stellaris_codex.model.types import ModDescriptor, PlaysetItem
 from stellaris_codex.patch.materializer import materialize_patch_tree
 from stellaris_codex.patch.workspace import PatchWorkspace, _atomic_write_json
+from stellaris_codex.playsets.mod_records import calculate_link_enforcement
 from stellaris_codex.playsets.paradox_sync import (
     ParadoxRunningError,
     get_paradox_process_status,
@@ -95,6 +98,9 @@ def deploy_patch(
     user_dir: Path,
     playset_store: PlaysetStore,
     active_slug: str | None,
+    *,
+    acyclic_links: Mapping[str, Sequence[str]] | None = None,
+    descriptors: Mapping[str, ModDescriptor] | None = None,
 ) -> dict[str, Any]:
     """Safely deploy a patch mod to `user_dir/mod/` and update the active playset."""
     _require_paradox_not_running()
@@ -183,7 +189,8 @@ def deploy_patch(
     if latest_sha is not None:
         workspace.set_deploy_state(slug, latest_sha, now_iso)
 
-    # Update active playset: preserve position if present, otherwise append at bottom.
+    # Update active playset: preserve position if present, otherwise insert after lowest enabled target or append.
+    link_moves_out: list[dict[str, Any]] = []
     if active_slug is not None:
         try:
             playset = playset_store.get_playset(active_slug)
@@ -197,9 +204,22 @@ def deploy_patch(
                     found = True
                     break
             if not found:
-                playset.items.append(
-                    PlaysetItem(type="mod", registry_id=registry_id, enabled=True)
-                )
+                targets = set((acyclic_links or {}).get(registry_id, ()))
+                lowest_target_idx: int | None = None
+                if targets:
+                    for idx, item in enumerate(playset.items):
+                        if item.type == "mod" and item.enabled and item.registry_id in targets:
+                            lowest_target_idx = idx
+                new_item = PlaysetItem(type="mod", registry_id=registry_id, enabled=True)
+                if lowest_target_idx is not None:
+                    playset.items.insert(lowest_target_idx + 1, new_item)
+                else:
+                    playset.items.append(new_item)
+            enforced_items, raw_link_moves = calculate_link_enforcement(
+                playset.items, acyclic_links, descriptors
+            )
+            playset.items = enforced_items
+            link_moves_out = [asdict(m) for m in raw_link_moves]
             playset.updated_at = now_iso
             playset_store.save_playset(playset)
 
@@ -211,6 +231,7 @@ def deploy_patch(
         "mod_file": str(mod_file),
         "last_deployed_sha": latest_sha,
         "last_deployed_at": now_iso,
+        "link_moves": link_moves_out,
     }
 
 

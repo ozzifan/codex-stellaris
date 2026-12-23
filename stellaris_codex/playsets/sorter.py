@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from typing import Literal
 
 from stellaris_codex.model.types import ModDescriptor, Playset, PlaysetItem
+from stellaris_codex.playsets.mod_records import build_link_reachability, enforce_links
 from stellaris_codex.validate.rules import match_dependency_name
 from stellaris_codex.validate.whatif import WhatIfReorder
 
@@ -178,16 +180,49 @@ def _run_strategy(
     acyclic_deps: list[_ResolvedDep],
     original_items: list[PlaysetItem],
     descriptors: dict[str, ModDescriptor],
+    *,
+    acyclic_links: Mapping[str, Sequence[str]] | None = None,
 ) -> tuple[list[str], list[PlaysetItem], list[DependencyMove], int]:
     order = list(baseline_enabled_order)
-    non_patch_limit = sum(1 for rid in order if not _is_codex_patch(rid))
+    enabled_set = set(order)
+    scoped_links = {
+        mod_id: tuple(t for t in targets if t in enabled_set)
+        for mod_id, targets in (acyclic_links or {}).items()
+        if mod_id in enabled_set
+    }
+    scoped_links = {m: ts for m, ts in scoped_links.items() if ts}
+
+    def _is_pinned_patch(rid: str) -> bool:
+        return _is_codex_patch(rid) and rid not in scoped_links
+
+    non_patch_limit = sum(1 for rid in order if not _is_pinned_patch(rid))
     max_passes = len(order) + 1
     meta_by_reg: dict[str, _MoveMeta] = {}
 
-    # Pin any codex_patch_* mods at the bottom if they aren't already, preserving their relative order
-    patches = [rid for rid in order if _is_codex_patch(rid)]
+    def _record_link_moves(raw_moves: list[tuple[str, str]]) -> None:
+        for mod_id, anchor_id in raw_moves:
+            reason = f"Always load after {_mod_name(anchor_id, descriptors)}"
+            prev = meta_by_reg.get(mod_id)
+            if prev is None:
+                meta_by_reg[mod_id] = _MoveMeta(
+                    anchor_id=anchor_id,
+                    match_kind="exact",
+                    dependencies=[reason],
+                )
+            else:
+                dep_names = list(prev.dependencies)
+                if reason not in dep_names:
+                    dep_names.append(reason)
+                meta_by_reg[mod_id] = _MoveMeta(
+                    anchor_id=anchor_id,
+                    match_kind=prev.match_kind,
+                    dependencies=dep_names,
+                )
+
+    # Pin unlinked-in-playset codex_patch_* mods at the bottom, preserving their relative order
+    patches = [rid for rid in order if _is_pinned_patch(rid)]
     if patches:
-        non_patches = [rid for rid in order if not _is_codex_patch(rid)]
+        non_patches = [rid for rid in order if not _is_pinned_patch(rid)]
         new_order = non_patches + patches
         if new_order != order:
             anchor = non_patches[-1] if non_patches else patches[0]
@@ -201,6 +236,16 @@ def _run_strategy(
                     )
         order = new_order
 
+    if scoped_links:
+        pre_items = _rebuild_items(original_items, order)
+        pre_items, pre_link_moves = enforce_links(pre_items, scoped_links)
+        order = [
+            item.registry_id
+            for item in pre_items
+            if item.type == "mod" and item.enabled and item.registry_id
+        ]
+        _record_link_moves(pre_link_moves)
+
     for _ in range(max_passes):
         pos = {rid: idx for idx, rid in enumerate(order)}
         changed = False
@@ -208,7 +253,7 @@ def _run_strategy(
         if strategy == "move_dependents_down":
             deps_by_mod: dict[str, list[_ResolvedDep]] = defaultdict(list)
             for dep in acyclic_deps:
-                if _is_codex_patch(dep.dependent_id):
+                if _is_pinned_patch(dep.dependent_id):
                     continue
                 if min(pos[tid] for tid in dep.matched_ids) > pos[dep.dependent_id]:
                     deps_by_mod[dep.dependent_id].append(dep)
@@ -262,7 +307,7 @@ def _run_strategy(
             for dep in acyclic_deps:
                 if min(pos[tid] for tid in dep.matched_ids) > pos[dep.dependent_id]:
                     req_rid = dep.matched_ids[0]
-                    if _is_codex_patch(req_rid):
+                    if _is_pinned_patch(req_rid):
                         continue
                     reqs_by_mod[req_rid].append(dep)
 
@@ -283,6 +328,9 @@ def _run_strategy(
 
                 earliest_dep = min(late_list, key=lambda d: pos[d.dependent_id])
                 target_idx = pos[earliest_dep.dependent_id]
+                if req_rid in scoped_links:
+                    floor_idx = max(pos[t] for t in scoped_links[req_rid]) + 1
+                    target_idx = max(target_idx, floor_idx)
                 if target_idx >= cur_idx:
                     continue
 
@@ -305,6 +353,14 @@ def _run_strategy(
             break
 
     reordered_items = _rebuild_items(original_items, order)
+    if scoped_links:
+        reordered_items, post_link_moves = enforce_links(reordered_items, scoped_links)
+        order = [
+            item.registry_id
+            for item in reordered_items
+            if item.type == "mod" and item.enabled and item.registry_id
+        ]
+        _record_link_moves(post_link_moves)
     from_positions = _mod_positions_by_reg(original_items)
     to_positions = _mod_positions_by_reg(reordered_items)
 
@@ -342,6 +398,8 @@ def plan_dependency_fix(
     playset: Playset,
     descriptors: dict[str, ModDescriptor],
     strategy: FixStrategy = "minimal",
+    *,
+    acyclic_links: Mapping[str, Sequence[str]] | None = None,
 ) -> DependencyFixPlan:
     """Compute a fixpoint minimal-movement dependency fix plan for a playset."""
     enabled_order = [
@@ -350,6 +408,14 @@ def plan_dependency_fix(
         if item.type == "mod" and item.enabled and item.registry_id
     ]
     enabled_set = set(enabled_order)
+    scoped_links = {
+        mod_id: tuple(t for t in targets if t in enabled_set)
+        for mod_id, targets in (acyclic_links or {}).items()
+        if mod_id in enabled_set
+    }
+    scoped_links = {m: ts for m, ts in scoped_links.items() if ts}
+    reachable = build_link_reachability(scoped_links)
+
     enabled_names: dict[str, list[str]] = defaultdict(list)
     for rid in enabled_order:
         desc = descriptors.get(rid)
@@ -366,7 +432,11 @@ def plan_dependency_fix(
             match_kind, matched_ids = match_dependency_name(dep_name, enabled_names)
             if match_kind == "missing" or not matched_ids:
                 continue
-            active_matches = tuple(tid for tid in matched_ids if tid in enabled_set and tid != dep_rid)
+            active_matches = tuple(
+                tid
+                for tid in matched_ids
+                if tid in enabled_set and tid != dep_rid and dep_rid not in reachable.get(tid, ())
+            )
             if not active_matches:
                 continue
             resolved = _ResolvedDep(
@@ -414,6 +484,7 @@ def plan_dependency_fix(
             acyclic_deps,
             playset.items,
             descriptors,
+            acyclic_links=scoped_links,
         )
         down_order, down_items, down_moves, down_late = _run_strategy(
             "move_dependents_down",
@@ -422,6 +493,7 @@ def plan_dependency_fix(
             acyclic_deps,
             playset.items,
             descriptors,
+            acyclic_links=scoped_links,
         )
         if (up_late, len(up_moves)) <= (down_late, len(down_moves)):
             chosen_strategy: ConcreteStrategy = "move_requirements_up"
@@ -438,6 +510,7 @@ def plan_dependency_fix(
             acyclic_deps,
             playset.items,
             descriptors,
+            acyclic_links=scoped_links,
         )
 
     return DependencyFixPlan(

@@ -5,6 +5,7 @@ from __future__ import annotations
 import sqlite3
 import re
 from collections import defaultdict
+from collections.abc import Mapping, Sequence
 from contextlib import closing
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -15,6 +16,7 @@ from stellaris_codex.index.vfs import DigestCache
 from stellaris_codex.model.types import GameVersionInfo, ModDescriptor, Playset
 from stellaris_codex.patch.staleness import check_entry_staleness
 from stellaris_codex.patch.workspace import GitUnavailableError, PatchWorkspace
+from stellaris_codex.playsets.mod_records import build_link_reachability
 from stellaris_codex.validate.rules import (
     AuditFinding,
     Severity,
@@ -200,10 +202,24 @@ def _check_dependencies(
     active_regs: list[str],
     active_layer_by_reg: dict[str, int],
     descriptors: dict[str, ModDescriptor],
+    *,
+    acyclic_links: Mapping[str, Sequence[str]] | None = None,
 ) -> None:
     installed_names: dict[str, list[str]] = defaultdict(list)
     for desc in descriptors.values():
         installed_names[desc.name].append(desc.registry_id)
+
+    reachable: dict[str, set[str]] = {}
+    if acyclic_links:
+        active_set = set(active_layer_by_reg)
+        scoped_links = {
+            mod_id: tuple(t for t in targets if t in active_set)
+            for mod_id, targets in acyclic_links.items()
+            if mod_id in active_set
+        }
+        scoped_links = {m: ts for m, ts in scoped_links.items() if ts}
+        if scoped_links:
+            reachable = build_link_reachability(scoped_links)
 
     for reg_id in active_regs:
         desc = descriptors.get(reg_id)
@@ -221,6 +237,11 @@ def _check_dependencies(
             if match_kind == "missing" or not matched_ids:
                 missing_deps.append(dep_name)
                 continue
+
+            if reachable:
+                matched_ids = [tid for tid in matched_ids if reg_id not in reachable.get(tid, ())]
+                if not matched_ids:
+                    continue
 
             if match_kind in ("normalized", "jaccard"):
                 primary_target = matched_ids[0]
@@ -432,6 +453,7 @@ def audit_baseline(
     error_log_cache: ErrorLogCache | None = None,
     *,
     index_ready: bool = True,
+    acyclic_links: Mapping[str, Sequence[str]] | None = None,
 ) -> tuple[BaselineReport, ErrorLogCache | None]:
     """Run a read-only baseline health audit on the active playset and resolved WorldIndex."""
     findings: list[AuditFinding] = []
@@ -511,7 +533,13 @@ def audit_baseline(
     active_reg_set = set(active_regs)
 
     # Dependencies
-    _check_dependencies(findings, active_regs, active_layer_by_reg, descriptors)
+    _check_dependencies(
+        findings,
+        active_regs,
+        active_layer_by_reg,
+        descriptors,
+        acyclic_links=acyclic_links,
+    )
 
     # Duplicate Workshop IDs & normalized display names
     by_workshop_id: dict[str, list[str]] = defaultdict(list)

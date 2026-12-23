@@ -181,11 +181,12 @@ def test_open_browser_when_ready_times_out_cleanly(monkeypatch):
     assert opened == []
 
 
-def test_cli_check_and_validate_stay_synchronous(tmp_path: Path, monkeypatch):
+def test_cli_check_and_validate_stay_synchronous(tmp_path: Path, monkeypatch, capsys):
     paths = _dummy_paths(tmp_path)
     monkeypatch.setattr(cli, "discover_paths", lambda **kwargs: paths)
 
     state_calls: list[dict] = []
+    audit_calls: list[dict] = []
 
     class FakeState:
         def __init__(self, **kwargs):
@@ -216,12 +217,19 @@ def test_cli_check_and_validate_stay_synchronous(tmp_path: Path, monkeypatch):
         def get_active_playset(self):
             return SimpleNamespace(name="Test", slug="test")
 
+        def load_acyclic_links_safe(self):
+            return {"mod/b.mod": ("mod/a.mod",)}, ["sample link warning"]
+
     monkeypatch.setattr(cli, "CodexState", FakeState)
-    monkeypatch.setattr(
-        cli,
-        "audit_baseline",
-        lambda **kwargs: (SimpleNamespace(summary={"health_score": 100, "errors": 0, "warnings": 0, "infos": 0}, findings=[]), None),
-    )
+
+    def fake_audit(**kwargs):
+        audit_calls.append(kwargs)
+        return (
+            SimpleNamespace(summary={"health_score": 100, "errors": 0, "warnings": 0, "infos": 0}, findings=[]),
+            None,
+        )
+
+    monkeypatch.setattr(cli, "audit_baseline", fake_audit)
     monkeypatch.setattr(
         cli,
         "scan_candidates",
@@ -230,6 +238,10 @@ def test_cli_check_and_validate_stay_synchronous(tmp_path: Path, monkeypatch):
 
     assert cli_main(["--check"]) == 0
     assert cli_main(["--validate"]) == 0
+    out = capsys.readouterr().out
+    assert "Link warning: sample link warning" in out
+    assert len(audit_calls) == 1
+    assert audit_calls[0]["acyclic_links"] == {"mod/b.mod": ("mod/a.mod",)}
     assert len(state_calls) == 2
     for call in state_calls:
         assert call.get("defer_index", False) is False
