@@ -1033,6 +1033,16 @@ def reorder_playset_relative(
     )
 
     # 6. Check whether link enforcement undid the requested relative placement
+    orig_enabled_order = [
+        i.registry_id
+        for i in ps.items
+        if i.type == "mod" and i.enabled and i.registry_id
+    ]
+    requested_enabled_order = [
+        i.registry_id
+        for i in requested_items
+        if i.type == "mod" and i.enabled and i.registry_id
+    ]
     sim_enabled_order = [
         i.registry_id
         for i in sim_items
@@ -1041,9 +1051,14 @@ def reorder_playset_relative(
     moved_pos = sim_enabled_order.index(moved_reg) if moved_reg in sim_enabled_order else -1
     target_pos = sim_enabled_order.index(target_reg) if target_reg in sim_enabled_order else -1
     if req.relation == "before":
-        undone_by_link = moved_pos != target_pos - 1
+        order_violated = moved_pos > target_pos
     else:
-        undone_by_link = moved_pos != target_pos + 1
+        order_violated = moved_pos < target_pos
+    reverted_to_original = (
+        requested_enabled_order != orig_enabled_order
+        and sim_enabled_order == orig_enabled_order
+    )
+    undone_by_link = order_violated or reverted_to_original
 
     undone_by_link_detail: str | None = None
     if undone_by_link:

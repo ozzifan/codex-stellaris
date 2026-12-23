@@ -219,6 +219,13 @@ class ValidateIgnoreRequest(BaseModel):
 class CreateModLinkRequest(BaseModel):
     registry_id: str
     target_registry_id: str
+    source: Literal["user", "steam"] = "user"
+    quote: str = ""
+
+
+class DismissSuggestionRequest(BaseModel):
+    registry_id: str
+    target_registry_id: str
 
 
 class MarkModLinkCheckedRequest(BaseModel):

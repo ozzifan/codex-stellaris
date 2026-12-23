@@ -331,8 +331,10 @@ def _build_lookups(
         if len(name) >= MIN_NAME_LENGTH:
             name_to_regs[name.casefold()].add(reg_id)
         if wid:
-            item = steam_items.get(wid) or {}
-            title = item.get("title")
+            raw_item = steam_items.get(wid)
+            if not isinstance(raw_item, Mapping):
+                continue
+            title = raw_item.get("title")
             if isinstance(title, str):
                 clean_title = title.strip()
                 if len(clean_title) >= MIN_NAME_LENGTH:
@@ -786,7 +788,9 @@ def extract_steam_suggestions(
         wid = (desc.remote_file_id or "").strip()
         if not wid:
             continue
-        item = steam_items.get(wid) or {}
+        item = steam_items.get(wid)
+        if not isinstance(item, Mapping):
+            continue
         raw_desc = item.get("description")
         if not isinstance(raw_desc, str) or not raw_desc.strip():
             continue

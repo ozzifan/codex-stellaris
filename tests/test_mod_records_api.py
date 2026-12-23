@@ -12,6 +12,7 @@ from stellaris_codex.env import discover_paths
 from stellaris_codex.playsets.mod_records import (
     MAX_LINKS_PER_MOD,
     MAX_NOTES_LENGTH,
+    MAX_QUOTE_LENGTH,
     ModRecordsUnavailableError,
 )
 
@@ -1141,3 +1142,441 @@ def test_validate_whatif_and_baseline_respect_links(tmp_path: Path):
     )
     assert saved.status_code == 200
     assert saved.json()["link_moves"] == []
+
+
+def test_get_mod_suggestions_buckets_malformed_cache_and_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    game, user, data = _setup_env(
+        tmp_path,
+        extra_mods=[
+            {"reg_file": "ugc_333.mod", "name": "Mod Charlie", "remote_id": "333"},
+        ],
+    )
+    client, app = _make_client(game, user, data)
+    state = app.state.codex
+
+    # Create a playset so we can assert suggestions never mutate any playset
+    ps_res = client.post(
+        "/api/playsets",
+        json={
+            "name": "SuggPS",
+            "slug": "suggps",
+            "activate": True,
+            "items": [
+                {"type": "mod", "registry_id": "mod/ugc_111.mod", "enabled": True},
+                {"type": "mod", "registry_id": "mod/ugc_222.mod", "enabled": True},
+                {"type": "mod", "registry_id": "mod/ugc_333.mod", "enabled": True},
+            ],
+        },
+    )
+    assert ps_res.status_code == 200
+    ps_before = client.get("/api/playsets/suggps").json()
+
+    # Empty Steam cache -> 200, empty mods, 0 total_suggestions
+    empty_res = client.get("/api/mod-records/suggestions")
+    assert empty_res.status_code == 200
+    assert empty_res.json() == {"mods": {}, "total_suggestions": 0, "warnings": []}
+
+    # Seed existing link B -> A so a Steam suggestion A -> B becomes a conflict
+    assert (
+        client.post(
+            "/api/mod-records/links",
+            json={"registry_id": "mod/ugc_222.mod", "target_registry_id": "mod/ugc_111.mod"},
+        ).status_code
+        == 200
+    )
+
+    # Refresh snapshot after link creation (which may reorder playset)
+    ps_after_link = client.get("/api/playsets/suggps").json()
+    assert ps_after_link["items"] != ps_before["items"] or ps_after_link["updated_at"] >= ps_before["updated_at"]
+
+    # Seed Steam cache:
+    # - 111: malformed non-mapping entry ("corrupt") must not 500
+    # - 222: suggests Mod Charlie loads after Mod B (actionable), plus general advice
+    # - 333: suggests Mod A loads after Mod B (conflicts with existing B -> A)
+    state.steam_client._save_cache(
+        {
+            "items": {
+                "111": "corrupt",
+                "222": {
+                    "title": "Mod B",
+                    "description": (
+                        "Load Mod Charlie below this mod. Place last in the load order."
+                    ),
+                },
+                "333": {
+                    "title": "Mod Charlie",
+                    "description": (
+                        "[h1]Load Order[/h1]\n[olist]\n"
+                        "[*] https://steamcommunity.com/sharedfiles/filedetails/?id=222 \n"
+                        "[*] https://steamcommunity.com/sharedfiles/filedetails/?id=111 \n"
+                        "[/olist]"
+                    ),
+                },
+            }
+        }
+    )
+
+    res = client.get("/api/mod-records/suggestions")
+    assert res.status_code == 200
+    body = res.json()
+    assert body["warnings"] == []
+
+    # Actionable suggestion on Mod Charlie (from 222's description)
+    charlie = body["mods"]["mod/ugc_333.mod"]
+    assert charlie["registry_id"] == "mod/ugc_333.mod"
+    assert charlie["suggestion_count"] == 1
+    assert len(charlie["suggestions"]) == 1
+    assert charlie["suggestions"][0]["target_registry_id"] == "mod/ugc_222.mod"
+    assert charlie["suggestions"][0]["source_mod_id"] == "mod/ugc_222.mod"
+    assert charlie["conflicts"] == []
+
+    # Conflict on Mod A (from 333's olist: A after B conflicts with B after A)
+    mod_a = body["mods"]["mod/ugc_111.mod"]
+    assert mod_a["suggestion_count"] == 0
+    assert mod_a["suggestions"] == []
+    assert len(mod_a["conflicts"]) == 1
+    assert mod_a["conflicts"][0]["target_registry_id"] == "mod/ugc_222.mod"
+    assert mod_a["conflicts"][0]["conflict_cycle"]
+
+    # Advice-only bundle on Mod B has suggestion_count == 0
+    mod_b = body["mods"]["mod/ugc_222.mod"]
+    assert mod_b["suggestion_count"] == 0
+    assert len(mod_b["advice"]) == 1
+
+    # total_suggestions counts only actionable suggestions
+    assert body["total_suggestions"] == 1
+
+    # Playset unchanged by GET /api/mod-records/suggestions
+    ps_after_get = client.get("/api/playsets/suggps").json()
+    assert ps_after_get["items"] == ps_after_link["items"]
+    assert ps_after_get["updated_at"] == ps_after_link["updated_at"]
+
+    # Schema v2 -> 503
+    records_path = data / "mod_records.json"
+    saved_records = records_path.read_text(encoding="utf-8")
+    records_path.write_text(json.dumps({"schema_version": 2, "mods": {}}), encoding="utf-8")
+    assert client.get("/api/mod-records/suggestions").status_code == 503
+    records_path.write_text(saved_records, encoding="utf-8")
+
+    # Unavailable store -> 503
+    def _boom():
+        raise ModRecordsUnavailableError("locked")
+
+    monkeypatch.setattr(state.record_store, "load", _boom)
+    assert client.get("/api/mod-records/suggestions").status_code == 503
+
+
+def test_post_link_source_quote_and_dismiss_clearing(tmp_path: Path):
+    game, user, data = _setup_env(tmp_path)
+    client, _ = _make_client(game, user, data)
+
+    # Omitting source/quote defaults to user / ""
+    r1 = client.post(
+        "/api/mod-records/links",
+        json={"registry_id": "mod/ugc_111.mod", "target_registry_id": "mod/ugc_222.mod"},
+    )
+    assert r1.status_code == 200
+    lnk1 = r1.json()["records"]["mod/ugc_111.mod"]["load_after"][0]
+    assert lnk1["source"] == "user"
+    assert lnk1["quote"] == ""
+
+    # Remove link, then dismiss target
+    assert (
+        client.delete(
+            "/api/mod-records/links",
+            params={"registry_id": "mod/ugc_111.mod", "target_registry_id": "mod/ugc_222.mod"},
+        ).status_code
+        == 200
+    )
+    assert (
+        client.post(
+            "/api/mod-records/suggestions/dismiss",
+            json={"registry_id": "mod/ugc_111.mod", "target_registry_id": "mod/ugc_222.mod"},
+        ).status_code
+        == 200
+    )
+    raw_after_dismiss = json.loads((data / "mod_records.json").read_text(encoding="utf-8"))
+    assert "mod/ugc_222.mod" in raw_after_dismiss["mods"]["mod/ugc_111.mod"]["dismissed"]
+
+    # quote > MAX_QUOTE_LENGTH -> 400
+    too_long = client.post(
+        "/api/mod-records/links",
+        json={
+            "registry_id": "mod/ugc_111.mod",
+            "target_registry_id": "mod/ugc_222.mod",
+            "source": "steam",
+            "quote": "q" * (MAX_QUOTE_LENGTH + 1),
+        },
+    )
+    assert too_long.status_code == 400
+
+    # source="steam" with exact MAX_QUOTE_LENGTH succeeds, persists both, and clears dismissed
+    exact_quote = "x" * MAX_QUOTE_LENGTH
+    r2 = client.post(
+        "/api/mod-records/links",
+        json={
+            "registry_id": "mod/ugc_111.mod",
+            "target_registry_id": "mod/ugc_222.mod",
+            "source": "steam",
+            "quote": exact_quote,
+        },
+    )
+    assert r2.status_code == 200
+    lnk2 = r2.json()["records"]["mod/ugc_111.mod"]["load_after"][0]
+    assert lnk2["source"] == "steam"
+    assert lnk2["quote"] == exact_quote
+    raw_after_accept = json.loads((data / "mod_records.json").read_text(encoding="utf-8"))
+    assert "mod/ugc_222.mod" not in raw_after_accept["mods"]["mod/ugc_111.mod"]["dismissed"]
+
+
+def test_dismiss_suggestion_suppression_validation_and_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    game, user, data = _setup_env(tmp_path)
+    client, app = _make_client(game, user, data)
+    state = app.state.codex
+
+    # Active playset to verify dismiss never mutates any playset
+    client.post(
+        "/api/playsets",
+        json={
+            "name": "DismissPS",
+            "slug": "dismissps",
+            "activate": True,
+            "items": [
+                {"type": "mod", "registry_id": "mod/ugc_111.mod", "enabled": True},
+                {"type": "mod", "registry_id": "mod/ugc_222.mod", "enabled": True},
+            ],
+        },
+    )
+    ps_before = client.get("/api/playsets/dismissps").json()
+
+    state.steam_client._save_cache(
+        {
+            "items": {
+                "111": {
+                    "title": "Mod A",
+                    "description": (
+                        "Load this mod after https://steamcommunity.com/sharedfiles/filedetails/?id=222"
+                    ),
+                }
+            }
+        }
+    )
+
+    before = client.get("/api/mod-records/suggestions").json()
+    assert before["total_suggestions"] == 1
+
+    # Validation errors -> 400
+    for bad_mod, bad_target in [
+        ("", "mod/ugc_222.mod"),
+        ("mod/ugc_111.mod", ""),
+        ("mod/ugc_111.mod", "mod/ugc_111.mod"),
+        ("vanilla", "mod/ugc_222.mod"),
+        ("mod/ugc_111.mod", "vanilla"),
+    ]:
+        res_bad = client.post(
+            "/api/mod-records/suggestions/dismiss",
+            json={"registry_id": bad_mod, "target_registry_id": bad_target},
+        )
+        assert res_bad.status_code == 400
+
+    # Unknown IDs -> 404
+    assert (
+        client.post(
+            "/api/mod-records/suggestions/dismiss",
+            json={"registry_id": "mod/unknown.mod", "target_registry_id": "mod/ugc_222.mod"},
+        ).status_code
+        == 404
+    )
+    assert (
+        client.post(
+            "/api/mod-records/suggestions/dismiss",
+            json={"registry_id": "mod/ugc_111.mod", "target_registry_id": "mod/unknown.mod"},
+        ).status_code
+        == 404
+    )
+
+    # Read-only -> 403
+    state.record_store.read_only = True
+    assert (
+        client.post(
+            "/api/mod-records/suggestions/dismiss",
+            json={"registry_id": "mod/ugc_111.mod", "target_registry_id": "mod/ugc_222.mod"},
+        ).status_code
+        == 403
+    )
+    state.record_store.read_only = False
+
+    # Valid dismiss returns {"records", "warnings"} (no inline suggestions) and suppresses GET
+    ok = client.post(
+        "/api/mod-records/suggestions/dismiss",
+        json={"registry_id": "mod/ugc_111.mod", "target_registry_id": "mod/ugc_222.mod"},
+    )
+    assert ok.status_code == 200
+    assert set(ok.json().keys()) == {"records", "warnings"}
+    after = client.get("/api/mod-records/suggestions").json()
+    assert after["total_suggestions"] == 0
+    assert after["mods"] == {}
+
+    # Playset unchanged
+    ps_after = client.get("/api/playsets/dismissps").json()
+    assert ps_after["items"] == ps_before["items"]
+    assert ps_after["updated_at"] == ps_before["updated_at"]
+
+    # 200-cap overflow -> 400
+    cap_path = data / "mod_records.json"
+    cap_path.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "mods": {
+                    "mod/ugc_111.mod": {
+                        "load_after": [],
+                        "dismissed": [f"mod/dummy_{i}.mod" for i in range(MAX_LINKS_PER_MOD)],
+                        "notes": "",
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert (
+        client.post(
+            "/api/mod-records/suggestions/dismiss",
+            json={"registry_id": "mod/ugc_111.mod", "target_registry_id": "mod/ugc_222.mod"},
+        ).status_code
+        == 400
+    )
+
+    # Schema v2 -> 503
+    cap_path.write_text(json.dumps({"schema_version": 2, "mods": {}}), encoding="utf-8")
+    assert (
+        client.post(
+            "/api/mod-records/suggestions/dismiss",
+            json={"registry_id": "mod/ugc_111.mod", "target_registry_id": "mod/ugc_222.mod"},
+        ).status_code
+        == 503
+    )
+
+    # Unavailable store -> 503
+    def _unavail(*args, **kwargs):
+        raise ModRecordsUnavailableError("busy")
+
+    monkeypatch.setattr(state.record_store, "dismiss_suggestion", _unavail)
+    assert (
+        client.post(
+            "/api/mod-records/suggestions/dismiss",
+            json={"registry_id": "mod/ugc_111.mod", "target_registry_id": "mod/ugc_222.mod"},
+        ).status_code
+        == 503
+    )
+
+
+def test_reorder_relative_undone_by_link_relative_order_and_revert(tmp_path: Path):
+    game, user, data = _setup_env(
+        tmp_path,
+        extra_mods=[
+            {"reg_file": "ugc_333.mod", "name": "Mod P", "remote_id": "333"},
+            {"reg_file": "ugc_444.mod", "name": "Mod Z", "remote_id": "444"},
+        ],
+    )
+    client, _ = _make_client(game, user, data)
+    M = "mod/ugc_111.mod"
+    T = "mod/ugc_222.mod"
+    P = "mod/ugc_333.mod"
+    Z = "mod/ugc_444.mod"
+
+    # Case 1 & 2: [M, P, Z, T] with P -> M
+    client.post(
+        "/api/playsets",
+        json={
+            "name": "RelOrder",
+            "slug": "relorder",
+            "activate": True,
+            "items": [
+                {"type": "mod", "registry_id": M, "enabled": True},
+                {"type": "mod", "registry_id": P, "enabled": True},
+                {"type": "mod", "registry_id": Z, "enabled": True},
+                {"type": "mod", "registry_id": T, "enabled": True},
+            ],
+        },
+    )
+    assert (
+        client.post(
+            "/api/mod-records/links",
+            json={"registry_id": P, "target_registry_id": M},
+        ).status_code
+        == 200
+    )
+
+    # Moving M before T -> requested [M, P, Z, T]? Wait: insert M before T yields [P, Z, M, T];
+    # enforcing P -> M pushes P right below M? Wait: enforce keeps relative order: [Z, M, P, T]!
+    # M (index 1) < T (index 3) and != orig [M, P, Z, T] -> undone_by_link: False, HTTP 200
+    ok_non_adj = client.post(
+        "/api/playsets/relorder/reorder-relative",
+        json={"registry_id": M, "relation": "before", "target_registry_id": T, "dry_run": False},
+    )
+    assert ok_non_adj.status_code == 200
+    assert ok_non_adj.json()["undone_by_link"] is False
+    assert _enabled_order(client.get("/api/playsets/relorder").json()["items"]) == [Z, M, P, T]
+
+    # Reset to [M, P, Z, T] and test moving M before Z -> reverted to original -> 409
+    client.put(
+        "/api/playsets/relorder",
+        json={"items": [{"type": "mod", "registry_id": r, "enabled": True} for r in (M, P, Z, T)]},
+    )
+    revert_res = client.post(
+        "/api/playsets/relorder/reorder-relative",
+        json={"registry_id": M, "relation": "before", "target_registry_id": Z, "dry_run": False},
+    )
+    assert revert_res.status_code == 409
+    assert revert_res.json()["detail"]["preview"]["undone_by_link"] is True
+
+    # Case 3: Direct order_violated (before): [T, A, M, B] with M -> T, move M before T
+    # Enforced order != orig and moved_pos (1) > target_pos (0) -> 409, nothing saved
+    client.delete("/api/mod-records/links", params={"registry_id": P, "target_registry_id": M})
+    A, B = P, Z
+    client.put(
+        "/api/playsets/relorder",
+        json={"items": [{"type": "mod", "registry_id": r, "enabled": True} for r in (T, A, M, B)]},
+    )
+    assert (
+        client.post(
+            "/api/mod-records/links",
+            json={"registry_id": M, "target_registry_id": T},
+        ).status_code
+        == 200
+    )
+    viol_before = client.post(
+        "/api/playsets/relorder/reorder-relative",
+        json={"registry_id": M, "relation": "before", "target_registry_id": T, "dry_run": False},
+    )
+    assert viol_before.status_code == 409
+    assert viol_before.json()["detail"]["preview"]["undone_by_link"] is True
+    assert _enabled_order(client.get("/api/playsets/relorder").json()["items"]) == [T, A, M, B]
+
+    # Case 4: Direct order_violated (after): [X, A, Q, B] with Q -> X, move X after Q
+    # Enforced order != orig and moved_pos (1) < target_pos (2) -> 409, nothing saved
+    client.delete("/api/mod-records/links", params={"registry_id": M, "target_registry_id": T})
+    X, Q = T, M
+    client.put(
+        "/api/playsets/relorder",
+        json={"items": [{"type": "mod", "registry_id": r, "enabled": True} for r in (X, A, Q, B)]},
+    )
+    assert (
+        client.post(
+            "/api/mod-records/links",
+            json={"registry_id": Q, "target_registry_id": X},
+        ).status_code
+        == 200
+    )
+    viol_after = client.post(
+        "/api/playsets/relorder/reorder-relative",
+        json={"registry_id": X, "relation": "after", "target_registry_id": Q, "dry_run": False},
+    )
+    assert viol_after.status_code == 409
+    assert viol_after.json()["detail"]["preview"]["undone_by_link"] is True
+    assert _enabled_order(client.get("/api/playsets/relorder").json()["items"]) == [X, A, Q, B]

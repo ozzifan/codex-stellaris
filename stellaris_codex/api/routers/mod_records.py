@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from stellaris_codex.api.deps import _utc_now_iso, get_codex_state
 from stellaris_codex.api.schemas import (
     CreateModLinkRequest,
+    DismissSuggestionRequest,
     MarkModLinkCheckedRequest,
     UpdateModNotesRequest,
 )
@@ -18,12 +19,14 @@ from stellaris_codex.api.state import CodexState
 from stellaris_codex.model.types import Playset
 from stellaris_codex.playsets.mod_records import (
     MAX_NOTES_LENGTH,
+    MAX_QUOTE_LENGTH,
     LinkCycleError,
     LoadedModRecords,
     ModRecordsSchemaError,
     ModRecordsUnavailableError,
     calculate_link_enforcement,
 )
+from stellaris_codex.playsets.steam_suggestions import extract_steam_suggestions
 from stellaris_codex.playsets.triage import _resolve_layer_registry_id, build_layer_reg_map
 
 router = APIRouter()
@@ -288,6 +291,11 @@ def create_mod_link(
                 status_code=400,
                 detail="Cannot link to or from the vanilla layer.",
             )
+        if len(req.quote) > MAX_QUOTE_LENGTH:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Quote exceeds maximum length of {MAX_QUOTE_LENGTH} characters.",
+            )
         if mod_id not in state.descriptor_map:
             raise HTTPException(status_code=404, detail=f"Mod not found: {mod_id}")
         if target_id not in state.descriptor_map:
@@ -308,8 +316,8 @@ def create_mod_link(
             loaded = state.record_store.add_link(
                 mod_id,
                 target_id,
-                source="user",
-                quote="",
+                source=req.source,
+                quote=req.quote,
                 mod_updated=mod_updated,
                 target_updated=target_updated,
             )
@@ -435,6 +443,77 @@ def update_mod_notes(
 
     try:
         loaded = state.record_store.set_notes(mod_id, req.notes)
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except (ModRecordsUnavailableError, ModRecordsSchemaError) as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    steam_items = state.steam_client._load_cache().get("items", {})
+    return _build_records_payload(state, loaded, steam_items)
+
+
+@router.get("/api/mod-records/suggestions")
+def get_mod_suggestions(state: CodexState = Depends(get_codex_state)) -> dict[str, Any]:
+    try:
+        loaded = state.record_store.load()
+    except (ModRecordsUnavailableError, ModRecordsSchemaError) as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    raw_items = state.steam_client._load_cache().get("items", {})
+    steam_items = (
+        {k: v for k, v in raw_items.items() if isinstance(v, Mapping)}
+        if isinstance(raw_items, Mapping)
+        else {}
+    )
+    bundles = extract_steam_suggestions(state.descriptor_map, steam_items, loaded)
+    mods_out = {
+        reg_id: {
+            "registry_id": reg_id,
+            "suggestions": [asdict(s) for s in bundle.suggestions],
+            "conflicts": [asdict(c) for c in bundle.conflicts],
+            "advice": [asdict(a) for a in bundle.advice],
+            "suggestion_count": len(bundle.suggestions),
+        }
+        for reg_id, bundle in sorted(bundles.items())
+    }
+    total_suggestions = sum(len(b.suggestions) for b in bundles.values())
+    return {
+        "mods": mods_out,
+        "total_suggestions": total_suggestions,
+        "warnings": list(loaded.warnings),
+    }
+
+
+@router.post("/api/mod-records/suggestions/dismiss")
+def dismiss_mod_suggestion(
+    req: DismissSuggestionRequest,
+    state: CodexState = Depends(get_codex_state),
+) -> dict[str, Any]:
+    mod_id = req.registry_id.strip()
+    target_id = req.target_registry_id.strip()
+    if not mod_id or not target_id:
+        raise HTTPException(
+            status_code=400,
+            detail="registry_id and target_registry_id are required.",
+        )
+    if mod_id == target_id:
+        raise HTTPException(
+            status_code=400,
+            detail="registry_id and target_registry_id must differ.",
+        )
+    if mod_id.lower() == "vanilla" or target_id.lower() == "vanilla":
+        raise HTTPException(
+            status_code=400,
+            detail="Cannot dismiss suggestion for the vanilla layer.",
+        )
+    if mod_id not in state.descriptor_map:
+        raise HTTPException(status_code=404, detail=f"Mod not found: {mod_id}")
+    if target_id not in state.descriptor_map:
+        raise HTTPException(status_code=404, detail=f"Mod not found: {target_id}")
+
+    try:
+        loaded = state.record_store.dismiss_suggestion(mod_id, target_id)
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
     except (ModRecordsUnavailableError, ModRecordsSchemaError) as exc:
