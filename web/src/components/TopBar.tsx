@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   Copy,
   Download,
+  History,
   Play,
   Plus,
   RefreshCw,
@@ -31,6 +32,7 @@ interface TopBarProps {
   onReindex: (full: boolean) => Promise<void>;
   onApplyToParadox: (slug: string) => Promise<void>;
   onLaunch: (mode: "steam" | "direct") => Promise<void>;
+  onOpenResume?: () => void;
   onSetTargetVersion?: (targetVersion: string | null) => Promise<void>;
 }
 
@@ -50,6 +52,7 @@ export function TopBar({
   onReindex,
   onApplyToParadox,
   onLaunch,
+  onOpenResume,
   onSetTargetVersion,
 }: TopBarProps) {
   const resolved = modeChromeReady !== false && uiMode !== null && uiMode !== undefined;
@@ -446,6 +449,19 @@ export function TopBar({
               </span>
             )}
           </button>
+
+          {onOpenResume && (
+            <button
+              type="button"
+              onClick={onOpenResume}
+              disabled={busyAction !== null}
+              title="Restore playset and resume a recent campaign"
+              className="inline-flex h-8 items-center gap-1.5 rounded-md border border-slate-700 bg-slate-800 px-3 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-50"
+            >
+              <History className="h-3.5 w-3.5" />
+              Resume
+            </button>
+          )}
 
           <div className="relative">
             <button

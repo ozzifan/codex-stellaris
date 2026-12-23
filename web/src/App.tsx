@@ -27,6 +27,7 @@ import type {
   StatusResponse,
   ToastAction,
 } from "./api/types";
+import { CampaignResumeModal } from "./components/CampaignResumeModal";
 import { ConflictDiffDrawer } from "./components/ConflictDiffDrawer";
 import {
   EntityInspectorDrawer,
@@ -303,6 +304,7 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
 
   const [importOpen, setImportOpen] = useState(false);
   const [importMode, setImportMode] = useState<ImportMode>("paradox");
+  const [resumeOpen, setResumeOpen] = useState(false);
   const [inspectedModId, setInspectedModId] = useState<string | null>(null);
   const [inspectedEntity, setInspectedEntity] = useState<InspectedCatalogTarget | null>(null);
   const [selectedConflict, setSelectedConflict] = useState<ConflictRecordDto | null>(null);
@@ -1091,6 +1093,7 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
         onReindex={handleReindex}
         onApplyToParadox={handleApplyToParadox}
         onLaunch={handleLaunch}
+        onOpenResume={() => setResumeOpen(true)}
         onSetTargetVersion={handleSetTargetVersion}
       />
 
@@ -1373,6 +1376,14 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
           await refreshAll();
           showToast("ok", msg);
         }}
+      />
+
+      <CampaignResumeModal
+        open={resumeOpen}
+        paradoxStatus={paradoxStatus}
+        onClose={() => setResumeOpen(false)}
+        onChanged={refreshAllVoid}
+        onToast={showToast}
       />
 
       <ModInspectorDrawer
