@@ -22,7 +22,11 @@ export function formatPairOutcomeToast(
   modName: string,
   targetName: string,
   outcome: PairOutcomeDto,
+  options?: { simpleMode?: boolean },
 ): string {
+  if (options?.simpleMode) {
+    return `${modName} now always loads after ${targetName}.`;
+  }
   if (!outcome.both_enabled) {
     return `${modName} now always loads after ${targetName}.`;
   }

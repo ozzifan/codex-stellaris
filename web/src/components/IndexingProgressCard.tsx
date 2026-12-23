@@ -13,7 +13,7 @@ const PHASE_LABELS: Record<IndexingProgressDto["phase"], string> = {
   descriptors: "Scanning mod descriptors...",
   vanilla: "Indexing vanilla game files...",
   mods: "Indexing active mod layers...",
-  resolving: "Resolving conflicts & overrides...",
+  resolving: "Finalizing mod index...",
   ready: "Index ready",
   error: "Indexing failed",
 };
@@ -48,6 +48,12 @@ export function IndexingProgressCard({
     ? Math.min(100, Math.max(0, Math.round((completed / total) * 100)))
     : 0;
 
+  const rawLayerName = progress?.current_layer_name;
+  const displayLayerName =
+    phase === "resolving" && rawLayerName && /conflict/i.test(rawLayerName)
+      ? "Finalizing mod index"
+      : rawLayerName || "Waiting for worker...";
+
   return (
     <div className="flex min-h-screen items-center justify-center bg-slate-950 p-4 text-slate-100">
       <div className="w-full max-w-lg rounded-xl border border-slate-800 bg-slate-900/95 p-6 shadow-2xl">
@@ -60,7 +66,7 @@ export function IndexingProgressCard({
               Codex: Stellaris
             </h1>
             <p className="text-xs text-slate-400">
-              {isError ? "Unable to build VFS index" : "Building VFS Load Order & Conflict Index"}
+              {isError ? "Unable to build mod index" : "Building mod index"}
             </p>
           </div>
           {!isError && (
@@ -121,7 +127,7 @@ export function IndexingProgressCard({
 
             <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400">
               <span className="truncate font-mono text-slate-300">
-                {progress?.current_layer_name || "Waiting for worker..."}
+                {displayLayerName}
               </span>
               {isDeterminate && (
                 <span className="shrink-0 font-mono text-cyan-300">
