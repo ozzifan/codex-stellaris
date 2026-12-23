@@ -1113,9 +1113,12 @@ def test_api_route_table_order_and_operation_ids(tmp_path: Path):
         ("PUT", "/api/mod-records/notes"),
         ("GET", "/api/mod-records/suggestions"),
         ("POST", "/api/mod-records/suggestions/dismiss"),
+        ("GET", "/api/saves/campaigns"),
+        ("POST", "/api/saves/restore"),
+        ("POST", "/api/saves/resume"),
     ]
 
-    assert len(api_routes) == 72
+    assert len(api_routes) == 75
     assert api_routes == expected_api_routes
 
     # Route-order invariants
@@ -1124,7 +1127,7 @@ def test_api_route_table_order_and_operation_ids(tmp_path: Path):
     assert api_routes.index(("GET", "/api/patches/history")) < api_routes.index(("GET", "/api/patches/{slug}"))
     assert all_routes[-1] == ("GET", "/{full_path:path}")
 
-    # OpenAPI operationIds present and unique for all 72 /api/* operations
+    # OpenAPI operationIds present and unique for all 75 /api/* operations
     schema = app.openapi()
     operation_ids: list[str] = []
     for method, path in expected_api_routes:
@@ -1132,7 +1135,7 @@ def test_api_route_table_order_and_operation_ids(tmp_path: Path):
         op_id = op.get("operationId")
         assert isinstance(op_id, str) and op_id
         operation_ids.append(op_id)
-    assert len(set(operation_ids)) == 72
+    assert len(set(operation_ids)) == 75
 
 
 def test_corrupt_patch_entry_is_listed_and_deletable_over_http(tmp_path: Path):

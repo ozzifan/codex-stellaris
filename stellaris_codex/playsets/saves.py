@@ -980,6 +980,8 @@ def resolve_campaign_match(
                         registry_id=chosen_desc.registry_id,
                     )
                 )
+            elif len(nhits) > 1:
+                ambiguous_mod_names.append(save_name)
             else:
                 missing_mod_names.append(save_name)
 
