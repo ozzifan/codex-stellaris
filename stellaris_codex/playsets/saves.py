@@ -342,17 +342,15 @@ def read_save_meta(
     return meta, None
 
 
-def list_campaign_dir_names(user_dir: Path) -> set[str]:
-    """Return immediate campaign subdirectory names contained within `<user_dir>/save games/`."""
+def list_campaign_dir_names(user_dir: Path) -> set[str] | None:
+    """Return campaign subdirectory names in `<user_dir>/save games/`, or None if it can't be read."""
     saves_root = Path(user_dir) / "save games"
-    if not saves_root.is_dir():
-        return set()
-    saves_root_resolved = saves_root.resolve()
     names: set[str] = set()
     try:
+        saves_root_resolved = saves_root.resolve()
         entries = list(saves_root.iterdir())
     except OSError:
-        return set()
+        return None
     for entry in entries:
         try:
             if not (entry.is_dir() or entry.is_symlink()):
@@ -362,7 +360,7 @@ def list_campaign_dir_names(user_dir: Path) -> set[str]:
             if entry.is_dir():
                 names.add(entry.name)
         except OSError:
-            continue
+            names.add(entry.name)  # Unreadable is not deleted: keep its record
     return names
 
 
@@ -1024,7 +1022,7 @@ def resolve_campaign_match(
 def collect_auto_link_candidates(
     user_dir: Path,
     last_applied: LastAppliedRecord | None,
-) -> tuple[list[AutoLinkCandidate], set[str], list[str]]:
+) -> tuple[list[AutoLinkCandidate], set[str] | None, list[str]]:
     """Scan save games outside `state._lock` for campaigns played under `last_applied`."""
     existing_dirs = list_campaign_dir_names(user_dir)
     if last_applied is None:
@@ -1050,7 +1048,7 @@ def collect_auto_link_candidates(
 def apply_auto_link_candidates(
     data: CampaignRecordsData,
     candidates: Sequence[AutoLinkCandidate],
-    existing_campaign_dirs: set[str],
+    existing_campaign_dirs: set[str] | None,
     *,
     now_epoch: float | None = None,
 ) -> bool:
@@ -1078,6 +1076,10 @@ def apply_auto_link_candidates(
             )
             changed = True
 
-    if CampaignRecordStore.prune_missing_campaigns(data, existing_campaign_dirs) > 0:
+    # None: the save folder could not be read, so no campaign is known to be deleted
+    if (
+        existing_campaign_dirs is not None
+        and CampaignRecordStore.prune_missing_campaigns(data, existing_campaign_dirs) > 0
+    ):
         changed = True
     return changed

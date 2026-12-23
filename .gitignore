@@ -6,6 +6,8 @@
 /mod_records.json
 /mod_records.json.lock
 /mod_records.json.corrupt.*
+/campaign_records.json
+/campaign_records.json.corrupt-*
 
 __pycache__/
 *.py[cod]

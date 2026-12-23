@@ -102,6 +102,7 @@ characters, and the release check refuses them.
 [*][b]Load order tips from Steam.[/b] Codex reads load order advice in Workshop descriptions and suggests links that you can accept or reject. Nothing moves until you accept.
 [*]Government authority conflicts now show the correct winner: the last mod wins, not the first. If you have patch entries for authorities, use [b]Re-save with current rule[/b] in Patch Builder, then deploy the patch again.
 [*]Custom patch entries with your own file name can no longer skip the check for folders that need a full-file override. Delete any such entry you already have and add it again as a full-file override.
+[*]Fixed an issue where a missing or temporarily unreadable save games folder could clear saved campaign-to-playset links when applying a playset or resuming a campaign.
 [/list]
 ```
 
