@@ -15,6 +15,7 @@ from stellaris_codex.playsets.mod_records import (
     DEFAULT_PERMISSION_BACKOFF,
     MAX_LINKS_PER_MOD,
     MAX_NOTES_LENGTH,
+    MAX_QUOTE_LENGTH,
     MOD_RECORDS_FILENAME,
     MOD_RECORDS_LOCK_FILENAME,
     LinkCycleError,
@@ -195,6 +196,8 @@ def test_read_only_blocks_writes_no_lockfile_and_no_quarantine(tmp_path: Path) -
         store.set_notes("mod/a.mod", "hello")
     with pytest.raises(PermissionError):
         store.delete_mod_and_inbound_links("mod/a.mod")
+    with pytest.raises(PermissionError):
+        store.dismiss_suggestion("mod/a.mod", "mod/b.mod")
 
 
 def test_missing_data_root_created_on_write_and_write_oserror_wrapped(
@@ -637,3 +640,68 @@ def test_two_writer_os_lock_preserves_both_links(tmp_path: Path) -> None:
         "mod/a.mod": ("mod/base.mod",),
         "mod/b.mod": ("mod/base.mod",),
     }
+
+
+# ---------------------------------------------------------------------------
+# dismiss_suggestion, quote truncation, and un-dismiss lifecycle
+# ---------------------------------------------------------------------------
+
+
+def test_dismiss_suggestion_persists_dedupes_validates_and_caps(tmp_path: Path) -> None:
+    store = ModRecordStore(tmp_path)
+
+    # Validation errors
+    with pytest.raises(ValueError):
+        store.dismiss_suggestion("", "mod/b.mod")
+    with pytest.raises(ValueError):
+        store.dismiss_suggestion("mod/a.mod", "")
+    with pytest.raises(ValueError):
+        store.dismiss_suggestion("mod/a.mod", "mod/a.mod")
+    with pytest.raises(ValueError):
+        store.dismiss_suggestion("vanilla", "mod/b.mod")
+    with pytest.raises(ValueError):
+        store.dismiss_suggestion("mod/a.mod", "vanilla")
+
+    # Persists & deduplicates
+    loaded = store.dismiss_suggestion("  mod/a.mod  ", "  mod/b.mod  ")
+    assert loaded.records["mod/a.mod"].dismissed == ["mod/b.mod"]
+    loaded = store.dismiss_suggestion("mod/a.mod", "mod/b.mod")
+    assert loaded.records["mod/a.mod"].dismissed == ["mod/b.mod"]
+
+    # Enforces MAX_LINKS_PER_MOD (200) without evicting
+    payload = {
+        "schema_version": 1,
+        "mods": {
+            "mod/full.mod": {
+                "load_after": [],
+                "dismissed": [f"mod/t{i}.mod" for i in range(MAX_LINKS_PER_MOD)],
+                "notes": "",
+            }
+        },
+    }
+    (tmp_path / MOD_RECORDS_FILENAME).write_text(json.dumps(payload), encoding="utf-8")
+    with pytest.raises(ValueError, match=str(MAX_LINKS_PER_MOD)):
+        store.dismiss_suggestion("mod/full.mod", "mod/extra.mod")
+    after = store.load()
+    assert len(after.records["mod/full.mod"].dismissed) == MAX_LINKS_PER_MOD
+    assert "mod/extra.mod" not in after.records["mod/full.mod"].dismissed
+    assert after.records["mod/full.mod"].dismissed[0] == "mod/t0.mod"
+
+
+def test_add_link_truncates_quote_and_clears_dismissed_lifecycle(tmp_path: Path) -> None:
+    store = ModRecordStore(tmp_path)
+    long_quote = "   " + ("q" * (MAX_QUOTE_LENGTH + 80)) + "   "
+
+    # dismiss -> add_link clears dismissed and truncates quote -> remove_link leaves cleared & prunes
+    store.dismiss_suggestion("mod/a.mod", "mod/b.mod")
+    loaded = store.add_link("mod/a.mod", "mod/b.mod", source="steam", quote=long_quote)
+    rec = loaded.records["mod/a.mod"]
+    assert rec.dismissed == []
+    assert rec.load_after[0].source == "steam"
+    assert rec.load_after[0].quote == "q" * MAX_QUOTE_LENGTH
+
+    removed, loaded_after = store.remove_link("mod/a.mod", "mod/b.mod")
+    assert removed is True
+    assert "mod/a.mod" not in loaded_after.records
+    disk = json.loads((tmp_path / MOD_RECORDS_FILENAME).read_text(encoding="utf-8"))
+    assert disk["mods"] == {}

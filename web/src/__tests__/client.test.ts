@@ -168,5 +168,44 @@ describe("api client error handling (M7)", () => {
         headers: expect.objectContaining({ "X-Codex-Request": "1" }),
       }),
     );
+
+    await api.createModLink("mod/a.mod", "mod/b.mod", {
+      source: "steam",
+      quote: "Load A after B.",
+    });
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      "/api/mod-records/links",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({
+          registry_id: "mod/a.mod",
+          target_registry_id: "mod/b.mod",
+          source: "steam",
+          quote: "Load A after B.",
+        }),
+        headers: expect.objectContaining({ "X-Codex-Request": "1" }),
+      }),
+    );
+
+    await api.getModSuggestions();
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      "/api/mod-records/suggestions",
+      expect.objectContaining({
+        headers: expect.objectContaining({ "X-Codex-Request": "1" }),
+      }),
+    );
+
+    await api.dismissModSuggestion("mod/a.mod", "mod/b.mod");
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      "/api/mod-records/suggestions/dismiss",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({
+          registry_id: "mod/a.mod",
+          target_registry_id: "mod/b.mod",
+        }),
+        headers: expect.objectContaining({ "X-Codex-Request": "1" }),
+      }),
+    );
   });
 });

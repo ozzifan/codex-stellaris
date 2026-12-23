@@ -941,6 +941,39 @@ export interface DeleteModLinkResponse extends ModRecordsResponse {
   removed: boolean;
 }
 
+export interface SteamLinkSuggestionDto {
+  mod_registry_id: string;
+  mod_name: string;
+  target_registry_id: string;
+  target_name: string;
+  source_mod_id: string;
+  source_mod_name: string;
+  quote: string;
+  kind: "olist" | "sentence";
+  conflict_cycle?: string[];
+  conflict_cycle_names?: string[];
+}
+
+export interface SteamAdviceItemDto {
+  source_mod_id: string;
+  source_mod_name: string;
+  quote: string;
+}
+
+export interface ModSuggestionsBundleDto {
+  registry_id: string;
+  suggestions: SteamLinkSuggestionDto[];
+  conflicts: SteamLinkSuggestionDto[];
+  advice: SteamAdviceItemDto[];
+  suggestion_count: number;
+}
+
+export interface ModSuggestionsResponse {
+  mods: Record<string, ModSuggestionsBundleDto>;
+  total_suggestions: number;
+  warnings: string[];
+}
+
 export interface PlaysetSnapshotDto {
   snapshot_id: string;
   slug: string;

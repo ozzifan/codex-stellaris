@@ -29,6 +29,7 @@ SCHEMA_VERSION = 1
 VALID_SOURCES = frozenset({"user", "steam", "patch"})
 MAX_NOTES_LENGTH = 10_000
 MAX_LINKS_PER_MOD = 200
+MAX_QUOTE_LENGTH = 500
 DEFAULT_LOCK_TIMEOUT_SEC = 2.0
 DEFAULT_LOCK_POLL_INTERVAL_SEC = 0.015
 DEFAULT_PERMISSION_BACKOFF = (0.015, 0.030, 0.045, 0.060)
@@ -734,6 +735,7 @@ class ModRecordStore:
             raise ValueError(f"Cannot link '{clean_mod}' to itself.")
         if source not in VALID_SOURCES:
             raise ValueError(f"Invalid link source: {source!r}")
+        quote = (quote or "").strip()[:MAX_QUOTE_LENGTH]
 
         with self._file_lock():
             loaded = self._load_internal()
@@ -756,6 +758,9 @@ class ModRecordStore:
                     if not existing.quote and quote:
                         existing.quote = quote
                         changed = True
+                    if clean_target in rec.dismissed:
+                        rec.dismissed = [d for d in rec.dismissed if d != clean_target]
+                        changed = True
                     if changed:
                         self._write_records_locked(records)
                     return _build_loaded(records, warnings)
@@ -769,6 +774,9 @@ class ModRecordStore:
             if cycle_path is not None:
                 raise LinkCycleError(cycle_path)
 
+            if clean_target in rec.dismissed:
+                rec.dismissed = [d for d in rec.dismissed if d != clean_target]
+
             rec.load_after.append(
                 LoadAfterLink(
                     target=clean_target,
@@ -778,6 +786,36 @@ class ModRecordStore:
                     target_updated=target_updated,
                 )
             )
+            self._write_records_locked(records)
+            return _build_loaded(records, warnings)
+
+    def dismiss_suggestion(self, mod_id: str, target_id: str) -> LoadedModRecords:
+        """Persist `target_id` in `mod_id`'s `dismissed` list so suggestions stay suppressed."""
+        self._require_writable()
+        clean_mod = mod_id.strip()
+        clean_target = target_id.strip()
+        if not clean_mod or clean_mod == "vanilla":
+            raise ValueError(f"Invalid mod_id: {mod_id!r}")
+        if not clean_target or clean_target == "vanilla":
+            raise ValueError(f"Invalid target_id: {target_id!r}")
+        if clean_mod == clean_target:
+            raise ValueError(f"Cannot dismiss '{clean_mod}' for itself.")
+
+        with self._file_lock():
+            loaded = self._load_internal()
+            records = loaded.records
+            warnings = loaded.warnings
+            rec = records.get(clean_mod)
+            if rec is None:
+                rec = ModRecordData()
+                records[clean_mod] = rec
+            if clean_target in rec.dismissed:
+                return _build_loaded(records, warnings)
+            if len(rec.dismissed) >= MAX_LINKS_PER_MOD:
+                raise ValueError(
+                    f"Mod '{clean_mod}' already has the maximum of {MAX_LINKS_PER_MOD} dismissed suggestions."
+                )
+            rec.dismissed.append(clean_target)
             self._write_records_locked(records)
             return _build_loaded(records, warnings)
 

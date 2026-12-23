@@ -7,6 +7,7 @@ import {
   FolderArchive,
   FolderOpen,
   Globe,
+  Lightbulb,
   Link2,
   Plus,
   Swords,
@@ -18,7 +19,9 @@ import type {
   ModDetail,
   ModRecordDto,
   ModRecordsResponse,
+  ModSuggestionsBundleDto,
   ModSummary,
+  SteamLinkSuggestionDto,
   VersionStatus,
 } from "../api/types";
 import { formatPairOutcomeToast } from "../utils/modRecords";
@@ -34,6 +37,7 @@ interface ModInspectorDrawerProps {
   fallbackMod: ModSummary | null;
   allMods?: ModSummary[];
   modRecord?: ModRecordDto | null;
+  modSuggestions?: ModSuggestionsBundleDto | null;
   onModRecordsChanged?: (res: ModRecordsResponse) => void;
   onRefreshAll?: () => Promise<void> | void;
   onClose: () => void;
@@ -83,6 +87,7 @@ export function ModInspectorDrawer({
   fallbackMod,
   allMods = [],
   modRecord = null,
+  modSuggestions = null,
   onModRecordsChanged,
   onRefreshAll,
   onClose,
@@ -184,6 +189,9 @@ export function ModInspectorDrawer({
   const vBadge = mod ? versionBadgeClasses(mod.version_status) : null;
   const loadAfter = modRecord?.load_after ?? [];
   const loadBefore = modRecord?.load_before ?? [];
+  const suggestions = modSuggestions?.suggestions ?? [];
+  const conflicts = modSuggestions?.conflicts ?? [];
+  const advice = modSuggestions?.advice ?? [];
 
   const handleSaveNotes = async () => {
     setRecordBusy("notes");
@@ -247,6 +255,40 @@ export function ModInspectorDrawer({
       onModRecordsChanged?.(res);
     } catch (err) {
       setRecordError(err instanceof ApiError ? err.detail : "Failed to mark link checked.");
+    } finally {
+      setRecordBusy(null);
+    }
+  };
+
+  const handleAcceptSuggestion = async (s: SteamLinkSuggestionDto) => {
+    setRecordBusy(`accept:${s.target_registry_id}`);
+    setRecordError(null);
+    try {
+      const res = await api.createModLink(s.mod_registry_id, s.target_registry_id, {
+        source: "steam",
+        quote: s.quote,
+      });
+      onModRecordsChanged?.(res);
+      if (res.playset_updated) {
+        await onRefreshAll?.();
+      }
+      const baseToast = formatPairOutcomeToast(s.mod_name, s.target_name, res.pair_outcome);
+      onNotify?.("ok", res.warning ? `${baseToast} (${res.warning})` : baseToast);
+    } catch (err) {
+      setRecordError(err instanceof ApiError ? err.detail : "Failed to accept suggestion.");
+    } finally {
+      setRecordBusy(null);
+    }
+  };
+
+  const handleDismissSuggestion = async (s: SteamLinkSuggestionDto) => {
+    setRecordBusy(`dismiss:${s.target_registry_id}`);
+    setRecordError(null);
+    try {
+      const res = await api.dismissModSuggestion(s.mod_registry_id, s.target_registry_id);
+      onModRecordsChanged?.(res);
+    } catch (err) {
+      setRecordError(err instanceof ApiError ? err.detail : "Failed to dismiss suggestion.");
     } finally {
       setRecordBusy(null);
     }
@@ -456,6 +498,118 @@ export function ModInspectorDrawer({
                         <Trash2 className="h-3 w-3" />
                         Remove
                       </button>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {/* Steam Description Load-Order Suggestions, Conflicts & Advice */}
+            {suggestions.length > 0 && (
+              <div className="space-y-1.5 border-t border-slate-800/80 pt-2.5">
+                <div className="inline-flex items-center gap-1.5 text-[11px] font-medium text-sky-300">
+                  <Lightbulb className="h-3.5 w-3.5" />
+                  Suggested Links ({suggestions.length})
+                </div>
+                <ul className="space-y-2">
+                  {suggestions.map((s) => (
+                    <li
+                      key={`${s.mod_registry_id}:${s.target_registry_id}`}
+                      className="space-y-1.5 rounded border border-sky-500/30 bg-sky-950/20 px-2.5 py-2"
+                    >
+                      <div className="text-[11px] font-medium text-slate-100">
+                        Always load after {s.target_name}
+                      </div>
+                      <div className="text-[10px] text-slate-400">
+                        from {s.source_mod_name}&apos;s Steam description
+                      </div>
+                      <blockquote className="border-l-2 border-sky-500/40 pl-2 text-[11px] text-slate-300">
+                        {s.quote}
+                      </blockquote>
+                      <div className="flex items-center gap-1.5 pt-0.5">
+                        <button
+                          type="button"
+                          disabled={recordBusy !== null}
+                          onClick={() => void handleAcceptSuggestion(s)}
+                          className="inline-flex items-center gap-1 rounded bg-sky-600 px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
+                        >
+                          <Check className="h-3 w-3" />
+                          Accept
+                        </button>
+                        <button
+                          type="button"
+                          disabled={recordBusy !== null}
+                          onClick={() => void handleDismissSuggestion(s)}
+                          className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-800 px-2 py-0.5 text-[10px] text-slate-300 hover:bg-slate-700 disabled:opacity-50"
+                        >
+                          <X className="h-3 w-3" />
+                          Reject
+                        </button>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {conflicts.length > 0 && (
+              <div className="space-y-1.5 border-t border-slate-800/80 pt-2.5">
+                <div className="inline-flex items-center gap-1.5 text-[11px] font-medium text-amber-300">
+                  <AlertTriangle className="h-3.5 w-3.5" />
+                  Conflicting Suggestions ({conflicts.length})
+                </div>
+                <ul className="space-y-2">
+                  {conflicts.map((c) => {
+                    const cyclePath = (c.conflict_cycle_names ?? c.conflict_cycle ?? []).join(
+                      " → ",
+                    );
+                    return (
+                      <li
+                        key={`${c.mod_registry_id}:${c.target_registry_id}`}
+                        className="space-y-1.5 rounded border border-amber-500/40 bg-amber-950/20 px-2.5 py-2"
+                      >
+                        <div className="text-[11px] font-medium text-amber-200">
+                          Conflicts with existing links: {cyclePath}
+                        </div>
+                        <div className="text-[10px] text-slate-400">
+                          from {c.source_mod_name}&apos;s Steam description
+                        </div>
+                        <blockquote className="border-l-2 border-amber-500/40 pl-2 text-[11px] text-slate-300">
+                          {c.quote}
+                        </blockquote>
+                        <div className="flex items-center gap-1.5 pt-0.5">
+                          <button
+                            type="button"
+                            disabled={recordBusy !== null}
+                            onClick={() => void handleDismissSuggestion(c)}
+                            className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-800 px-2 py-0.5 text-[10px] text-slate-300 hover:bg-slate-700 disabled:opacity-50"
+                          >
+                            <X className="h-3 w-3" />
+                            Dismiss
+                          </button>
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            )}
+
+            {advice.length > 0 && (
+              <div className="space-y-1.5 border-t border-slate-800/80 pt-2.5">
+                <div className="text-[11px] font-medium text-slate-400">
+                  Load-Order Advice ({advice.length})
+                </div>
+                <ul className="space-y-1.5">
+                  {advice.map((a, idx) => (
+                    <li
+                      key={`${a.source_mod_id}:${idx}`}
+                      className="rounded border border-slate-800 bg-slate-900/60 px-2.5 py-1.5 text-[11px] text-slate-300"
+                    >
+                      <div className="text-[10px] text-slate-500">
+                        from {a.source_mod_name}&apos;s Steam description
+                      </div>
+                      <p className="mt-0.5">{a.quote}</p>
                     </li>
                   ))}
                 </ul>
