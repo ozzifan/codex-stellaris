@@ -572,3 +572,67 @@ def test_campaign_record_store_schema_guard_quarantine_validation_and_tmp_sweep(
     assert validated.last_applied is None
     assert list(validated.campaigns.keys()) == ["good_rec"]
     assert len(validated.warnings) >= 2
+
+
+def _records_with(*campaign_dirs: str) -> CampaignRecordsData:
+    records = CampaignRecordsData()
+    for name in campaign_dirs:
+        records.campaigns[name] = CampaignRecord(
+            playset_slug="p",
+            campaign_playset_slug=None,
+            applied_at=1.0,
+            recorded_at=1.0,
+            enabled_mod_ids=[],
+            mod_names={},
+        )
+    return records
+
+
+def _scan_and_apply(user_dir: Path, records: CampaignRecordsData) -> bool:
+    candidates, existing_dirs, _ = saves_mod.collect_auto_link_candidates(user_dir, None)
+    return saves_mod.apply_auto_link_candidates(records, candidates, existing_dirs)
+
+
+def test_missing_save_folder_keeps_campaign_records(tmp_path: Path):
+    records = _records_with("camp_1")
+    assert _scan_and_apply(tmp_path, records) is False
+    assert set(records.campaigns) == {"camp_1"}
+
+
+def test_unreadable_save_folder_keeps_campaign_records(tmp_path: Path, monkeypatch):
+    saves_root = tmp_path / "save games"
+    saves_root.mkdir()
+    real_iterdir = Path.iterdir
+
+    def iterdir(self: Path):
+        if self == saves_root:
+            raise PermissionError("locked")
+        return real_iterdir(self)
+
+    monkeypatch.setattr(Path, "iterdir", iterdir)
+    records = _records_with("camp_1")
+    assert _scan_and_apply(tmp_path, records) is False
+    assert set(records.campaigns) == {"camp_1"}
+
+
+def test_unreadable_campaign_folder_keeps_its_record(tmp_path: Path, monkeypatch):
+    camp = tmp_path / "save games" / "camp_1"
+    camp.mkdir(parents=True)
+    real_resolve = Path.resolve
+
+    def resolve(self: Path, *args, **kwargs):
+        if self == camp:
+            raise PermissionError("locked")
+        return real_resolve(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", resolve)
+    records = _records_with("camp_1", "deleted")
+    assert _scan_and_apply(tmp_path, records) is True
+    assert set(records.campaigns) == {"camp_1"}
+
+
+def test_empty_save_folder_still_prunes_deleted_campaigns(tmp_path: Path):
+    (tmp_path / "save games").mkdir()
+    records = _records_with("camp_1")
+    assert _scan_and_apply(tmp_path, records) is True
+    assert records.campaigns == {}

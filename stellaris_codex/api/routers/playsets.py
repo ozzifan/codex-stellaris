@@ -491,7 +491,7 @@ def apply_playset(slug: str, state: CodexState = Depends(get_codex_state)) -> di
     except Exception as exc:
         logger.warning("Failed to scan save games for campaign auto-link: %s", exc)
         candidates = []
-        existing_dirs = set()
+        existing_dirs = None
 
     with state._lock:
         try:

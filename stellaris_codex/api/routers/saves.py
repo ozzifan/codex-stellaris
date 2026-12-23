@@ -525,7 +525,7 @@ def resume_campaign(
     except Exception as exc:
         logger.warning("Failed to scan save games for campaign auto-link: %s", exc)
         candidates = []
-        existing_dirs = set()
+        existing_dirs = None
 
     with state._lock:
         if resolve_paradox_status_fn()().get("blocked_apply"):
