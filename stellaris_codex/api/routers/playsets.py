@@ -558,7 +558,7 @@ def preview_fix_dependencies(
     whatif_summary: dict[str, int] | None = None
     simulated_enabled_order: list[str] | None = None
 
-    if valid == state.active_slug and plan.moves:
+    if req.include_whatif and valid == state.active_slug and plan.moves:
         with state._lock:
             world_index = state.world_index
             descriptors = dict(state.descriptor_map)

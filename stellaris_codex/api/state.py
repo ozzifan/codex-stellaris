@@ -663,9 +663,9 @@ class CodexState:
             if report_progress:
                 with self._progress_lock:
                     self.progress.phase = "resolving"
-                    self.progress.current_layer_name = "Resolving VFS & object conflicts"
+                    self.progress.current_layer_name = "Finalizing mod index"
                 if log_stderr:
-                    print("[codex] Resolving VFS & object conflicts...", file=sys.stderr)
+                    print("[codex] Finalizing mod index...", file=sys.stderr)
 
             new_index = resolve_world_index(
                 layers,

@@ -744,12 +744,13 @@ export const api = {
   previewFixDependencies(
     slug: string,
     strategy: DependencyFixStrategy = "minimal",
+    includeWhatIf = true,
   ): Promise<DependencyFixPreviewResponse> {
     return requestJson<DependencyFixPreviewResponse>(
       `/api/playsets/${encodeURIComponent(slug)}/fix-dependencies/preview`,
       {
         method: "POST",
-        body: JSON.stringify({ strategy }),
+        body: JSON.stringify({ strategy, include_whatif: includeWhatIf }),
       },
     );
   },
