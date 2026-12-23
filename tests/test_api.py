@@ -1252,6 +1252,12 @@ def test_codex_state_stale_tmp_cleanup_and_progress_transitions(tmp_path: Path, 
     stale_a.write_text("partial", encoding="utf-8")
     stale_b.write_text("partial", encoding="utf-8")
     keep_file.write_text("{}", encoding="utf-8")
+    mod_records_tmp = data / ".mod_records.json.x.tmp"
+    mod_records_file = data / "mod_records.json"
+    mod_records_lock = data / "mod_records.json.lock"
+    mod_records_tmp.write_text("partial", encoding="utf-8")
+    mod_records_file.write_text('{"schema_version": 1, "mods": {}}', encoding="utf-8")
+    mod_records_lock.write_bytes(b"\0")
 
     observed: list[dict[str, object]] = []
     real_build = state_mod.build_or_load_layer_manifest
@@ -1280,6 +1286,29 @@ def test_codex_state_stale_tmp_cleanup_and_progress_transitions(tmp_path: Path, 
     assert not stale_a.exists()
     assert not stale_b.exists()
     assert keep_file.is_file()
+    assert not mod_records_tmp.exists()
+    assert mod_records_file.is_file()
+    assert mod_records_lock.is_file()
+
+    # Also verify .mod_records.json.*.tmp is swept even when cache_dir does not exist
+    no_cache_root = tmp_path / "no_cache_data"
+    no_cache_root.mkdir(parents=True, exist_ok=True)
+    orphan_tmp = no_cache_root / ".mod_records.json.orphan.tmp"
+    orphan_records = no_cache_root / "mod_records.json"
+    orphan_lock = no_cache_root / "mod_records.json.lock"
+    orphan_tmp.write_text("partial", encoding="utf-8")
+    orphan_records.write_text('{"schema_version": 1, "mods": {}}', encoding="utf-8")
+    orphan_lock.write_bytes(b"\0")
+    no_cache_state = CodexState(
+        paths=discover_paths(game_dir=game, user_dir=user),
+        data_root=no_cache_root,
+        defer_index=False,
+        read_only=False,
+    )
+    assert not orphan_tmp.exists()
+    assert orphan_records.is_file()
+    assert orphan_lock.is_file()
+    assert no_cache_state.load_acyclic_links_safe() == ({}, [])
 
     # Deterministic pause holds indexing in "indexing"
     assert active_state.is_indexing() is True

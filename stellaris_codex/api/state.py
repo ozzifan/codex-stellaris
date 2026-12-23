@@ -28,6 +28,7 @@ from stellaris_codex.index.resolver import VfsLayerInput, WorldIndex, resolve_wo
 from stellaris_codex.index.vfs import DigestCache
 from stellaris_codex.model.types import GameVersionInfo, ModDescriptor, Playset, StellarisPaths
 from stellaris_codex.patch.workspace import PatchWorkspace
+from stellaris_codex.playsets.mod_records import ModRecordStore
 from stellaris_codex.playsets.paradox_sync import (
     SchemaMismatchError,
     has_unapplied_changes,
@@ -85,6 +86,7 @@ class CodexState:
 
         self.store = PlaysetStore(self.playsets_dir)
         self.triage_store = PlaysetTriageStore(self.playsets_dir, read_only=self.read_only)
+        self.record_store = ModRecordStore(self.data_root, read_only=self.read_only)
         self._digest_cache: DigestCache = {}
         self.workspace = PatchWorkspace(self.data_root / "codex_patches")
         self.steam_client = SteamWorkshopClient(self.cache_dir / "steam_meta.json")
@@ -144,6 +146,12 @@ class CodexState:
             self.reindex(full=force_rebuild, sync_workshop=False)
 
     def _sweep_stale_tmp_files(self) -> None:
+        if self.data_root.is_dir():
+            for tmp_file in self.data_root.glob(".mod_records.json.*.tmp"):
+                try:
+                    tmp_file.unlink(missing_ok=True)
+                except OSError:
+                    pass
         if not self.cache_dir.is_dir():
             return
         for tmp_file in self.cache_dir.glob("*.tmp"):
@@ -151,6 +159,9 @@ class CodexState:
                 tmp_file.unlink(missing_ok=True)
             except OSError:
                 pass
+
+    def load_acyclic_links_safe(self) -> tuple[dict[str, tuple[str, ...]], list[str]]:
+        return self.record_store.load_acyclic_links_safe()
 
     def is_indexing(self) -> bool:
         with self._progress_lock:
