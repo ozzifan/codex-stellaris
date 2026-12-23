@@ -223,7 +223,13 @@ def test_get_campaigns_zero_disk_writes_and_fields(tmp_path: Path):
         mtime=1500.0,
     )
     (user / "continue_game.json").write_text(
-        json.dumps({"title": "autosave_2202.01.01", "desc": "Current Empire", "date": "2202.01.01"}),
+        json.dumps(
+            {
+                "title": "save games/camp_current/autosave_2202.01.01",
+                "desc": "Current Empire",
+                "date": "2202.01.01",
+            }
+        ),
         encoding="utf-8",
     )
 
@@ -564,3 +570,103 @@ def test_resume_happy_path_best_effort_record_and_xy_under_a_resume_z_edit_a(
     assert r_warn.status_code == 200
     assert r_warn.json()["launched"] is True
     assert any("campaign records" in w.lower() for w in r_warn.json()["warnings"])
+
+
+def test_restore_reuse_branch_rollback_on_enforce_failure(tmp_path: Path, monkeypatch):
+    game, user, data, _ = _setup_env(tmp_path)
+    app = create_app(paths=discover_paths(game_dir=game, user_dir=user), data_root=data)
+    client = TestClient(app, base_url="http://127.0.0.1:8765", headers={"X-Codex-Request": "1"})
+    state = app.state.codex
+    main_slug = state.active_slug
+    assert main_slug is not None
+
+    # Create campaign playset first
+    _write_sav(
+        user,
+        "camp_reuse_rb",
+        "s1.sav",
+        empire_name="Reuse RB",
+        mod_names=["Mod Beta"],
+        mtime=1000.0,
+    )
+    r1 = client.post(
+        "/api/saves/restore",
+        json={"campaign_dir": "camp_reuse_rb", "save_filename": "s1.sav"},
+    )
+    assert r1.status_code == 200
+    camp_slug = r1.json()["active_slug"]
+    orig_items = client.get(f"/api/playsets/{camp_slug}").json()["items"]
+
+    # Switch back to main playset, then drift the campaign save so restore hits the reuse branch
+    client.post(f"/api/playsets/{main_slug}/activate")
+    _write_sav(
+        user,
+        "camp_reuse_rb",
+        "s2.sav",
+        empire_name="Reuse RB",
+        mod_names=["Mod Alpha", "Mod Gamma"],
+        mtime=2000.0,
+    )
+
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("reuse enforce boom")
+
+    monkeypatch.setattr("stellaris_codex.api.routers.saves.enforce_links_and_save", boom)
+    try:
+        r_fail = client.post(
+            "/api/saves/restore",
+            json={"campaign_dir": "camp_reuse_rb", "save_filename": "s2.sav"},
+        )
+        assert r_fail.status_code == 500
+    except RuntimeError:
+        pass
+
+    assert state.active_slug == main_slug
+    assert client.get(f"/api/playsets/{camp_slug}").json()["items"] == orig_items
+
+
+def test_restore_create_branch_rollback_on_save_active_slug_failure(tmp_path: Path, monkeypatch):
+    game, user, data, _ = _setup_env(tmp_path)
+    app = create_app(paths=discover_paths(game_dir=game, user_dir=user), data_root=data)
+    client = TestClient(app, base_url="http://127.0.0.1:8765", headers={"X-Codex-Request": "1"})
+    state = app.state.codex
+    main_slug = state.active_slug
+    assert main_slug is not None
+    state.triage_store.accept_conflicts(main_slug, {"fp-create-rb": {"note": "keep"}})
+
+    _write_sav(
+        user,
+        "camp_create_slug_rb",
+        "c1.sav",
+        empire_name="Create Slug RB",
+        mod_names=["Mod Beta", "Mod Gamma"],
+        mtime=2000.0,
+    )
+
+    orig_save_active = state._save_active_slug
+    calls = {"n": 0}
+
+    def fail_first_save_active(slug: str | None) -> None:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("active slug write boom")
+        orig_save_active(slug)
+
+    monkeypatch.setattr(state, "_save_active_slug", fail_first_save_active)
+    try:
+        r_fail = client.post(
+            "/api/saves/restore",
+            json={"campaign_dir": "camp_create_slug_rb", "save_filename": "c1.sav"},
+        )
+        assert r_fail.status_code == 500
+    except RuntimeError:
+        pass
+
+    assert state.active_slug == main_slug
+    assert not any(
+        ps.source == "campaign" and "create-slug-rb" in ps.slug
+        for ps in state.store.list_playsets()
+    )
+    assert state.triage_store.accepted_conflicts_map("campaign-camp-create-slug-rb") == {}
+    triage_files = list(data.rglob("*create-slug-rb*"))
+    assert triage_files == []

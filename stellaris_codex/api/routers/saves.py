@@ -42,6 +42,7 @@ from stellaris_codex.playsets.saves import (
     apply_auto_link_candidates,
     build_campaign_playset_slug_and_name,
     collect_auto_link_candidates,
+    is_continue_target_match,
     is_version_mismatch,
     read_continue_game_title,
     read_save_meta,
@@ -164,7 +165,7 @@ def _restore_continue_game_bytes(cg_path: Path, prev_bytes: bytes | None) -> Non
 
 def _format_partial_state_detail(
     *,
-    playset_name: str,
+    playset_name: str | None,
     step: str,
     applied: bool,
     continue_written: bool,
@@ -182,10 +183,11 @@ def _format_partial_state_detail(
         else "continue_game.json was not updated."
     )
     launch_note = "Stellaris was launched." if launched else "Stellaris was not launched."
-    return (
-        f"Activated playset '{playset_name}', but {step} failed: {error}. "
-        f"{applied_note} {continue_note} {launch_note}"
-    )
+    if playset_name:
+        prefix = f"Activated playset '{playset_name}', but {step} failed: {error}."
+    else:
+        prefix = f"Could not resume campaign because {step} failed: {error}."
+    return f"{prefix} {applied_note} {continue_note} {launch_note}"
 
 
 def _load_records_best_effort(
@@ -286,17 +288,30 @@ def _restore_campaign_locked(
 
         existing_ps = by_slug.get(target_slug)
         if existing_ps is not None and existing_ps.source == "campaign":
+            prev_items = list(existing_ps.items)
+            prev_updated_at = existing_ps.updated_at
+            prev_active_slug = state.active_slug
             existing_ps.items = items
             existing_ps.updated_at = _utc_now_iso()
-            state.store.save_playset(existing_ps)
-            state._save_active_slug(existing_ps.slug)
-            restored_ps, link_moves, link_warnings = enforce_links_and_save(
-                state,
-                existing_ps,
-                label="Before enforcing load-after links",
-                resolve_if_active=False,
-            )
-            state.resolve_active()
+            try:
+                state.store.save_playset(existing_ps)
+                state._save_active_slug(existing_ps.slug)
+                restored_ps, link_moves, link_warnings = enforce_links_and_save(
+                    state,
+                    existing_ps,
+                    label="Before enforcing load-after links",
+                    resolve_if_active=False,
+                )
+                state.resolve_active()
+            except Exception:
+                existing_ps.items = prev_items
+                existing_ps.updated_at = prev_updated_at
+                try:
+                    state.store.save_playset(existing_ps, create_auto_snapshot=False)
+                except OSError:
+                    pass
+                state._save_active_slug(prev_active_slug)
+                raise
         else:
             new_ps = Playset(
                 slug=target_slug,
@@ -313,8 +328,8 @@ def _restore_campaign_locked(
                     warnings.append(
                         f"Could not copy triage sidecar from '{triage_src_slug}': {exc}"
                     )
-            state._save_active_slug(new_ps.slug)
             try:
+                state._save_active_slug(new_ps.slug)
                 restored_ps, link_moves, link_warnings = enforce_links_and_save(
                     state,
                     new_ps,
@@ -418,9 +433,7 @@ def list_campaign_saves(
                 "version_mismatch": is_version_mismatch(meta.game_version, compat_version),
                 "ironman": meta.ironman,
                 "mtime_epoch": meta.mtime_epoch,
-                "is_continue_target": bool(
-                    continue_title is not None and meta.save_stem == continue_title
-                ),
+                "is_continue_target": is_continue_target_match(continue_title, meta),
                 "mod_count": len(meta.mod_names),
                 "match_kind": res.match_kind,
                 "matched_playset_slug": res.matched_playset_slug,
@@ -521,18 +534,21 @@ def resume_campaign(
                 detail="Cannot resume campaign while Stellaris or Paradox Launcher is running.",
             )
 
-        # Step 1: restore and activate campaign playset
-        restored_ps, resp = _restore_campaign_locked(state, meta)
-
+        restored_ps: Playset | None = None
+        resp: dict[str, Any] = {}
         applied = False
         continue_written = False
         cg_path = user_dir / "continue_game.json"
         prev_cg_bytes: bytes | None = None
-        current_step = "applying playset to Paradox Launcher"
+        current_step = "restoring campaign playset"
         apply_result: dict[str, Any] = {}
 
         try:
+            # Step 1: restore and activate campaign playset
+            restored_ps, resp = _restore_campaign_locked(state, meta)
+
             # Step 2: apply playset to Paradox Launcher
+            current_step = "applying playset to Paradox Launcher"
             apply_result = apply_playset_to_paradox(restored_ps, user_dir)
             applied = True
 
@@ -584,7 +600,7 @@ def resume_campaign(
             raise HTTPException(
                 status_code=409,
                 detail=_format_partial_state_detail(
-                    playset_name=restored_ps.name,
+                    playset_name=restored_ps.name if restored_ps is not None else None,
                     step=current_step,
                     applied=applied,
                     continue_written=continue_written,
@@ -596,7 +612,7 @@ def resume_campaign(
             raise HTTPException(
                 status_code=422,
                 detail=_format_partial_state_detail(
-                    playset_name=restored_ps.name,
+                    playset_name=restored_ps.name if restored_ps is not None else None,
                     step=current_step,
                     applied=applied,
                     continue_written=continue_written,
@@ -608,7 +624,7 @@ def resume_campaign(
             raise HTTPException(
                 status_code=404,
                 detail=_format_partial_state_detail(
-                    playset_name=restored_ps.name,
+                    playset_name=restored_ps.name if restored_ps is not None else None,
                     step=current_step,
                     applied=applied,
                     continue_written=continue_written,
@@ -620,7 +636,7 @@ def resume_campaign(
             raise HTTPException(
                 status_code=500,
                 detail=_format_partial_state_detail(
-                    playset_name=restored_ps.name,
+                    playset_name=restored_ps.name if restored_ps is not None else None,
                     step=current_step,
                     applied=applied,
                     continue_written=continue_written,

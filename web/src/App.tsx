@@ -317,12 +317,13 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
   }, [activeTab, patchEditorDirty]);
 
   const jumpToTab = useCallback(
-    (target: ActiveTab) => {
+    (target: ActiveTab): boolean => {
       if (activeTab !== target) {
-        if (!confirmLeaveActiveTab()) return;
+        if (!confirmLeaveActiveTab()) return false;
         setReturnTab(activeTab);
         setActiveTab(target);
       }
+      return true;
     },
     [activeTab, confirmLeaveActiveTab],
   );
@@ -1384,9 +1385,10 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
         onRefreshAll={refreshAllVoid}
         onClose={() => setInspectedModId(null)}
         onViewConflicts={(regId) => {
-          setInspectedModId(null);
-          setConflictModFilter(regId);
-          jumpToTab("conflicts");
+          if (jumpToTab("conflicts")) {
+            setInspectedModId(null);
+            setConflictModFilter(regId);
+          }
         }}
         onNotify={showToast}
         simpleMode={simpleMode}

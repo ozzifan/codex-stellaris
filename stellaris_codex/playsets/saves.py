@@ -473,11 +473,20 @@ def read_continue_game_title(user_dir: Path) -> str | None:
     return None
 
 
+def is_continue_target_match(continue_title: str | None, meta: SaveMeta) -> bool:
+    """Return True when `continue_game.json`'s `title` points to this exact campaign save."""
+    if not continue_title:
+        return False
+    normalized = continue_title.replace("\\", "/").casefold()
+    expected = f"save games/{meta.campaign_dir}/{meta.save_stem}".replace("\\", "/").casefold()
+    return normalized == expected
+
+
 def write_continue_game(user_dir: Path, save_meta: SaveMeta) -> None:
     """Atomically write `<user_dir>/continue_game.json` with exact keys `title`, `desc`, `date`."""
     cg_path = Path(user_dir) / "continue_game.json"
     payload = {
-        "title": save_meta.save_stem,
+        "title": f"save games/{save_meta.campaign_dir}/{save_meta.save_stem}",
         "desc": save_meta.empire_name,
         "date": save_meta.in_game_date,
     }

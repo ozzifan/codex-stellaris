@@ -20,6 +20,7 @@ from stellaris_codex.playsets.saves import (
     SaveMeta,
     build_campaign_playset_slug_and_name,
     compute_diff_vs_current,
+    is_continue_target_match,
     is_version_mismatch,
     normalize_mod_name_for_match,
     parse_save_meta,
@@ -266,13 +267,26 @@ def test_version_mismatch_and_continue_game_json(tmp_path: Path):
     write_continue_game(user_dir, meta)
     raw = json.loads((user_dir / "continue_game.json").read_text(encoding="utf-8"))
     assert raw == {
-        "title": "autosave_2205.03.01",
+        "title": "save games/orbis_1/autosave_2205.03.01",
         "desc": "Orbis Customer Synergies",
         "date": "2205.03.01",
     }
     assert "\\" not in raw["title"]
     assert not raw["title"].endswith(".sav")
-    assert read_continue_game_title(user_dir) == "autosave_2205.03.01"
+    assert read_continue_game_title(user_dir) == "save games/orbis_1/autosave_2205.03.01"
+
+
+def test_is_continue_target_match_distinguishes_same_stem_across_campaigns():
+    camp_a = _make_meta(campaign_dir="empire_alpha", save_filename="autosave_2201.01.01.sav")
+    camp_b = _make_meta(campaign_dir="empire_beta", save_filename="autosave_2201.01.01.sav")
+
+    title_a = "save games/empire_alpha/autosave_2201.01.01"
+    assert is_continue_target_match(title_a, camp_a) is True
+    assert is_continue_target_match(title_a, camp_b) is False
+    # Backslashes and case differences normalize cleanly
+    assert is_continue_target_match("Save Games\\Empire_Alpha\\AUTOSAVE_2201.01.01", camp_a) is True
+    assert is_continue_target_match("autosave_2201.01.01", camp_a) is False
+    assert is_continue_target_match(None, camp_a) is False
 
 
 def test_authoritative_sav_drift_guard_bypasses_stale_record():

@@ -3,6 +3,7 @@ import type {
   AcceptConflictsResponse,
   ApplyPlaysetResponse,
   BaselineReport,
+  CampaignSavesListResponse,
   CandidatesReport,
   CatalogCategory,
   CatalogEntriesResponse,
@@ -40,7 +41,9 @@ import type {
   RelativeReorderRequest,
   RelativeReorderResponse,
   ResolveConflictRequest,
+  RestoreCampaignResponse,
   RestorePlaysetSnapshotResponse,
+  ResumeCampaignResponse,
   RevertPatchResponse,
   ScriptDocReportDto,
   ScriptImpactReportDto,
@@ -832,6 +835,38 @@ export const api = {
       body: JSON.stringify({
         registry_id: registryId,
         notes,
+      }),
+    });
+  },
+
+  listCampaignSaves(limit = 8): Promise<CampaignSavesListResponse> {
+    return requestJson<CampaignSavesListResponse>(
+      `/api/saves/campaigns?limit=${encodeURIComponent(String(limit))}`,
+    );
+  },
+
+  restoreCampaignSave(
+    campaignDir: string,
+    saveFilename: string,
+  ): Promise<RestoreCampaignResponse> {
+    return requestJson<RestoreCampaignResponse>("/api/saves/restore", {
+      method: "POST",
+      body: JSON.stringify({
+        campaign_dir: campaignDir,
+        save_filename: saveFilename,
+      }),
+    });
+  },
+
+  resumeCampaignSave(
+    campaignDir: string,
+    saveFilename: string,
+  ): Promise<ResumeCampaignResponse> {
+    return requestJson<ResumeCampaignResponse>("/api/saves/resume", {
+      method: "POST",
+      body: JSON.stringify({
+        campaign_dir: campaignDir,
+        save_filename: saveFilename,
       }),
     });
   },
