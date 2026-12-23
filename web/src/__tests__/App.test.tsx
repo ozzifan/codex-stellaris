@@ -65,6 +65,9 @@ vi.mock("../api/client", () => {
       updatePlayset: vi.fn(),
       runWhatIfSimulation: vi.fn(),
       getModRecords: vi.fn(),
+      getModSuggestions: vi.fn(),
+      dismissModSuggestion: vi.fn(),
+      refreshSteam: vi.fn(),
       createModLink: vi.fn(),
       deleteModLink: vi.fn(),
       markModLinkChecked: vi.fn(),
@@ -231,6 +234,15 @@ describe("App smoke tests", () => {
     });
     vi.mocked(api.getTechTree).mockResolvedValue(SAMPLE_TECH_TREE);
     vi.mocked(api.getModRecords).mockResolvedValue({ records: {}, warnings: [] });
+    vi.mocked(api.getModSuggestions).mockResolvedValue({
+      mods: {},
+      total_suggestions: 0,
+      warnings: [],
+    });
+    vi.mocked(api.refreshSteam).mockResolvedValue({
+      refreshed_count: 1,
+      warnings: [],
+    });
   });
 
   afterEach(() => {
@@ -1738,5 +1750,238 @@ describe("Return-to-Origin tab navigation & auto-return", () => {
     expect(await screen.findByRole("status")).toHaveTextContent('Created patch "Fresh Patch".');
     expect(screen.getByRole("button", { name: /Back to Validate/i })).toBeInTheDocument();
     expect(screen.queryByText("Script impact missing tech")).not.toBeInTheDocument();
+  });
+
+  it("fetches Steam load-order suggestions on startup, Refresh Steam, Sync Workshop, background Reindex, and toast Remove link — but not on reorder", async () => {
+    vi.mocked(api.getStatus).mockResolvedValue(makeStatus());
+    vi.mocked(api.listMods).mockResolvedValue({
+      mods: [SAMPLE_MOD, { ...SAMPLE_MOD, registry_id: "mod_2", name: "Beta Mod" }],
+    });
+    vi.mocked(api.getPlayset).mockResolvedValue({
+      ...SAMPLE_PLAYSET,
+      items: [
+        ...SAMPLE_PLAYSET.items,
+        {
+          type: "mod",
+          registry_id: "mod_2",
+          enabled: true,
+          note: "",
+          id: null,
+          title: null,
+          collapsed: false,
+          color: null,
+        },
+      ],
+    });
+    vi.mocked(api.syncWorkshop).mockResolvedValue({
+      created: [],
+      updated: [],
+      pruned: [],
+      unchanged_count: 2,
+      metadata_drift: [],
+      skipped_non_mods: [],
+      warnings: [],
+      synced_at: null,
+      reindexed: false,
+      refreshed_steam_count: 0,
+    });
+    vi.mocked(api.updatePlayset).mockResolvedValue({
+      ...SAMPLE_PLAYSET,
+      items: [
+        {
+          type: "mod",
+          registry_id: "mod_2",
+          enabled: true,
+          note: "",
+          id: null,
+          title: null,
+          collapsed: false,
+          color: null,
+        },
+        ...SAMPLE_PLAYSET.items,
+      ],
+      link_moves: [
+        {
+          registry_id: "mod_1",
+          mod_name: "Alpha Mod",
+          anchor_registry_id: "mod_2",
+          anchor_mod_name: "Beta Mod",
+          from_pos: 0,
+          to_pos: 1,
+        },
+      ],
+    });
+    vi.mocked(api.getModRecords).mockResolvedValue({
+      records: {
+        mod_1: {
+          registry_id: "mod_1",
+          notes: "",
+          load_after: [
+            {
+              target: "mod_2",
+              target_name: "Beta Mod",
+              source: "user",
+              quote: "",
+              mod_updated: null,
+              target_updated: null,
+              mod_updated_changed: false,
+              target_updated_changed: false,
+              check_again: false,
+              in_cycle: false,
+            },
+          ],
+          load_before: [],
+          check_again_count: 0,
+          in_cycle: false,
+        },
+      },
+      warnings: [],
+    });
+    vi.mocked(api.deleteModLink).mockResolvedValue({
+      records: {},
+      warnings: [],
+      removed: true,
+    });
+
+    render(<App />);
+    await screen.findByText("Alpha Mod");
+    await waitFor(() => {
+      expect(api.getModSuggestions).toHaveBeenCalledTimes(1);
+    });
+
+    // Reorder (drag / Move Down) should NOT call getModSuggestions; it triggers link_moves toast
+    const moveDownBtns = screen.getAllByTitle("Move Down");
+    fireEvent.click(moveDownBtns[0]);
+    const removeLinkBtn = await screen.findByRole("button", { name: "Remove link" });
+    expect(api.getModSuggestions).toHaveBeenCalledTimes(1);
+
+    // Toast Remove link calls handleModRecordsChanged -> fetches suggestions
+    fireEvent.click(removeLinkBtn);
+    await waitFor(() => {
+      expect(api.deleteModLink).toHaveBeenCalledWith("mod_1", "mod_2");
+      expect(api.getModSuggestions).toHaveBeenCalledTimes(2);
+    });
+
+    // Refresh Steam -> fetches suggestions
+    fireEvent.click(screen.getByRole("button", { name: /Refresh Steam/i }));
+    await waitFor(() => {
+      expect(api.refreshSteam).toHaveBeenCalledTimes(1);
+      expect(api.getModSuggestions).toHaveBeenCalledTimes(3);
+    });
+
+    // Sync Workshop -> fetches suggestions
+    fireEvent.click(screen.getByRole("button", { name: /Sync Workshop/i }));
+    await waitFor(() => {
+      expect(api.syncWorkshop).toHaveBeenCalledTimes(1);
+      expect(api.getModSuggestions).toHaveBeenCalledTimes(4);
+    });
+
+    // Background Reindex transitioning indexing -> ready -> fetches suggestions
+    vi.mocked(api.reindex).mockResolvedValueOnce(
+      makeStatus({
+        indexing: {
+          state: "indexing",
+          phase: "mods",
+          completed_layers: 0,
+          total_layers: 2,
+          current_layer_name: "Alpha Mod",
+          elapsed_ms: 10,
+          error: null,
+        },
+      }),
+    );
+    vi.mocked(api.getStatus).mockResolvedValue(makeStatus());
+    fireEvent.click(screen.getByRole("button", { name: /Re-?index/i }));
+    await waitFor(() => {
+      expect(api.reindex).toHaveBeenCalledTimes(1);
+      expect(api.getModSuggestions).toHaveBeenCalledTimes(5);
+    });
+  });
+
+  it("uses latest-wins guard for getModSuggestions and preserves previous suggestions on error", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      vi.mocked(api.getStatus).mockResolvedValue(makeStatus());
+
+      let resolveFirst!: (val: {
+        mods: Record<string, {
+          registry_id: string;
+          suggestions: never[];
+          conflicts: never[];
+          advice: never[];
+          suggestion_count: number;
+        }>;
+        total_suggestions: number;
+        warnings: string[];
+      }) => void;
+      const firstPromise = new Promise<{
+        mods: Record<string, {
+          registry_id: string;
+          suggestions: never[];
+          conflicts: never[];
+          advice: never[];
+          suggestion_count: number;
+        }>;
+        total_suggestions: number;
+        warnings: string[];
+      }>((resolve) => {
+        resolveFirst = resolve;
+      });
+
+      vi.mocked(api.getModSuggestions)
+        .mockReturnValueOnce(firstPromise)
+        .mockResolvedValueOnce({
+          mods: {
+            mod_1: {
+              registry_id: "mod_1",
+              suggestions: [],
+              conflicts: [],
+              advice: [],
+              suggestion_count: 2,
+            },
+          },
+          total_suggestions: 2,
+          warnings: [],
+        })
+        .mockRejectedValueOnce(new ApiError(503, "Suggestions unavailable"));
+
+      render(<App />);
+      await screen.findByText("Alpha Mod");
+      expect(api.getModSuggestions).toHaveBeenCalledTimes(1);
+
+      // Trigger a second (newer) fetch that resolves with "2 tips"
+      fireEvent.click(screen.getByRole("button", { name: /Refresh Steam/i }));
+      expect(await screen.findByRole("button", { name: "2 tips" })).toBeInTheDocument();
+
+      // Now resolve the older first request with "1 tip" — must be ignored
+      resolveFirst({
+        mods: {
+          mod_1: {
+            registry_id: "mod_1",
+            suggestions: [],
+            conflicts: [],
+            advice: [],
+            suggestion_count: 1,
+          },
+        },
+        total_suggestions: 1,
+        warnings: [],
+      });
+      await waitFor(() => {
+        expect(screen.getByRole("button", { name: "2 tips" })).toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: "1 tip" })).not.toBeInTheDocument();
+      });
+
+      // Third fetch fails — preserves "2 tips", logs warn, shows no error toast
+      fireEvent.click(screen.getByRole("button", { name: /Refresh Steam/i }));
+      await waitFor(() => {
+        expect(api.getModSuggestions).toHaveBeenCalledTimes(3);
+        expect(warnSpy).toHaveBeenCalled();
+      });
+      expect(screen.getByRole("button", { name: "2 tips" })).toBeInTheDocument();
+      expect(screen.queryByText(/Suggestions unavailable/i)).not.toBeInTheDocument();
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 });

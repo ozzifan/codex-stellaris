@@ -20,6 +20,7 @@ import {
   Hash,
   History,
   Layers,
+  Lightbulb,
   Link2,
   MoreHorizontal,
   Pencil,
@@ -36,6 +37,7 @@ import { api, ApiError } from "../api/client";
 import type {
   ModRecordDto,
   ModRecordsResponse,
+  ModSuggestionsBundleDto,
   ModSummary,
   ParadoxStatus,
   PlaysetDetail,
@@ -66,6 +68,7 @@ interface LoadOrderViewProps {
   playsets?: PlaysetSummary[];
   paradoxStatus?: ParadoxStatus | null;
   modRecords?: Record<string, ModRecordDto>;
+  modSuggestions?: Record<string, ModSuggestionsBundleDto>;
   onModRecordsChanged?: (res: ModRecordsResponse) => void;
   onRefreshAll?: () => Promise<void> | void;
   onUpdateItems: (
@@ -199,6 +202,7 @@ export function LoadOrderView({
   playsets = [],
   paradoxStatus = null,
   modRecords = {},
+  modSuggestions,
   onModRecordsChanged,
   onRefreshAll,
   onUpdateItems,
@@ -1249,6 +1253,7 @@ export function LoadOrderView({
               const hasLinkWarning = Boolean(
                 record && (record.check_again_count > 0 || record.in_cycle),
               );
+              const suggestionCount = regId ? (modSuggestions?.[regId]?.suggestion_count ?? 0) : 0;
               const isPickSource = pickLinkMode?.sourceRegistryId === regId;
 
               return (
@@ -1409,6 +1414,21 @@ export function LoadOrderView({
                           {loadAfterLinks.length === 1
                             ? `After ${loadAfterLinks[0].target_name || loadAfterLinks[0].target}`
                             : `After ${loadAfterLinks.length} mods`}
+                        </button>
+                      )}
+
+                      {suggestionCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onInspectMod(regId);
+                          }}
+                          title="Steam description load-order suggestion(s) — click to review"
+                          className="inline-flex items-center gap-1 rounded-full border border-sky-500/40 bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-medium text-sky-300 transition hover:bg-sky-500/25"
+                        >
+                          <Lightbulb className="h-2.5 w-2.5" />
+                          {suggestionCount === 1 ? "1 tip" : `${suggestionCount} tips`}
                         </button>
                       )}
                     </div>

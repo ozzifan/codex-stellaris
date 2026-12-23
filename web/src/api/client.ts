@@ -23,6 +23,7 @@ import type {
   MergePreviewResponse,
   ModDetail,
   ModRecordsResponse,
+  ModSuggestionsResponse,
   ModSummary,
   ParadoxPlaysetsResponse,
   ParadoxStatus,
@@ -770,8 +771,32 @@ export const api = {
     return requestJson<ModRecordsResponse>("/api/mod-records");
   },
 
-  createModLink(registryId: string, targetRegistryId: string): Promise<CreateModLinkResponse> {
+  createModLink(
+    registryId: string,
+    targetRegistryId: string,
+    options?: { source?: "user" | "steam"; quote?: string },
+  ): Promise<CreateModLinkResponse> {
+    const body: Record<string, unknown> = {
+      registry_id: registryId,
+      target_registry_id: targetRegistryId,
+    };
+    if (options?.source !== undefined) body.source = options.source;
+    if (options?.quote !== undefined) body.quote = options.quote;
     return requestJson<CreateModLinkResponse>("/api/mod-records/links", {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
+  },
+
+  getModSuggestions(): Promise<ModSuggestionsResponse> {
+    return requestJson<ModSuggestionsResponse>("/api/mod-records/suggestions");
+  },
+
+  dismissModSuggestion(
+    registryId: string,
+    targetRegistryId: string,
+  ): Promise<ModRecordsResponse> {
+    return requestJson<ModRecordsResponse>("/api/mod-records/suggestions/dismiss", {
       method: "POST",
       body: JSON.stringify({
         registry_id: registryId,

@@ -60,6 +60,9 @@ vi.mock("../api/client", () => {
       reorderPlaysetRelative: vi.fn(),
       listPlaysetSnapshots: vi.fn(),
       getModRecords: vi.fn(),
+      getModSuggestions: vi.fn(),
+      dismissModSuggestion: vi.fn(),
+      refreshSteam: vi.fn(),
       createModLink: vi.fn(),
       deleteModLink: vi.fn(),
       markModLinkChecked: vi.fn(),
@@ -231,6 +234,11 @@ describe("Mod Records UI (Phase 4)", () => {
       error_log_mtime: null,
     });
     vi.mocked(api.getModRecords).mockResolvedValue({ records: {}, warnings: [] });
+    vi.mocked(api.getModSuggestions).mockResolvedValue({
+      mods: {},
+      total_suggestions: 0,
+      warnings: [],
+    });
   });
 
   it("LoadOrderView supports pick mode, source no-op, Escape with context menu open, and badge click", async () => {
@@ -717,5 +725,306 @@ describe("Mod Records UI (Phase 4)", () => {
       />,
     );
     await screen.findByText("Pre-Link Enforce");
+  });
+
+  it("LoadOrderView renders tip chips only when suggestion_count > 0 and clicking opens inspector", () => {
+    const onInspectMod = vi.fn();
+    render(
+      <LoadOrderView
+        playset={TWO_MOD_PLAYSET}
+        mods={[MOD_A, MOD_B]}
+        busyAction={null}
+        modRecords={{}}
+        modSuggestions={{
+          "mod/a.mod": {
+            registry_id: "mod/a.mod",
+            suggestions: [
+              {
+                mod_registry_id: "mod/a.mod",
+                mod_name: "Mod A",
+                target_registry_id: "mod/b.mod",
+                target_name: "Mod B",
+                source_mod_id: "mod/a.mod",
+                source_mod_name: "Mod A",
+                quote: "Load Mod A after Mod B.",
+                kind: "sentence",
+              },
+            ],
+            conflicts: [],
+            advice: [],
+            suggestion_count: 1,
+          },
+          "mod/b.mod": {
+            registry_id: "mod/b.mod",
+            suggestions: [],
+            conflicts: [
+              {
+                mod_registry_id: "mod/b.mod",
+                mod_name: "Mod B",
+                target_registry_id: "mod/a.mod",
+                target_name: "Mod A",
+                source_mod_id: "mod/b.mod",
+                source_mod_name: "Mod B",
+                quote: "Put Mod B below Mod A.",
+                kind: "sentence",
+                conflict_cycle: ["mod/b.mod", "mod/a.mod", "mod/b.mod"],
+                conflict_cycle_names: ["Mod B", "Mod A", "Mod B"],
+              },
+            ],
+            advice: [
+              {
+                source_mod_id: "mod/b.mod",
+                source_mod_name: "Mod B",
+                quote: "Place last in the load order.",
+              },
+            ],
+            suggestion_count: 0,
+          },
+        }}
+        onUpdateItems={async () => {}}
+        onOpenImport={() => {}}
+        onRefreshSteam={async () => {}}
+        onInspectMod={onInspectMod}
+      />,
+    );
+
+    const chip = screen.getByRole("button", { name: "1 tip" });
+    expect(chip).toHaveAttribute(
+      "title",
+      "Steam description load-order suggestion(s) — click to review",
+    );
+    expect(screen.queryByRole("button", { name: /0 tips/i })).not.toBeInTheDocument();
+
+    fireEvent.click(chip);
+    expect(onInspectMod).toHaveBeenCalledWith("mod/a.mod");
+  });
+
+  it("LoadOrderView pluralizes tip chip for multiple suggestions", () => {
+    render(
+      <LoadOrderView
+        playset={TWO_MOD_PLAYSET}
+        mods={[MOD_A, MOD_B]}
+        busyAction={null}
+        modRecords={{}}
+        modSuggestions={{
+          "mod/a.mod": {
+            registry_id: "mod/a.mod",
+            suggestions: [],
+            conflicts: [],
+            advice: [],
+            suggestion_count: 2,
+          },
+        }}
+        onUpdateItems={async () => {}}
+        onOpenImport={() => {}}
+        onRefreshSteam={async () => {}}
+        onInspectMod={() => {}}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "2 tips" })).toBeInTheDocument();
+  });
+
+  it("ModInspectorDrawer accepts suggestions with source/quote, refreshes, and includes res.warning in toast", async () => {
+    const onModRecordsChanged = vi.fn();
+    const onRefreshAll = vi.fn().mockResolvedValue(undefined);
+    const onNotify = vi.fn();
+
+    vi.mocked(api.getModDetail).mockResolvedValue(MOD_A);
+    vi.mocked(api.createModLink).mockResolvedValue({
+      records: { "mod/a.mod": makeRecord("mod/a.mod") },
+      warnings: [],
+      link_moves: [],
+      playset_updated: true,
+      pair_outcome: {
+        both_enabled: true,
+        moved: true,
+        total: 2,
+        a_wins: 2,
+        b_wins_needs_patch: 0,
+        other_wins: 0,
+        winners_changed: 2,
+      },
+      warning: "Playset reloaded with note",
+    });
+
+    render(
+      <ModInspectorDrawer
+        registryId="mod/a.mod"
+        fallbackMod={MOD_A}
+        allMods={[MOD_A, MOD_B]}
+        modRecord={makeRecord("mod/a.mod")}
+        modSuggestions={{
+          registry_id: "mod/a.mod",
+          suggestions: [
+            {
+              mod_registry_id: "mod/a.mod",
+              mod_name: "Mod A",
+              target_registry_id: "mod/b.mod",
+              target_name: "Mod B",
+              source_mod_id: "mod/a.mod",
+              source_mod_name: "Mod A",
+              quote: "Load Mod A after Mod B.",
+              kind: "sentence",
+            },
+          ],
+          conflicts: [],
+          advice: [],
+          suggestion_count: 1,
+        }}
+        onModRecordsChanged={onModRecordsChanged}
+        onRefreshAll={onRefreshAll}
+        onClose={() => {}}
+        onViewConflicts={() => {}}
+        onNotify={onNotify}
+      />,
+    );
+
+    expect(screen.getByText("Always load after Mod B")).toBeInTheDocument();
+    expect(screen.getByText("Load Mod A after Mod B.")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /^Accept$/i }));
+
+    await waitFor(() => {
+      expect(api.createModLink).toHaveBeenCalledWith("mod/a.mod", "mod/b.mod", {
+        source: "steam",
+        quote: "Load Mod A after Mod B.",
+      });
+    });
+    expect(onModRecordsChanged).toHaveBeenCalledTimes(1);
+    expect(onRefreshAll).toHaveBeenCalledTimes(1);
+    expect(onNotify).toHaveBeenCalledWith(
+      "ok",
+      expect.stringContaining("(Playset reloaded with note)"),
+    );
+  });
+
+  it("ModInspectorDrawer rejects suggestions, renders conflict cycle with Dismiss only, and escapes advice HTML", async () => {
+    const onModRecordsChanged = vi.fn();
+    vi.mocked(api.getModDetail).mockResolvedValue(MOD_A);
+    vi.mocked(api.dismissModSuggestion).mockResolvedValue({
+      records: { "mod/a.mod": makeRecord("mod/a.mod") },
+      warnings: [],
+    });
+
+    render(
+      <ModInspectorDrawer
+        registryId="mod/a.mod"
+        fallbackMod={MOD_A}
+        allMods={[MOD_A, MOD_B]}
+        modRecord={makeRecord("mod/a.mod")}
+        modSuggestions={{
+          registry_id: "mod/a.mod",
+          suggestions: [
+            {
+              mod_registry_id: "mod/a.mod",
+              mod_name: "Mod A",
+              target_registry_id: "mod/b.mod",
+              target_name: "Mod B",
+              source_mod_id: "mod/a.mod",
+              source_mod_name: "Mod A",
+              quote: "Load A after B.",
+              kind: "sentence",
+            },
+          ],
+          conflicts: [
+            {
+              mod_registry_id: "mod/a.mod",
+              mod_name: "Mod A",
+              target_registry_id: "mod/c.mod",
+              target_name: "Mod C",
+              source_mod_id: "mod/c.mod",
+              source_mod_name: "Mod C",
+              quote: "Conflicting quote.",
+              kind: "sentence",
+              conflict_cycle: ["mod/a.mod", "mod/c.mod", "mod/a.mod"],
+              conflict_cycle_names: ["Mod A", "Mod C", "Mod A"],
+            },
+          ],
+          advice: [
+            {
+              source_mod_id: "mod/a.mod",
+              source_mod_name: "Mod A",
+              quote: "Place last <script>alert(1)</script> in load order.",
+            },
+          ],
+          suggestion_count: 1,
+        }}
+        onModRecordsChanged={onModRecordsChanged}
+        onClose={() => {}}
+        onViewConflicts={() => {}}
+      />,
+    );
+
+    expect(
+      screen.getByText("Conflicts with existing links: Mod A → Mod C → Mod A"),
+    ).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: /^Accept$/i })).toHaveLength(1);
+    expect(
+      screen.getByText("Place last <script>alert(1)</script> in load order."),
+    ).toBeInTheDocument();
+    expect(document.querySelector("script")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: /^Reject$/i }));
+    await waitFor(() => {
+      expect(api.dismissModSuggestion).toHaveBeenCalledWith("mod/a.mod", "mod/b.mod");
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /^Dismiss$/i }));
+    await waitFor(() => {
+      expect(api.dismissModSuggestion).toHaveBeenCalledWith("mod/a.mod", "mod/c.mod");
+    });
+    expect(onModRecordsChanged).toHaveBeenCalledTimes(2);
+  });
+
+  it("ModInspectorDrawer shows inline error on failed Accept or Reject without calling onModRecordsChanged", async () => {
+    const onModRecordsChanged = vi.fn();
+    vi.mocked(api.getModDetail).mockResolvedValue(MOD_A);
+    vi.mocked(api.createModLink).mockRejectedValueOnce(new ApiError(409, "Would create a cycle"));
+    vi.mocked(api.dismissModSuggestion).mockRejectedValueOnce(new ApiError(503, "Store unavailable"));
+
+    render(
+      <ModInspectorDrawer
+        registryId="mod/a.mod"
+        fallbackMod={MOD_A}
+        allMods={[MOD_A, MOD_B]}
+        modRecord={makeRecord("mod/a.mod")}
+        modSuggestions={{
+          registry_id: "mod/a.mod",
+          suggestions: [
+            {
+              mod_registry_id: "mod/a.mod",
+              mod_name: "Mod A",
+              target_registry_id: "mod/b.mod",
+              target_name: "Mod B",
+              source_mod_id: "mod/a.mod",
+              source_mod_name: "Mod A",
+              quote: "Load A after B.",
+              kind: "sentence",
+            },
+          ],
+          conflicts: [],
+          advice: [],
+          suggestion_count: 1,
+        }}
+        onModRecordsChanged={onModRecordsChanged}
+        onClose={() => {}}
+        onViewConflicts={() => {}}
+      />,
+    );
+
+    const acceptBtn = screen.getByRole("button", { name: /^Accept$/i });
+    const rejectBtn = screen.getByRole("button", { name: /^Reject$/i });
+
+    fireEvent.click(acceptBtn);
+    expect(await screen.findByText("Would create a cycle")).toBeInTheDocument();
+    expect(onModRecordsChanged).not.toHaveBeenCalled();
+    expect(acceptBtn).not.toBeDisabled();
+    expect(rejectBtn).not.toBeDisabled();
+
+    fireEvent.click(rejectBtn);
+    expect(await screen.findByText("Store unavailable")).toBeInTheDocument();
+    expect(onModRecordsChanged).not.toHaveBeenCalled();
+    expect(acceptBtn).not.toBeDisabled();
+    expect(rejectBtn).not.toBeDisabled();
   });
 });

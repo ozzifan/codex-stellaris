@@ -17,6 +17,7 @@ import type {
   DisableModResult,
   ModRecordDto,
   ModRecordsResponse,
+  ModSuggestionsBundleDto,
   ModSummary,
   ParadoxStatus,
   PatchSummary,
@@ -81,11 +82,11 @@ export default function App() {
 
   return (
     <ReadinessGate>
-      {(onTriggerReindex) =>
+      {(onTriggerReindex, readyEpoch) =>
         isTechWhiteboard ? (
           <TechWhiteboardView />
         ) : (
-          <MainApp onTriggerReindex={onTriggerReindex} />
+          <MainApp onTriggerReindex={onTriggerReindex} readyEpoch={readyEpoch} />
         )
       }
     </ReadinessGate>
@@ -93,7 +94,10 @@ export default function App() {
 }
 
 interface ReadinessGateProps {
-  children: (onTriggerReindex: (full: boolean) => Promise<StatusResponse | null>) => ReactNode;
+  children: (
+    onTriggerReindex: (full: boolean) => Promise<StatusResponse | null>,
+    readyEpoch: number,
+  ) => ReactNode;
 }
 
 function ReadinessGate({ children }: ReadinessGateProps) {
@@ -102,6 +106,8 @@ function ReadinessGate({ children }: ReadinessGateProps) {
   const [retrying, setRetrying] = useState(false);
   const [reindexing, setReindexing] = useState(false);
   const [hasBeenReady, setHasBeenReady] = useState(false);
+  const [readyEpoch, setReadyEpoch] = useState(0);
+  const prevReadyRef = useRef(false);
 
   const indexingState = status?.indexing?.state;
   const shouldPoll =
@@ -190,9 +196,13 @@ function ReadinessGate({ children }: ReadinessGateProps) {
 
   useEffect(() => {
     if (isReady) {
+      if (!prevReadyRef.current && hasBeenReady) {
+        setReadyEpoch((n) => n + 1);
+      }
       setHasBeenReady(true);
     }
-  }, [isReady]);
+    prevReadyRef.current = isReady;
+  }, [isReady, hasBeenReady]);
 
   if (!isReady) {
     const progressCard = (
@@ -206,7 +216,7 @@ function ReadinessGate({ children }: ReadinessGateProps) {
     if (hasBeenReady) {
       return (
         <>
-          {children(handleTriggerReindex)}
+          {children(handleTriggerReindex, readyEpoch)}
           <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-xs">
             {progressCard}
           </div>
@@ -216,14 +226,15 @@ function ReadinessGate({ children }: ReadinessGateProps) {
     return progressCard;
   }
 
-  return <>{children(handleTriggerReindex)}</>;
+  return <>{children(handleTriggerReindex, readyEpoch)}</>;
 }
 
 interface MainAppProps {
   onTriggerReindex: (full: boolean) => Promise<StatusResponse | null>;
+  readyEpoch?: number;
 }
 
-function MainApp({ onTriggerReindex }: MainAppProps) {
+function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
   const [activeTab, setActiveTab] = useState<ActiveTab>("load-order");
   const [returnTab, setReturnTab] = useState<ActiveTab | null>(null);
   const [validateSubTab, setValidateSubTab] = useState<ValidateSubTab>("baseline");
@@ -242,6 +253,9 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
   modRecordsRef.current = modRecords;
   const [, setModRecordWarnings] = useState<string[]>([]);
   const lastWarnedRecordsKeyRef = useRef<string>("");
+  const [modSuggestions, setModSuggestions] = useState<Record<string, ModSuggestionsBundleDto>>({});
+  const suggestionsReqSeqRef = useRef(0);
+  const lastReadyEpochRef = useRef(readyEpoch);
   const [patches, setPatches] = useState<PatchSummary[]>([]);
   const [baselineReport, setBaselineReport] = useState<BaselineReport | null>(null);
   const [baselineLoading, setBaselineLoading] = useState(false);
@@ -318,6 +332,27 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
       surfaceModRecordWarnings(res.warnings);
     },
     [surfaceModRecordWarnings],
+  );
+
+  const fetchModSuggestions = useCallback(async () => {
+    const seq = ++suggestionsReqSeqRef.current;
+    try {
+      const res = await api.getModSuggestions();
+      if (seq !== suggestionsReqSeqRef.current) return;
+      setModSuggestions(res.mods);
+      if (res.warnings.length > 0) surfaceModRecordWarnings(res.warnings);
+    } catch (err) {
+      // Non-blocking: preserve previous modSuggestions on 503 or transient errors.
+      console.warn("Failed to fetch Steam load-order suggestions:", err);
+    }
+  }, [surfaceModRecordWarnings]);
+
+  const handleModRecordsChanged = useCallback(
+    (res: ModRecordsResponse) => {
+      applyModRecordsSnapshot(res);
+      void fetchModSuggestions();
+    },
+    [applyModRecordsSnapshot, fetchModSuggestions],
   );
 
   const refreshBaseline = useCallback(async (includeIgnored?: boolean) => {
@@ -427,7 +462,16 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
 
   useEffect(() => {
     void refreshAll();
-  }, [refreshAll]);
+    void fetchModSuggestions();
+  }, [refreshAll, fetchModSuggestions]);
+
+  useEffect(() => {
+    if (readyEpoch > lastReadyEpochRef.current) {
+      lastReadyEpochRef.current = readyEpoch;
+      void refreshAll();
+      void fetchModSuggestions();
+    }
+  }, [readyEpoch, refreshAll, fetchModSuggestions]);
 
   useEffect(() => {
     const sync = status?.last_workshop_sync;
@@ -567,6 +611,7 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
       const res = await onTriggerReindex(full);
       if (res && res.indexing?.state !== "indexing") {
         await refreshAll();
+        void fetchModSuggestions();
         showToast("ok", "WorldIndex refreshed.");
       }
     } catch (err) {
@@ -692,7 +737,7 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
                       directMove.registry_id,
                       directMove.anchor_registry_id,
                     );
-                    applyModRecordsSnapshot(delRes);
+                    handleModRecordsChanged(delRes);
                     showToast(
                       "ok",
                       `Removed link: ${directMove.mod_name} after ${directMove.anchor_mod_name}. Drag again to reorder.`,
@@ -730,7 +775,7 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
         return { ok: false, error: msg };
       }
     },
-    [applyModRecordsSnapshot, refreshAll, showToast, surfaceModRecordWarnings],
+    [handleModRecordsChanged, refreshAll, showToast, surfaceModRecordWarnings],
   );
 
   const enabledModIds = useMemo(() => {
@@ -886,6 +931,7 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
     try {
       const res = await api.refreshSteam();
       await refreshAll();
+      void fetchModSuggestions();
       showToast("ok", `Refreshed Steam metadata for ${res.refreshed_count} mod(s).`);
     } catch (err) {
       showToast("err", err instanceof ApiError ? err.detail : "Steam refresh failed.");
@@ -903,6 +949,7 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
         rememberAnnouncedWorkshopSync(res.synced_at);
       }
       await refreshAll();
+      void fetchModSuggestions();
       const parts: string[] = [];
       if (res.created.length > 0) parts.push(`+${res.created.length} new`);
       if (res.updated.length > 0) parts.push(`${res.updated.length} updated`);
@@ -1151,7 +1198,8 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
             playsets={playsets}
             paradoxStatus={paradoxStatus}
             modRecords={modRecords}
-            onModRecordsChanged={applyModRecordsSnapshot}
+            modSuggestions={modSuggestions}
+            onModRecordsChanged={handleModRecordsChanged}
             onRefreshAll={refreshAllVoid}
             onUpdateItems={async (items, options) => {
               await handleUpdateItems(items, options);
@@ -1241,7 +1289,8 @@ function MainApp({ onTriggerReindex }: MainAppProps) {
         fallbackMod={inspectedFallbackMod}
         allMods={mods}
         modRecord={inspectedModId ? (modRecords[inspectedModId] ?? null) : null}
-        onModRecordsChanged={applyModRecordsSnapshot}
+        modSuggestions={inspectedModId ? (modSuggestions[inspectedModId] ?? null) : null}
+        onModRecordsChanged={handleModRecordsChanged}
         onRefreshAll={refreshAllVoid}
         onClose={() => setInspectedModId(null)}
         onViewConflicts={(regId) => {

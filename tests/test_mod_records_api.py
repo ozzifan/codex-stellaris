@@ -1512,9 +1512,8 @@ def test_reorder_relative_undone_by_link_relative_order_and_revert(tmp_path: Pat
         == 200
     )
 
-    # Moving M before T -> requested [M, P, Z, T]? Wait: insert M before T yields [P, Z, M, T];
-    # enforcing P -> M pushes P right below M? Wait: enforce keeps relative order: [Z, M, P, T]!
-    # M (index 1) < T (index 3) and != orig [M, P, Z, T] -> undone_by_link: False, HTTP 200
+    # Moving M before T yields [P, Z, M, T]; enforcing P -> M moves P below M -> [Z, M, P, T].
+    # M (index 1) < T (index 3) and != orig [M, P, Z, T] -> undone_by_link: False, HTTP 200.
     ok_non_adj = client.post(
         "/api/playsets/relorder/reorder-relative",
         json={"registry_id": M, "relation": "before", "target_registry_id": T, "dry_run": False},
@@ -1524,9 +1523,12 @@ def test_reorder_relative_undone_by_link_relative_order_and_revert(tmp_path: Pat
     assert _enabled_order(client.get("/api/playsets/relorder").json()["items"]) == [Z, M, P, T]
 
     # Reset to [M, P, Z, T] and test moving M before Z -> reverted to original -> 409
-    client.put(
-        "/api/playsets/relorder",
-        json={"items": [{"type": "mod", "registry_id": r, "enabled": True} for r in (M, P, Z, T)]},
+    assert (
+        client.put(
+            "/api/playsets/relorder",
+            json={"items": [{"type": "mod", "registry_id": r, "enabled": True} for r in (M, P, Z, T)]},
+        ).status_code
+        == 200
     )
     revert_res = client.post(
         "/api/playsets/relorder/reorder-relative",
@@ -1537,11 +1539,20 @@ def test_reorder_relative_undone_by_link_relative_order_and_revert(tmp_path: Pat
 
     # Case 3: Direct order_violated (before): [T, A, M, B] with M -> T, move M before T
     # Enforced order != orig and moved_pos (1) > target_pos (0) -> 409, nothing saved
-    client.delete("/api/mod-records/links", params={"registry_id": P, "target_registry_id": M})
+    assert (
+        client.delete(
+            "/api/mod-records/links",
+            params={"registry_id": P, "target_registry_id": M},
+        ).status_code
+        == 200
+    )
     A, B = P, Z
-    client.put(
-        "/api/playsets/relorder",
-        json={"items": [{"type": "mod", "registry_id": r, "enabled": True} for r in (T, A, M, B)]},
+    assert (
+        client.put(
+            "/api/playsets/relorder",
+            json={"items": [{"type": "mod", "registry_id": r, "enabled": True} for r in (T, A, M, B)]},
+        ).status_code
+        == 200
     )
     assert (
         client.post(
