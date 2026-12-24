@@ -1,12 +1,15 @@
 import json
 from pathlib import Path
 
+import pytest
+
 from stellaris_codex.env import (
     classify_supported_version,
     discover_paths,
     read_game_version,
 )
 from stellaris_codex.formats.vdf import parse_vdf
+from stellaris_codex.validate import classify_version_detail
 
 
 def test_parse_vdf_libraryfolders_and_acf():
@@ -81,12 +84,36 @@ def test_classify_supported_version_four_states():
     assert classify_supported_version("4.5.4", "4.5") == "compatible"
     assert classify_supported_version("v4.4.*", "4.5") == "older"
     assert classify_supported_version("v4.6.2", "4.5") == "newer"
-    assert classify_supported_version("v4.*", "4.5") == "invalid"
     assert classify_supported_version("not-a-version", "4.5") == "invalid"
     assert classify_supported_version(None, "4.5") == "unknown"
     assert classify_supported_version("", "4.5") == "unknown"
     assert classify_supported_version("v4.5.*", None) == "unknown"
     assert classify_supported_version("v4.5.*", "") == "unknown"
+
+
+@pytest.mark.parametrize(
+    ("supported", "status", "detail"),
+    [
+        ("*", "compatible", "compatible"),
+        ("v*", "compatible", "compatible"),
+        ("v*.*", "compatible", "compatible"),
+        ("v*.*.*", "compatible", "compatible"),
+        ("v4.*", "compatible", "compatible"),
+        ("v4.*.*", "compatible", "compatible"),
+        ("v4.**.*", "compatible", "compatible"),
+        ("v4.6*", "compatible", "compatible"),
+        ("v4.5*", "older", "minor_older"),
+        ("v3.*", "older", "major_older"),
+        ("v5.*", "newer", "newer"),
+        ("4", "invalid", "invalid"),
+        ("v4.", "invalid", "invalid"),
+        ("v4.x", "invalid", "invalid"),
+        ("not-a-version", "invalid", "invalid"),
+    ],
+)
+def test_wildcard_supported_version(supported, status, detail):
+    assert classify_supported_version(supported, "4.6") == status
+    assert classify_version_detail(supported, "4.6") == detail
 
 
 def _make_host_steam(tmp_path: Path) -> tuple[Path, Path, Path, Path]:

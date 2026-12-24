@@ -14,7 +14,8 @@ from stellaris_codex.model.types import GameVersionInfo, StellarisPaths
 
 STELLARIS_APP_ID = "281990"
 _COMPAT_RE = re.compile(r"^v?(\d+)\.(\d+)")
-_SUPPORTED_RE = re.compile(r"^v?(\d+)\.(\d+)(?:\.(?:\d+|\*))?$")
+# Groups are None where the author wrote a wildcard: "*", "v4.*", "v4.*.*"
+_SUPPORTED_RE = re.compile(r"^v?(?:\*+(?:\.\*+)*|(\d+)\.(?:\*+|(\d+)\*?)(?:\.(?:\d+|\*+))?)$")
 
 
 def read_game_version(game_dir: Path) -> GameVersionInfo | None:
@@ -58,7 +59,9 @@ def classify_supported_version(
     sv_match = _SUPPORTED_RE.match(supported_version.strip())
     if not sv_match:
         return "invalid"
-    sv_major, sv_minor = int(sv_match.group(1)), int(sv_match.group(2))
+    # A wildcard part matches whatever the game has
+    sv_major = int(sv_match.group(1) or c_major)
+    sv_minor = int(sv_match.group(2) or c_minor)
 
     if (sv_major, sv_minor) == (c_major, c_minor):
         return "compatible"

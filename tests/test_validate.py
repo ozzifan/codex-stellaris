@@ -67,7 +67,6 @@ def test_cache_unique_tmp_and_version_signals(tmp_path: Path, monkeypatch: pytes
     assert classify_version_detail("v4.4.*", "4.5") == "minor_older"
     assert classify_version_detail("v4.5.*", "4.5") == "compatible"
     assert classify_version_detail("v4.6.*", "4.5") == "newer"
-    assert classify_version_detail("v4.*", "4.5") == "invalid"
     assert classify_version_detail("", "4.5") == "unknown"
 
     # analyze_version_signals: 3.4.5 must NOT match 4.5
@@ -679,7 +678,7 @@ def test_baseline_remaining_checks_and_ro_sqlite(tmp_path: Path):
             registry_id="mod/inv.mod",
             name="Invalid Ver",
             path=dir_inv,
-            supported_version="v4.*",
+            supported_version="v4.x",
         ),
         "mod/new.mod": ModDescriptor(
             registry_id="mod/new.mod",

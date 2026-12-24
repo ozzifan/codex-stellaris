@@ -4,6 +4,9 @@ All notable changes to **Codex: Stellaris** will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- **Wildcard `supported_version` strings (`env.py`, `validate/rules.py`):** Recognise wildcard version declarations such as `v4.*`, `v4.*.*`, `v4.6*`, and `*` as matching the active game's major/minor component instead of flagging them as **Invalid Version** in Load Order and `version_invalid` in the Baseline Health Audit (`v3.*` and `v5.*` still classify as older/newer).
+
 ## [0.1.0-beta.6] - 2026-12-24
 
 Sixth public pre-release, for testing. Python package version `0.1.0b6`.
