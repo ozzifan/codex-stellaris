@@ -37,7 +37,7 @@ def test_discover_descriptors_and_relative_archive_warnings(tmp_path: Path):
     (mod_dir / "a_missing.mod").write_text(
         'name="Missing Archive"\n'
         'archive="mod/missing.zip"\n'
-        'supported_version="v4.*"\n',
+        'supported_version="v4.x"\n',
         encoding="utf-8",
     )
     existing_zip = mod_dir / "present.zip"

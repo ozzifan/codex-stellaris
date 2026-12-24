@@ -135,7 +135,9 @@ def classify_version_detail(supported_version: str | None, compat_version: str |
     sv_match = _SUPPORTED_RE.match(supported_version.strip())
     if not sv_match:
         return "invalid"
-    sv_major, sv_minor = int(sv_match.group(1)), int(sv_match.group(2))
+    # A wildcard part matches whatever the game has
+    sv_major = int(sv_match.group(1) or c_major)
+    sv_minor = int(sv_match.group(2) or c_minor)
 
     if (sv_major, sv_minor) == (c_major, c_minor):
         return "compatible"
