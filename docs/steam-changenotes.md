@@ -110,6 +110,7 @@ characters, and the release check refuses them.
 
 ```text
 [list]
+[*][b]Auto-disable patches when source mods are missing.[/b] When you disable, remove or unsubscribe from a mod that one of your Codex patches tracks, Codex turns that patch off in your active playset without deleting files or affecting other playsets. It warns you if a combo patch still has other active mods, lets you turn the patch back on manually, and Undo brings back both the mod and the patch.
 [*]Patch Builder now groups patches by status (Not Deployed, Unpublished Changes, Deployed not in playset, Deployed), sorts each group alphabetically, counts undeployed patches in the pending badge, and keeps cards in place after Deploy/Undeploy until you reopen the tab or switch playsets.
 [/list]
 ```

@@ -18,6 +18,7 @@ class CreatePlaysetRequest(BaseModel):
 class UpdatePlaysetRequest(BaseModel):
     name: str | None = None
     items: list[Any] | None = None
+    explicitly_enabled_patch_ids: list[str] = Field(default_factory=list)
 
 
 class ImportParadoxRequest(BaseModel):
@@ -309,9 +310,22 @@ class WorkshopSyncSummary(BaseModel):
     backup_dir: str | None = None
 
 
+class AutoDisabledPatchDto(BaseModel):
+    slug: str
+    name: str
+    registry_id: str
+    missing_source_ids: list[str] = Field(default_factory=list)
+    missing_source_names: list[str] = Field(default_factory=list)
+    active_source_ids: list[str] = Field(default_factory=list)
+    active_source_names: list[str] = Field(default_factory=list)
+
+
 class SyncWorkshopResponse(WorkshopSyncSummary):
     reindexed: bool = False
     refreshed_steam_count: int = 0
+    auto_disabled_patches: list[AutoDisabledPatchDto] = Field(default_factory=list)
+    auto_disable_seq: int = 0
+    auto_disable_at: str | None = None
 
 
 class StatusResponse(BaseModel):
@@ -341,6 +355,9 @@ class StatusResponse(BaseModel):
     parse_warnings: list[str] = Field(default_factory=list)
     indexing: dict[str, Any] = Field(default_factory=dict)
     last_workshop_sync: WorkshopSyncSummary | None = None
+    auto_disabled_patches: list[AutoDisabledPatchDto] = Field(default_factory=list)
+    auto_disable_seq: int = 0
+    auto_disable_at: str | None = None
 
 
 class SaveCampaignRequest(BaseModel):

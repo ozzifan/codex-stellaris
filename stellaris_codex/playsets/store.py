@@ -83,12 +83,19 @@ def _item_from_dict(raw: dict[str, Any]) -> PlaysetItem:
 def _playset_from_dict(raw: dict[str, Any]) -> Playset:
     slug = validate_slug(str(raw["slug"]))
     items = [_item_from_dict(item) for item in raw.get("items", [])]
+    raw_overrides = raw.get("missing_dep_override_patch_ids", [])
+    overrides = (
+        [rid for rid in raw_overrides if isinstance(rid, str) and rid]
+        if isinstance(raw_overrides, list)
+        else []
+    )
     return Playset(
         slug=slug,
         name=str(raw.get("name", slug)),
         source=str(raw.get("source", "manual")),
         updated_at=str(raw.get("updated_at", "")),
         items=items,
+        missing_dep_override_patch_ids=overrides,
     )
 
 
@@ -448,6 +455,7 @@ class PlaysetStore:
             source=current.source,
             updated_at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             items=[PlaysetItem(**asdict(item)) for item in target.items],
+            missing_dep_override_patch_ids=list(current.missing_dep_override_patch_ids),
         )
         self.save_playset(restored, create_auto_snapshot=False)
         return restored

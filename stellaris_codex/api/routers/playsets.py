@@ -36,6 +36,10 @@ from stellaris_codex.index.cache import LayerManifest, build_or_load_layer_manif
 from stellaris_codex.index.resolver import VfsLayerInput, WorldIndex, resolve_world_index
 from stellaris_codex.index.vfs import DigestCache
 from stellaris_codex.model.types import ConflictRecord, ModDescriptor, Playset, PlaysetItem
+from stellaris_codex.patch.staleness import (
+    auto_disable_patches_with_missing_sources,
+    reconcile_missing_dep_overrides,
+)
 from stellaris_codex.playsets.diff import diff_playsets
 from stellaris_codex.playsets.mod_records import calculate_link_enforcement
 from stellaris_codex.playsets.paradox_sync import (
@@ -358,6 +362,7 @@ def update_playset(
 
         acyclic_links, link_warnings = state.load_acyclic_links_safe()
         link_moves: list[dict[str, Any]] = []
+        auto_disabled_patches: list[dict[str, Any]] = []
         if req.name is not None:
             ps.name = req.name.strip() or ps.name
         if req.items is not None:
@@ -370,6 +375,34 @@ def update_playset(
             )
             ps.items = enforced_items
             link_moves = [asdict(m) for m in raw_moves]
+            if valid == state.active_slug:
+                try:
+                    try:
+                        raw_items = state.steam_client._load_cache().get("items")
+                        steam_items = raw_items if isinstance(raw_items, dict) else None
+                    except Exception:
+                        steam_items = None
+                    combined_overrides = set(ps.missing_dep_override_patch_ids) | set(
+                        req.explicitly_enabled_patch_ids
+                    )
+                    disabled = auto_disable_patches_with_missing_sources(
+                        ps.items,
+                        state.descriptor_map,
+                        state.workspace,
+                        user_dir=state.paths.user_dir,
+                        explicitly_enabled_patch_ids=combined_overrides,
+                        steam_items_cache=steam_items,
+                    )
+                    ps.missing_dep_override_patch_ids = reconcile_missing_dep_overrides(
+                        ps.items,
+                        state.descriptor_map,
+                        state.workspace,
+                        combined_overrides,
+                        user_dir=state.paths.user_dir,
+                    )
+                    auto_disabled_patches = [d.to_dict() for d in disabled]
+                except Exception as exc:
+                    logger.warning("Auto-disable missing patch deps check failed on save: %s", exc)
         else:
             dups = find_duplicate_mod_registry_ids(ps.items)
             if dups:
@@ -387,6 +420,7 @@ def update_playset(
             **asdict(ps),
             "link_moves": link_moves,
             "link_warnings": link_warnings,
+            "auto_disabled_patches": auto_disabled_patches,
         }
 
 
@@ -1298,6 +1332,7 @@ def sync_workshop(state: CodexState = Depends(get_codex_state)) -> dict[str, Any
         state.last_workshop_sync = sync_res
         state.workshop_sync_warnings = list(sync_res.warnings)
         changed = bool(sync_res.created or sync_res.updated or sync_res.pruned)
+        pre_seq = state._auto_disable_event[0]
         if changed:
             state._reindex_unlocked(
                 full=False,
@@ -1308,6 +1343,7 @@ def sync_workshop(state: CodexState = Depends(get_codex_state)) -> dict[str, Any
         else:
             state._load_acf_times()
             state._refresh_manifest_warnings()
+        post_seq, post_at, post_patches = state._auto_disable_event
         workshop_ids = [d.remote_file_id for d in state.descriptors if d.remote_file_id]
 
     refreshed = state.steam_client.fetch_published_file_details(workshop_ids)
@@ -1328,4 +1364,7 @@ def sync_workshop(state: CodexState = Depends(get_codex_state)) -> dict[str, Any
         "synced_at": sync_res.synced_at,
         "backup_dir": sync_res.backup_dir,
         "warnings": combined_warnings,
+        "auto_disabled_patches": list(post_patches) if post_seq > pre_seq else [],
+        "auto_disable_seq": post_seq if post_seq > pre_seq else pre_seq,
+        "auto_disable_at": post_at if post_seq > pre_seq else None,
     }

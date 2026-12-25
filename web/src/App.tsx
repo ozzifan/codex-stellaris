@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   AlertCircle,
+  AlertTriangle,
   ArrowLeft,
   BookOpen,
   CheckCircle2,
@@ -12,6 +13,7 @@ import {
 } from "lucide-react";
 import { api, ApiError } from "./api/client";
 import type {
+  AutoDisabledPatchDto,
   BaselineReport,
   ConflictRecordDto,
   DisableModResult,
@@ -44,6 +46,7 @@ import { PatchBuilderView } from "./views/PatchBuilderView";
 import { TechWhiteboardView } from "./views/TechWhiteboardView";
 import { ValidateView, type ValidateSubTab } from "./views/ValidateView";
 import { appendLinkMovesSummary, formatLinkMovesSummary } from "./utils/modRecords";
+import { formatAutoDisabledPatchesWarning } from "./utils/autoDisable";
 
 type ActiveTab = "load-order" | "conflicts" | "patches" | "validate" | "catalog";
 
@@ -92,6 +95,26 @@ function readAnnouncedWorkshopSync(): string | null {
 function rememberAnnouncedWorkshopSync(syncedAt: string): void {
   try {
     window.localStorage.setItem(ANNOUNCED_WORKSHOP_SYNC_KEY, syncedAt);
+  } catch {
+    // Storage can be unavailable (private mode); the in-memory ref still prevents repeats.
+  }
+}
+
+const CODEX_PATCH_ID_RE = /^mod\/codex_patch_[^/]+\.mod$/i;
+
+const ANNOUNCED_AUTO_DISABLE_STORAGE_KEY = "codex.announcedAutoDisableAt";
+
+function readAnnouncedAutoDisableAt(): string | null {
+  try {
+    return window.localStorage.getItem(ANNOUNCED_AUTO_DISABLE_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function rememberAnnouncedAutoDisableAt(ts: string): void {
+  try {
+    window.localStorage.setItem(ANNOUNCED_AUTO_DISABLE_STORAGE_KEY, ts);
   } catch {
     // Storage can be unavailable (private mode); the in-memory ref still prevents repeats.
   }
@@ -296,11 +319,14 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
 
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [toast, setToast] = useState<{
-    kind: "ok" | "err";
+    kind: "ok" | "err" | "warn";
     text: string;
     action?: ToastAction;
   } | null>(null);
   const lastNotifiedWorkshopSyncRef = useRef<string | null>(null);
+  const pendingAutoDisabledPatchIdsRef = useRef<Set<string>>(new Set());
+  const lastNotifiedAutoDisableAtRef = useRef<string | null>(null);
+  const serverConfirmedEnabledPatchIdsRef = useRef<Set<string>>(new Set());
 
   const [importOpen, setImportOpen] = useState(false);
   const [importMode, setImportMode] = useState<ImportMode>("paradox");
@@ -368,9 +394,12 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
     [effectiveUiMode, confirmLeaveActiveTab],
   );
 
-  const showToast = useCallback((kind: "ok" | "err", text: string, action?: ToastAction) => {
-    setToast({ kind, text, action });
-  }, []);
+  const showToast = useCallback(
+    (kind: "ok" | "err" | "warn", text: string, action?: ToastAction) => {
+      setToast({ kind, text, action });
+    },
+    [],
+  );
 
   const surfaceModRecordWarnings = useCallback(
     (warnings: string[]) => {
@@ -457,7 +486,8 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
 
   const refreshAll = useCallback(
     async (): Promise<
-      { ok: true; baselineOk: boolean } | { ok: false; error: string; baselineOk: false }
+      | { ok: true; baselineOk: boolean; status: StatusResponse }
+      | { ok: false; error: string; baselineOk: false }
     > => {
       const baselineSeq = ++baselineReqSeqRef.current;
       try {
@@ -515,14 +545,29 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
 
         if (listRes.active_slug) {
           const ps = await api.getPlayset(listRes.active_slug);
+          const confirmedPatches = new Set<string>();
+          for (const item of ps.items) {
+            if (
+              item.type === "mod" &&
+              item.enabled &&
+              item.registry_id &&
+              CODEX_PATCH_ID_RE.test(item.registry_id)
+            ) {
+              confirmedPatches.add(item.registry_id);
+            }
+          }
+          serverConfirmedEnabledPatchIdsRef.current = confirmedPatches;
+          pendingAutoDisabledPatchIdsRef.current.clear();
           activePlaysetRef.current = ps;
           setActivePlayset(ps);
         } else {
+          serverConfirmedEnabledPatchIdsRef.current = new Set();
+          pendingAutoDisabledPatchIdsRef.current.clear();
           activePlaysetRef.current = null;
           setActivePlayset(null);
         }
         setConflictRefreshToken((n) => n + 1);
-        return { ok: true, baselineOk };
+        return { ok: true, baselineOk, status: statusRes };
       } catch (err) {
         const msg = err instanceof ApiError ? err.detail : "Failed to load Codex state.";
         showToast("err", msg);
@@ -538,6 +583,29 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
 
   const refreshAllVoid = useCallback(async () => {
     await refreshAll();
+  }, [refreshAll]);
+
+  const handlePatchBuilderRefresh = useCallback(async (): Promise<{
+    ok: boolean;
+    autoDisabledPatches?: AutoDisabledPatchDto[];
+  }> => {
+    const refreshed = await refreshAll();
+    if (!refreshed.ok) {
+      return { ok: false, autoDisabledPatches: [] };
+    }
+    const at = refreshed.status.auto_disable_at;
+    const disabled = refreshed.status.auto_disabled_patches ?? [];
+    if (
+      at &&
+      disabled.length > 0 &&
+      lastNotifiedAutoDisableAtRef.current !== at &&
+      readAnnouncedAutoDisableAt() !== at
+    ) {
+      lastNotifiedAutoDisableAtRef.current = at;
+      rememberAnnouncedAutoDisableAt(at);
+      return { ok: true, autoDisabledPatches: disabled };
+    }
+    return { ok: true, autoDisabledPatches: [] };
   }, [refreshAll]);
 
   useEffect(() => {
@@ -579,6 +647,24 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
     }
     showToast("ok", `Automatic Workshop sync: ${parts.join(", ")}.`);
   }, [status?.last_workshop_sync, showToast]);
+
+  useEffect(() => {
+    const at = status?.auto_disable_at;
+    const disabled = status?.auto_disabled_patches ?? [];
+    if (!at || disabled.length === 0) return;
+    if (lastNotifiedAutoDisableAtRef.current === at) return;
+    if (readAnnouncedAutoDisableAt() === at) {
+      lastNotifiedAutoDisableAtRef.current = at;
+      return;
+    }
+    void (async () => {
+      const refreshed = await refreshAll();
+      if (!refreshed.ok) return;
+      lastNotifiedAutoDisableAtRef.current = at;
+      rememberAnnouncedAutoDisableAt(at);
+      showToast("warn", formatAutoDisabledPatchesWarning(disabled));
+    })();
+  }, [status?.auto_disable_at, status?.auto_disabled_patches, refreshAll, showToast]);
 
   useEffect(() => {
     setSelectedConflict(null);
@@ -766,6 +852,8 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
         optimistic?: boolean;
         requireBaselineOk?: boolean;
         draggedRegistryId?: string;
+        explicitlyEnabledPatchIds?: string[];
+        deferAutoDisableToast?: boolean;
       },
     ): Promise<DisableModResult> => {
       const prevPlayset = activePlaysetRef.current;
@@ -773,12 +861,30 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
         return { ok: false, error: "No active playset." };
       }
       const seq = ++updateSeqRef.current;
+      const explicitOverrideIds = options?.explicitlyEnabledPatchIds ?? [];
+      const explicitOverrideSet = new Set(explicitOverrideIds);
+      const explicitReEnabled = new Set<string>(explicitOverrideIds);
+      if (!options?.explicitlyEnabledPatchIds) {
+        for (const item of items) {
+          if (
+            item.type === "mod" &&
+            item.enabled &&
+            item.registry_id &&
+            CODEX_PATCH_ID_RE.test(item.registry_id) &&
+            !serverConfirmedEnabledPatchIdsRef.current.has(item.registry_id) &&
+            !pendingAutoDisabledPatchIdsRef.current.has(item.registry_id)
+          ) {
+            explicitReEnabled.add(item.registry_id);
+          }
+        }
+      }
+      const shouldForceDisabled = (regId: string) =>
+        pendingDisabledIdsRef.current.has(regId) ||
+        (pendingAutoDisabledPatchIdsRef.current.has(regId) && !explicitOverrideSet.has(regId));
       const nextItems =
-        pendingDisabledIdsRef.current.size > 0
+        pendingDisabledIdsRef.current.size > 0 || pendingAutoDisabledPatchIdsRef.current.size > 0
           ? items.map((item) =>
-              item.type === "mod" &&
-              item.registry_id &&
-              pendingDisabledIdsRef.current.has(item.registry_id)
+              item.type === "mod" && item.registry_id && shouldForceDisabled(item.registry_id)
                 ? { ...item, enabled: false }
                 : item,
             )
@@ -790,7 +896,21 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
         setActivePlayset(optimisticPlayset);
       }
       try {
-        const res = await api.updatePlayset(prevPlayset.slug, { items: nextItems });
+        const explicitlyEnabledPatchIds = Array.from(explicitReEnabled);
+        const payload: {
+          items: PlaysetItemDto[];
+          explicitly_enabled_patch_ids?: string[];
+        } = { items: nextItems };
+        if (explicitlyEnabledPatchIds.length > 0) {
+          payload.explicitly_enabled_patch_ids = explicitlyEnabledPatchIds;
+        }
+        const res = await api.updatePlayset(prevPlayset.slug, payload);
+        const autoDisabled = res.auto_disabled_patches ?? [];
+        if (autoDisabled.length > 0) {
+          for (const p of autoDisabled) {
+            pendingAutoDisabledPatchIdsRef.current.add(p.registry_id);
+          }
+        }
         if (seq !== updateSeqRef.current) {
           return { ok: false, error: "Update was superseded by a newer change." };
         }
@@ -801,15 +921,21 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
         if (res.link_warnings && res.link_warnings.length > 0) {
           surfaceModRecordWarnings(res.link_warnings);
         }
+        const autoWarn =
+          autoDisabled.length > 0 && !options?.deferAutoDisableToast
+            ? formatAutoDisabledPatchesWarning(autoDisabled)
+            : "";
         if (res.link_moves && res.link_moves.length > 0) {
           const directMove = options?.draggedRegistryId
             ? res.link_moves.find((m) => m.registry_id === options.draggedRegistryId)
             : undefined;
           if (directMove) {
             const linkCount = modRecordsRef.current[directMove.registry_id]?.load_after.length ?? 0;
-            const text = `Kept ${directMove.mod_name} below ${directMove.anchor_mod_name} (linked)`;
+            const baseText = `Kept ${directMove.mod_name} below ${directMove.anchor_mod_name} (linked)`;
+            const text = autoWarn ? `${baseText} ${autoWarn}` : baseText;
+            const kind = autoWarn ? "warn" : "ok";
             if (linkCount === 1) {
-              showToast("ok", text, {
+              showToast(kind, text, {
                 label: "Remove link",
                 onClick: async () => {
                   try {
@@ -831,19 +957,26 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
                 },
               });
             } else {
-              showToast("ok", text, {
+              showToast(kind, text, {
                 label: "Manage links",
                 onClick: () => setInspectedModId(directMove.registry_id),
               });
             }
           } else {
-            showToast("ok", formatLinkMovesSummary(res.link_moves));
+            const baseText = formatLinkMovesSummary(res.link_moves);
+            showToast(autoWarn ? "warn" : "ok", autoWarn ? `${baseText} ${autoWarn}` : baseText);
           }
+        } else if (autoWarn) {
+          showToast("warn", autoWarn);
         }
         if (options?.requireBaselineOk && !refreshed.baselineOk) {
-          return { ok: false, error: "Failed to refresh baseline health." };
+          return {
+            ok: false,
+            error: "Failed to refresh baseline health.",
+            autoDisabledPatches: autoDisabled,
+          };
         }
-        return { ok: true };
+        return { ok: true, autoDisabledPatches: autoDisabled };
       } catch (err) {
         const msg = err instanceof ApiError ? err.detail : "Failed to save load order.";
         showToast("err", msg);
@@ -899,6 +1032,7 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
         res = await handleUpdateItems(nextItems, {
           optimistic: false,
           requireBaselineOk: true,
+          deferAutoDisableToast: true,
         });
       } finally {
         pendingDisabledIdsRef.current.delete(registryId);
@@ -910,7 +1044,7 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
 
       const targetSlug = current.slug;
       if (activePlaysetRef.current?.slug !== targetSlug) {
-        return { ok: true };
+        return { ok: true, autoDisabledPatches: res.autoDisabledPatches };
       }
       const stillEnabled = activePlaysetRef.current.items.some(
         (item) => item.type === "mod" && item.registry_id === registryId && item.enabled,
@@ -924,7 +1058,15 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
 
       setConflictActionToken((n) => n + 1);
       const modName = mods.find((m) => m.registry_id === registryId)?.name ?? registryId;
-      showToast("ok", `Disabled "${modName}" in "${current.name}".`, {
+      const autoDisabled = res.autoDisabledPatches ?? [];
+      const autoDisabledIds = autoDisabled.map((p) => p.registry_id);
+      const autoDisabledIdSet = new Set(autoDisabledIds);
+      const toastKind = autoDisabled.length > 0 ? "warn" : "ok";
+      const toastText =
+        autoDisabled.length > 0
+          ? `Disabled "${modName}" in "${current.name}". ${formatAutoDisabledPatchesWarning(autoDisabled)}`
+          : `Disabled "${modName}" in "${current.name}".`;
+      showToast(toastKind, toastText, {
         label: "Undo",
         onClick: async () => {
           if (pendingDisabledIdsRef.current.has(registryId)) {
@@ -937,15 +1079,19 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
             return;
           }
           const restoredItems = latest.items.map((item) =>
-            item.type === "mod" && item.registry_id === registryId
+            item.type === "mod" &&
+            item.registry_id &&
+            (item.registry_id === registryId || autoDisabledIdSet.has(item.registry_id))
               ? { ...item, enabled: true }
               : item,
           );
-          await handleUpdateItems(restoredItems);
+          await handleUpdateItems(restoredItems, {
+            explicitlyEnabledPatchIds: autoDisabledIds,
+          });
         },
       });
 
-      return { ok: true };
+      return { ok: true, autoDisabledPatches: autoDisabled };
     },
     [handleUpdateItems, mods, showToast],
   );
@@ -997,12 +1143,15 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
       simCursor += 1;
     }
 
-    const res = await handleUpdateItems(nextItems);
+    const res = await handleUpdateItems(nextItems, { deferAutoDisableToast: true });
     if (res.ok) {
-      showToast(
-        "ok",
-        `Applied simulated load order (${simulatedEnabledOrder.length} enabled mods) to "${activePlayset.name}".`,
-      );
+      const baseMsg = `Applied simulated load order (${simulatedEnabledOrder.length} enabled mods) to "${activePlayset.name}".`;
+      const autoDisabled = res.autoDisabledPatches ?? [];
+      if (autoDisabled.length > 0) {
+        showToast("warn", `${baseMsg} ${formatAutoDisabledPatchesWarning(autoDisabled)}`);
+      } else {
+        showToast("ok", baseMsg);
+      }
     }
   };
 
@@ -1028,6 +1177,16 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
         lastNotifiedWorkshopSyncRef.current = res.synced_at;
         rememberAnnouncedWorkshopSync(res.synced_at);
       }
+      const autoDisabled = res.auto_disabled_patches ?? [];
+      const shouldWarnAutoDisable = Boolean(
+        res.auto_disable_at &&
+          res.auto_disable_at !== lastNotifiedAutoDisableAtRef.current &&
+          autoDisabled.length > 0,
+      );
+      if (shouldWarnAutoDisable && res.auto_disable_at) {
+        lastNotifiedAutoDisableAtRef.current = res.auto_disable_at;
+        rememberAnnouncedAutoDisableAt(res.auto_disable_at);
+      }
       await refreshAll();
       void fetchModSuggestions();
       const parts: string[] = [];
@@ -1036,16 +1195,14 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
       if (res.pruned.length > 0) parts.push(`${res.pruned.length} pruned`);
       const warnSuffix =
         res.warnings.length > 0 ? ` (${res.warnings.length} warning(s))` : "";
-      if (parts.length > 0) {
-        showToast(
-          "ok",
-          `Synced Workshop: ${parts.join(", ")} (${res.unchanged_count} unchanged).${warnSuffix}`,
-        );
+      const baseMsg =
+        parts.length > 0
+          ? `Synced Workshop: ${parts.join(", ")} (${res.unchanged_count} unchanged).${warnSuffix}`
+          : `Workshop up to date (${res.unchanged_count} mod(s)).${warnSuffix}`;
+      if (shouldWarnAutoDisable) {
+        showToast("warn", `${baseMsg} ${formatAutoDisabledPatchesWarning(autoDisabled)}`);
       } else {
-        showToast(
-          "ok",
-          `Workshop up to date (${res.unchanged_count} mod(s)).${warnSuffix}`,
-        );
+        showToast("ok", baseMsg);
       }
     } catch (err) {
       showToast("err", err instanceof ApiError ? err.detail : "Workshop sync failed.");
@@ -1106,12 +1263,16 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
             className={`flex items-center justify-between gap-3 rounded-lg border px-4 py-2.5 text-xs ${
               toast.kind === "ok"
                 ? "border-emerald-500/40 bg-emerald-950/50 text-emerald-200"
-                : "border-rose-500/40 bg-rose-950/50 text-rose-200"
+                : toast.kind === "warn"
+                  ? "border-amber-500/40 bg-amber-950/50 text-amber-200"
+                  : "border-rose-500/40 bg-rose-950/50 text-rose-200"
             }`}
           >
             <div className="flex items-center gap-2">
               {toast.kind === "ok" ? (
                 <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+              ) : toast.kind === "warn" ? (
+                <AlertTriangle className="h-4 w-4 text-amber-400" />
               ) : (
                 <AlertCircle className="h-4 w-4 text-rose-400" />
               )}
@@ -1334,7 +1495,7 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
             enabledModIds={enabledModIds}
             activePlaysetSlug={activePlayset?.slug ?? null}
             paradoxStatus={paradoxStatus}
-            onRefresh={refreshAllVoid}
+            onRefresh={handlePatchBuilderRefresh}
             onToast={showToast}
             onDirtyChange={setPatchEditorDirty}
           />

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
 import { api, ApiError } from "../api/client";
 import type {
+  AutoDisabledPatchDto,
   BaselineReport,
   ConflictRecordDto,
   ModSummary,
@@ -48,6 +49,11 @@ vi.mock("../api/client", () => {
       getModDetail: vi.fn(),
       listPatches: vi.fn(),
       getPatch: vi.fn(),
+      deployPatch: vi.fn(),
+      undeployPatch: vi.fn(),
+      deletePatch: vi.fn(),
+      listPlaysetSnapshots: vi.fn(),
+      restorePlaysetSnapshot: vi.fn(),
       fetchValidateBaseline: vi.fn(),
       listConflicts: vi.fn(),
       acceptConflicts: vi.fn(),
@@ -2558,5 +2564,601 @@ describe("Simple/Advanced UI mode", () => {
     expect(
       screen.getByTitle("2 patch(es) not deployed or with unpublished changes"),
     ).toBeInTheDocument();
+  });
+
+  describe("auto-disable patches when tracked source mods are missing", () => {
+    beforeEach(() => {
+      window.localStorage.setItem("codex.uiMode", "advanced");
+    });
+
+    const PATCH_REG = "mod/codex_patch_my-patch.mod";
+    const PATCH_MOD: ModSummary = {
+      ...SAMPLE_MOD,
+      registry_id: PATCH_REG,
+      name: "My Patch",
+      remote_file_id: null,
+    };
+
+    const BETA_MOD: ModSummary = {
+      ...SAMPLE_MOD,
+      registry_id: "mod_2",
+      name: "Beta Mod",
+      remote_file_id: "67890",
+    };
+
+    function makeBaselineWithMod1Finding(): BaselineReport {
+      return {
+        summary: {
+          errors: 0,
+          warnings: 1,
+          infos: 0,
+          total_findings: 1,
+          health_score: 95,
+        },
+        counts_by_code: { major_version_older: 1 },
+        findings: [
+          {
+            finding_id: "f_ver_1",
+            code: "major_version_older",
+            severity: "warning",
+            category: "compatibility",
+            title: "Alpha Mod outdated",
+            detail: "Targets older major version.",
+            registry_ids: ["mod_1"],
+            suggested_action: "",
+            ignored: false,
+          },
+        ],
+        error_log_mtime: null,
+      };
+    }
+
+    function makePlayset(items: PlaysetDetail["items"]): PlaysetDetail {
+      return { ...SAMPLE_PLAYSET, items };
+    }
+
+    function modItem(registry_id: string, enabled: boolean): PlaysetDetail["items"][number] {
+      return {
+        type: "mod",
+        registry_id,
+        enabled,
+        note: "",
+        id: null,
+        title: null,
+        collapsed: false,
+        color: null,
+      };
+    }
+
+    it("1. simple auto-disable on inline Disable shows a single amber warn toast with Undo", async () => {
+      const adp: AutoDisabledPatchDto = {
+        slug: "my-patch",
+        name: "My Patch",
+        registry_id: PATCH_REG,
+        missing_source_ids: ["mod_1"],
+        missing_source_names: ["Alpha Mod"],
+        active_source_ids: [],
+        active_source_names: [],
+      };
+      const initial = makePlayset([modItem("mod_1", true), modItem(PATCH_REG, true)]);
+      const afterDisable = makePlayset([modItem("mod_1", false), modItem(PATCH_REG, false)]);
+
+      vi.mocked(api.getStatus).mockResolvedValue(makeStatus());
+      vi.mocked(api.listMods).mockResolvedValue({ mods: [SAMPLE_MOD, PATCH_MOD] });
+      vi.mocked(api.getPlayset)
+        .mockResolvedValueOnce(initial)
+        .mockResolvedValue(afterDisable);
+      vi.mocked(api.updatePlayset).mockResolvedValueOnce({
+        ...afterDisable,
+        auto_disabled_patches: [adp],
+      });
+      vi.mocked(api.fetchValidateBaseline).mockResolvedValue(makeBaselineWithMod1Finding());
+
+      render(<App />);
+      expect(await screen.findByText("Alpha Mod")).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("tab", { name: /Validate/i }));
+      fireEvent.click(await screen.findByRole("button", { name: /^Disable$/i }));
+
+      const toast = await screen.findByRole("status");
+      expect(toast.className).toContain("amber");
+      expect(toast).toHaveTextContent(
+        'Disabled "Alpha Mod" in "Default Playset". Disabled patch "My Patch" (missing source mod: Alpha Mod).',
+      );
+      expect(screen.getByRole("button", { name: "Undo" })).toBeInTheDocument();
+    });
+
+    it("2. combo-patch auto-disable includes active dependency warning", async () => {
+      const adp: AutoDisabledPatchDto = {
+        slug: "combo-patch",
+        name: "Combo Patch",
+        registry_id: "mod/codex_patch_combo-patch.mod",
+        missing_source_ids: ["mod_1"],
+        missing_source_names: ["Alpha Mod"],
+        active_source_ids: ["mod_2"],
+        active_source_names: ["Beta Mod"],
+      };
+      const initial = makePlayset([
+        modItem("mod_1", true),
+        modItem("mod_2", true),
+        modItem(adp.registry_id, true),
+      ]);
+      const afterDisable = makePlayset([
+        modItem("mod_1", false),
+        modItem("mod_2", true),
+        modItem(adp.registry_id, false),
+      ]);
+
+      vi.mocked(api.getStatus).mockResolvedValue(makeStatus());
+      vi.mocked(api.listMods).mockResolvedValue({
+        mods: [SAMPLE_MOD, BETA_MOD, { ...PATCH_MOD, registry_id: adp.registry_id, name: adp.name }],
+      });
+      vi.mocked(api.getPlayset)
+        .mockResolvedValueOnce(initial)
+        .mockResolvedValue(afterDisable);
+      vi.mocked(api.updatePlayset).mockResolvedValueOnce({
+        ...afterDisable,
+        auto_disabled_patches: [adp],
+      });
+      vi.mocked(api.fetchValidateBaseline).mockResolvedValue(makeBaselineWithMod1Finding());
+
+      render(<App />);
+      expect(await screen.findByText("Alpha Mod")).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("tab", { name: /Validate/i }));
+      fireEvent.click(await screen.findByRole("button", { name: /^Disable$/i }));
+
+      const toast = await screen.findByRole("status");
+      expect(toast.className).toContain("amber");
+      expect(toast).toHaveTextContent(
+        'Disabled patch "Combo Patch" (missing: Alpha Mod). Warning: it still has active dependencies (Beta Mod).',
+      );
+    });
+
+    it("3. truncates 3 auto-disabled patches to first 2 + 'and 1 more' and notes active dependencies", async () => {
+      const adps: AutoDisabledPatchDto[] = [
+        {
+          slug: "p1",
+          name: "Patch One",
+          registry_id: "mod/codex_patch_p1.mod",
+          missing_source_ids: ["mod_1"],
+          missing_source_names: ["Alpha Mod"],
+          active_source_ids: [],
+          active_source_names: [],
+        },
+        {
+          slug: "p2",
+          name: "Patch Two",
+          registry_id: "mod/codex_patch_p2.mod",
+          missing_source_ids: ["mod_1"],
+          missing_source_names: ["Alpha Mod"],
+          active_source_ids: ["mod_2"],
+          active_source_names: ["Beta Mod"],
+        },
+        {
+          slug: "p3",
+          name: "Patch Three",
+          registry_id: "mod/codex_patch_p3.mod",
+          missing_source_ids: ["mod_1"],
+          missing_source_names: ["Alpha Mod"],
+          active_source_ids: [],
+          active_source_names: [],
+        },
+      ];
+      const initial = makePlayset([
+        modItem("mod_1", true),
+        modItem("mod_2", true),
+        modItem(adps[0].registry_id, true),
+        modItem(adps[1].registry_id, true),
+        modItem(adps[2].registry_id, true),
+      ]);
+      const afterDisable = makePlayset([
+        modItem("mod_1", false),
+        modItem("mod_2", true),
+        modItem(adps[0].registry_id, false),
+        modItem(adps[1].registry_id, false),
+        modItem(adps[2].registry_id, false),
+      ]);
+
+      vi.mocked(api.getStatus).mockResolvedValue(makeStatus());
+      vi.mocked(api.listMods).mockResolvedValue({ mods: [SAMPLE_MOD, BETA_MOD] });
+      vi.mocked(api.getPlayset)
+        .mockResolvedValueOnce(initial)
+        .mockResolvedValue(afterDisable);
+      vi.mocked(api.updatePlayset).mockResolvedValueOnce({
+        ...afterDisable,
+        auto_disabled_patches: adps,
+      });
+      vi.mocked(api.fetchValidateBaseline).mockResolvedValue(makeBaselineWithMod1Finding());
+
+      render(<App />);
+      expect(await screen.findByText("Alpha Mod")).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("tab", { name: /Validate/i }));
+      fireEvent.click(await screen.findByRole("button", { name: /^Disable$/i }));
+
+      const toast = await screen.findByRole("status");
+      expect(toast.className).toContain("amber");
+      expect(toast).toHaveTextContent(
+        'Disabled 3 patches ("Patch One", "Patch Two", and 1 more) due to missing source mods. Warning: some still have active dependencies.',
+      );
+    });
+
+    it("4. inline Disable toast Undo re-enables both mod and auto-disabled patch with explicitly_enabled_patch_ids", async () => {
+      const adp: AutoDisabledPatchDto = {
+        slug: "my-patch",
+        name: "My Patch",
+        registry_id: PATCH_REG,
+        missing_source_ids: ["mod_1"],
+        missing_source_names: ["Alpha Mod"],
+        active_source_ids: [],
+        active_source_names: [],
+      };
+      const initial = makePlayset([modItem("mod_1", true), modItem(PATCH_REG, true)]);
+      const afterDisable = makePlayset([modItem("mod_1", false), modItem(PATCH_REG, false)]);
+
+      vi.mocked(api.getStatus).mockResolvedValue(makeStatus());
+      vi.mocked(api.listMods).mockResolvedValue({ mods: [SAMPLE_MOD, PATCH_MOD] });
+      vi.mocked(api.getPlayset)
+        .mockResolvedValueOnce(initial)
+        .mockResolvedValueOnce(afterDisable)
+        .mockResolvedValue(initial);
+      vi.mocked(api.updatePlayset)
+        .mockResolvedValueOnce({ ...afterDisable, auto_disabled_patches: [adp] })
+        .mockResolvedValueOnce(initial);
+      vi.mocked(api.fetchValidateBaseline).mockResolvedValue(makeBaselineWithMod1Finding());
+
+      render(<App />);
+      expect(await screen.findByText("Alpha Mod")).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("tab", { name: /Validate/i }));
+      fireEvent.click(await screen.findByRole("button", { name: /^Disable$/i }));
+
+      const undoBtn = await screen.findByRole("button", { name: "Undo" });
+      fireEvent.click(undoBtn);
+
+      await waitFor(() => {
+        expect(api.updatePlayset).toHaveBeenLastCalledWith("default", {
+          items: initial.items,
+          explicitly_enabled_patch_ids: [PATCH_REG],
+        });
+      });
+    });
+
+    it("5. snapshot Undo ('Undo / Toggle Last') restores both mod and auto-disabled patch in Load Order", async () => {
+      const afterDisable = makePlayset([modItem("mod_1", false), modItem(PATCH_REG, false)]);
+      const restored = makePlayset([modItem("mod_1", true), modItem(PATCH_REG, true)]);
+
+      vi.mocked(api.getStatus).mockResolvedValue(makeStatus());
+      vi.mocked(api.listMods).mockResolvedValue({ mods: [SAMPLE_MOD, PATCH_MOD] });
+      vi.mocked(api.getPlayset)
+        .mockResolvedValueOnce(afterDisable)
+        .mockResolvedValue(restored);
+      vi.mocked(api.listPlaysetSnapshots).mockResolvedValue({
+        slug: "default",
+        snapshots: [
+          {
+            snapshot_id: "snap_1",
+            slug: "default",
+            name: "Default Playset",
+            reason: "auto_edit",
+            label: "Before edit",
+            created_at: "2026-12-25T00:00:00Z",
+            mod_count: 2,
+            enabled_count: 2,
+            items: restored.items,
+          },
+        ],
+      });
+      vi.mocked(api.restorePlaysetSnapshot).mockResolvedValue({
+        restored_snapshot_id: "snap_1",
+        playset: restored,
+      });
+
+      render(<App />);
+      expect(await screen.findByText("My Patch")).toBeInTheDocument();
+
+      const undoLastBtn = screen.getByRole("button", { name: "Undo / Toggle Last" });
+      fireEvent.click(undoLastBtn);
+
+      await waitFor(() => {
+        expect(api.restorePlaysetSnapshot).toHaveBeenCalledWith("default", "snap_1");
+      });
+
+      await waitFor(() => {
+        const modRow = screen.getByText("Alpha Mod").closest("tr") ?? screen.getByText("Alpha Mod").closest("div");
+        const patchRow = screen.getByText("My Patch").closest("tr") ?? screen.getByText("My Patch").closest("div");
+        expect(modRow).toBeTruthy();
+        expect(patchRow).toBeTruthy();
+        const checkboxes = screen.getAllByRole("checkbox");
+        expect(checkboxes.filter((cb) => (cb as HTMLInputElement).checked).length).toBeGreaterThanOrEqual(2);
+      });
+    });
+
+    it("6. guards stale echo and tracks explicit re-enable intent accurately", async () => {
+      const adp: AutoDisabledPatchDto = {
+        slug: "my-patch",
+        name: "My Patch",
+        registry_id: PATCH_REG,
+        missing_source_ids: ["mod_1"],
+        missing_source_names: ["Alpha Mod"],
+        active_source_ids: [],
+        active_source_names: [],
+      };
+      const initial = makePlayset([
+        modItem("mod_1", true),
+        modItem("mod_2", true),
+        modItem(PATCH_REG, true),
+      ]);
+      const patchDisabled = makePlayset([
+        modItem("mod_1", false),
+        modItem("mod_2", false),
+        modItem(PATCH_REG, false),
+      ]);
+      const patchReenabled = makePlayset([
+        modItem("mod_1", false),
+        modItem("mod_2", false),
+        modItem(PATCH_REG, true),
+      ]);
+
+      let resolveFirst: (val: PlaysetDetail) => void = () => {};
+      let resolveSecond: (val: PlaysetDetail) => void = () => {};
+      let callCount = 0;
+
+      vi.mocked(api.getStatus).mockResolvedValue(makeStatus());
+      vi.mocked(api.listMods).mockResolvedValue({ mods: [SAMPLE_MOD, BETA_MOD, PATCH_MOD] });
+      vi.mocked(api.getPlayset).mockResolvedValue(initial);
+      vi.mocked(api.updatePlayset).mockImplementation(() => {
+        callCount += 1;
+        if (callCount === 1) {
+          return new Promise<PlaysetDetail>((resolve) => {
+            resolveFirst = resolve;
+          });
+        }
+        if (callCount === 2) {
+          return new Promise<PlaysetDetail>((resolve) => {
+            resolveSecond = resolve;
+          });
+        }
+        return Promise.resolve(patchDisabled);
+      });
+
+      render(<App />);
+      expect(await screen.findByText("Alpha Mod")).toBeInTheDocument();
+
+      // (a) & (b): Toggle mod_1 off (save 1 in flight), then mod_2 off (save 2 in flight)
+      const mod1Toggle = screen.getByLabelText("Enable Alpha Mod");
+      const mod2Toggle = screen.getByLabelText("Enable Beta Mod");
+      fireEvent.click(mod1Toggle);
+      fireEvent.click(mod2Toggle);
+
+      await waitFor(() => {
+        expect(api.updatePlayset).toHaveBeenCalledTimes(2);
+      });
+      // (b) Save 2 payload has no explicitly_enabled_patch_ids
+      const secondPayload = vi.mocked(api.updatePlayset).mock.calls[1][1];
+      expect(secondPayload.explicitly_enabled_patch_ids).toBeUndefined();
+
+      // Save 1 lands stale with auto_disabled_patches: [PATCH_REG]
+      resolveFirst({ ...patchDisabled, auto_disabled_patches: [adp] });
+      // Wait for save 1's promise continuation to record PATCH_REG in pendingAutoDisabledPatchIdsRef
+      await Promise.resolve();
+      await Promise.resolve();
+      // Save 3 before refreshAll clears pendingAutoDisabledPatchIdsRef:
+      // Toggle mod_1 again while patch is still enabled in UI optimistic state
+      vi.mocked(api.getPlayset).mockResolvedValue(patchDisabled);
+      fireEvent.click(mod1Toggle);
+      await waitFor(() => {
+        expect(api.updatePlayset).toHaveBeenCalledTimes(3);
+      });
+      // (a) Save 3 forces patch to enabled: false and has NO explicitly_enabled_patch_ids
+      const thirdPayload = vi.mocked(api.updatePlayset).mock.calls[2][1];
+      const thirdPatch = thirdPayload.items?.find((i) => i.registry_id === PATCH_REG);
+      expect(thirdPatch?.enabled).toBe(false);
+      expect(thirdPayload.explicitly_enabled_patch_ids).toBeUndefined();
+
+      // Now let save 2 resolve (stale)
+      resolveSecond(patchDisabled);
+
+      // (c) Explicit checkbox re-enable sends explicitly_enabled_patch_ids: [PATCH_REG]
+      const patchToggle = await screen.findByLabelText("Enable My Patch");
+      await waitFor(() => {
+        expect(patchToggle).not.toBeChecked();
+      });
+      vi.mocked(api.getPlayset).mockResolvedValue(patchReenabled);
+      vi.mocked(api.updatePlayset).mockResolvedValueOnce(patchReenabled);
+      fireEvent.click(patchToggle);
+      await waitFor(() => {
+        expect(api.updatePlayset).toHaveBeenCalledTimes(4);
+      });
+      const fourthPayload = vi.mocked(api.updatePlayset).mock.calls[3][1];
+      expect(fourthPayload.explicitly_enabled_patch_ids).toEqual([PATCH_REG]);
+
+      // Unrelated save afterward has NO explicitly_enabled_patch_ids
+      vi.mocked(api.updatePlayset).mockResolvedValueOnce(patchReenabled);
+      fireEvent.click(screen.getByLabelText("Enable Alpha Mod"));
+      await waitFor(() => {
+        expect(api.updatePlayset).toHaveBeenCalledTimes(5);
+      });
+      const fifthPayload = vi.mocked(api.updatePlayset).mock.calls[4][1];
+      expect(fifthPayload.explicitly_enabled_patch_ids).toBeUndefined();
+    });
+
+    it("7. background re-index completion toasts once per auto_disable_at, refreshes checkbox, and dedupes across reload", async () => {
+      const adp: AutoDisabledPatchDto = {
+        slug: "my-patch",
+        name: "My Patch",
+        registry_id: PATCH_REG,
+        missing_source_ids: ["mod_1"],
+        missing_source_names: ["Alpha Mod"],
+        active_source_ids: [],
+        active_source_names: [],
+      };
+      const ts = "2026-12-25T01:02:03Z";
+      const enabledPlayset = makePlayset([modItem(PATCH_REG, true)]);
+      const disabledPlayset = makePlayset([modItem(PATCH_REG, false)]);
+
+      vi.mocked(api.listMods).mockResolvedValue({ mods: [SAMPLE_MOD, PATCH_MOD] });
+      vi.mocked(api.getStatus).mockResolvedValue(
+        makeStatus({
+          auto_disable_seq: 1,
+          auto_disable_at: ts,
+          auto_disabled_patches: [adp],
+        }),
+      );
+      vi.mocked(api.getPlayset)
+        .mockResolvedValueOnce(enabledPlayset)
+        .mockResolvedValue(disabledPlayset);
+
+      const { unmount } = render(<App />);
+      const toast = await screen.findByRole("status");
+      expect(toast.className).toContain("amber");
+      expect(toast).toHaveTextContent('Disabled patch "My Patch" (missing source mod: Alpha Mod).');
+      expect(window.localStorage.getItem("codex.announcedAutoDisableAt")).toBe(ts);
+
+      await waitFor(() => {
+        expect(screen.getByLabelText("Enable My Patch")).not.toBeChecked();
+      });
+
+      // Reload with localStorage already populated stays quiet
+      unmount();
+      vi.mocked(api.getPlayset).mockResolvedValue(disabledPlayset);
+      render(<App />);
+      expect(await screen.findByText("My Patch")).toBeInTheDocument();
+      expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    });
+
+    it("8. Sync Workshop shows a single warn toast and does not duplicate on status poll", async () => {
+      const adp: AutoDisabledPatchDto = {
+        slug: "my-patch",
+        name: "My Patch",
+        registry_id: PATCH_REG,
+        missing_source_ids: ["mod/ugc_111.mod"],
+        missing_source_names: ["Steam Mod Title"],
+        active_source_ids: [],
+        active_source_names: [],
+      };
+      const ts = "2026-12-25T02:03:04Z";
+      const disabledPlayset = makePlayset([modItem(PATCH_REG, false)]);
+
+      vi.mocked(api.listMods).mockResolvedValue({ mods: [SAMPLE_MOD, PATCH_MOD] });
+      vi.mocked(api.getPlayset).mockResolvedValue(disabledPlayset);
+      vi.mocked(api.getStatus).mockResolvedValue(makeStatus());
+      vi.mocked(api.syncWorkshop).mockResolvedValue({
+        created: [],
+        updated: [],
+        pruned: ["mod/ugc_111.mod"],
+        unchanged_count: 1,
+        metadata_drift: [],
+        skipped_non_mods: [],
+        warnings: [],
+        synced_at: ts,
+        reindexed: true,
+        refreshed_steam_count: 0,
+        auto_disabled_patches: [adp],
+        auto_disable_seq: 1,
+        auto_disable_at: ts,
+      });
+
+      render(<App />);
+      expect(await screen.findByText("My Patch")).toBeInTheDocument();
+
+      vi.mocked(api.getStatus).mockResolvedValue(
+        makeStatus({
+          auto_disable_seq: 1,
+          auto_disable_at: ts,
+          auto_disabled_patches: [adp],
+        }),
+      );
+      fireEvent.click(screen.getByRole("button", { name: /Sync Workshop/i }));
+      const toast = await screen.findByRole("status");
+      expect(toast.className).toContain("amber");
+      expect(toast).toHaveTextContent("Synced Workshop: 1 pruned");
+      expect(toast).toHaveTextContent(
+        'Disabled patch "My Patch" (missing source mod: Steam Mod Title).',
+      );
+      expect(window.localStorage.getItem("codex.announcedAutoDisableAt")).toBe(ts);
+    });
+
+    it("9. Patch Builder deploy shows a single warn toast when post-deploy reindex auto-disables the patch", async () => {
+      const adp: AutoDisabledPatchDto = {
+        slug: "my-patch",
+        name: "My Patch",
+        registry_id: PATCH_REG,
+        missing_source_ids: ["mod_1"],
+        missing_source_names: ["Alpha Mod"],
+        active_source_ids: [],
+        active_source_names: [],
+      };
+      const ts = "2026-12-25T03:04:05Z";
+      const patchSummary: PatchSummary = {
+        slug: "my-patch",
+        name: "My Patch",
+        description: "",
+        supported_version: "4.6.*",
+        tags: [],
+        entry_count: 1,
+        latest_sha: "aaa",
+        last_deployed_sha: null,
+        deployed: false,
+        needs_deploy: false,
+        registry_id: PATCH_REG,
+      };
+
+      window.localStorage.setItem("codex.uiMode", "advanced");
+      vi.mocked(api.listMods).mockResolvedValue({ mods: [SAMPLE_MOD] });
+      vi.mocked(api.listPatches).mockResolvedValue({ patches: [patchSummary] });
+      vi.mocked(api.getPatch).mockResolvedValue({
+        meta: {
+          slug: "my-patch",
+          name: "My Patch",
+          description: "",
+          supported_version: "4.6.*",
+          tags: [],
+          created_at: "2026-12-25T00:00:00Z",
+          updated_at: "2026-12-25T00:00:00Z",
+        },
+        entries: [],
+        files: [],
+        latest_sha: "aaa",
+        last_deployed_sha: null,
+        deployed: false,
+        needs_deploy: false,
+        registry_id: PATCH_REG,
+      });
+      vi.mocked(api.getStatus).mockResolvedValue(makeStatus());
+      vi.mocked(api.deployPatch).mockResolvedValue({
+        deployed: true,
+        slug: "my-patch",
+        registry_id: PATCH_REG,
+        target_dir: "/user/mod/codex_patch_my-patch",
+        mod_file: "/user/mod/codex_patch_my-patch.mod",
+        last_deployed_sha: "aaa",
+        last_deployed_at: "2026-12-25T03:04:05Z",
+        link_moves: [],
+        link_warnings: [],
+      });
+
+      render(<App />);
+      const patchTab = await screen.findByRole("tab", { name: /Patch Builder/i });
+      fireEvent.click(patchTab);
+
+      const deployBtn = await screen.findByRole("button", { name: /^Deploy$/i });
+      vi.mocked(api.getStatus).mockResolvedValue(
+        makeStatus({
+          auto_disable_seq: 1,
+          auto_disable_at: ts,
+          auto_disabled_patches: [adp],
+        }),
+      );
+      fireEvent.click(deployBtn);
+
+      const toast = await screen.findByRole("status");
+      expect(toast.className).toContain("amber");
+      expect(toast).toHaveTextContent('Deployed "my-patch"');
+      expect(toast).toHaveTextContent(
+        'Disabled patch "My Patch" (missing source mod: Alpha Mod).',
+      );
+    });
   });
 });

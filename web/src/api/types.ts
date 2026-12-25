@@ -33,6 +33,16 @@ export interface WorkshopSyncSummary {
   synced_at: string | null;
 }
 
+export interface AutoDisabledPatchDto {
+  slug: string;
+  name: string;
+  registry_id: string;
+  missing_source_ids: string[];
+  missing_source_names: string[];
+  active_source_ids: string[];
+  active_source_names: string[];
+}
+
 export interface StatusResponse {
   paths: PathsInfo;
   game_version: GameVersionInfo | null;
@@ -59,6 +69,9 @@ export interface StatusResponse {
   parse_warnings: string[];
   indexing?: IndexingProgressDto;
   last_workshop_sync?: WorkshopSyncSummary | null;
+  auto_disabled_patches?: AutoDisabledPatchDto[];
+  auto_disable_seq?: number;
+  auto_disable_at?: string | null;
 }
 
 export interface ParadoxStatus {
@@ -101,6 +114,7 @@ export interface PlaysetDetail {
   items: PlaysetItemDto[];
   link_moves?: LinkMoveDto[];
   link_warnings?: string[];
+  auto_disabled_patches?: AutoDisabledPatchDto[];
 }
 
 export interface CreatePlaysetResponse extends PlaysetDetail {
@@ -187,6 +201,9 @@ export interface SteamRefreshResponse {
 export interface SyncWorkshopResponse extends WorkshopSyncSummary {
   reindexed: boolean;
   refreshed_steam_count: number;
+  auto_disabled_patches?: AutoDisabledPatchDto[];
+  auto_disable_seq?: number;
+  auto_disable_at?: string | null;
 }
 
 export interface ProvenanceEntryDto {
@@ -1098,7 +1115,9 @@ export interface ToastAction {
   onClick: () => void | Promise<void>;
 }
 
-export type DisableModResult = { ok: true } | { ok: false; error: string };
+export type DisableModResult =
+  | { ok: true; autoDisabledPatches?: AutoDisabledPatchDto[] }
+  | { ok: false; error: string; autoDisabledPatches?: AutoDisabledPatchDto[] };
 
 export type ScriptDocCtx = "effect" | "trigger";
 

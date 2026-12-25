@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import sys
 import threading
@@ -12,7 +13,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Literal
 
-from stellaris_codex.api.deps import _validate_slug_or_400, resolve_paradox_status_fn
+from stellaris_codex.api.deps import _utc_now_iso, _validate_slug_or_400, resolve_paradox_status_fn
 from stellaris_codex.api.state_helpers import (
     _COMMON_TARGET_VERSIONS,
     build_mod_summary_payload,
@@ -27,6 +28,10 @@ from stellaris_codex.index.cache import LayerManifest, build_or_load_layer_manif
 from stellaris_codex.index.resolver import VfsLayerInput, WorldIndex, resolve_world_index
 from stellaris_codex.index.vfs import DigestCache
 from stellaris_codex.model.types import GameVersionInfo, ModDescriptor, Playset, StellarisPaths
+from stellaris_codex.patch.staleness import (
+    auto_disable_patches_with_missing_sources,
+    reconcile_missing_dep_overrides,
+)
 from stellaris_codex.patch.workspace import PatchWorkspace
 from stellaris_codex.playsets.mod_records import ModRecordStore
 from stellaris_codex.playsets.paradox_sync import (
@@ -47,6 +52,9 @@ from stellaris_codex.validate.baseline import ErrorLogCache
 from stellaris_codex.validate.candidates import CandidatesReport
 from stellaris_codex.validate.script_check import ScriptDocReport
 from stellaris_codex.validate.script_impact import ScriptImpactReport
+
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -134,6 +142,7 @@ class CodexState:
         self.tech_graph: TechGraph | None = None
         self._catalog_epoch: int = 0
         self.error_log_cache: ErrorLogCache | None = None
+        self._auto_disable_event: tuple[int, str | None, list[dict[str, Any]]] = (0, None, [])
 
         self._maybe_sync_workshop_descriptors()
         self.manifest_warnings = list(self.workshop_sync_warnings)
@@ -450,6 +459,54 @@ class CodexState:
                 return self.tech_graph
         return built
 
+    def _maybe_auto_disable_missing_dep_patches(self) -> list[dict[str, Any]]:
+        if (
+            self.read_only
+            or self.active_slug is None
+            or self.paths.user_dir is None
+            or not self.descriptor_map
+        ):
+            return []
+        try:
+            ps = self.store.get_playset(self.active_slug)
+            try:
+                raw_items = self.steam_client._load_cache().get("items")
+                steam_items = raw_items if isinstance(raw_items, dict) else None
+            except Exception:
+                steam_items = None
+            prev_overrides = list(ps.missing_dep_override_patch_ids)
+            disabled = auto_disable_patches_with_missing_sources(
+                ps.items,
+                self.descriptor_map,
+                self.workspace,
+                user_dir=self.paths.user_dir,
+                explicitly_enabled_patch_ids=prev_overrides,
+                steam_items_cache=steam_items,
+            )
+            new_overrides = reconcile_missing_dep_overrides(
+                ps.items,
+                self.descriptor_map,
+                self.workspace,
+                prev_overrides,
+                user_dir=self.paths.user_dir,
+            )
+            overrides_changed = new_overrides != prev_overrides
+            if overrides_changed:
+                ps.missing_dep_override_patch_ids = new_overrides
+            if disabled:
+                ts = _utc_now_iso()
+                ps.updated_at = ts
+                self.store.save_playset(ps)
+                dicts = [d.to_dict() for d in disabled]
+                self._auto_disable_event = (self._auto_disable_event[0] + 1, ts, dicts)
+                return dicts
+            if overrides_changed:
+                self.store.save_playset(ps, create_auto_snapshot=False)
+            return []
+        except Exception as exc:
+            logger.warning("Auto-disable missing patch deps check failed: %s", exc)
+            return []
+
     def _reindex_unlocked(
         self,
         full: bool = False,
@@ -483,6 +540,7 @@ class CodexState:
             if sync_workshop:
                 self._maybe_sync_workshop_descriptors()
             self._refresh_descriptors()
+            self._maybe_auto_disable_missing_dep_patches()
             self._load_acf_times()
             invalidate_set = frozenset(invalidate_mods) if invalidate_mods is not None else None
             if full:
@@ -699,6 +757,7 @@ class CodexState:
             target_version = self.target_game_version
             avail_versions = self.available_target_versions()
             last_sync = self.last_workshop_sync
+            auto_disable_seq, auto_disable_at, auto_disabled_patches = self._auto_disable_event
             accepted_map = (
                 self.triage_store.accepted_conflicts_map(active_ps.slug)
                 if active_ps is not None
@@ -783,6 +842,9 @@ class CodexState:
             "parse_warnings": warnings,
             "indexing": indexing,
             "last_workshop_sync": asdict(last_sync) if last_sync is not None else None,
+            "auto_disabled_patches": list(auto_disabled_patches),
+            "auto_disable_seq": auto_disable_seq,
+            "auto_disable_at": auto_disable_at,
         }
 
     def _mod_win_loss_counts(self) -> tuple[dict[str, int], dict[str, int]]:

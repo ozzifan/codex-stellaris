@@ -217,7 +217,11 @@ export const api = {
 
   updatePlayset(
     slug: string,
-    payload: { name?: string; items?: PlaysetItemDto[] },
+    payload: {
+      name?: string;
+      items?: PlaysetItemDto[];
+      explicitly_enabled_patch_ids?: string[];
+    },
   ): Promise<PlaysetDetail> {
     return requestJson<PlaysetDetail>(`/api/playsets/${encodeURIComponent(slug)}`, {
       method: "PUT",
