@@ -325,6 +325,7 @@ class SyncWorkshopResponse(WorkshopSyncSummary):
     refreshed_steam_count: int = 0
     auto_disabled_patches: list[AutoDisabledPatchDto] = Field(default_factory=list)
     auto_disable_seq: int = 0
+    auto_disable_at: str | None = None
 
 
 class StatusResponse(BaseModel):
@@ -356,6 +357,7 @@ class StatusResponse(BaseModel):
     last_workshop_sync: WorkshopSyncSummary | None = None
     auto_disabled_patches: list[AutoDisabledPatchDto] = Field(default_factory=list)
     auto_disable_seq: int = 0
+    auto_disable_at: str | None = None
 
 
 class SaveCampaignRequest(BaseModel):

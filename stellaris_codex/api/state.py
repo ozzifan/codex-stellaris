@@ -139,7 +139,7 @@ class CodexState:
         self.tech_graph: TechGraph | None = None
         self._catalog_epoch: int = 0
         self.error_log_cache: ErrorLogCache | None = None
-        self._auto_disable_event: tuple[int, list[dict[str, Any]]] = (0, [])
+        self._auto_disable_event: tuple[int, str | None, list[dict[str, Any]]] = (0, None, [])
 
         self._maybe_sync_workshop_descriptors()
         self.manifest_warnings = list(self.workshop_sync_warnings)
@@ -479,10 +479,11 @@ class CodexState:
                 steam_items_cache=steam_items,
             )
             if disabled:
-                ps.updated_at = _utc_now_iso()
+                ts = _utc_now_iso()
+                ps.updated_at = ts
                 self.store.save_playset(ps)
                 dicts = [d.to_dict() for d in disabled]
-                self._auto_disable_event = (self._auto_disable_event[0] + 1, dicts)
+                self._auto_disable_event = (self._auto_disable_event[0] + 1, ts, dicts)
                 return dicts
             return []
         except Exception as exc:
@@ -739,7 +740,7 @@ class CodexState:
             target_version = self.target_game_version
             avail_versions = self.available_target_versions()
             last_sync = self.last_workshop_sync
-            auto_disable_seq, auto_disabled_patches = self._auto_disable_event
+            auto_disable_seq, auto_disable_at, auto_disabled_patches = self._auto_disable_event
             accepted_map = (
                 self.triage_store.accepted_conflicts_map(active_ps.slug)
                 if active_ps is not None
@@ -826,6 +827,7 @@ class CodexState:
             "last_workshop_sync": asdict(last_sync) if last_sync is not None else None,
             "auto_disabled_patches": list(auto_disabled_patches),
             "auto_disable_seq": auto_disable_seq,
+            "auto_disable_at": auto_disable_at,
         }
 
     def _mod_win_loss_counts(self) -> tuple[dict[str, int], dict[str, int]]:

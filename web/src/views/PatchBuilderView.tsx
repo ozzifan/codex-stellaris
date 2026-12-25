@@ -21,7 +21,9 @@ import {
 } from "lucide-react";
 import { api, ApiError } from "../api/client";
 import { appendLinkMovesSummary } from "../utils/modRecords";
+import { formatAutoDisabledPatchesWarning } from "../utils/autoDisable";
 import type {
+  AutoDisabledPatchDto,
   EntryStalenessDto,
   ParadoxStatus,
   PatchCommitDto,
@@ -95,13 +97,18 @@ function stalenessBadgeMeta(staleness: EntryStalenessDto): {
   }
 }
 
+export type PatchBuilderRefreshResult = {
+  ok?: boolean;
+  autoDisabledPatches?: AutoDisabledPatchDto[];
+} | void;
+
 interface PatchBuilderViewProps {
   patches: PatchSummary[];
   enabledModIds: ReadonlySet<string>;
   activePlaysetSlug: string | null;
   paradoxStatus: ParadoxStatus | null;
-  onRefresh: () => Promise<void>;
-  onToast: (kind: "ok" | "err", text: string) => void;
+  onRefresh: () => Promise<PatchBuilderRefreshResult>;
+  onToast: (kind: "ok" | "err" | "warn", text: string) => void;
   onDirtyChange?: (dirty: boolean) => void;
 }
 
@@ -519,15 +526,18 @@ export function PatchBuilderView({
     setBusyAction(`deploy:${slug}`);
     try {
       const res = await api.deployPatch(slug);
-      await onRefresh();
+      const refreshRes = await onRefresh();
       await loadPatchDetail(slug);
-      onToast(
-        "ok",
-        appendLinkMovesSummary(
-          `Deployed "${slug}" (${res.registry_id}). Remember to Apply to Paradox.`,
-          res.link_moves,
-        ),
+      const baseMsg = appendLinkMovesSummary(
+        `Deployed "${slug}" (${res.registry_id}). Remember to Apply to Paradox.`,
+        res.link_moves,
       );
+      const autoDisabled = refreshRes?.autoDisabledPatches ?? [];
+      if (autoDisabled.length > 0) {
+        onToast("warn", `${baseMsg} ${formatAutoDisabledPatchesWarning(autoDisabled)}`);
+      } else {
+        onToast("ok", baseMsg);
+      }
     } catch (err) {
       onToast("err", err instanceof ApiError ? err.detail : "Failed to deploy patch.");
     } finally {
@@ -539,13 +549,19 @@ export function PatchBuilderView({
     setBusyAction(`undeploy:${slug}`);
     try {
       const res = await api.undeployPatch(slug);
-      await onRefresh();
+      const refreshRes = await onRefresh();
       await loadPatchDetail(slug);
       const extra =
         res.other_playsets_referencing && res.other_playsets_referencing.length > 0
           ? ` Still referenced in playsets: ${res.other_playsets_referencing.join(", ")}.`
           : "";
-      onToast("ok", `Undeployed "${slug}".${extra}`);
+      const baseMsg = `Undeployed "${slug}".${extra}`;
+      const autoDisabled = refreshRes?.autoDisabledPatches ?? [];
+      if (autoDisabled.length > 0) {
+        onToast("warn", `${baseMsg} ${formatAutoDisabledPatchesWarning(autoDisabled)}`);
+      } else {
+        onToast("ok", baseMsg);
+      }
     } catch (err) {
       onToast("err", err instanceof ApiError ? err.detail : "Failed to undeploy patch.");
     } finally {
@@ -561,8 +577,14 @@ export function PatchBuilderView({
     setBusyAction(`delete:${patch.slug}`);
     try {
       await api.deletePatch(patch.slug, patch.deployed);
-      await onRefresh();
-      onToast("ok", `Deleted patch "${patch.name}".`);
+      const refreshRes = await onRefresh();
+      const baseMsg = `Deleted patch "${patch.name}".`;
+      const autoDisabled = refreshRes?.autoDisabledPatches ?? [];
+      if (autoDisabled.length > 0) {
+        onToast("warn", `${baseMsg} ${formatAutoDisabledPatchesWarning(autoDisabled)}`);
+      } else {
+        onToast("ok", baseMsg);
+      }
     } catch (err) {
       onToast("err", err instanceof ApiError ? err.detail : "Failed to delete patch.");
     } finally {

@@ -314,6 +314,7 @@ def test_read_only_reindex_skips_auto_disable(tmp_path: Path):
     assert ps_path.read_bytes() == before_bytes
     assert not (playsets_dir / ".snapshots").exists()
     assert state.status_payload()["auto_disable_seq"] == 0
+    assert state.status_payload()["auto_disable_at"] is None
     assert state.status_payload()["auto_disabled_patches"] == []
 
 
@@ -569,6 +570,7 @@ def test_reindex_missing_descriptor_resolves_steam_cache_and_idempotent(tmp_path
 
     status = client.get("/api/status").json()
     assert status["auto_disable_seq"] == 1
+    assert isinstance(status["auto_disable_at"], str) and status["auto_disable_at"]
     assert len(status["auto_disabled_patches"]) == 1
     assert status["auto_disabled_patches"][0]["missing_source_names"] == ["Steam Cached Mod A"]
 
@@ -588,6 +590,7 @@ def test_reindex_missing_descriptor_resolves_steam_cache_and_idempotent(tmp_path
     assert r_reindex_2.status_code == 200
     status_2 = client.get("/api/status").json()
     assert status_2["auto_disable_seq"] == 1
+    assert status_2["auto_disable_at"] == status["auto_disable_at"]
     assert len(state.store.list_snapshots(active_slug)) == snaps_after_first
 
 
@@ -726,10 +729,11 @@ def test_sync_workshop_returns_auto_disabled_only_when_seq_advances(tmp_path: Pa
         encoding="utf-8",
     )
 
-    # First sync with no changes -> seq stays 0, empty list
+    # First sync with no changes -> seq stays 0, empty list, auto_disable_at is None
     r1 = client.post("/api/steam/sync-workshop")
     assert r1.status_code == 200
     assert r1.json()["auto_disable_seq"] == 0
+    assert r1.json()["auto_disable_at"] is None
     assert r1.json()["auto_disabled_patches"] == []
 
     # Remove Mod A from workshop dir and ACF so sync prunes its descriptor and triggers reindex
@@ -745,6 +749,7 @@ def test_sync_workshop_returns_auto_disabled_only_when_seq_advances(tmp_path: Pa
     b2 = r2.json()
     assert b2["reindexed"] is True
     assert b2["auto_disable_seq"] == 1
+    assert isinstance(b2["auto_disable_at"], str) and b2["auto_disable_at"]
     assert len(b2["auto_disabled_patches"]) == 1
     assert b2["auto_disabled_patches"][0]["missing_source_names"] == ["Mod A Workshop Title"]
 
@@ -753,6 +758,7 @@ def test_sync_workshop_returns_auto_disabled_only_when_seq_advances(tmp_path: Pa
     assert r3.status_code == 200
     b3 = r3.json()
     assert b3["auto_disable_seq"] == 1
+    assert b3["auto_disable_at"] is None
     assert b3["auto_disabled_patches"] == []
 
     # Also verify no crash when steam cache lookup fails

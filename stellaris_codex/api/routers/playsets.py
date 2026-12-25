@@ -1330,7 +1330,7 @@ def sync_workshop(state: CodexState = Depends(get_codex_state)) -> dict[str, Any
         else:
             state._load_acf_times()
             state._refresh_manifest_warnings()
-        post_seq, post_patches = state._auto_disable_event
+        post_seq, post_at, post_patches = state._auto_disable_event
         workshop_ids = [d.remote_file_id for d in state.descriptors if d.remote_file_id]
 
     refreshed = state.steam_client.fetch_published_file_details(workshop_ids)
@@ -1353,4 +1353,5 @@ def sync_workshop(state: CodexState = Depends(get_codex_state)) -> dict[str, Any
         "warnings": combined_warnings,
         "auto_disabled_patches": list(post_patches) if post_seq > pre_seq else [],
         "auto_disable_seq": post_seq if post_seq > pre_seq else pre_seq,
+        "auto_disable_at": post_at if post_seq > pre_seq else None,
     }
