@@ -455,6 +455,7 @@ class PlaysetStore:
             source=current.source,
             updated_at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             items=[PlaysetItem(**asdict(item)) for item in target.items],
+            missing_dep_override_patch_ids=list(current.missing_dep_override_patch_ids),
         )
         self.save_playset(restored, create_auto_snapshot=False)
         return restored

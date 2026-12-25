@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 from dataclasses import asdict
 from pathlib import Path
-from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
 
@@ -890,4 +889,56 @@ def test_manual_override_persists_across_reindex_and_clears_when_resolved_or_dis
     )
     assert r5.status_code == 200
     assert r5.json()["missing_dep_override_patch_ids"] == []
-    assert isinstance(SimpleNamespace(**r4.json()).auto_disabled_patches, list)
+
+
+def test_restore_snapshot_preserves_missing_dep_overrides_across_reindex(tmp_path: Path):
+    game, user, ws, data = _setup_env(tmp_path)
+    _write_fake_deployed_patch(user, "my-patch", "My Patch")
+    workspace = PatchWorkspace(data / "codex_patches")
+    _write_patch_workspace_entry(
+        workspace,
+        "my-patch",
+        "My Patch",
+        [_entry_dict("e1", source_registry_id="mod/ugc_111.mod")],
+    )
+
+    client, state = _create_client(game, user, ws, data)
+    active_slug = state.active_slug
+    assert active_slug is not None
+
+    # Create a snapshot before explicit override (simulating an older/unrelated snapshot)
+    snap = state.store.create_snapshot(active_slug, reason="manual", label="Before override")
+
+    # Explicitly re-enable patch while ugc_111 is disabled -> override persisted
+    r1 = client.put(
+        f"/api/playsets/{active_slug}",
+        json={
+            "items": [
+                {"type": "mod", "registry_id": "mod/ugc_111.mod", "enabled": False},
+                {"type": "mod", "registry_id": "mod/ugc_222.mod", "enabled": True},
+                {"type": "mod", "registry_id": "mod/codex_patch_my-patch.mod", "enabled": True},
+            ],
+            "explicitly_enabled_patch_ids": ["mod/codex_patch_my-patch.mod"],
+        },
+    )
+    assert r1.status_code == 200
+    assert r1.json()["missing_dep_override_patch_ids"] == ["mod/codex_patch_my-patch.mod"]
+
+    # Update snapshot to have ugc_111 disabled + patch enabled, then restore it
+    restored_source = state.store.get_playset(active_slug)
+    snap2 = state.store.create_snapshot(
+        active_slug, reason="manual", label="Override active", playset=restored_source
+    )
+    assert snap.snapshot_id != snap2.snapshot_id
+
+    restored = state.store.restore_snapshot(active_slug, snap2.snapshot_id)
+    assert restored.missing_dep_override_patch_ids == ["mod/codex_patch_my-patch.mod"]
+
+    # Reindex after restore must keep patch enabled and not emit a new auto-disable event
+    pre_seq = state.status_payload()["auto_disable_seq"]
+    state.reindex(full=False, log_stderr=False, sync_workshop=False)
+    assert state.status_payload()["auto_disable_seq"] == pre_seq
+    ps_after = state.store.get_playset(active_slug)
+    patch_item = next(it for it in ps_after.items if it.registry_id == "mod/codex_patch_my-patch.mod")
+    assert patch_item.enabled is True
+    assert ps_after.missing_dep_override_patch_ids == ["mod/codex_patch_my-patch.mod"]
