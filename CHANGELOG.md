@@ -4,6 +4,9 @@ All notable changes to **Codex: Stellaris** will be documented in this file.
 
 ## [Unreleased]
 
+### Changed
+- **Patch Builder sidebar grouping, pending count, and stable card positions (`App.tsx`, `PatchBuilderView.tsx`):** Group patches into **Not Deployed**, **Unpublished Changes**, **Deployed, not in playset**, and **Deployed** (omitting empty groups, sorted alphabetically by name within each group, with count headings) and auto-select the top sorted patch. Keep card positions frozen after in-place actions (**Deploy**, **Redeploy**, **Undeploy**, **Save & Commit**, **Revert**, **Restore**) until the user leaves and reopens the tab or switches the active playset, while still updating badges and buttons immediately in place and inserting brand-new patches at the top of their live group. Include undeployed patches (`!p.deployed`) alongside `needs_deploy` patches in the **Patch Builder** tab's `N pending` badge.
+
 ### Fixed
 - **Wildcard `supported_version` strings (`env.py`, `validate/rules.py`):** Recognise wildcard version declarations such as `v4.*`, `v4.*.*`, `v4.6*`, and `*` as matching the active game's major/minor component instead of flagging them as **Invalid Version** in Load Order and `version_invalid` in the Baseline Health Audit (`v3.*` and `v5.*` still classify as older/newer).
 

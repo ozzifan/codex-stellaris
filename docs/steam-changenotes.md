@@ -108,4 +108,8 @@ characters, and the release check refuses them.
 
 ## [Unreleased]
 
-Nothing yet.
+```text
+[list]
+[*]Patch Builder now groups patches by status (Not Deployed, Unpublished Changes, Deployed not in playset, Deployed), sorts each group alphabetically, counts undeployed patches in the pending badge, and keeps cards in place after Deploy/Undeploy until you reopen the tab or switch playsets.
+[/list]
+```

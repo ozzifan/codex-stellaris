@@ -1059,8 +1059,8 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
     [mods, inspectedModId],
   );
 
-  const unpublishedPatchCount = useMemo(
-    () => patches.filter((p) => p.needs_deploy).length,
+  const pendingPatchCount = useMemo(
+    () => patches.filter((p) => !p.deployed || p.needs_deploy).length,
     [patches],
   );
 
@@ -1202,12 +1202,12 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
                     <span className="rounded-full bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-cyan-300">
                       {patches.length}
                     </span>
-                    {unpublishedPatchCount > 0 && (
+                    {pendingPatchCount > 0 && (
                       <span
-                        title={`${unpublishedPatchCount} patch(es) with unpublished changes`}
+                        title={`${pendingPatchCount} patch(es) not deployed or with unpublished changes`}
                         className="rounded-full border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] text-amber-300"
                       >
-                        {unpublishedPatchCount} pending
+                        {pendingPatchCount} pending
                       </span>
                     )}
                   </button>
@@ -1331,6 +1331,8 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
         ) : activeTab === "patches" ? (
           <PatchBuilderView
             patches={patches}
+            enabledModIds={enabledModIds}
+            activePlaysetSlug={activePlayset?.slug ?? null}
             paradoxStatus={paradoxStatus}
             onRefresh={refreshAllVoid}
             onToast={showToast}
