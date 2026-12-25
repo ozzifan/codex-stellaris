@@ -210,6 +210,57 @@ def auto_disable_patches_with_missing_sources(
     return disabled
 
 
+def reconcile_missing_dep_overrides(
+    items: list[PlaysetItem],
+    descriptor_map: Mapping[str, ModDescriptor],
+    patch_workspace: PatchWorkspace | None,
+    candidate_override_ids: Collection[str],
+    *,
+    user_dir: Path | None,
+) -> list[str]:
+    """Return persisted override patch IDs that are still enabled with at least one missing source mod."""
+    if patch_workspace is None or user_dir is None or not descriptor_map or not candidate_override_ids:
+        return []
+
+    candidates = set(candidate_override_ids)
+    active_enabled_registry_ids = {
+        item.registry_id
+        for item in items
+        if item.type == "mod"
+        and item.enabled
+        and isinstance(item.registry_id, str)
+        and item.registry_id in descriptor_map
+    }
+    kept: list[str] = []
+    seen: set[str] = set()
+    for item in items:
+        if item.type != "mod" or not item.enabled:
+            continue
+        reg_id = item.registry_id
+        if not isinstance(reg_id, str) or reg_id not in candidates or reg_id in seen:
+            continue
+        match = _CODEX_PATCH_ID_RE.match(reg_id)
+        if match is None:
+            continue
+        slug = match.group(1)
+        try:
+            entries = patch_workspace.load_entries(slug)
+        except (GitUnavailableError, OSError, ValueError):
+            # Fail open: keep existing override rather than silently losing it on read error.
+            kept.append(reg_id)
+            seen.add(reg_id)
+            continue
+        tracked_sources = {
+            e.source_registry_id
+            for e in entries
+            if e.source_registry_id and e.source_registry_id != "vanilla"
+        }
+        if tracked_sources - active_enabled_registry_ids:
+            kept.append(reg_id)
+            seen.add(reg_id)
+    return sorted(kept)
+
+
 def check_entry_staleness(
     entry: PatchEntry,
     world_index: WorldIndex,

@@ -64,6 +64,7 @@ class Playset:
     source: str
     updated_at: str
     items: list[PlaysetItem] = field(default_factory=list)
+    missing_dep_override_patch_ids: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)

@@ -778,4 +778,116 @@ def test_sync_workshop_returns_auto_disabled_only_when_seq_advances(tmp_path: Pa
     )
     assert r4.status_code == 200
     assert len(r4.json()["auto_disabled_patches"]) == 1
+
+
+def test_manual_override_persists_across_reindex_and_clears_when_resolved_or_disabled(
+    tmp_path: Path,
+):
+    game, user, ws, data = _setup_env(tmp_path)
+    _write_fake_deployed_patch(user, "my-patch", "My Patch")
+    workspace = PatchWorkspace(data / "codex_patches")
+    _write_patch_workspace_entry(
+        workspace,
+        "my-patch",
+        "My Patch",
+        [_entry_dict("e1", source_registry_id="mod/ugc_111.mod")],
+    )
+
+    client, state = _create_client(game, user, ws, data)
+    active_slug = state.active_slug
+    assert active_slug is not None
+
+    # 1. Explicitly re-enable patch while ugc_111 is disabled -> override persisted
+    r1 = client.put(
+        f"/api/playsets/{active_slug}",
+        json={
+            "items": [
+                {"type": "mod", "registry_id": "mod/ugc_111.mod", "enabled": False},
+                {"type": "mod", "registry_id": "mod/ugc_222.mod", "enabled": True},
+                {"type": "mod", "registry_id": "mod/codex_patch_my-patch.mod", "enabled": True},
+            ],
+            "explicitly_enabled_patch_ids": ["mod/codex_patch_my-patch.mod"],
+        },
+    )
+    assert r1.status_code == 200
+    assert r1.json()["auto_disabled_patches"] == []
+    ps = state.store.get_playset(active_slug)
+    assert ps.missing_dep_override_patch_ids == ["mod/codex_patch_my-patch.mod"]
+
+    # 2. Subsequent reindex keeps patch enabled and does not emit an auto-disable event
+    pre_seq = state.status_payload()["auto_disable_seq"]
+    state.reindex(full=False, log_stderr=False, sync_workshop=False)
+    assert state.status_payload()["auto_disable_seq"] == pre_seq
+    ps_after_reindex = state.store.get_playset(active_slug)
+    patch_item = next(
+        it for it in ps_after_reindex.items if it.registry_id == "mod/codex_patch_my-patch.mod"
+    )
+    assert patch_item.enabled is True
+    assert ps_after_reindex.missing_dep_override_patch_ids == ["mod/codex_patch_my-patch.mod"]
+
+    # 3. Subsequent unrelated PUT without explicitly_enabled_patch_ids keeps patch enabled
+    r2 = client.put(
+        f"/api/playsets/{active_slug}",
+        json={
+            "items": [
+                {"type": "mod", "registry_id": "mod/ugc_111.mod", "enabled": False},
+                {"type": "mod", "registry_id": "mod/ugc_222.mod", "enabled": True},
+                {"type": "mod", "registry_id": "mod/codex_patch_my-patch.mod", "enabled": True},
+            ],
+        },
+    )
+    assert r2.status_code == 200
+    assert r2.json()["auto_disabled_patches"] == []
+    assert r2.json()["missing_dep_override_patch_ids"] == ["mod/codex_patch_my-patch.mod"]
+
+    # 4. Re-enabling ugc_111 clears the override automatically on reindex
+    ps_with_a = state.store.get_playset(active_slug)
+    for it in ps_with_a.items:
+        if it.registry_id == "mod/ugc_111.mod":
+            it.enabled = True
+    state.store.save_playset(ps_with_a, create_auto_snapshot=False)
+    state.reindex(full=False, log_stderr=False, sync_workshop=False)
+    ps_cleared = state.store.get_playset(active_slug)
+    assert ps_cleared.missing_dep_override_patch_ids == []
+
+    # 5. Disabling ugc_111 again now auto-disables the patch
+    r3 = client.put(
+        f"/api/playsets/{active_slug}",
+        json={
+            "items": [
+                {"type": "mod", "registry_id": "mod/ugc_111.mod", "enabled": False},
+                {"type": "mod", "registry_id": "mod/ugc_222.mod", "enabled": True},
+                {"type": "mod", "registry_id": "mod/codex_patch_my-patch.mod", "enabled": True},
+            ],
+        },
+    )
+    assert r3.status_code == 200
+    assert len(r3.json()["auto_disabled_patches"]) == 1
+
+    # 6. Explicitly re-enable, then manually disable patch -> override cleared
+    r4 = client.put(
+        f"/api/playsets/{active_slug}",
+        json={
+            "items": [
+                {"type": "mod", "registry_id": "mod/ugc_111.mod", "enabled": False},
+                {"type": "mod", "registry_id": "mod/ugc_222.mod", "enabled": True},
+                {"type": "mod", "registry_id": "mod/codex_patch_my-patch.mod", "enabled": True},
+            ],
+            "explicitly_enabled_patch_ids": ["mod/codex_patch_my-patch.mod"],
+        },
+    )
+    assert r4.status_code == 200
+    assert r4.json()["missing_dep_override_patch_ids"] == ["mod/codex_patch_my-patch.mod"]
+    r5 = client.put(
+        f"/api/playsets/{active_slug}",
+        json={
+            "items": [
+                {"type": "mod", "registry_id": "mod/ugc_111.mod", "enabled": False},
+                {"type": "mod", "registry_id": "mod/ugc_222.mod", "enabled": True},
+                {"type": "mod", "registry_id": "mod/codex_patch_my-patch.mod", "enabled": False},
+            ],
+        },
+    )
+    assert r5.status_code == 200
+    assert r5.json()["missing_dep_override_patch_ids"] == []
     assert isinstance(SimpleNamespace(**r4.json()).auto_disabled_patches, list)

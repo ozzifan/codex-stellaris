@@ -28,7 +28,10 @@ from stellaris_codex.index.cache import LayerManifest, build_or_load_layer_manif
 from stellaris_codex.index.resolver import VfsLayerInput, WorldIndex, resolve_world_index
 from stellaris_codex.index.vfs import DigestCache
 from stellaris_codex.model.types import GameVersionInfo, ModDescriptor, Playset, StellarisPaths
-from stellaris_codex.patch.staleness import auto_disable_patches_with_missing_sources
+from stellaris_codex.patch.staleness import (
+    auto_disable_patches_with_missing_sources,
+    reconcile_missing_dep_overrides,
+)
 from stellaris_codex.patch.workspace import PatchWorkspace
 from stellaris_codex.playsets.mod_records import ModRecordStore
 from stellaris_codex.playsets.paradox_sync import (
@@ -471,13 +474,25 @@ class CodexState:
                 steam_items = raw_items if isinstance(raw_items, dict) else None
             except Exception:
                 steam_items = None
+            prev_overrides = list(ps.missing_dep_override_patch_ids)
             disabled = auto_disable_patches_with_missing_sources(
                 ps.items,
                 self.descriptor_map,
                 self.workspace,
                 user_dir=self.paths.user_dir,
+                explicitly_enabled_patch_ids=prev_overrides,
                 steam_items_cache=steam_items,
             )
+            new_overrides = reconcile_missing_dep_overrides(
+                ps.items,
+                self.descriptor_map,
+                self.workspace,
+                prev_overrides,
+                user_dir=self.paths.user_dir,
+            )
+            overrides_changed = new_overrides != prev_overrides
+            if overrides_changed:
+                ps.missing_dep_override_patch_ids = new_overrides
             if disabled:
                 ts = _utc_now_iso()
                 ps.updated_at = ts
@@ -485,6 +500,8 @@ class CodexState:
                 dicts = [d.to_dict() for d in disabled]
                 self._auto_disable_event = (self._auto_disable_event[0] + 1, ts, dicts)
                 return dicts
+            if overrides_changed:
+                self.store.save_playset(ps, create_auto_snapshot=False)
             return []
         except Exception as exc:
             logger.warning("Auto-disable missing patch deps check failed: %s", exc)

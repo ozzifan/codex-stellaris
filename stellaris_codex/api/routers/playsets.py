@@ -36,7 +36,10 @@ from stellaris_codex.index.cache import LayerManifest, build_or_load_layer_manif
 from stellaris_codex.index.resolver import VfsLayerInput, WorldIndex, resolve_world_index
 from stellaris_codex.index.vfs import DigestCache
 from stellaris_codex.model.types import ConflictRecord, ModDescriptor, Playset, PlaysetItem
-from stellaris_codex.patch.staleness import auto_disable_patches_with_missing_sources
+from stellaris_codex.patch.staleness import (
+    auto_disable_patches_with_missing_sources,
+    reconcile_missing_dep_overrides,
+)
 from stellaris_codex.playsets.diff import diff_playsets
 from stellaris_codex.playsets.mod_records import calculate_link_enforcement
 from stellaris_codex.playsets.paradox_sync import (
@@ -379,13 +382,23 @@ def update_playset(
                         steam_items = raw_items if isinstance(raw_items, dict) else None
                     except Exception:
                         steam_items = None
+                    combined_overrides = set(ps.missing_dep_override_patch_ids) | set(
+                        req.explicitly_enabled_patch_ids
+                    )
                     disabled = auto_disable_patches_with_missing_sources(
                         ps.items,
                         state.descriptor_map,
                         state.workspace,
                         user_dir=state.paths.user_dir,
-                        explicitly_enabled_patch_ids=req.explicitly_enabled_patch_ids,
+                        explicitly_enabled_patch_ids=combined_overrides,
                         steam_items_cache=steam_items,
+                    )
+                    ps.missing_dep_override_patch_ids = reconcile_missing_dep_overrides(
+                        ps.items,
+                        state.descriptor_map,
+                        state.workspace,
+                        combined_overrides,
+                        user_dir=state.paths.user_dir,
                     )
                     auto_disabled_patches = [d.to_dict() for d in disabled]
                 except Exception as exc:
