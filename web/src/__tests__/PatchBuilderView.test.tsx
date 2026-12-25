@@ -82,11 +82,24 @@ function detail(slug: string, entries: PatchEntryDto[], corrupt: string[] = []):
   };
 }
 
-function renderView(patches = [summary("p")]) {
+function renderView(
+  patches = [summary("p")],
+  enabledModIds: ReadonlySet<string> = new Set<string>(),
+  activePlaysetSlug: string | null = "default",
+) {
   const onRefresh = vi.fn().mockResolvedValue(undefined);
   const onToast = vi.fn();
-  render(<PatchBuilderView patches={patches} paradoxStatus={null} onRefresh={onRefresh} onToast={onToast} />);
-  return { onRefresh, onToast };
+  const renderResult = render(
+    <PatchBuilderView
+      patches={patches}
+      enabledModIds={enabledModIds}
+      activePlaysetSlug={activePlaysetSlug}
+      paradoxStatus={null}
+      onRefresh={onRefresh}
+      onToast={onToast}
+    />,
+  );
+  return { ...renderResult, onRefresh, onToast };
 }
 
 afterEach(() => {
@@ -415,5 +428,307 @@ describe("PatchBuilderView staleness badges and Re-save", () => {
       key: "Y",
       rule: "FIOS",
     });
+  });
+});
+
+function makePatch(overrides: Partial<PatchSummary> & { slug: string; name: string }): PatchSummary {
+  return {
+    description: "",
+    supported_version: "4.6.*",
+    tags: [],
+    entry_count: 1,
+    latest_sha: "abc",
+    last_deployed_sha: null,
+    deployed: false,
+    needs_deploy: false,
+    registry_id: `mod/codex_patch_${overrides.slug}.mod`,
+    ...overrides,
+  };
+}
+
+function getRenderedCardSlugs(container: HTMLElement): string[] {
+  const aside = container.querySelector("aside");
+  if (!aside) return [];
+  return Array.from(aside.querySelectorAll("div.font-mono"))
+    .map((el) => el.textContent?.split(" • ")[0].trim() ?? "")
+    .filter(Boolean);
+}
+
+describe("PatchBuilderView grouping, sorting, and pinned card order", () => {
+  it("groups patches in priority order, sorts alphabetically within each group, and hides empty groups", async () => {
+    vi.mocked(api.getPatchesHistory).mockResolvedValue({ commits: [] } as never);
+    vi.mocked(api.getPatch).mockImplementation(async (slug) => detail(slug, []));
+
+    const patches = [
+      makePatch({ slug: "dep-z", name: "Zeta Deployed", deployed: true, needs_deploy: false }),
+      makePatch({ slug: "nip-b", name: "Beta Missing", deployed: true, needs_deploy: false }),
+      makePatch({ slug: "unp-b", name: "Bravo Dirty", deployed: true, needs_deploy: true }),
+      makePatch({ slug: "nd-b", name: "Beta New", deployed: false, needs_deploy: false }),
+      makePatch({ slug: "dep-a", name: "alpha Deployed", deployed: true, needs_deploy: false }),
+      makePatch({ slug: "nd-a", name: "Alpha New", deployed: false, needs_deploy: true }),
+      makePatch({ slug: "unp-a", name: "Alpha Dirty", deployed: true, needs_deploy: true }),
+      makePatch({ slug: "nip-a", name: "Alpha Missing", deployed: true, needs_deploy: false }),
+    ];
+    const enabledModIds = new Set([
+      "mod/codex_patch_dep-z.mod",
+      "mod/codex_patch_dep-a.mod",
+    ]);
+
+    const { container, rerender } = renderView(patches, enabledModIds, "main");
+
+    const headings = screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent);
+    expect(headings).toEqual([
+      "Not Deployed (2)",
+      "Unpublished Changes (2)",
+      "Deployed, not in playset (2)",
+      "Deployed (2)",
+    ]);
+    expect(getRenderedCardSlugs(container)).toEqual([
+      "nd-a",
+      "nd-b",
+      "unp-a",
+      "unp-b",
+      "nip-a",
+      "nip-b",
+      "dep-a",
+      "dep-z",
+    ]);
+
+    // Empty groups are omitted when only one group has items
+    rerender(
+      <PatchBuilderView
+        patches={[makePatch({ slug: "only-dep", name: "Only Deployed", deployed: true })]}
+        enabledModIds={new Set(["mod/codex_patch_only-dep.mod"])}
+        activePlaysetSlug="other"
+        paradoxStatus={null}
+        onRefresh={vi.fn().mockResolvedValue(undefined)}
+        onToast={vi.fn()}
+      />,
+    );
+    expect(screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent)).toEqual([
+      "Deployed (1)",
+    ]);
+  });
+
+  it("auto-selects the first patch in the sorted display list rather than raw patches[0]", async () => {
+    vi.mocked(api.getPatchesHistory).mockResolvedValue({ commits: [] } as never);
+    vi.mocked(api.getPatch).mockImplementation(async (slug) => detail(slug, []));
+
+    const patches = [
+      makePatch({ slug: "deployed-first", name: "AAA Deployed", deployed: true }),
+      makePatch({ slug: "undeployed-top", name: "ZZZ Undeployed", deployed: false }),
+    ];
+    renderView(patches, new Set(["mod/codex_patch_deployed-first.mod"]), "main");
+
+    await waitFor(() => {
+      expect(api.getPatch).toHaveBeenCalledWith("undeployed-top");
+    });
+  });
+
+  it("keeps card order and heading counts frozen after Deploy while mounted, and re-sorts on remount", async () => {
+    vi.mocked(api.getPatchesHistory).mockResolvedValue({ commits: [] } as never);
+    vi.mocked(api.getPatch).mockImplementation(async (slug) => detail(slug, []));
+
+    const p1 = makePatch({ slug: "p1", name: "Alpha", deployed: false, needs_deploy: false });
+    const p2 = makePatch({ slug: "p2", name: "Beta", deployed: false, needs_deploy: false });
+    const p3 = makePatch({ slug: "p3", name: "Gamma", deployed: true, needs_deploy: false });
+    const initialEnabled = new Set(["mod/codex_patch_p3.mod"]);
+
+    const { container, rerender, unmount } = renderView([p1, p2, p3], initialEnabled, "main");
+    expect(screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent)).toEqual([
+      "Not Deployed (2)",
+      "Deployed (1)",
+    ]);
+    expect(getRenderedCardSlugs(container)).toEqual(["p1", "p2", "p3"]);
+
+    // Flip p1 to deployed + enabled in playset with same activePlaysetSlug
+    const updatedPatches = [
+      { ...p1, deployed: true, needs_deploy: false },
+      p2,
+      p3,
+    ];
+    const updatedEnabled = new Set(["mod/codex_patch_p3.mod", "mod/codex_patch_p1.mod"]);
+    rerender(
+      <PatchBuilderView
+        patches={updatedPatches}
+        enabledModIds={updatedEnabled}
+        activePlaysetSlug="main"
+        paradoxStatus={null}
+        onRefresh={vi.fn().mockResolvedValue(undefined)}
+        onToast={vi.fn()}
+      />,
+    );
+
+    // Order and heading counts remain frozen while mounted
+    expect(screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent)).toEqual([
+      "Not Deployed (2)",
+      "Deployed (1)",
+    ]);
+    expect(getRenderedCardSlugs(container)).toEqual(["p1", "p2", "p3"]);
+
+    // Remount re-sorts into the new group
+    unmount();
+    const remounted = renderView(updatedPatches, updatedEnabled, "main");
+    expect(screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent)).toEqual([
+      "Not Deployed (1)",
+      "Deployed (2)",
+    ]);
+    expect(getRenderedCardSlugs(remounted.container)).toEqual(["p2", "p1", "p3"]);
+  });
+
+  it("keeps cards frozen after Save & Commit (needs_deploy) and Undeploy (removed from playset) until remount", async () => {
+    vi.mocked(api.getPatchesHistory).mockResolvedValue({ commits: [] } as never);
+    vi.mocked(api.getPatch).mockImplementation(async (slug) => detail(slug, []));
+
+    const p1 = makePatch({ slug: "p1", name: "Alpha", deployed: true, needs_deploy: false });
+    const p2 = makePatch({ slug: "p2", name: "Beta", deployed: true, needs_deploy: false });
+    const initialEnabled = new Set(["mod/codex_patch_p1.mod", "mod/codex_patch_p2.mod"]);
+
+    const { container, rerender, unmount } = renderView([p1, p2], initialEnabled, "main");
+    expect(screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent)).toEqual([
+      "Deployed (2)",
+    ]);
+
+    // p1 gets unpublished changes; p2 is undeployed and removed from enabledModIds
+    const updatedPatches = [
+      { ...p1, needs_deploy: true },
+      { ...p2, deployed: false, needs_deploy: false },
+    ];
+    const updatedEnabled = new Set(["mod/codex_patch_p1.mod"]);
+    rerender(
+      <PatchBuilderView
+        patches={updatedPatches}
+        enabledModIds={updatedEnabled}
+        activePlaysetSlug="main"
+        paradoxStatus={null}
+        onRefresh={vi.fn().mockResolvedValue(undefined)}
+        onToast={vi.fn()}
+      />,
+    );
+
+    expect(screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent)).toEqual([
+      "Deployed (2)",
+    ]);
+    expect(getRenderedCardSlugs(container)).toEqual(["p1", "p2"]);
+    expect(screen.getByText("Unpublished Changes")).toBeTruthy();
+    expect(screen.getByText("Not Deployed")).toBeTruthy();
+
+    unmount();
+    const remounted = renderView(updatedPatches, updatedEnabled, "main");
+    expect(screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent)).toEqual([
+      "Not Deployed (1)",
+      "Unpublished Changes (1)",
+    ]);
+    expect(getRenderedCardSlugs(remounted.container)).toEqual(["p2", "p1"]);
+  });
+
+  it("inserts multiple brand-new patches alphabetically at the top of their live group without scrambling existing cards", async () => {
+    vi.mocked(api.getPatchesHistory).mockResolvedValue({ commits: [] } as never);
+    vi.mocked(api.getPatch).mockImplementation(async (slug) => detail(slug, []));
+
+    const existing = makePatch({ slug: "existing", name: "Existing", deployed: false });
+    const { container, rerender } = renderView([existing], new Set(), "main");
+    expect(getRenderedCardSlugs(container)).toEqual(["existing"]);
+
+    const newZ = makePatch({ slug: "new-z", name: "Zebra New", deployed: false });
+    const newA = makePatch({ slug: "new-a", name: "Apple New", deployed: false });
+    rerender(
+      <PatchBuilderView
+        patches={[existing, newZ, newA]}
+        enabledModIds={new Set()}
+        activePlaysetSlug="main"
+        paradoxStatus={null}
+        onRefresh={vi.fn().mockResolvedValue(undefined)}
+        onToast={vi.fn()}
+      />,
+    );
+
+    expect(screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent)).toEqual([
+      "Not Deployed (3)",
+    ]);
+    expect(getRenderedCardSlugs(container)).toEqual(["new-a", "new-z", "existing"]);
+  });
+
+  it("prunes a deleted selected card, updates heading counts, and falls back selection to orderedPatches[0]", async () => {
+    vi.mocked(api.getPatchesHistory).mockResolvedValue({ commits: [] } as never);
+    vi.mocked(api.getPatch).mockImplementation(async (slug) => detail(slug, []));
+
+    const p1 = makePatch({ slug: "nd-only", name: "Undeployed One", deployed: false });
+    const p2 = makePatch({ slug: "dep-1", name: "Alpha Deployed", deployed: true });
+    const p3 = makePatch({ slug: "dep-2", name: "Beta Deployed", deployed: true });
+    const enabled = new Set(["mod/codex_patch_dep-1.mod", "mod/codex_patch_dep-2.mod"]);
+
+    const { container, rerender } = renderView([p3, p2, p1], enabled, "main");
+    await waitFor(() => {
+      expect(api.getPatch).toHaveBeenCalledWith("nd-only");
+    });
+    vi.mocked(api.getPatch).mockClear();
+
+    rerender(
+      <PatchBuilderView
+        patches={[p3, p2]}
+        enabledModIds={enabled}
+        activePlaysetSlug="main"
+        paradoxStatus={null}
+        onRefresh={vi.fn().mockResolvedValue(undefined)}
+        onToast={vi.fn()}
+      />,
+    );
+
+    expect(screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent)).toEqual([
+      "Deployed (2)",
+    ]);
+    expect(getRenderedCardSlugs(container)).toEqual(["dep-1", "dep-2"]);
+    await waitFor(() => {
+      expect(api.getPatch).toHaveBeenCalledWith("dep-1");
+    });
+  });
+
+  it("rebuilds the pin when activePlaysetSlug settles from null to loaded or switches to another playset", async () => {
+    vi.mocked(api.getPatchesHistory).mockResolvedValue({ commits: [] } as never);
+    vi.mocked(api.getPatch).mockImplementation(async (slug) => detail(slug, []));
+
+    const pA = makePatch({ slug: "p-a", name: "Alpha", deployed: true, needs_deploy: false });
+    const pB = makePatch({ slug: "p-b", name: "Beta", deployed: true, needs_deploy: false });
+
+    // Initial race: patches arrive before activePlaysetSlug settles
+    const { container, rerender } = renderView([pA, pB], new Set(), null);
+    expect(screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent)).toEqual([
+      "Deployed, not in playset (2)",
+    ]);
+
+    // Playset "main" finishes loading with pA enabled
+    rerender(
+      <PatchBuilderView
+        patches={[pA, pB]}
+        enabledModIds={new Set(["mod/codex_patch_p-a.mod"])}
+        activePlaysetSlug="main"
+        paradoxStatus={null}
+        onRefresh={vi.fn().mockResolvedValue(undefined)}
+        onToast={vi.fn()}
+      />,
+    );
+    expect(screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent)).toEqual([
+      "Deployed, not in playset (1)",
+      "Deployed (1)",
+    ]);
+    expect(getRenderedCardSlugs(container)).toEqual(["p-b", "p-a"]);
+
+    // Switch to playset "alt" where only pB is enabled
+    rerender(
+      <PatchBuilderView
+        patches={[pA, pB]}
+        enabledModIds={new Set(["mod/codex_patch_p-b.mod"])}
+        activePlaysetSlug="alt"
+        paradoxStatus={null}
+        onRefresh={vi.fn().mockResolvedValue(undefined)}
+        onToast={vi.fn()}
+      />,
+    );
+    expect(screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent)).toEqual([
+      "Deployed, not in playset (1)",
+      "Deployed (1)",
+    ]);
+    expect(getRenderedCardSlugs(container)).toEqual(["p-a", "p-b"]);
   });
 });

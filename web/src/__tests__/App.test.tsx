@@ -2502,4 +2502,61 @@ describe("Simple/Advanced UI mode", () => {
     fireEvent.click(advResumeBtn);
     expect(await screen.findByRole("dialog", { name: "Resume Campaign" })).toBeInTheDocument();
   });
+
+  it("counts both undeployed and needs_deploy patches in the Patch Builder pending badge", async () => {
+    vi.mocked(api.getStatus).mockResolvedValue(makeStatus());
+    vi.mocked(api.listPatches).mockResolvedValue({
+      patches: [
+        {
+          slug: "undeployed-p",
+          name: "Undeployed Patch",
+          description: "",
+          supported_version: "4.6.*",
+          tags: [],
+          entry_count: 1,
+          latest_sha: "aaa",
+          last_deployed_sha: null,
+          deployed: false,
+          needs_deploy: false,
+          registry_id: "mod/codex_patch_undeployed-p.mod",
+        },
+        {
+          slug: "dirty-p",
+          name: "Dirty Patch",
+          description: "",
+          supported_version: "4.6.*",
+          tags: [],
+          entry_count: 1,
+          latest_sha: "bbb",
+          last_deployed_sha: "aaa",
+          deployed: true,
+          needs_deploy: true,
+          registry_id: "mod/codex_patch_dirty-p.mod",
+        },
+        {
+          slug: "clean-p",
+          name: "Clean Patch",
+          description: "",
+          supported_version: "4.6.*",
+          tags: [],
+          entry_count: 1,
+          latest_sha: "ccc",
+          last_deployed_sha: "ccc",
+          deployed: true,
+          needs_deploy: false,
+          registry_id: "mod/codex_patch_clean-p.mod",
+        },
+      ],
+    });
+    window.localStorage.setItem("codex.uiMode", "advanced");
+
+    render(<App />);
+    const patchTab = await screen.findByRole("tab", { name: /Patch Builder/i });
+    await waitFor(() => {
+      expect(patchTab).toHaveTextContent("2 pending");
+    });
+    expect(
+      screen.getByTitle("2 patch(es) not deployed or with unpublished changes"),
+    ).toBeInTheDocument();
+  });
 });

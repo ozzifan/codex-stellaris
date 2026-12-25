@@ -686,6 +686,8 @@ describe("Mod Records UI (Phase 4)", () => {
             registry_id: "mod/codex_patch_p1.mod",
           },
         ]}
+        enabledModIds={new Set()}
+        activePlaysetSlug="default"
         paradoxStatus={null}
         onRefresh={async () => {}}
         onToast={onToast}

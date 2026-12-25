@@ -97,11 +97,47 @@ function stalenessBadgeMeta(staleness: EntryStalenessDto): {
 
 interface PatchBuilderViewProps {
   patches: PatchSummary[];
+  enabledModIds: ReadonlySet<string>;
+  activePlaysetSlug: string | null;
   paradoxStatus: ParadoxStatus | null;
   onRefresh: () => Promise<void>;
   onToast: (kind: "ok" | "err", text: string) => void;
   onDirtyChange?: (dirty: boolean) => void;
 }
+
+type PatchGroupKey =
+  | "not_deployed"
+  | "unpublished"
+  | "not_in_playset"
+  | "deployed";
+
+const PATCH_GROUP_ORDER: ReadonlyArray<{ key: PatchGroupKey; label: string }> = [
+  { key: "not_deployed", label: "Not Deployed" },
+  { key: "unpublished", label: "Unpublished Changes" },
+  { key: "not_in_playset", label: "Deployed, not in playset" },
+  { key: "deployed", label: "Deployed" },
+];
+
+function classifyPatchGroup(
+  p: PatchSummary,
+  enabledModIds: ReadonlySet<string>,
+): PatchGroupKey {
+  if (!p.deployed) return "not_deployed";
+  if (p.needs_deploy) return "unpublished";
+  if (!enabledModIds.has(p.registry_id)) return "not_in_playset";
+  return "deployed";
+}
+
+function comparePatchesByName(a: PatchSummary, b: PatchSummary): number {
+  const byName = a.name.localeCompare(b.name, undefined, { sensitivity: "base" });
+  if (byName !== 0) return byName;
+  return a.slug.localeCompare(b.slug);
+}
+
+type PinnedOrderState = {
+  playsetSlug: string | null;
+  entries: Map<string, { group: PatchGroupKey; rank: number }>;
+};
 
 type MainSubTab = "entries" | "history";
 
@@ -136,6 +172,8 @@ function renderUnifiedDiffLines(diffText: string) {
 
 export function PatchBuilderView({
   patches,
+  enabledModIds,
+  activePlaysetSlug,
   paradoxStatus,
   onRefresh,
   onToast,
@@ -207,17 +245,112 @@ export function PatchBuilderView({
     };
   }, []);
 
-  // Auto-select first patch when patches load
-  useEffect(() => {
+  const pinnedOrderRef = useRef<PinnedOrderState | null>(null);
+
+  const { groupedPatches, orderedPatches } = useMemo(() => {
     if (patches.length === 0) {
+      pinnedOrderRef.current = null;
+      return {
+        groupedPatches: [] as Array<{
+          key: PatchGroupKey;
+          label: string;
+          items: PatchSummary[];
+        }>,
+        orderedPatches: [] as PatchSummary[],
+      };
+    }
+
+    const prev = pinnedOrderRef.current;
+    let entries: Map<string, { group: PatchGroupKey; rank: number }>;
+
+    if (prev === null || prev.playsetSlug !== activePlaysetSlug) {
+      entries = new Map();
+      const buckets = new Map<PatchGroupKey, PatchSummary[]>();
+      for (const p of patches) {
+        const g = classifyPatchGroup(p, enabledModIds);
+        const list = buckets.get(g);
+        if (list) list.push(p);
+        else buckets.set(g, [p]);
+      }
+      for (const { key } of PATCH_GROUP_ORDER) {
+        const list = buckets.get(key);
+        if (!list) continue;
+        list.sort(comparePatchesByName);
+        list.forEach((p, idx) => {
+          entries.set(p.slug, { group: key, rank: idx });
+        });
+      }
+      pinnedOrderRef.current = { playsetSlug: activePlaysetSlug, entries };
+    } else {
+      entries = new Map();
+      const newcomersByGroup = new Map<PatchGroupKey, PatchSummary[]>();
+      const minRankByGroup = new Map<PatchGroupKey, number>();
+
+      for (const p of patches) {
+        const existing = prev.entries.get(p.slug);
+        if (existing) {
+          entries.set(p.slug, existing);
+          const currentMin = minRankByGroup.get(existing.group);
+          if (currentMin === undefined || existing.rank < currentMin) {
+            minRankByGroup.set(existing.group, existing.rank);
+          }
+        } else {
+          const g = classifyPatchGroup(p, enabledModIds);
+          const list = newcomersByGroup.get(g);
+          if (list) list.push(p);
+          else newcomersByGroup.set(g, [p]);
+        }
+      }
+
+      for (const [group, newcomers] of newcomersByGroup) {
+        newcomers.sort(comparePatchesByName);
+        const minRank = minRankByGroup.get(group) ?? 0;
+        const startRank = minRank - newcomers.length;
+        newcomers.forEach((p, idx) => {
+          entries.set(p.slug, { group, rank: startRank + idx });
+        });
+      }
+
+      pinnedOrderRef.current = { playsetSlug: activePlaysetSlug, entries };
+    }
+
+    const groupedBuckets = new Map<PatchGroupKey, PatchSummary[]>();
+    for (const p of patches) {
+      const pin = entries.get(p.slug)!;
+      const list = groupedBuckets.get(pin.group);
+      if (list) list.push(p);
+      else groupedBuckets.set(pin.group, [p]);
+    }
+
+    const grouped: Array<{
+      key: PatchGroupKey;
+      label: string;
+      items: PatchSummary[];
+    }> = [];
+    const ordered: PatchSummary[] = [];
+
+    for (const { key, label } of PATCH_GROUP_ORDER) {
+      const items = groupedBuckets.get(key);
+      if (!items || items.length === 0) continue;
+      items.sort((a, b) => entries.get(a.slug)!.rank - entries.get(b.slug)!.rank);
+      grouped.push({ key, label, items });
+      ordered.push(...items);
+    }
+
+    return { groupedPatches: grouped, orderedPatches: ordered };
+  }, [patches, enabledModIds, activePlaysetSlug]);
+
+  // Auto-select first patch in the grouped/sorted list when patches load
+  useEffect(() => {
+    if (orderedPatches.length === 0) {
       setSelectedSlug(null);
       setPatchDetail(null);
       return;
     }
-    if (!selectedSlug || !patches.some((p) => p.slug === selectedSlug)) {
-      setSelectedSlug(patches[0].slug);
+    if (!selectedSlug || !orderedPatches.some((p) => p.slug === selectedSlug)) {
+      setSelectedSlug(orderedPatches[0].slug);
     }
-  }, [patches, selectedSlug]);
+  }, [orderedPatches, selectedSlug]);
 
   const loadPatchDetail = useCallback(
     async (slug: string) => {
@@ -666,105 +799,112 @@ export function PatchBuilderView({
               <strong>Conflicts &amp; Overrides</strong>.
             </div>
           ) : (
-            <div className="space-y-2">
-              {patches.map((p) => {
-                const isSelected = p.slug === selectedSlug;
-                return (
-                  <div
-                    key={p.slug}
-                    onClick={() => selectPatch(p.slug)}
-                    className={`cursor-pointer rounded-lg border p-3 transition ${
-                      isSelected
-                        ? "border-cyan-500/60 bg-cyan-950/20"
-                        : "border-slate-800 bg-slate-950/60 hover:border-slate-700"
-                    }`}
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <div className="truncate text-xs font-semibold text-slate-100">
-                          {p.name}
+            <div className="space-y-4">
+              {groupedPatches.map((group) => (
+                <div key={group.key} className="space-y-2">
+                  <h3 className="px-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                    {group.label} ({group.items.length})
+                  </h3>
+                  {group.items.map((p) => {
+                    const isSelected = p.slug === selectedSlug;
+                    return (
+                      <div
+                        key={p.slug}
+                        onClick={() => selectPatch(p.slug)}
+                        className={`cursor-pointer rounded-lg border p-3 transition ${
+                          isSelected
+                            ? "border-cyan-500/60 bg-cyan-950/20"
+                            : "border-slate-800 bg-slate-950/60 hover:border-slate-700"
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="truncate text-xs font-semibold text-slate-100">
+                              {p.name}
+                            </div>
+                            <div className="mt-0.5 truncate font-mono text-[10px] text-slate-400">
+                              {p.slug} • {p.entry_count} entr{p.entry_count === 1 ? "y" : "ies"}
+                            </div>
+                          </div>
                         </div>
-                        <div className="mt-0.5 truncate font-mono text-[10px] text-slate-400">
-                          {p.slug} • {p.entry_count} entr{p.entry_count === 1 ? "y" : "ies"}
+
+                        <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                          {p.deployed ? (
+                            <span className="rounded border border-emerald-500/40 bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300">
+                              Deployed
+                            </span>
+                          ) : (
+                            <span className="rounded border border-slate-700 bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-400">
+                              Not Deployed
+                            </span>
+                          )}
+                          {p.needs_deploy && (
+                            <span className="rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
+                              Unpublished Changes
+                            </span>
+                          )}
+                        </div>
+
+                        <div
+                          className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-slate-800/80 pt-2"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <button
+                            type="button"
+                            disabled={blockedApply || busyAction !== null}
+                            onClick={() => void handleDeploy(p.slug)}
+                            title={
+                              blockedApply
+                                ? "Close Stellaris and Paradox Launcher before deploying"
+                                : "Deploy to user_dir/mod/ and add to active playset"
+                            }
+                            className="inline-flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-500/15 px-2 py-1 text-[10px] font-medium text-emerald-200 hover:bg-emerald-500/25 disabled:cursor-not-allowed disabled:opacity-40"
+                          >
+                            {busyAction === `deploy:${p.slug}` ? (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : (
+                              <Rocket className="h-3 w-3" />
+                            )}
+                            {p.deployed ? "Redeploy" : "Deploy"}
+                          </button>
+
+                          {p.deployed && (
+                            <button
+                              type="button"
+                              disabled={blockedApply || busyAction !== null}
+                              onClick={() => void handleUndeploy(p.slug)}
+                              title={
+                                blockedApply
+                                  ? "Close Stellaris and Paradox Launcher before undeploying"
+                                  : "Remove Codex-managed mod from user_dir/mod/"
+                              }
+                              className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-800 px-2 py-1 text-[10px] font-medium text-slate-200 hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-40"
+                            >
+                              {busyAction === `undeploy:${p.slug}` ? (
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                              ) : (
+                                <UploadCloud className="h-3 w-3 rotate-180" />
+                              )}
+                              Undeploy
+                            </button>
+                          )}
+
+                          <button
+                            type="button"
+                            disabled={(p.deployed && blockedApply) || busyAction !== null}
+                            onClick={() => void handleDeletePatch(p)}
+                            title="Delete patch from workspace"
+                            className="ml-auto inline-flex items-center gap-1 rounded border border-rose-500/30 bg-rose-500/10 px-2 py-1 text-[10px] font-medium text-rose-300 hover:bg-rose-500/20 disabled:cursor-not-allowed disabled:opacity-40"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                            Delete
+                          </button>
                         </div>
                       </div>
-                    </div>
-
-                    <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                      {p.deployed ? (
-                        <span className="rounded border border-emerald-500/40 bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300">
-                          Deployed
-                        </span>
-                      ) : (
-                        <span className="rounded border border-slate-700 bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-400">
-                          Not Deployed
-                        </span>
-                      )}
-                      {p.needs_deploy && (
-                        <span className="rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
-                          Unpublished Changes
-                        </span>
-                      )}
-                    </div>
-
-                    <div
-                      className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-slate-800/80 pt-2"
-                      onClick={(e) => e.stopPropagation()}
-                    >
-                      <button
-                        type="button"
-                        disabled={blockedApply || busyAction !== null}
-                        onClick={() => void handleDeploy(p.slug)}
-                        title={
-                          blockedApply
-                            ? "Close Stellaris and Paradox Launcher before deploying"
-                            : "Deploy to user_dir/mod/ and add to active playset"
-                        }
-                        className="inline-flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-500/15 px-2 py-1 text-[10px] font-medium text-emerald-200 hover:bg-emerald-500/25 disabled:cursor-not-allowed disabled:opacity-40"
-                      >
-                        {busyAction === `deploy:${p.slug}` ? (
-                          <Loader2 className="h-3 w-3 animate-spin" />
-                        ) : (
-                          <Rocket className="h-3 w-3" />
-                        )}
-                        {p.deployed ? "Redeploy" : "Deploy"}
-                      </button>
-
-                      {p.deployed && (
-                        <button
-                          type="button"
-                          disabled={blockedApply || busyAction !== null}
-                          onClick={() => void handleUndeploy(p.slug)}
-                          title={
-                            blockedApply
-                              ? "Close Stellaris and Paradox Launcher before undeploying"
-                              : "Remove Codex-managed mod from user_dir/mod/"
-                          }
-                          className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-800 px-2 py-1 text-[10px] font-medium text-slate-200 hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-40"
-                        >
-                          {busyAction === `undeploy:${p.slug}` ? (
-                            <Loader2 className="h-3 w-3 animate-spin" />
-                          ) : (
-                            <UploadCloud className="h-3 w-3 rotate-180" />
-                          )}
-                          Undeploy
-                        </button>
-                      )}
-
-                      <button
-                        type="button"
-                        disabled={(p.deployed && blockedApply) || busyAction !== null}
-                        onClick={() => void handleDeletePatch(p)}
-                        title="Delete patch from workspace"
-                        className="ml-auto inline-flex items-center gap-1 rounded border border-rose-500/30 bg-rose-500/10 px-2 py-1 text-[10px] font-medium text-rose-300 hover:bg-rose-500/20 disabled:cursor-not-allowed disabled:opacity-40"
-                      >
-                        <Trash2 className="h-3 w-3" />
-                        Delete
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
+                    );
+                  })}
+                </div>
+              ))}
             </div>
           )}
         </div>
