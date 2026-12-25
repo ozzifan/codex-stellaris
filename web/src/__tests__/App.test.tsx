@@ -2552,7 +2552,9 @@ describe("Simple/Advanced UI mode", () => {
 
     render(<App />);
     const patchTab = await screen.findByRole("tab", { name: /Patch Builder/i });
-    expect(patchTab).toHaveTextContent("2 pending");
+    await waitFor(() => {
+      expect(patchTab).toHaveTextContent("2 pending");
+    });
     expect(
       screen.getByTitle("2 patch(es) not deployed or with unpublished changes"),
     ).toBeInTheDocument();
