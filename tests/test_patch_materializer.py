@@ -499,3 +499,27 @@ def test_rendered_text_uses_lf_for_crlf_content(tmp_path: Path) -> None:
     tree = tmp_path / "mod_tree"
     assert (tree / "common/buildings/~zz_codex_p.txt").read_bytes() == b"b_1 = {\n\tcost = 1\n}\n"
     assert (tree / rel).read_bytes() == b"x = 1\ny = 2\n"
+
+
+@pytest.mark.parametrize("failures, ok", [(2, True), (1000, False)])
+def test_moving_the_finished_tree_retries_while_windows_holds_it(
+    tmp_path: Path, monkeypatch, failures: int, ok: bool
+) -> None:
+    real_rename, calls = Path.rename, []
+
+    def rename(self: Path, target: Path) -> Path:
+        calls.append(self)
+        if len(calls) <= failures:
+            raise PermissionError(13, "Access is denied")
+        return real_rename(self, target)
+
+    monkeypatch.setattr(Path, "rename", rename)
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    entry = _file_entry("events/a.txt", "namespace = a\n")
+    if ok:
+        assert materialize_patch_tree(tmp_path, "p", [entry]) == ["events/a.txt"]
+        assert (tmp_path / "mod_tree" / "events" / "a.txt").is_file()
+    else:
+        with pytest.raises(PermissionError):
+            materialize_patch_tree(tmp_path, "p", [entry])
+        assert len(calls) < 20

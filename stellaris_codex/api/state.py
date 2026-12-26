@@ -13,6 +13,8 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Literal
 
+from fastapi import HTTPException
+
 from stellaris_codex.api.deps import _utc_now_iso, _validate_slug_or_400, resolve_paradox_status_fn
 from stellaris_codex.api.state_helpers import (
     _COMMON_TARGET_VERSIONS,
@@ -225,7 +227,7 @@ class CodexState:
             self.reindex(full=full, log_stderr=False, sync_workshop=sync_workshop)
         except Exception:
             # Error state and message are already recorded in self.progress by reindex().
-            pass
+            logger.exception("Background index build failed")
 
     def effective_game_version(self) -> GameVersionInfo | None:
         installed = self.paths.game_version
@@ -403,15 +405,21 @@ class CodexState:
 
     def _unique_slug(self, base_name: str, requested_slug: str | None = None) -> str:
         if requested_slug is not None:
-            return _validate_slug_or_400(requested_slug)
+            slug = _validate_slug_or_400(requested_slug)
+            if self._playset_file_exists(slug):
+                raise HTTPException(status_code=409, detail=f"Playset already exists: {slug}")
+            return slug
         base = _slugify_name(base_name)
-        existing = {ps.slug for ps in self.store.list_playsets()}
-        if base not in existing:
+        if not self._playset_file_exists(base):
             return base
         idx = 2
-        while f"{base}-{idx}" in existing:
+        while self._playset_file_exists(f"{base}-{idx}"):
             idx += 1
         return f"{base}-{idx}"
+
+    def _playset_file_exists(self, slug: str) -> bool:
+        # Ask the disk, not `list_playsets`: that skips damaged files, which must not be overwritten.
+        return (self.playsets_dir / f"{slug}.json").exists()
 
     def invalidate_candidates(self) -> None:
         self.candidates_report = None

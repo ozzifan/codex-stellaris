@@ -5,6 +5,7 @@ from __future__ import annotations
 import ntpath
 import re
 import shutil
+import time
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Literal
@@ -449,6 +450,18 @@ def validate_patch_entry(entry: PatchEntry, slug: str) -> str:
     return relpath
 
 
+def _rename_with_retry(src: Path, dst: Path) -> None:
+    """Rename, waiting up to about two seconds while another program (often antivirus) has a file open."""
+    for attempt in range(10):
+        try:
+            src.rename(dst)
+            return
+        except PermissionError:
+            if attempt == 9:
+                raise
+            time.sleep(0.05 * (attempt + 1))
+
+
 def _shared_path_error(relpath: str) -> FilenameSelectionError:
     return FilenameSelectionError(
         status_code=409,
@@ -587,7 +600,7 @@ def materialize_patch_tree(
 
         if mod_tree.exists():
             shutil.rmtree(mod_tree)
-        staging.rename(mod_tree)
+        _rename_with_retry(staging, mod_tree)
     finally:
         if staging.exists():
             shutil.rmtree(staging, ignore_errors=True)

@@ -508,22 +508,19 @@ def rewrite_tech_block(
             edits.append((top_insert_pos, top_insert_pos, f"{top_insert_prefix}{indent}{tier_line}{nl}"))
 
     if new_prerequisites is not None:
-        if len(new_prerequisites) == 0:
-            for ps, pe in prereq_spans:
-                ds, de = _expand_line_deletion_span(block_text, ps, pe)
+        # An empty list is written as `{}`: the game merges technology fields, so leaving the
+        # line out could keep an earlier definition's prerequisites.
+        quoted = " ".join(f'"{p}"' for p in new_prerequisites)
+        prereq_line = f"prerequisites = {{ {quoted} }}" if quoted else "prerequisites = {}"
+        if prereq_spans:
+            edits.append((prereq_spans[0][0], prereq_spans[0][1], prereq_line))
+            for extra_s, extra_e in prereq_spans[1:]:
+                ds, de = _expand_line_deletion_span(block_text, extra_s, extra_e)
                 edits.append((ds, de, ""))
         else:
-            quoted = " ".join(f'"{p}"' for p in new_prerequisites)
-            prereq_line = f"prerequisites = {{ {quoted} }}"
-            if prereq_spans:
-                edits.append((prereq_spans[0][0], prereq_spans[0][1], prereq_line))
-                for extra_s, extra_e in prereq_spans[1:]:
-                    ds, de = _expand_line_deletion_span(block_text, extra_s, extra_e)
-                    edits.append((ds, de, ""))
-            else:
-                edits.append(
-                    (top_insert_pos, top_insert_pos, f"{top_insert_prefix}{indent}{prereq_line}{nl}")
-                )
+            edits.append(
+                (top_insert_pos, top_insert_pos, f"{top_insert_prefix}{indent}{prereq_line}{nl}")
+            )
 
     result = block_text
     for s, e, rep in sorted(edits, key=lambda item: (item[0], item[1]), reverse=True):

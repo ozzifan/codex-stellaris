@@ -552,9 +552,17 @@ def test_rewrite_tech_block_surgical_and_cycle_detection():
     assert "# keep comment" in updated
     assert "tier = 99 # nested must not be touched" in updated
 
-    # 2. Remove prerequisites when []
+    # 2. An empty list is written out: the game merges technology fields, so a missing
+    # line could leave the earlier definition's prerequisites in force.
     cleared = rewrite_tech_block(updated, new_prerequisites=[])
-    assert "prerequisites" not in cleared
+    assert cleared == updated.replace('{ "tech_lasers_1" "tech_lasers_2" }', "{}")
+    assert rewrite_tech_block("t = {\n\ttier = 1\n}", new_prerequisites=[]) == (
+        "t = {\n\tprerequisites = {}\n\ttier = 1\n}"
+    )
+    doubled = "t = {\n\tprerequisites = { a }\n\tprerequisites = { b }\n\ttier = 1\n}"
+    assert rewrite_tech_block(doubled, new_prerequisites=[]) == (
+        "t = {\n\tprerequisites = {}\n\ttier = 1\n}"
+    )
     assert "tier = 3" in cleared
     assert "cost = @tier2cost1" in cleared
 

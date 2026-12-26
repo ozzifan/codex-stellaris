@@ -130,11 +130,9 @@ export function ImportModal({
           setSubmitting(false);
           return;
         }
-        if (customName.trim() && !parsed.name) {
-          parsed.name = customName.trim();
-        }
+        const typedName = customName.trim();
         const ps = await api.importJsonPlayset({
-          data: parsed,
+          data: typedName ? { ...parsed, name: typedName } : parsed,
           activate: activateAfter,
         });
         await onImported(`Imported JSON playset "${ps.name}".`);

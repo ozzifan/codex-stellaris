@@ -14,7 +14,7 @@ from typing import Any
 import psutil
 
 from stellaris_codex.model.types import Playset, PlaysetItem
-from stellaris_codex.playsets.store import _atomic_write_json, _slugify_name, validate_slug
+from stellaris_codex.playsets.store import _atomic_write_json, _slugify_name, drop_duplicate_mods, validate_slug
 
 
 class ParadoxRunningError(RuntimeError):
@@ -238,7 +238,7 @@ def import_from_sqlite(
         name=name,
         source="paradox:sqlite",
         updated_at=updated_at,
-        items=items,
+        items=drop_duplicate_mods(items),
     )
 
 
@@ -262,7 +262,7 @@ def import_from_dlc_load(
         name=name,
         source="paradox:dlc_load",
         updated_at=updated_at,
-        items=items,
+        items=drop_duplicate_mods(items),
     )
 
 

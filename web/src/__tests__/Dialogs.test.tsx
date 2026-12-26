@@ -3,12 +3,13 @@ import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { api } from "../api/client";
 import { ModalShell } from "../components/ModalShell";
+import { ImportModal } from "../components/ImportModal";
 import { ManualMergeModal } from "../components/ManualMergeModal";
 import type { ConflictRecordDto, MergePreviewResponse } from "../api/types";
 
 vi.mock("../api/client", () => {
   class ApiError extends Error { detail = ""; blockingRelpath = null; }
-  return { ApiError, api: { getConflictMergePreview: vi.fn(), resolveConflictToPatch: vi.fn() } };
+  return { ApiError, api: { getConflictMergePreview: vi.fn(), resolveConflictToPatch: vi.fn(), importJsonPlayset: vi.fn(), getParadoxPlaysets: vi.fn() } };
 });
 
 afterEach(() => { vi.restoreAllMocks(); document.body.innerHTML = ""; });
@@ -178,5 +179,22 @@ describe("ManualMergeModal dirty prompt", () => {
     fireEvent.click(screen.getByText("Save & Commit to Patch"));
     await waitFor(() => expect(oc).toHaveBeenCalledTimes(1));
     expect(cs).not.toHaveBeenCalled();
+  });
+});
+
+describe("ImportModal JSON mode", () => {
+  it("the typed name wins over the name in the JSON", async () => {
+    vi.mocked(api.getParadoxPlaysets).mockResolvedValue({ sqlite_playsets: [], dlc_load_available: false });
+    vi.mocked(api.importJsonPlayset).mockResolvedValue({ name: "Typed" } as never);
+    render(<ImportModal open initialMode="json" onClose={() => {}} onImported={async () => {}} />);
+    fireEvent.change(screen.getByPlaceholderText(/"game": "stellaris"/), {
+      target: { value: '{"name": "From File", "mods": [{"steamId": "1"}]}' },
+    });
+    fireEvent.change(screen.getByPlaceholderText("Leave blank to use source name"), { target: { value: " Typed " } });
+    fireEvent.submit(screen.getByRole("dialog").querySelector("form")!);
+    await waitFor(() => expect(api.importJsonPlayset).toHaveBeenCalledWith({
+      data: { name: "Typed", mods: [{ steamId: "1" }] },
+      activate: true,
+    }));
   });
 });

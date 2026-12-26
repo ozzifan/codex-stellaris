@@ -151,6 +151,20 @@ def find_duplicate_mod_registry_ids(items: Sequence[PlaysetItem]) -> list[str]:
     return dups
 
 
+def drop_duplicate_mods(items: Sequence[PlaysetItem]) -> list[PlaysetItem]:
+    """Keep the first mod item for each `registry_id`; imports use this, edits reject duplicates."""
+    seen: set[str] = set()
+    kept: list[PlaysetItem] = []
+    for item in items:
+        reg = str(item.registry_id or "").strip()
+        if item.type == "mod" and reg:
+            if reg in seen:
+                continue
+            seen.add(reg)
+        kept.append(item)
+    return kept
+
+
 def parse_and_validate_playset_items(raw_items: Sequence[Any]) -> list[PlaysetItem]:
     """Strictly parse and validate an incoming playset items sequence before persisting."""
     if isinstance(raw_items, (str, bytes, bytearray)) or not isinstance(raw_items, Sequence):
@@ -519,11 +533,18 @@ class PlaysetStore:
                 if desc.remote_file_id:
                     steam_to_registry[str(desc.remote_file_id)] = desc.registry_id
 
-        raw_mods = list(data.get("mods") or [])
-        indexed_mods = sorted(
-            enumerate(raw_mods),
-            key=lambda pair: (int(pair[1].get("position", pair[0])), pair[0]),
-        )
+        raw_mods = data.get("mods") or []
+        if not isinstance(raw_mods, list):
+            raise ValueError("The playset's 'mods' must be a list.")
+        positions: list[int] = []
+        for idx, mod_entry in enumerate(raw_mods):
+            if not isinstance(mod_entry, dict):
+                raise ValueError(f"Entry {idx} in 'mods' must be an object.")
+            try:
+                positions.append(int(mod_entry.get("position", idx)))
+            except (TypeError, ValueError, OverflowError) as exc:
+                raise ValueError(f"Entry {idx} in 'mods' has a position that is not a number.") from exc
+        indexed_mods = sorted(enumerate(raw_mods), key=lambda pair: (positions[pair[0]], pair[0]))
 
         items: list[PlaysetItem] = []
         for _, mod_entry in indexed_mods:
@@ -545,5 +566,5 @@ class PlaysetStore:
             name=name,
             source=source,
             updated_at=updated_at,
-            items=items,
+            items=drop_duplicate_mods(items),
         )

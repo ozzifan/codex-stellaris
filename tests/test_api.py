@@ -598,7 +598,7 @@ def test_validate_endpoints_and_steam_refresh_invalidation(tmp_path: Path, monke
     assert client.get("/api/validate/candidates").json()["scanned"] is True
     imp_res = client.post(
         "/api/playsets/import/json",
-        json={"name": "Imported Test Playset", "mods": []},
+        json={"name": "Imported Test Playset", "mods": [{"steamId": "1"}]},
     )
     assert imp_res.status_code == 200
     assert client.get("/api/validate/candidates").json()["scanned"] is False
@@ -659,7 +659,7 @@ def test_validate_script_impact_scan_cache_and_invalidation(tmp_path: Path):
     assert client.get("/api/validate/script-impact").json()["scanned"] is True
     imp_res = client.post(
         "/api/playsets/import/json",
-        json={"name": "Empty Playset", "mods": []},
+        json={"name": "Other Playset", "mods": [{"steamId": "1"}]},
     )
     assert imp_res.status_code == 200
     after_switch = client.get("/api/validate/script-impact")
@@ -955,7 +955,7 @@ def test_tech_layout_reedit_no_tilde_escalation_and_cycle_guard(tmp_path: Path):
     entries_by_key = {e["key"]: e for e in ok_res.json()["entries"]}
     assert entries_by_key["tech_lasers_2"]["target_filename"] == "~zz_codex_tech-layout.txt"
     assert "tier = 4" in entries_by_key["tech_lasers_2"]["content"]
-    assert "prerequisites" not in entries_by_key["tech_lasers_2"]["content"]
+    assert entries_by_key["tech_lasers_2"]["content"].count("prerequisites = {}") == 1
     assert "tier = 6" in entries_by_key["tech_titans_complex"]["content"]
 
     # 5. Deploy patch, reindex, and re-edit WITHOUT tilde escalation
@@ -978,7 +978,8 @@ def test_tech_layout_reedit_no_tilde_escalation_and_cycle_guard(tmp_path: Path):
     re_entry = reedit_res.json()["entries"][0]
     assert re_entry["target_filename"] == "~zz_codex_tech-layout.txt"
     assert "tier = 3" in re_entry["content"]
-    assert "prerequisites" not in re_entry["content"]
+    assert re_entry["content"].count("prerequisites") == 1
+    assert "prerequisites = {}" in re_entry["content"]
 
 
 def test_csrf_guard_rejects_cross_site_and_missing_header(tmp_path: Path, monkeypatch):
@@ -1423,7 +1424,7 @@ def test_readiness_gate_while_indexing_and_recovery(tmp_path: Path):
     assert client.get("/api/catalog/categories").status_code == 200
 
 
-def test_readiness_gate_failed_initial_index_and_background_recovery(tmp_path: Path, monkeypatch):
+def test_readiness_gate_failed_initial_index_and_background_recovery(tmp_path: Path, monkeypatch, caplog):
     import time
 
     from stellaris_codex.api import state as state_mod
@@ -1459,6 +1460,9 @@ def test_readiness_gate_failed_initial_index_and_background_recovery(tmp_path: P
     assert err_status.json()["indexing"]["state"] == "error"
     assert "Simulated disk failure" in (err_status.json()["indexing"]["error"] or "")
     assert app.state.codex.has_ready_index() is False
+    failures = [r for r in caplog.records if r.name == "stellaris_codex.api.state" and r.exc_info]
+    assert len(failures) == 1
+    assert "Simulated disk failure" in str(failures[0].exc_info[1])
 
     # Data routes return 503 (not 200 with empty WorldIndex)
     assert client.get("/api/mods").status_code == 503
