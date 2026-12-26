@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import socket
 import threading
 import time
@@ -156,6 +157,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
 
+    chosen = args.data_root is not None or bool(os.environ.get("STELLARIS_DATA_ROOT", "").strip())
     args.data_root = resolve_data_root(args.data_root)
     paths = discover_paths(
         game_dir=args.game_dir,
@@ -163,7 +165,7 @@ def main(argv: list[str] | None = None) -> int:
         workshop_dir=args.workshop_dir,
         data_root=args.data_root,
     )
-    legacy_warning = legacy_data_warning(args.data_root)
+    legacy_warning = None if chosen else legacy_data_warning(args.data_root)
     if legacy_warning:
         paths.errors.append(legacy_warning)
 
@@ -227,6 +229,8 @@ def _run_cli(args: argparse.Namespace, paths) -> int:
                 for err in paths.errors:
                     print(f"Path error: {err}")
             return 1
+        for err in paths.errors:
+            print(f"Path warning: {err}")
 
         state = CodexState(
             paths=paths,

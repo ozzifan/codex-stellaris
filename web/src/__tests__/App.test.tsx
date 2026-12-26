@@ -291,6 +291,19 @@ describe("App smoke tests", () => {
     expect(screen.queryByText("Direct Executable")).not.toBeInTheDocument();
   });
 
+  it("shows start-up path warnings once and lets them be dismissed", async () => {
+    const paths = { ...makeStatus().paths, errors: ["Ignored config.json: bad", "Old data in C:/old"] };
+    vi.mocked(api.getStatus).mockImplementation(async () => makeStatus({ paths: { ...paths, errors: [...paths.errors] } }));
+    render(<App />);
+    expect(await screen.findByText("Ignored config.json: bad")).toBeInTheDocument();
+    expect(screen.getByText("Old data in C:/old")).toBeInTheDocument();
+    for (const button of screen.getAllByRole("button", { name: "Dismiss notification" })) fireEvent.click(button);
+
+    fireEvent.click(await screen.findByRole("button", { name: /Refresh Steam/i }));
+    expect(await screen.findByText(/Refreshed Steam metadata/i)).toBeInTheDocument();
+    expect(screen.queryByText("Ignored config.json: bad")).not.toBeInTheDocument();
+  });
+
   it("keeps an unread error toast when a later action succeeds (SC-508)", async () => {
     vi.mocked(api.getStatus).mockResolvedValue(makeStatus());
     vi.mocked(api.refreshSteam).mockRejectedValueOnce(new ApiError(502, "Steam is down"));

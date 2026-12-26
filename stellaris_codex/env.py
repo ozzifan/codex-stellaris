@@ -97,15 +97,16 @@ def resolve_data_root(data_root: Path | None = None) -> Path:
 
 
 def legacy_data_warning(data_root: Path) -> str | None:
-    """Point out data an earlier version left in the current folder when the per-user folder is used instead."""
-    cwd = Path.cwd()
-    if data_root == cwd or data_root != default_data_root():
+    """Point out data in the current or the per-user folder when Codex picked the other one of the two."""
+    cwd, user_folder = Path.cwd(), default_data_root()
+    if cwd == user_folder or data_root not in (cwd, user_folder):
         return None
-    if not any((cwd / name).is_dir() for name in (".stellariscodex_cache", "playsets", "codex_patches")):
+    unused = user_folder if data_root == cwd else cwd
+    if not any((unused / name).is_dir() for name in (".stellariscodex_cache", "playsets", "codex_patches")):
         return None
     return (
-        f"{cwd} holds Codex data that is not in use: Codex now keeps its data in {data_root}. "
-        f'To keep using the old data, start Codex with --data-root "{cwd}" or move the files.'
+        f"{unused} holds Codex data that is not in use: Codex now keeps its data in {data_root}. "
+        f'To use the other data, start Codex with --data-root "{unused}" or move the files.'
     )
 
 

@@ -427,6 +427,12 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
     [],
   );
 
+  // Kind "err" because a warning is replaced by the next message.
+  const pathWarnings = status?.paths.errors.join("\n") ?? "";
+  useEffect(() => {
+    if (pathWarnings) pathWarnings.split("\n").forEach((text) => showToast("err", text));
+  }, [pathWarnings, showToast]);
+
   const dismissToast = (toast: Toast) => setToasts((prev) => prev.filter((t) => t !== toast));
 
   const surfaceModRecordWarnings = useCallback(

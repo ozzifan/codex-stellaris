@@ -122,3 +122,30 @@ def test_no_warning_when_the_current_folder_is_used_or_empty(user_folder):
     (Path.cwd() / "playsets").mkdir()
     assert legacy_data_warning(Path.cwd()) is None
     assert legacy_data_warning(user_folder) is not None
+
+
+def test_switch_away_from_the_user_folder_is_pointed_out(user_folder, server):
+    (user_folder / "playsets").mkdir(parents=True)
+    (Path.cwd() / "config.json").write_text("{}", encoding="utf-8")
+    assert cli.main(["--no-open"]) == 0
+    warning = server[0]["paths"].errors[-1]
+    assert f"{user_folder} holds Codex data" in warning and f'--data-root "{user_folder}"' in warning
+
+
+def test_no_switch_warning_when_the_folder_was_chosen(user_folder, server, monkeypatch):
+    (user_folder / "playsets").mkdir(parents=True)
+    (Path.cwd() / "playsets").mkdir()
+    assert cli.main(["--no-open", "--data-root", str(Path.cwd())]) == 0
+    assert cli.main(["--no-open", "--data-root", str(user_folder)]) == 0
+    monkeypatch.setenv("STELLARIS_DATA_ROOT", str(Path.cwd()))
+    assert cli.main(["--no-open"]) == 0
+    assert all(call["paths"].errors == ["Ignored config.json: bad"] for call in server)
+
+
+def test_validate_prints_the_warnings(tmp_path: Path, user_folder, server, capsys):
+    (tmp_path / "mod").mkdir()
+    (Path.cwd() / "playsets").mkdir()
+    assert cli.main(["--validate"]) == 0
+    out = capsys.readouterr().out
+    assert "Path warning: Ignored config.json: bad" in out
+    assert f"Path warning: {Path.cwd()} holds Codex data" in out
