@@ -212,6 +212,7 @@ export function ConflictFilterBar({
         <div className="relative lg:col-span-2">
           <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
           <input
+            aria-label="Search conflicts"
             type="text"
             value={searchInput}
             onChange={(e) => onSearchInputChange(e.target.value)}
@@ -309,6 +310,7 @@ export function ConflictFilterBar({
       <div className="mt-2.5 flex flex-wrap items-center gap-2">
         <div className="relative w-full sm:w-72">
           <input
+            aria-label="Category prefix"
             type="text"
             list="stellaris-categories"
             value={categoryInput}

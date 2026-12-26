@@ -402,6 +402,31 @@ describe("PlaysetCompareModal — Side-by-Side Staging Builder", () => {
     ]);
   });
 
+  it("moves staged mods and sections with the move buttons (SC-610)", async () => {
+    render(
+      <PlaysetCompareModal
+        open={true}
+        currentSlug="active"
+        playsets={PLAYSETS}
+        mods={INSTALLED_MODS}
+        onClose={vi.fn()}
+      />,
+    );
+    await screen.findByTestId("right-mod-row-mod_core");
+    const move = (name: string) => screen.getByRole("button", { name });
+    expect(move("Move section Core Section up")).toBeDisabled();
+    expect(getRightModOrder().slice(0, 2)).toEqual(["mod_ships", "mod_core"]);
+
+    fireEvent.click(move("Move Core Framework up"));
+    expect(getRightModOrder().slice(0, 2)).toEqual(["mod_core", "mod_ships"]);
+    fireEvent.click(move("Move Core Framework down"));
+    expect(getRightModOrder().slice(0, 2)).toEqual(["mod_ships", "mod_core"]);
+
+    fireEvent.click(move("Move section Core Section down"));
+    expect(move("Move section Core Section up")).toBeEnabled();
+    expect(move("Move Shipset Alpha up")).toBeDisabled();
+  });
+
   it("supports inline Right toggle, remove, Undo/Reset, preserves staged Right on Left switch, guards dirty close/swap/Right switch, and ignores stale Left getPlayset", async () => {
     const confirmSpy = vi.spyOn(window, "confirm");
     const onClose = vi.fn();

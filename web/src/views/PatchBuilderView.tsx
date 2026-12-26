@@ -781,6 +781,7 @@ export function PatchBuilderView({
               className="mb-3 space-y-2 rounded-lg border border-slate-700 bg-slate-950/80 p-3 text-xs"
             >
               <input
+                aria-label="Patch name"
                 type="text"
                 required
                 value={newPatchName}
@@ -789,6 +790,7 @@ export function PatchBuilderView({
                 className="w-full rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-100 placeholder-slate-500 focus:border-cyan-500 focus:outline-none"
               />
               <input
+                aria-label="Patch slug"
                 type="text"
                 value={newPatchSlug}
                 onChange={(e) => setNewPatchSlug(e.target.value)}
@@ -796,6 +798,7 @@ export function PatchBuilderView({
                 className="w-full rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 font-mono text-xs text-slate-100 placeholder-slate-500 focus:border-cyan-500 focus:outline-none"
               />
               <input
+                aria-label="Patch description"
                 type="text"
                 value={newPatchDesc}
                 onChange={(e) => setNewPatchDesc(e.target.value)}
@@ -852,9 +855,14 @@ export function PatchBuilderView({
                       >
                         <div className="flex items-start justify-between gap-2">
                           <div className="min-w-0">
-                            <div className="truncate text-xs font-semibold text-slate-100">
+                            {/* The click bubbles to the card. */}
+                            <button
+                              type="button"
+                              aria-current={isSelected}
+                              className="block w-full truncate text-left text-xs font-semibold text-slate-100"
+                            >
                               {p.name}
-                            </div>
+                            </button>
                             <div className="mt-0.5 truncate font-mono text-[10px] text-slate-400">
                               {p.slug} • {p.entry_count} entr{p.entry_count === 1 ? "y" : "ies"}
                             </div>
@@ -1004,6 +1012,7 @@ export function PatchBuilderView({
                   <div className="relative w-full sm:w-80">
                     <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
                     <input
+                      aria-label="Search entries"
                       type="text"
                       value={entrySearch}
                       onChange={(e) => setEntrySearch(e.target.value)}
@@ -1012,6 +1021,7 @@ export function PatchBuilderView({
                     />
                     {entrySearch && (
                       <button
+                        aria-label="Clear search"
                         type="button"
                         onClick={() => setEntrySearch("")}
                         className="absolute top-1/2 right-2 -translate-y-1/2 text-slate-500 hover:text-slate-300"
@@ -1040,6 +1050,7 @@ export function PatchBuilderView({
                     <div className="flex items-center justify-between">
                       <h3 className="font-semibold text-slate-200">New Custom Patch Entry</h3>
                       <button
+                        aria-label="Close form"
                         type="button"
                         onClick={() => setShowAddEntryForm(false)}
                         className="text-slate-400 hover:text-slate-200"
@@ -1049,6 +1060,7 @@ export function PatchBuilderView({
                     </div>
                     <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
                       <select
+                        aria-label="Entry type"
                         value={customTier}
                         onChange={(e) => setCustomTier(e.target.value as "object" | "file")}
                         className="rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-100"
@@ -1057,6 +1069,7 @@ export function PatchBuilderView({
                         <option value="file">File (Tier 1)</option>
                       </select>
                       <input
+                        aria-label="Category"
                         type="text"
                         required
                         value={customCategory}
@@ -1065,6 +1078,7 @@ export function PatchBuilderView({
                         className="rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 font-mono text-xs text-slate-100"
                       />
                       <input
+                        aria-label="Object key or relpath"
                         type="text"
                         required
                         value={customKey}
@@ -1087,6 +1101,7 @@ export function PatchBuilderView({
                         </select>
                       ) : (
                         <input
+                          aria-label="Target relpath"
                           type="text"
                           value={customTargetFilename}
                           onChange={(e) => setCustomTargetFilename(e.target.value)}
@@ -1097,6 +1112,7 @@ export function PatchBuilderView({
                     </div>
                     {customTier === "object" && (
                       <input
+                        aria-label="Target filename"
                         type="text"
                         value={customTargetFilename}
                         onChange={(e) => setCustomTargetFilename(e.target.value)}
@@ -1105,6 +1121,7 @@ export function PatchBuilderView({
                       />
                     )}
                     <textarea
+                      aria-label="Entry content"
                       rows={6}
                       value={customContent}
                       onChange={(e) => setCustomContent(e.target.value)}
@@ -1359,6 +1376,7 @@ export function PatchBuilderView({
                           </div>
                         ) : (
                           <textarea
+                            aria-label="Entry content"
                             value={editorContent}
                             onChange={(e) => {
                               setEditorContent(e.target.value);
@@ -1445,7 +1463,14 @@ export function PatchBuilderView({
                               {new Date(c.author_date).toLocaleString()}
                             </span>
                           </div>
-                          <p className="mt-1 text-xs text-slate-100">{c.message}</p>
+                          {/* The click bubbles to the row. */}
+                          <button
+                            type="button"
+                            aria-current={active}
+                            className="mt-1 block w-full text-left text-xs text-slate-100"
+                          >
+                            {c.message}
+                          </button>
                           <div
                             className="mt-2 flex flex-wrap items-center gap-1.5"
                             onClick={(e) => e.stopPropagation()}

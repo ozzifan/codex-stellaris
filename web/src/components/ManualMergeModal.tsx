@@ -888,6 +888,7 @@ export function ManualMergeModal({
                   </span>
                 </div>
                 <textarea
+                  aria-label="Patch content"
                   value={content}
                   onChange={(e) => {
                     setContent(e.target.value);

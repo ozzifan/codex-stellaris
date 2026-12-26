@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, ApiError } from "../api/client";
@@ -153,6 +153,61 @@ describe("Views smoke tests", () => {
 
     fireEvent.click(otherFoldersBtn);
     expect(await screen.findByRole("button", { name: /common\/defines/i })).toBeInTheDocument();
+  });
+
+  it("TechWhiteboardView does not redraw cards on hover or scroll and rewires from the keyboard (SC-506, SC-608, SC-610)", async () => {
+    window.history.replaceState({}, "", "/?view=tech-whiteboard");
+    let cardReads = 0;
+    const tech = (tech_id: string): TechNodeDto =>
+      Object.defineProperty(
+        {
+          tech_id,
+          name: `Name ${tech_id}`,
+          description: "",
+          area: "physics",
+          tier: 1,
+          raw_tier: "1",
+          cost: 1,
+          raw_cost: "1",
+          category: [],
+          is_dangerous: false,
+          levels: null,
+          winner_layer: 0,
+          winner_mod: "Vanilla",
+          relpath: "a.txt",
+          prerequisites: [],
+          has_complex_prerequisites: false,
+          unlocks: [],
+        } as unknown as TechNodeDto,
+        "is_rare",
+        { enumerable: true, get: () => { cardReads += 1; return false; } },
+      );
+    vi.mocked(api.getTechTree).mockResolvedValue({
+      areas: ["physics"],
+      max_tier: 1,
+      total: 2,
+      nodes: [tech("tech_a"), tech("tech_b")],
+    });
+    vi.mocked(api.listPatches).mockResolvedValue({ patches: [] });
+    const { container } = render(<TechWhiteboardView />);
+    const cardA = await screen.findByRole("button", { name: "Name tech_a" });
+    const card = cardA.closest<HTMLElement>("[draggable]")!;
+
+    cardReads = 0;
+    fireEvent.mouseEnter(card);
+    expect(cardReads).toBe(0);
+    const rects = vi.spyOn(Element.prototype, "getBoundingClientRect");
+    fireEvent.scroll(container.querySelector(".overflow-auto")!);
+    expect(rects).not.toHaveBeenCalled();
+    rects.mockRestore();
+
+    fireEvent.click(within(card).getByRole("button", { name: /Rewire Prereqs/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Name tech_b: prerequisite of tech_a" }));
+    expect(screen.getByTitle("Remove prerequisite tech_b")).toBeInTheDocument();
+    const leave = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(leave);
+    expect(leave.defaultPrevented).toBe(true);
+    window.history.replaceState({}, "", "/");
   });
 
   it("TechWhiteboardView focus mode hides empty Tier columns", async () => {

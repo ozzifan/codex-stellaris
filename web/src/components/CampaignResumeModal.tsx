@@ -178,15 +178,17 @@ export function CampaignResumeModal({
   const handleListKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (campaigns.length === 0) return;
     const currentIndex = campaigns.findIndex((c) => campaignKey(c) === selectedKey);
+    let next: number;
     if (e.key === "ArrowDown") {
-      e.preventDefault();
-      const next = currentIndex < campaigns.length - 1 ? currentIndex + 1 : 0;
-      setSelectedKey(campaignKey(campaigns[next]));
+      next = currentIndex < campaigns.length - 1 ? currentIndex + 1 : 0;
     } else if (e.key === "ArrowUp") {
-      e.preventDefault();
-      const prev = currentIndex > 0 ? currentIndex - 1 : campaigns.length - 1;
-      setSelectedKey(campaignKey(campaigns[prev]));
+      next = currentIndex > 0 ? currentIndex - 1 : campaigns.length - 1;
+    } else {
+      return;
     }
+    e.preventDefault();
+    setSelectedKey(campaignKey(campaigns[next]));
+    e.currentTarget.querySelectorAll<HTMLElement>('[role="option"]')[next]?.focus();
   };
 
   const handleRestore = async () => {

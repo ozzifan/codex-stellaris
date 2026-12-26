@@ -500,6 +500,293 @@ export function TechWhiteboardView() {
     }
   };
 
+  // Memoised so that hovering a card redraws only the edges.
+  const tierColumnCards = useMemo(
+    () => (
+      <div className="relative z-20 flex min-w-max items-start gap-4">
+        {tierColumns.map((tierVal) => {
+          const colKey = tierVal === null ? "untiered" : String(tierVal);
+          const colNodes = nodesByTier.get(colKey) ?? [];
+          if (focusTechId !== null && colNodes.length === 0) {
+            return null;
+          }
+          const isDropActive = dragOverTier === colKey;
+
+          return (
+            <div
+              key={colKey}
+              onDragOver={(e) => {
+                e.preventDefault();
+                setDragOverTier(colKey);
+              }}
+              onDragLeave={() => setDragOverTier((prev) => (prev === colKey ? null : prev))}
+              onDrop={(e) => {
+                e.preventDefault();
+                setDragOverTier(null);
+                const tid = e.dataTransfer.getData("text/plain") || draggedTechId;
+                if (tid) setNodeTier(tid, tierVal);
+                setDraggedTechId(null);
+              }}
+              className={`flex w-72 shrink-0 flex-col rounded-xl border transition ${
+                isDropActive
+                  ? "border-cyan-400 bg-cyan-950/25"
+                  : "border-slate-800 bg-slate-900/60"
+              }`}
+            >
+              <div className="flex items-center justify-between border-b border-slate-800 px-3 py-2">
+                <span className="text-xs font-bold text-slate-200">
+                  {tierVal === null ? "Untiered" : `Tier ${tierVal}`}
+                </span>
+                <span className="rounded-full bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-slate-400">
+                  {colNodes.length}
+                </span>
+              </div>
+
+              <div className="space-y-2.5 p-2.5">
+                {colNodes.length === 0 ? (
+                  <div className="rounded-lg border border-dashed border-slate-800 py-8 text-center text-[11px] text-slate-500">
+                    Drop tech card here
+                  </div>
+                ) : (
+                  colNodes.map((node) => {
+                    const dirty = isNodeDirty(node);
+                    const effTier = getEffectiveTier(node);
+                    const effPrereqs = getEffectivePrereqs(node);
+                    const isSelected = selectedTechId === node.tech_id;
+                    const isRewireTarget = rewireTargetId === node.tech_id;
+                    const isPrereqOfRewireTarget =
+                      rewireTargetId !== null &&
+                      rewireTargetId !== node.tech_id &&
+                      (getEffectivePrereqsById(rewireTargetId).includes(node.tech_id));
+
+                    return (
+                      <div
+                        key={node.tech_id}
+                        ref={(el) => {
+                          if (el) cardRefs.current.set(node.tech_id, el);
+                          else cardRefs.current.delete(node.tech_id);
+                        }}
+                        draggable
+                        onDragStart={(e) => {
+                          setDraggedTechId(node.tech_id);
+                          e.dataTransfer.setData("text/plain", node.tech_id);
+                        }}
+                        onDragEnd={() => {
+                          setDraggedTechId(null);
+                          setDragOverTier(null);
+                        }}
+                        onMouseEnter={() => setHoveredTechId(node.tech_id)}
+                        onMouseLeave={() =>
+                          setHoveredTechId((prev) => (prev === node.tech_id ? null : prev))
+                        }
+                        onClick={() => {
+                          if (rewireTargetId && rewireTargetId !== node.tech_id) {
+                            togglePrerequisite(rewireTargetId, node.tech_id);
+                          } else {
+                            setSelectedTechId(node.tech_id);
+                          }
+                        }}
+                        className={`cursor-pointer rounded-lg border p-2.5 text-xs shadow-sm transition ${
+                          isRewireTarget
+                            ? "border-violet-400 bg-violet-950/40 ring-1 ring-violet-400/50"
+                            : isPrereqOfRewireTarget
+                              ? "border-cyan-400 bg-cyan-950/35"
+                              : dirty
+                                ? "border-amber-500/60 bg-amber-950/20"
+                                : isSelected
+                                  ? "border-cyan-500/60 bg-slate-800/90"
+                                  : "border-slate-800 bg-slate-950/80 hover:border-slate-700"
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            {/* The click bubbles to the card. */}
+                            <button
+                              type="button"
+                              aria-label={
+                                rewireTargetId && !isRewireTarget
+                                  ? `${node.name}: prerequisite of ${rewireTargetId}`
+                                  : undefined
+                              }
+                              aria-pressed={
+                                rewireTargetId && !isRewireTarget
+                                  ? isPrereqOfRewireTarget
+                                  : isSelected
+                              }
+                              className="block w-full truncate text-left font-semibold text-slate-100"
+                            >
+                              {node.name}
+                            </button>
+                            <div className="truncate font-mono text-[10px] text-slate-400">
+                              {node.tech_id}
+                            </div>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-1">
+                            {dirty && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  resetNode(node.tech_id);
+                                }}
+                                title="Reset changes for this tech"
+                                className="rounded p-0.5 text-amber-300 hover:bg-amber-500/20"
+                              >
+                                <RotateCcw className="h-3 w-3" />
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setFocusTechId(node.tech_id);
+                              }}
+                              title="Focus subgraph"
+                              className="rounded p-0.5 text-slate-400 hover:bg-slate-800 hover:text-cyan-300"
+                            >
+                              <Crosshair className="h-3 w-3" />
+                            </button>
+                          </div>
+                        </div>
+
+                        {/* Badges */}
+                        <div className="mt-1.5 flex flex-wrap items-center gap-1">
+                          {node.area && (
+                            <span
+                              className={`rounded border px-1.5 py-0.5 text-[10px] capitalize ${areaBadgeClass(node.area)}`}
+                            >
+                              {node.area}
+                            </span>
+                          )}
+                          {node.cost !== null && (
+                            <span className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
+                              {node.cost}
+                            </span>
+                          )}
+                          {node.is_rare && (
+                            <span className="inline-flex items-center gap-0.5 rounded border border-violet-500/40 bg-violet-500/15 px-1.5 py-0.5 text-[10px] text-violet-300">
+                              <Sparkles className="h-2.5 w-2.5" />
+                              Rare
+                            </span>
+                          )}
+                          {node.is_dangerous && (
+                            <span className="rounded border border-rose-500/40 bg-rose-500/15 px-1.5 py-0.5 text-[10px] text-rose-300">
+                              Dangerous
+                            </span>
+                          )}
+                          {node.has_complex_prerequisites && (
+                            <span
+                              title="Complex OR/NOR prerequisites — tier edits allowed; prereq edits must use Patch Builder"
+                              className="inline-flex items-center gap-0.5 rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-amber-300"
+                            >
+                              <Lock className="h-2.5 w-2.5" />
+                              OR/NOR
+                            </span>
+                          )}
+                        </div>
+
+                        {/* Prerequisites chips */}
+                        {effPrereqs.length > 0 && (
+                          <div className="mt-2 flex flex-wrap gap-1">
+                            {effPrereqs.map((pId) => (
+                              <span
+                                key={pId}
+                                className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 font-mono text-[10px] text-slate-300"
+                              >
+                                {pId}
+                                {!node.has_complex_prerequisites && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      togglePrerequisite(node.tech_id, pId);
+                                    }}
+                                    title={`Remove prerequisite ${pId}`}
+                                    className="text-slate-500 hover:text-rose-400"
+                                  >
+                                    <X className="h-2.5 w-2.5" />
+                                  </button>
+                                )}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+
+                        {/* Footer Controls: Accessible Tier Select + Rewire Prereqs */}
+                        <div
+                          className="mt-2 flex items-center justify-between gap-2 border-t border-slate-800/80 pt-2"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <select
+                            aria-label={`Tier for ${node.tech_id}`}
+                            value={effTier === null ? "untiered" : String(effTier)}
+                            onChange={(e) => {
+                              const v = e.target.value;
+                              setNodeTier(node.tech_id, v === "untiered" ? null : Number(v));
+                            }}
+                            className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-[10px] text-slate-200 focus:border-cyan-500 focus:outline-none"
+                          >
+                            {tierColumns.map((t) => (
+                              <option
+                                key={t === null ? "untiered" : t}
+                                value={t === null ? "untiered" : String(t)}
+                              >
+                                {t === null ? "Untiered" : `Tier ${t}`}
+                              </option>
+                            ))}
+                          </select>
+
+                          <button
+                            type="button"
+                            disabled={node.has_complex_prerequisites}
+                            onClick={() =>
+                              setRewireTargetId((prev) =>
+                                prev === node.tech_id ? null : node.tech_id,
+                              )
+                            }
+                            title={
+                              node.has_complex_prerequisites
+                                ? "Complex OR/NOR prerequisites cannot be rewired here"
+                                : "Click to add/remove prerequisites for this tech"
+                            }
+                            className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-medium transition disabled:cursor-not-allowed disabled:opacity-40 ${
+                              isRewireTarget
+                                ? "border-violet-400 bg-violet-500/25 text-violet-200"
+                                : "border-slate-700 bg-slate-900 text-slate-300 hover:border-cyan-500/50 hover:text-cyan-200"
+                            }`}
+                          >
+                            <Link2 className="h-2.5 w-2.5" />
+                            {isRewireTarget ? "Rewiring..." : "Rewire Prereqs"}
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    ),
+    [
+      tierColumns,
+      nodesByTier,
+      focusTechId,
+      dragOverTier,
+      draggedTechId,
+      selectedTechId,
+      rewireTargetId,
+      isNodeDirty,
+      getEffectiveTier,
+      getEffectivePrereqs,
+      getEffectivePrereqsById,
+      setNodeTier,
+      togglePrerequisite,
+      resetNode,
+    ],
+  );
+
   return (
     <div className="flex h-screen flex-col bg-slate-950 text-slate-100">
       {/* Top Toolbar */}
@@ -537,6 +824,7 @@ export function TechWhiteboardView() {
           <div className="relative">
             <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
             <input
+              aria-label="Search technologies"
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
@@ -606,6 +894,7 @@ export function TechWhiteboardView() {
 
           {creatingPatch ? (
             <input
+              aria-label="New patch name"
               type="text"
               value={newPatchName}
               onChange={(e) => setNewPatchName(e.target.value)}
@@ -614,6 +903,7 @@ export function TechWhiteboardView() {
             />
           ) : (
             <select
+              aria-label="Target patch"
               value={selectedSlug}
               onChange={(e) => setSelectedSlug(e.target.value)}
               className="max-w-[200px] rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs text-slate-200 focus:border-cyan-500 focus:outline-none"
@@ -674,7 +964,7 @@ export function TechWhiteboardView() {
             <AlertCircle className="h-4 w-4 shrink-0 text-rose-400" />
             <span>{error}</span>
           </div>
-          <button type="button" onClick={() => setError(null)}>
+          <button aria-label="Dismiss error" type="button" onClick={() => setError(null)}>
             <X className="h-3.5 w-3.5" />
           </button>
         </div>
@@ -686,7 +976,7 @@ export function TechWhiteboardView() {
             <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
             <span>{successMsg}</span>
           </div>
-          <button type="button" onClick={() => setSuccessMsg(null)}>
+          <button aria-label="Dismiss notification" type="button" onClick={() => setSuccessMsg(null)}>
             <X className="h-3.5 w-3.5" />
           </button>
         </div>
@@ -708,7 +998,6 @@ export function TechWhiteboardView() {
       ) : (
         <div
           ref={canvasRef}
-          onScroll={() => recomputeEdges()}
           className="relative flex-1 overflow-auto p-4"
         >
           {/* SVG Overlay for Prerequisite -> Unlock Curves */}
@@ -767,258 +1056,7 @@ export function TechWhiteboardView() {
             })}
           </svg>
 
-          {/* Tier Columns */}
-          <div className="relative z-20 flex min-w-max items-start gap-4">
-            {tierColumns.map((tierVal) => {
-              const colKey = tierVal === null ? "untiered" : String(tierVal);
-              const colNodes = nodesByTier.get(colKey) ?? [];
-              if (focusTechId !== null && colNodes.length === 0) {
-                return null;
-              }
-              const isDropActive = dragOverTier === colKey;
-
-              return (
-                <div
-                  key={colKey}
-                  onDragOver={(e) => {
-                    e.preventDefault();
-                    setDragOverTier(colKey);
-                  }}
-                  onDragLeave={() => setDragOverTier((prev) => (prev === colKey ? null : prev))}
-                  onDrop={(e) => {
-                    e.preventDefault();
-                    setDragOverTier(null);
-                    const tid = e.dataTransfer.getData("text/plain") || draggedTechId;
-                    if (tid) setNodeTier(tid, tierVal);
-                    setDraggedTechId(null);
-                  }}
-                  className={`flex w-72 shrink-0 flex-col rounded-xl border transition ${
-                    isDropActive
-                      ? "border-cyan-400 bg-cyan-950/25"
-                      : "border-slate-800 bg-slate-900/60"
-                  }`}
-                >
-                  <div className="flex items-center justify-between border-b border-slate-800 px-3 py-2">
-                    <span className="text-xs font-bold text-slate-200">
-                      {tierVal === null ? "Untiered" : `Tier ${tierVal}`}
-                    </span>
-                    <span className="rounded-full bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-slate-400">
-                      {colNodes.length}
-                    </span>
-                  </div>
-
-                  <div className="space-y-2.5 p-2.5">
-                    {colNodes.length === 0 ? (
-                      <div className="rounded-lg border border-dashed border-slate-800 py-8 text-center text-[11px] text-slate-500">
-                        Drop tech card here
-                      </div>
-                    ) : (
-                      colNodes.map((node) => {
-                        const dirty = isNodeDirty(node);
-                        const effTier = getEffectiveTier(node);
-                        const effPrereqs = getEffectivePrereqs(node);
-                        const isSelected = selectedTechId === node.tech_id;
-                        const isRewireTarget = rewireTargetId === node.tech_id;
-                        const isPrereqOfRewireTarget =
-                          rewireTargetId !== null &&
-                          rewireTargetId !== node.tech_id &&
-                          (getEffectivePrereqsById(rewireTargetId).includes(node.tech_id));
-
-                        return (
-                          <div
-                            key={node.tech_id}
-                            ref={(el) => {
-                              if (el) cardRefs.current.set(node.tech_id, el);
-                              else cardRefs.current.delete(node.tech_id);
-                            }}
-                            draggable
-                            onDragStart={(e) => {
-                              setDraggedTechId(node.tech_id);
-                              e.dataTransfer.setData("text/plain", node.tech_id);
-                            }}
-                            onDragEnd={() => {
-                              setDraggedTechId(null);
-                              setDragOverTier(null);
-                            }}
-                            onMouseEnter={() => setHoveredTechId(node.tech_id)}
-                            onMouseLeave={() =>
-                              setHoveredTechId((prev) => (prev === node.tech_id ? null : prev))
-                            }
-                            onClick={() => {
-                              if (rewireTargetId && rewireTargetId !== node.tech_id) {
-                                togglePrerequisite(rewireTargetId, node.tech_id);
-                              } else {
-                                setSelectedTechId(node.tech_id);
-                              }
-                            }}
-                            className={`cursor-pointer rounded-lg border p-2.5 text-xs shadow-sm transition ${
-                              isRewireTarget
-                                ? "border-violet-400 bg-violet-950/40 ring-1 ring-violet-400/50"
-                                : isPrereqOfRewireTarget
-                                  ? "border-cyan-400 bg-cyan-950/35"
-                                  : dirty
-                                    ? "border-amber-500/60 bg-amber-950/20"
-                                    : isSelected
-                                      ? "border-cyan-500/60 bg-slate-800/90"
-                                      : "border-slate-800 bg-slate-950/80 hover:border-slate-700"
-                            }`}
-                          >
-                            <div className="flex items-start justify-between gap-2">
-                              <div className="min-w-0">
-                                <div className="truncate font-semibold text-slate-100">
-                                  {node.name}
-                                </div>
-                                <div className="truncate font-mono text-[10px] text-slate-400">
-                                  {node.tech_id}
-                                </div>
-                              </div>
-                              <div className="flex shrink-0 items-center gap-1">
-                                {dirty && (
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      resetNode(node.tech_id);
-                                    }}
-                                    title="Reset changes for this tech"
-                                    className="rounded p-0.5 text-amber-300 hover:bg-amber-500/20"
-                                  >
-                                    <RotateCcw className="h-3 w-3" />
-                                  </button>
-                                )}
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    setFocusTechId(node.tech_id);
-                                  }}
-                                  title="Focus subgraph"
-                                  className="rounded p-0.5 text-slate-400 hover:bg-slate-800 hover:text-cyan-300"
-                                >
-                                  <Crosshair className="h-3 w-3" />
-                                </button>
-                              </div>
-                            </div>
-
-                            {/* Badges */}
-                            <div className="mt-1.5 flex flex-wrap items-center gap-1">
-                              {node.area && (
-                                <span
-                                  className={`rounded border px-1.5 py-0.5 text-[10px] capitalize ${areaBadgeClass(node.area)}`}
-                                >
-                                  {node.area}
-                                </span>
-                              )}
-                              {node.cost !== null && (
-                                <span className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
-                                  {node.cost}
-                                </span>
-                              )}
-                              {node.is_rare && (
-                                <span className="inline-flex items-center gap-0.5 rounded border border-violet-500/40 bg-violet-500/15 px-1.5 py-0.5 text-[10px] text-violet-300">
-                                  <Sparkles className="h-2.5 w-2.5" />
-                                  Rare
-                                </span>
-                              )}
-                              {node.is_dangerous && (
-                                <span className="rounded border border-rose-500/40 bg-rose-500/15 px-1.5 py-0.5 text-[10px] text-rose-300">
-                                  Dangerous
-                                </span>
-                              )}
-                              {node.has_complex_prerequisites && (
-                                <span
-                                  title="Complex OR/NOR prerequisites — tier edits allowed; prereq edits must use Patch Builder"
-                                  className="inline-flex items-center gap-0.5 rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-amber-300"
-                                >
-                                  <Lock className="h-2.5 w-2.5" />
-                                  OR/NOR
-                                </span>
-                              )}
-                            </div>
-
-                            {/* Prerequisites chips */}
-                            {effPrereqs.length > 0 && (
-                              <div className="mt-2 flex flex-wrap gap-1">
-                                {effPrereqs.map((pId) => (
-                                  <span
-                                    key={pId}
-                                    className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 font-mono text-[10px] text-slate-300"
-                                  >
-                                    {pId}
-                                    {!node.has_complex_prerequisites && (
-                                      <button
-                                        type="button"
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          togglePrerequisite(node.tech_id, pId);
-                                        }}
-                                        title={`Remove prerequisite ${pId}`}
-                                        className="text-slate-500 hover:text-rose-400"
-                                      >
-                                        <X className="h-2.5 w-2.5" />
-                                      </button>
-                                    )}
-                                  </span>
-                                ))}
-                              </div>
-                            )}
-
-                            {/* Footer Controls: Accessible Tier Select + Rewire Prereqs */}
-                            <div
-                              className="mt-2 flex items-center justify-between gap-2 border-t border-slate-800/80 pt-2"
-                              onClick={(e) => e.stopPropagation()}
-                            >
-                              <select
-                                aria-label={`Tier for ${node.tech_id}`}
-                                value={effTier === null ? "untiered" : String(effTier)}
-                                onChange={(e) => {
-                                  const v = e.target.value;
-                                  setNodeTier(node.tech_id, v === "untiered" ? null : Number(v));
-                                }}
-                                className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-[10px] text-slate-200 focus:border-cyan-500 focus:outline-none"
-                              >
-                                {tierColumns.map((t) => (
-                                  <option
-                                    key={t === null ? "untiered" : t}
-                                    value={t === null ? "untiered" : String(t)}
-                                  >
-                                    {t === null ? "Untiered" : `Tier ${t}`}
-                                  </option>
-                                ))}
-                              </select>
-
-                              <button
-                                type="button"
-                                disabled={node.has_complex_prerequisites}
-                                onClick={() =>
-                                  setRewireTargetId((prev) =>
-                                    prev === node.tech_id ? null : node.tech_id,
-                                  )
-                                }
-                                title={
-                                  node.has_complex_prerequisites
-                                    ? "Complex OR/NOR prerequisites cannot be rewired here"
-                                    : "Click to add/remove prerequisites for this tech"
-                                }
-                                className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-medium transition disabled:cursor-not-allowed disabled:opacity-40 ${
-                                  isRewireTarget
-                                    ? "border-violet-400 bg-violet-500/25 text-violet-200"
-                                    : "border-slate-700 bg-slate-900 text-slate-300 hover:border-cyan-500/50 hover:text-cyan-200"
-                                }`}
-                              >
-                                <Link2 className="h-2.5 w-2.5" />
-                                {isRewireTarget ? "Rewiring..." : "Rewire Prereqs"}
-                              </button>
-                            </div>
-                          </div>
-                        );
-                      })
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
+          {tierColumnCards}
         </div>
       )}
     </div>

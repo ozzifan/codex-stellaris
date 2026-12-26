@@ -256,6 +256,7 @@ export function BaselineAuditPanel({
           </button>
 
           <select
+            aria-label="Category"
             value={categoryFilter}
             onChange={(e) => onCategoryFilterChange(e.target.value)}
             className="rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs text-slate-200 focus:border-cyan-500 focus:outline-none"
@@ -270,6 +271,7 @@ export function BaselineAuditPanel({
           <div className="relative">
             <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
             <input
+              aria-label="Search findings"
               type="text"
               value={baselineSearch}
               onChange={(e) => onBaselineSearchChange(e.target.value)}

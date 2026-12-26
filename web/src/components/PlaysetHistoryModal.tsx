@@ -154,6 +154,7 @@ export function PlaysetHistoryModal({
           className="flex flex-wrap items-center gap-2 border-b border-slate-800 bg-slate-950/50 px-5 py-3"
         >
           <input
+            aria-label="Snapshot label"
             type="text"
             value={labelInput}
             onChange={(e) => setLabelInput(e.target.value)}

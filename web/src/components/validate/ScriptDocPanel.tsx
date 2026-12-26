@@ -387,6 +387,7 @@ export function ScriptDocPanel({
             <div className="relative flex-1 min-w-[180px]">
               <Search className="pointer-events-none absolute top-2 left-2.5 h-3.5 w-3.5 text-slate-500" />
               <input
+                aria-label="Search findings"
                 type="text"
                 value={searchText}
                 onChange={(e) => setSearchText(e.target.value)}

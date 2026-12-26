@@ -264,6 +264,7 @@ export function CatalogView({
             <div className="relative">
               <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
               <input
+                aria-label="Search the encyclopedia"
                 type="text"
                 value={searchInput}
                 onChange={(e) => setSearchInput(e.target.value)}
@@ -273,6 +274,7 @@ export function CatalogView({
             </div>
 
             <select
+              aria-label="Winning source"
               value={modFilter}
               onChange={(e) => {
                 setModFilter(e.target.value);

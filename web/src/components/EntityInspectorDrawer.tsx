@@ -386,9 +386,14 @@ export function EntityInspectorDrawer({
                             <span className="font-mono text-[10px] text-slate-400">
                               L{entry.layer_index}
                             </span>
-                            <span className="truncate font-medium text-slate-100">
+                            {/* The click bubbles to the row. */}
+                            <button
+                              type="button"
+                              aria-pressed={isSelected}
+                              className="truncate font-medium text-slate-100"
+                            >
                               {entry.mod_name}
-                            </span>
+                            </button>
                             {isWinner ? (
                               <span className="rounded border border-emerald-500/40 bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300">
                                 Winner
@@ -462,6 +467,7 @@ export function EntityInspectorDrawer({
                 <div className="flex flex-col gap-2 sm:flex-row">
                   {creatingPatch ? (
                     <input
+                      aria-label="New patch name"
                       type="text"
                       disabled={disabling || sending}
                       value={newPatchName}
@@ -471,6 +477,7 @@ export function EntityInspectorDrawer({
                     />
                   ) : (
                     <select
+                      aria-label="Target patch"
                       disabled={disabling || sending}
                       value={selectedSlug}
                       onChange={(e) => setSelectedSlug(e.target.value)}

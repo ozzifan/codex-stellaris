@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
 import { api, ApiError } from "../api/client";
@@ -267,6 +267,28 @@ describe("App smoke tests", () => {
 
   afterEach(() => {
     window.history.replaceState({}, "", "/");
+  });
+
+  it("opens the mod inspector with Enter and closes the Launch menu with Escape or an outside click (SC-507, SC-610)", async () => {
+    vi.mocked(api.getStatus).mockResolvedValue(makeStatus());
+    render(<App />);
+    const row = (await screen.findByText("Alpha Mod")).closest<HTMLElement>("[data-mod-row-id]")!;
+    fireEvent.keyDown(within(row).getAllByRole("button")[0], { key: "Enter" });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    fireEvent.keyDown(row, { key: "Enter" });
+    expect(await screen.findByRole("dialog")).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+
+    const launch = screen.getByRole("button", { name: /Launch Stellaris/i });
+    fireEvent.click(launch);
+    fireEvent.keyDown(screen.getByText("Direct Executable"), { key: "Escape" });
+    expect(screen.queryByText("Direct Executable")).not.toBeInTheDocument();
+    fireEvent.click(launch);
+    fireEvent.mouseDown(screen.getByText("Direct Executable"));
+    expect(screen.getByText("Direct Executable")).toBeInTheDocument();
+    fireEvent.mouseDown(document.body);
+    expect(screen.queryByText("Direct Executable")).not.toBeInTheDocument();
   });
 
   it("keeps an unread error toast when a later action succeeds (SC-508)", async () => {

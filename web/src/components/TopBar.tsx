@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   AlertTriangle,
   Copy,
@@ -73,6 +73,28 @@ export function TopBar({
   const [versionMenuOpen, setVersionMenuOpen] = useState(false);
   const [customVersionInput, setCustomVersionInput] = useState("");
 
+  useEffect(() => {
+    if (!launchMenuOpen && !versionMenuOpen) return;
+    const onMouseDown = (e: MouseEvent) => {
+      const inside = (e.target as Element).closest<HTMLElement>("[data-menu]")?.dataset.menu;
+      if (inside !== "launch") setLaunchMenuOpen(false);
+      if (inside !== "version") setVersionMenuOpen(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      // Focus would be lost with the menu: give it back to the button that opened it.
+      document.activeElement?.closest("[data-menu]")?.querySelector("button")?.focus();
+      setLaunchMenuOpen(false);
+      setVersionMenuOpen(false);
+    };
+    document.addEventListener("mousedown", onMouseDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onMouseDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [launchMenuOpen, versionMenuOpen]);
+
   const handleOpenCreate = (mode: "new" | "clone") => {
     setCreateMode(mode);
     const active = playsets.find((p) => p.slug === activeSlug);
@@ -113,7 +135,7 @@ export function TopBar({
                   Codex: Stellaris
                 </h1>
                 {status?.game_version && (
-                  <div className="relative">
+                  <div className="relative" data-menu="version">
                     <button
                       type="button"
                       title={
@@ -122,6 +144,7 @@ export function TopBar({
                           : "Target game version (Auto: installed Stellaris). Click to aim for another version."
                       }
                       disabled={busyAction !== null}
+                      aria-expanded={versionMenuOpen}
                       onClick={() => {
                         setCustomVersionInput(status.target_game_version ?? "");
                         setVersionMenuOpen((v) => !v);
@@ -425,9 +448,10 @@ export function TopBar({
             </button>
           )}
 
-          <div className="relative">
+          <div className="relative" data-menu="launch">
             <button
               type="button"
+              aria-expanded={launchMenuOpen}
               onClick={() => setLaunchMenuOpen((prev) => !prev)}
               disabled={busyAction !== null}
               className="inline-flex h-8 items-center gap-1.5 rounded-md border border-emerald-500/40 bg-emerald-600/90 px-3 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
@@ -524,6 +548,7 @@ export function TopBar({
                 : "Creates an empty playset ready for mods and separators."}
             </p>
             <input
+              aria-label="Playset name"
               type="text"
               autoFocus
               value={newPlaysetName}

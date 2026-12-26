@@ -625,6 +625,7 @@ export function ConflictDiffDrawer({
               {creatingPatch && (
                 <div className="flex items-center gap-1.5">
                   <input
+                    aria-label="New patch name"
                     type="text"
                     value={newPatchName}
                     onChange={(e) => setNewPatchName(e.target.value)}

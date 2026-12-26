@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState, type DragEvent, type MutableRefObject } from "react";
-import { Crosshair, GripVertical, RotateCcw, Search, Undo2, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Crosshair, GripVertical, RotateCcw, Search, Undo2, X } from "lucide-react";
 import type { ModSummary, PlaysetItemDto } from "../../api/types";
 import type { StageComparison, StageDropTarget, StageModEntry } from "../../utils/playsetStaging";
 import {
@@ -34,6 +34,30 @@ interface CompareTargetPaneProps {
   onRemoveSelectedMods: () => void;
   onUndo: () => void;
   onReset: () => void;
+}
+
+interface MoveButtonsProps {
+  label: string;
+  disabled: boolean;
+  /** Positions of the neighbouring rows in the staged list, if there are any. */
+  prev: number | undefined;
+  next: number | undefined;
+  onMove: (target: StageDropTarget) => void;
+}
+
+/** Keyboard alternative to dragging a row. */
+function MoveButtons({ label, disabled, prev, next, onMove }: MoveButtonsProps) {
+  const cls = "rounded p-0.5 text-slate-400 hover:bg-slate-800 hover:text-cyan-200 disabled:opacity-40";
+  return (
+    <>
+      <button type="button" disabled={disabled || prev === undefined} aria-label={`Move ${label} up`} onClick={() => prev !== undefined && onMove({ kind: "before", itemIndex: prev })} className={cls}>
+        <ArrowUp className="h-3 w-3" />
+      </button>
+      <button type="button" disabled={disabled || next === undefined} aria-label={`Move ${label} down`} onClick={() => next !== undefined && onMove({ kind: "after", itemIndex: next })} className={cls}>
+        <ArrowDown className="h-3 w-3" />
+      </button>
+    </>
+  );
 }
 
 export function CompareTargetPane(props: CompareTargetPaneProps) {
@@ -185,7 +209,9 @@ export function CompareTargetPane(props: CompareTargetPaneProps) {
           <div className="py-10 text-center text-xs text-slate-400">Loading target playset...</div>
         ) : (
           <>
-            {visibleEntries.map(({ item, index }) => {
+            {visibleEntries.map(({ item, index }, pos) => {
+              const prev = visibleEntries[pos - 1]?.index;
+              const next = visibleEntries[pos + 1]?.index;
               if (item.type === "separator") {
                 const sepId = item.id ?? `sep-${index}`;
                 const title = item.title || "Untitled Section";
@@ -234,6 +260,7 @@ export function CompareTargetPane(props: CompareTargetPaneProps) {
                       {isSectionDrop && <span className="rounded bg-cyan-500/25 px-1.5 py-0.5 text-[10px] text-cyan-100">Drop at end of &ldquo;{title}&rdquo;</span>}
                     </div>
                     <div className="flex shrink-0 items-center gap-1.5">
+                      <MoveButtons label={`section ${title}`} disabled={disabled} prev={prev} next={next} onMove={(target) => onMoveSeparator(index, target)} />
                       <button type="button" disabled={disabled} aria-pressed={isPinned} aria-label={`Pin section ${title} as staging target`} onClick={() => onTogglePinSeparator(sepId)} className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[10px] font-medium transition disabled:opacity-40 ${isPinned ? "border border-cyan-400 bg-cyan-500/30 text-cyan-100" : "border border-slate-600/70 bg-slate-900/70 text-slate-300 hover:bg-slate-800"}`}>
                         <Crosshair className="h-3 w-3" /> Target
                       </button>
@@ -299,6 +326,7 @@ export function CompareTargetPane(props: CompareTargetPaneProps) {
                     <div className="truncate font-mono text-[10px] text-slate-500">{regId}</div>
                   </div>
                   <div className="flex shrink-0 items-center gap-1.5">
+                    <MoveButtons label={displayName} disabled={disabled} prev={prev} next={next} onMove={(target) => onDropMods([{ registry_id: regId, enabled: item.enabled, note: item.note }], target)} />
                     <button
                       type="button"
                       disabled={disabled}

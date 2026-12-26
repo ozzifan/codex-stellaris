@@ -331,6 +331,28 @@ describe("EntityInspectorDrawer patch selection", () => {
 });
 
 describe("EntityInspectorDrawer send failures (SC-603)", () => {
+  it("offers every layer as a button (SC-610)", async () => {
+    vi.mocked(api.getCatalogEntity).mockResolvedValue({
+      ...sampleDetail,
+      timeline: [
+        ...sampleDetail.timeline,
+        { ...sampleDetail.timeline[0], layer_index: 99, mod_name: "Other Layer" },
+      ],
+    });
+    render(
+      <EntityInspectorDrawer
+        target={target}
+        patches={[makePatch("p", "P")]}
+        onClose={vi.fn()}
+        onSentToPatch={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+    const btn = await screen.findByRole("button", { name: "Other Layer" });
+    expect(btn).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(btn);
+    expect(btn).toHaveAttribute("aria-pressed", "true");
+  });
+
   it.each(["MERGE", "DUPL", "REPLACE_PATH"])("disables sending with a reason for %s", async (rule) => {
     vi.mocked(api.getCatalogEntity).mockResolvedValue({ ...sampleDetail, rule });
     render(

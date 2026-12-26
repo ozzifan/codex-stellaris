@@ -11,6 +11,8 @@ All notable changes to **Codex: Stellaris** will be documented in this file.
 - **Patch Builder sidebar grouping, pending count, and stable card positions (`App.tsx`, `PatchBuilderView.tsx`):** Group patches into **Not Deployed**, **Unpublished Changes**, **Deployed, not in playset**, and **Deployed** (omitting empty groups, sorted alphabetically by name within each group, with count headings) and auto-select the top sorted patch. Keep card positions frozen after in-place actions (**Deploy**, **Redeploy**, **Undeploy**, **Save & Commit**, **Revert**, **Restore**) until the user leaves and reopens the tab or switches the active playset, while still updating badges and buttons immediately in place and inserting brand-new patches at the top of their live group. Include undeployed patches (`!p.deployed`) alongside `needs_deploy` patches in the **Patch Builder** tab's `N pending` badge.
 
 ### Fixed
+- Keyboard and screen-reader access: mod rows open with Enter; patch cards, commits, encyclopedia layers and whiteboard cards are real buttons; staged rows in Compare have move up and down buttons; the Launch and target-version menus close with Escape or an outside click; icon buttons and inputs have names.
+- Moving the pointer over the tech whiteboard, or scrolling it, no longer redraws every card.
 - An error message stays until you dismiss it, and an Undo message is no longer replaced by the next plain message.
 - Closing or reloading the page asks first while a patch entry or the tech whiteboard has unsaved changes. Closing the mod drawer asks first while its notes are unsaved.
 - The patch list refreshes when you return to the main tab, so entries saved from the tech whiteboard tab show up.

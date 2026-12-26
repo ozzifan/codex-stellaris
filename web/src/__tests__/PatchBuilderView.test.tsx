@@ -155,6 +155,22 @@ describe("PatchBuilderView unsaved edits (N9)", () => {
     expect(vi.mocked(api.getPatch).mock.calls.length).toBe(calls);
   });
 
+  it("offers patch cards and commit rows as buttons (SC-507)", async () => {
+    vi.mocked(api.getPatchesHistory).mockResolvedValue({
+      commits: [
+        { sha: "aaaa", short_sha: "aaaa", message: "First commit", author_date: "2026-12-19T10:00:00Z", patch_slugs: ["p"] },
+      ],
+    } as never);
+    vi.mocked(api.getPatchCommitDiff).mockResolvedValue({ diff: "" } as never);
+    vi.mocked(api.getPatch).mockResolvedValue(detail("p", [entry("e1", "one")]));
+    renderView();
+    await screen.findByDisplayValue("one");
+    expect(screen.getByRole("button", { name: summary("p").name })).toHaveAttribute("aria-current", "true");
+    fireEvent.click(screen.getByRole("button", { name: /history/i }));
+    fireEvent.click(await screen.findByRole("button", { name: "First commit" }));
+    await waitFor(() => expect(api.getPatchCommitDiff).toHaveBeenCalled());
+  });
+
   it("switches entries without asking when nothing was edited", async () => {
     vi.mocked(api.getPatchesHistory).mockResolvedValue({ commits: [] } as never);
     vi.mocked(api.getPatch).mockResolvedValue(detail("p", [entry("e1", "one"), entry("e2", "two")]));

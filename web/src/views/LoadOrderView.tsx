@@ -689,6 +689,7 @@ export function LoadOrderView({
           <div className="relative">
             <Search className="pointer-events-none absolute top-2.5 left-2.5 h-3.5 w-3.5 text-slate-400" />
             <input
+              aria-label="Search mods"
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
@@ -697,6 +698,7 @@ export function LoadOrderView({
             />
             {search && (
               <button
+                aria-label="Clear search"
                 type="button"
                 onClick={() => setSearch("")}
                 className="absolute top-2 right-2 text-slate-400 hover:text-slate-200"
@@ -912,6 +914,7 @@ export function LoadOrderView({
         <div className="flex items-center justify-between gap-2 rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
           <span>{toolError}</span>
           <button
+            aria-label="Dismiss error"
             type="button"
             onClick={() => setToolError(null)}
             className="rounded p-0.5 text-rose-300 hover:bg-rose-500/20"
@@ -928,6 +931,7 @@ export function LoadOrderView({
         >
           <span>{toolNotice}</span>
           <button
+            aria-label="Dismiss notice"
             type="button"
             onClick={() => setToolNotice(null)}
             className="rounded p-0.5 text-emerald-300 hover:bg-emerald-500/20"
@@ -1021,6 +1025,7 @@ export function LoadOrderView({
         >
           <span className="text-xs font-medium text-cyan-300">New Separator:</span>
           <input
+            aria-label="New separator name"
             type="text"
             autoFocus
             value={newSepTitle}
@@ -1133,6 +1138,7 @@ export function LoadOrderView({
                       {isEditing ? (
                         <div className="flex items-center gap-1.5">
                           <input
+                            aria-label="Separator name"
                             type="text"
                             autoFocus
                             value={editingSepTitle}
@@ -1144,6 +1150,7 @@ export function LoadOrderView({
                             className="h-7 rounded border border-slate-600 bg-slate-950 px-2 text-xs text-slate-100 focus:border-cyan-400 focus:outline-none"
                           />
                           <button
+                            aria-label="Save separator name"
                             type="button"
                             onClick={() => saveSeparatorRename(index)}
                             className="rounded bg-cyan-600 p-1 text-white hover:bg-cyan-500"
@@ -1151,6 +1158,7 @@ export function LoadOrderView({
                             <Check className="h-3.5 w-3.5" />
                           </button>
                           <button
+                            aria-label="Cancel rename"
                             type="button"
                             onClick={() => setEditingSepIndex(null)}
                             className="rounded bg-slate-800 p-1 text-slate-300 hover:bg-slate-700"
@@ -1265,6 +1273,14 @@ export function LoadOrderView({
               );
               const suggestionCount = regId ? (modSuggestions?.[regId]?.suggestion_count ?? 0) : 0;
               const isPickSource = pickLinkMode?.sourceRegistryId === regId;
+              const activateRow = () => {
+                if (!regId) return;
+                if (pickLinkMode) {
+                  if (!isPickSource) void handlePickRowTarget(regId);
+                  return;
+                }
+                onInspectMod(regId);
+              };
 
               return (
                 <div
@@ -1290,14 +1306,7 @@ export function LoadOrderView({
                     setDragIndex(null);
                     setDragOverIndex(null);
                   }}
-                  onClick={() => {
-                    if (!regId) return;
-                    if (pickLinkMode) {
-                      if (!isPickSource) void handlePickRowTarget(regId);
-                      return;
-                    }
-                    onInspectMod(regId);
-                  }}
+                  onClick={activateRow}
                   onContextMenu={(e) => {
                     e.preventDefault();
                     openContextMenuAt(
@@ -1308,7 +1317,10 @@ export function LoadOrderView({
                     );
                   }}
                   onKeyDown={(e) => {
-                    if (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) {
+                    if (e.key === "Enter" && e.target === e.currentTarget) {
+                      e.preventDefault();
+                      activateRow();
+                    } else if (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) {
                       e.preventDefault();
                       const rect = e.currentTarget.getBoundingClientRect();
                       const returnTarget =

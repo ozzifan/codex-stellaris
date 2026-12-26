@@ -651,6 +651,7 @@ export function ValidateView({
               <div className="relative">
                 <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
                 <input
+                  aria-label="Search mods"
                   type="text"
                   value={triageSearch}
                   onChange={(e) => setTriageSearch(e.target.value)}
@@ -857,6 +858,7 @@ export function ValidateView({
 
                         <div className="flex items-center gap-1.5">
                           <select
+                            aria-label="Placement"
                             value={item.placement}
                             onChange={(e) =>
                               updateAddModPlacement(
@@ -874,6 +876,7 @@ export function ValidateView({
 
                           {item.placement === "index" && (
                             <input
+                              aria-label="Target position"
                               type="number"
                               min={0}
                               max={activeEnabledMods.length}
@@ -909,6 +912,7 @@ export function ValidateView({
                 <div className="relative">
                   <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
                   <input
+                    aria-label="Workshop ID or installed mod"
                     type="text"
                     value={manualAddQuery}
                     onChange={(e) => setManualAddQuery(e.target.value)}
@@ -961,6 +965,7 @@ export function ValidateView({
               <div className="relative">
                 <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
                 <input
+                  aria-label="Search active mods"
                   type="text"
                   value={activeModSearch}
                   onChange={(e) => setActiveModSearch(e.target.value)}
