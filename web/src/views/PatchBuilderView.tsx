@@ -22,6 +22,8 @@ import {
 import { api, ApiError } from "../api/client";
 import { appendLinkMovesSummary } from "../utils/modRecords";
 import { formatAutoDisabledPatchesWarning } from "../utils/autoDisable";
+import { NON_PATCHABLE_RULES } from "../utils/patchRules";
+import { useLeavePrompt } from "../utils/useLeavePrompt";
 import type {
   AutoDisabledPatchDto,
   EntryStalenessDto,
@@ -32,8 +34,6 @@ import type {
   PatchSummary,
 } from "../api/types";
 
-const BLOCKED_OBJECT_RULES = new Set(["MERGE", "DUPL", "REPLACE_PATH"]);
-
 function stalenessBadgeMeta(staleness: EntryStalenessDto): {
   label: string;
   className: string;
@@ -43,7 +43,7 @@ function stalenessBadgeMeta(staleness: EntryStalenessDto): {
   switch (staleness.status) {
     case "rule_changed": {
       const isBlockedRule =
-        staleness.live_rule != null && BLOCKED_OBJECT_RULES.has(staleness.live_rule);
+        staleness.live_rule != null && NON_PATCHABLE_RULES.has(staleness.live_rule);
       if (isBlockedRule) {
         return {
           label: "Folder no longer accepts object patches",
@@ -239,6 +239,8 @@ export function PatchBuilderView({
     (showNewPatchForm &&
       Boolean(newPatchName.trim() || newPatchSlug.trim() || newPatchDesc.trim()));
 
+  useLeavePrompt(hasUnsavedWork);
+
   const onDirtyChangeRef = useRef(onDirtyChange);
   onDirtyChangeRef.current = onDirtyChange;
 
@@ -367,11 +369,11 @@ export function PatchBuilderView({
         const detail = await api.getPatch(slug);
         if (reqId !== detailReqIdRef.current) return;
         setPatchDetail(detail);
-        if (detail.entries.length === 0) {
-          setSelectedEntryId(null);
-        } else if (!selectedEntryId || !detail.entries.some((e) => e.entry_id === selectedEntryId)) {
-          setSelectedEntryId(detail.entries[0].entry_id);
-        }
+        setSelectedEntryId((prev) =>
+          detail.entries.some((e) => e.entry_id === prev)
+            ? prev
+            : (detail.entries[0]?.entry_id ?? null),
+        );
       } catch (err) {
         if (reqId !== detailReqIdRef.current) return;
         onToast("err", err instanceof ApiError ? err.detail : "Failed to load patch details.");
@@ -382,7 +384,7 @@ export function PatchBuilderView({
         }
       }
     },
-    [onToast, selectedEntryId],
+    [onToast],
   );
 
   useEffect(() => {

@@ -129,6 +129,32 @@ describe("PatchBuilderView unsaved edits (N9)", () => {
     expect(await screen.findByDisplayValue("two")).toBeTruthy();
   });
 
+  it("asks the browser to confirm leaving only while edits are unsaved (SC-506)", async () => {
+    vi.mocked(api.getPatchesHistory).mockResolvedValue({ commits: [] } as never);
+    vi.mocked(api.getPatch).mockResolvedValue(detail("p", [entry("e1", "one")]));
+    renderView();
+    const editor = await screen.findByDisplayValue("one");
+    const leave = () => {
+      const e = new Event("beforeunload", { cancelable: true });
+      window.dispatchEvent(e);
+      return e.defaultPrevented;
+    };
+    expect(leave()).toBe(false);
+    fireEvent.change(editor, { target: { value: "one edited" } });
+    expect(leave()).toBe(true);
+  });
+
+  it("does not refetch the patch when another entry is selected (SC-510)", async () => {
+    vi.mocked(api.getPatchesHistory).mockResolvedValue({ commits: [] } as never);
+    vi.mocked(api.getPatch).mockResolvedValue(detail("p", [entry("e1", "one"), entry("e2", "two")]));
+    renderView();
+    await screen.findByDisplayValue("one");
+    const calls = vi.mocked(api.getPatch).mock.calls.length;
+    fireEvent.click(screen.getByText("e2_key"));
+    expect(await screen.findByDisplayValue("two")).toBeTruthy();
+    expect(vi.mocked(api.getPatch).mock.calls.length).toBe(calls);
+  });
+
   it("switches entries without asking when nothing was edited", async () => {
     vi.mocked(api.getPatchesHistory).mockResolvedValue({ commits: [] } as never);
     vi.mocked(api.getPatch).mockResolvedValue(detail("p", [entry("e1", "one"), entry("e2", "two")]));

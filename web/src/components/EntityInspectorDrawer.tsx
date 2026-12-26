@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { api, ApiError } from "../api/client";
 import type { CatalogEntityDetail, DisableModResult, PatchSummary } from "../api/types";
+import { NON_PATCHABLE_RULES } from "../utils/patchRules";
 
 export interface InspectedCatalogTarget {
   category: string;
@@ -29,6 +30,8 @@ interface EntityInspectorDrawerProps {
   patches: PatchSummary[];
   onClose: () => void;
   onSentToPatch: (message: string) => Promise<void> | void;
+  /** A patch was created but nothing was sent to it, so the parent list is out of date. */
+  onPatchesChanged?: () => Promise<void> | void;
   onOpenPatchBuilder?: () => void;
   enabledModIds?: Set<string>;
   onDisableMod?: (registryId: string) => Promise<DisableModResult>;
@@ -53,6 +56,7 @@ export function EntityInspectorDrawer({
   patches,
   onClose,
   onSentToPatch,
+  onPatchesChanged,
   onOpenPatchBuilder,
   enabledModIds,
   onDisableMod,
@@ -160,6 +164,7 @@ export function EntityInspectorDrawer({
     setSending(true);
     setSendError(null);
     setSendSuccess(null);
+    let createdUnsent = false;
     try {
       let targetSlug = selectedSlug;
       if (creatingPatch) {
@@ -171,6 +176,7 @@ export function EntityInspectorDrawer({
         }
         const created = await api.createPatch({ name: trimmed });
         targetSlug = created.meta.slug;
+        createdUnsent = true;
         pendingCreatedSlugRef.current = targetSlug;
         setSelectedSlug(targetSlug);
         setCreatingPatch(false);
@@ -188,6 +194,7 @@ export function EntityInspectorDrawer({
         object_id: detail.object_id,
         source_layer: selectedLayer,
       });
+      createdUnsent = false;
       const msg = res.replaced
         ? `Replaced existing entry "${detail.object_id}" (${res.entry.target_filename}) in patch "${targetSlug}".`
         : `Added "${detail.object_id}" (${res.entry.target_filename}) to patch "${targetSlug}".`;
@@ -195,10 +202,13 @@ export function EntityInspectorDrawer({
       await onSentToPatch(msg);
     } catch (err) {
       setSendError(err instanceof ApiError ? err.detail : "Failed to send entity to patch.");
+      if (createdUnsent) await onPatchesChanged?.();
     } finally {
       setSending(false);
     }
   };
+
+  const nonPatchable = Boolean(detail && NON_PATCHABLE_RULES.has(detail.rule.toUpperCase()));
 
   const statEntries = detail
     ? Object.entries(detail.stats ?? {}).filter(
@@ -482,7 +492,9 @@ export function EntityInspectorDrawer({
 
                   <button
                     type="button"
-                    disabled={sending || disabling || (!creatingPatch && !selectedSlug)}
+                    disabled={
+                      nonPatchable || sending || disabling || (!creatingPatch && !selectedSlug)
+                    }
                     onClick={() => void handleSendToPatch()}
                     className="inline-flex items-center justify-center gap-1.5 rounded-md bg-cyan-600 px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-cyan-500 disabled:cursor-not-allowed disabled:opacity-50"
                   >
@@ -494,6 +506,12 @@ export function EntityInspectorDrawer({
                     Send to Patch
                   </button>
                 </div>
+
+                {nonPatchable && (
+                  <p className="text-[11px] text-amber-200">
+                    {detail.rule} content cannot be patched one object at a time.
+                  </p>
+                )}
 
                 {sendError && (
                   <div className="flex items-start gap-2 rounded-md border border-rose-500/40 bg-rose-950/40 p-2.5 text-xs text-rose-200">

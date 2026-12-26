@@ -44,9 +44,10 @@ import { ConflictsView } from "./views/ConflictsView";
 import { LoadOrderView } from "./views/LoadOrderView";
 import { PatchBuilderView } from "./views/PatchBuilderView";
 import { TechWhiteboardView } from "./views/TechWhiteboardView";
-import { ValidateView, type ValidateSubTab } from "./views/ValidateView";
+import { EMPTY_WHAT_IF, ValidateView, type ValidateSubTab } from "./views/ValidateView";
 import { appendLinkMovesSummary, formatLinkMovesSummary } from "./utils/modRecords";
 import { formatAutoDisabledPatchesWarning } from "./utils/autoDisable";
+import { conflictCounts } from "./utils/conflictCounts";
 
 type ActiveTab = "load-order" | "conflicts" | "patches" | "validate" | "catalog";
 
@@ -274,6 +275,22 @@ function ReadinessGate({ children }: ReadinessGateProps) {
   return <>{children(handleTriggerReindex, readyEpoch)}</>;
 }
 
+interface Toast {
+  kind: "ok" | "err" | "warn";
+  text: string;
+  action?: ToastAction;
+}
+
+/** Errors stay until dismissed, and an Undo stays until a newer Undo replaces it. */
+function addToast(toasts: Toast[], next: Toast): Toast[] {
+  return [
+    ...toasts.filter(
+      (t) => t.text !== next.text && (t.kind === "err" || (t.action && !next.action)),
+    ),
+    next,
+  ];
+}
+
 interface MainAppProps {
   onTriggerReindex: (full: boolean) => Promise<StatusResponse | null>;
   readyEpoch?: number;
@@ -283,6 +300,7 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
   const [activeTab, setActiveTab] = useState<ActiveTab>("load-order");
   const [returnTab, setReturnTab] = useState<ActiveTab | null>(null);
   const [validateSubTab, setValidateSubTab] = useState<ValidateSubTab>("baseline");
+  const [whatIf, setWhatIf] = useState(EMPTY_WHAT_IF);
   const [conflictModFilter, setConflictModFilter] = useState<string | null>(null);
   const [uiMode, setUiMode] = useState<UiMode | null>(() => readStoredUiMode());
   const uiModeRef = useRef<UiMode | null>(uiMode);
@@ -319,11 +337,7 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
   const refreshSeqRef = useRef(0);
 
   const [busyAction, setBusyAction] = useState<string | null>(null);
-  const [toast, setToast] = useState<{
-    kind: "ok" | "err" | "warn";
-    text: string;
-    action?: ToastAction;
-  } | null>(null);
+  const [toasts, setToasts] = useState<Toast[]>([]);
   const lastNotifiedWorkshopSyncRef = useRef<string | null>(null);
   const pendingAutoDisabledPatchIdsRef = useRef<Set<string>>(new Set());
   const lastNotifiedAutoDisableAtRef = useRef<string | null>(null);
@@ -397,10 +411,12 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
 
   const showToast = useCallback(
     (kind: "ok" | "err" | "warn", text: string, action?: ToastAction) => {
-      setToast({ kind, text, action });
+      setToasts((prev) => addToast(prev, { kind, text, action }));
     },
     [],
   );
+
+  const dismissToast = (toast: Toast) => setToasts((prev) => prev.filter((t) => t !== toast));
 
   const surfaceModRecordWarnings = useCallback(
     (warnings: string[]) => {
@@ -687,6 +703,27 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
   }, [activeTab]);
 
   useEffect(() => {
+    setWhatIf(EMPTY_WHAT_IF);
+  }, [activePlayset?.slug]);
+
+  // The tech whiteboard saves patch entries from its own browser tab.
+  useEffect(() => {
+    const onVisibility = async () => {
+      if (document.visibilityState !== "visible") return;
+      const refreshSeq = refreshSeqRef.current;
+      try {
+        const res = await api.listPatches();
+        if (refreshSeq === refreshSeqRef.current) setPatches(res.patches);
+      } catch {
+        // The next refresh reports a real failure.
+      }
+    };
+    const listener = () => void onVisibility();
+    document.addEventListener("visibilitychange", listener);
+    return () => document.removeEventListener("visibilitychange", listener);
+  }, []);
+
+  useEffect(() => {
     let cancelled = false;
     const poll = async () => {
       if (document.visibilityState !== "visible") return;
@@ -728,10 +765,12 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
     }
   };
 
-  const handleCreatePlayset = async (name: string, cloneFrom?: string) => {
+  const handleCreatePlayset = async (name: string, cloneFrom?: string): Promise<boolean> => {
     setBusyAction("create");
+    let playsetCreated = false;
     try {
       const created = await api.createPlayset({ name, clone_from: cloneFrom });
+      playsetCreated = true;
       const res = await api.activatePlayset(created.slug);
       await refreshAll();
       const warn = created.triage_warning ? ` (${created.triage_warning})` : "";
@@ -744,6 +783,7 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
     } finally {
       setBusyAction(null);
     }
+    return playsetCreated;
   };
 
   const handleDeletePlayset = async (slug: string) => {
@@ -1243,12 +1283,7 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
   const baselineWarnings = baselineReport?.summary.warnings ?? 0;
   const baselineIssueCount = baselineErrors + baselineWarnings;
 
-  const unreviewedConflicts = status
-    ? (status.unreviewed_mod_conflicts ?? status.mod_conflicts)
-    : 0;
-  const conflictsTitle = status
-    ? `${unreviewedConflicts} unreviewed of ${status.non_identical_mod_conflicts ?? status.mod_conflicts} non-identical mod conflicts (${status.accepted_mod_conflicts ?? 0} accepted, ${status.mod_conflicts} total incl. identical)`
-    : undefined;
+  const { unreviewed: unreviewedConflicts, title: conflictsTitle } = conflictCounts(status);
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100">
@@ -1273,9 +1308,10 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
       />
 
       <main className="mx-auto max-w-[1600px] space-y-4 px-4 py-4">
-        {/* Toast notification */}
-        {toast && (
+        {/* Toast notifications */}
+        {toasts.map((toast) => (
           <div
+            key={toast.text}
             role="status"
             aria-live="polite"
             className={`flex items-center justify-between gap-3 rounded-lg border px-4 py-2.5 text-xs ${
@@ -1301,9 +1337,8 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
                 <button
                   type="button"
                   onClick={() => {
-                    const act = toast.action;
-                    setToast(null);
-                    if (act) void act.onClick();
+                    dismissToast(toast);
+                    void toast.action?.onClick();
                   }}
                   className="rounded border border-current/40 bg-slate-900/60 px-2.5 py-1 text-[11px] font-semibold hover:bg-slate-900"
                 >
@@ -1312,14 +1347,15 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
               )}
               <button
                 type="button"
-                onClick={() => setToast(null)}
+                aria-label="Dismiss notification"
+                onClick={() => dismissToast(toast)}
                 className="rounded p-0.5 hover:bg-slate-800/70"
               >
                 <X className="h-3.5 w-3.5" />
               </button>
             </div>
           </div>
-        )}
+        ))}
 
         {/* Navigation Tabs */}
         {modeChromeReady && (
@@ -1545,6 +1581,9 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
             onDisableMod={handleDisableMod}
             subTab={validateSubTab}
             onSubTabChange={setValidateSubTab}
+            whatIf={whatIf}
+            onWhatIfChange={setWhatIf}
+            indexEpoch={readyEpoch}
           />
         )}
       </main>
@@ -1616,6 +1655,7 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
           await refreshAll();
           showToast("ok", msg);
         }}
+        onPatchesChanged={refreshAllVoid}
         onOpenPatchBuilder={() => jumpToTab("patches")}
         enabledModIds={enabledModIds}
         onDisableMod={handleDisableMod}

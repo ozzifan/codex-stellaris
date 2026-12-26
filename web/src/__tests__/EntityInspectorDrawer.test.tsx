@@ -330,6 +330,45 @@ describe("EntityInspectorDrawer patch selection", () => {
   });
 });
 
+describe("EntityInspectorDrawer send failures (SC-603)", () => {
+  it.each(["MERGE", "DUPL", "REPLACE_PATH"])("disables sending with a reason for %s", async (rule) => {
+    vi.mocked(api.getCatalogEntity).mockResolvedValue({ ...sampleDetail, rule });
+    render(
+      <EntityInspectorDrawer
+        target={target}
+        patches={[makePatch("p", "P")]}
+        onClose={vi.fn()}
+        onSentToPatch={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+    expect(await screen.findByRole("button", { name: /send to patch/i })).toBeDisabled();
+    expect(screen.getByText(/cannot be patched one object at a time/i)).toBeInTheDocument();
+  });
+
+  it("refreshes the patch list when sending fails after creating the patch", async () => {
+    vi.mocked(api.getCatalogEntity).mockResolvedValue(sampleDetail);
+    vi.mocked(api.createPatch).mockResolvedValue({ meta: { slug: "fresh" } } as never);
+    vi.mocked(api.sendCatalogEntityToPatch).mockRejectedValueOnce(new Error("no"));
+    const onPatchesChanged = vi.fn().mockResolvedValue(undefined);
+    const onSentToPatch = vi.fn().mockResolvedValue(undefined);
+    render(
+      <EntityInspectorDrawer
+        target={target}
+        patches={[]}
+        onClose={vi.fn()}
+        onSentToPatch={onSentToPatch}
+        onPatchesChanged={onPatchesChanged}
+      />,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: /new patch/i }));
+    fireEvent.change(screen.getByPlaceholderText(/new patch name/i), { target: { value: "Fresh" } });
+    fireEvent.click(screen.getByRole("button", { name: /send to patch/i }));
+    await waitFor(() => expect(onPatchesChanged).toHaveBeenCalledTimes(1));
+    expect(onSentToPatch).not.toHaveBeenCalled();
+    expect(screen.getByText(/failed to send entity to patch/i)).toBeInTheDocument();
+  });
+});
+
 describe("EntityInspectorDrawer inline Disable buttons", () => {
   const multiLayerDetail: CatalogEntityDetail = {
     ...sampleDetail,

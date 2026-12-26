@@ -24,6 +24,7 @@ import {
   X,
 } from "lucide-react";
 import { api, ApiError } from "../api/client";
+import { useLeavePrompt } from "../utils/useLeavePrompt";
 import type {
   PatchSummary,
   TechLayoutEdit,
@@ -237,6 +238,7 @@ export function TechWhiteboardView() {
     () => allNodes.filter((n) => isNodeDirty(n)),
     [allNodes, isNodeDirty],
   );
+  useLeavePrompt(dirtyNodes.length > 0);
 
   const subgraphIds = useMemo(() => {
     if (!focusTechId || !subgraph) return null;

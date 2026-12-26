@@ -11,6 +11,15 @@ All notable changes to **Codex: Stellaris** will be documented in this file.
 - **Patch Builder sidebar grouping, pending count, and stable card positions (`App.tsx`, `PatchBuilderView.tsx`):** Group patches into **Not Deployed**, **Unpublished Changes**, **Deployed, not in playset**, and **Deployed** (omitting empty groups, sorted alphabetically by name within each group, with count headings) and auto-select the top sorted patch. Keep card positions frozen after in-place actions (**Deploy**, **Redeploy**, **Undeploy**, **Save & Commit**, **Revert**, **Restore**) until the user leaves and reopens the tab or switches the active playset, while still updating badges and buttons immediately in place and inserting brand-new patches at the top of their live group. Include undeployed patches (`!p.deployed`) alongside `needs_deploy` patches in the **Patch Builder** tab's `N pending` badge.
 
 ### Fixed
+- An error message stays until you dismiss it, and an Undo message is no longer replaced by the next plain message.
+- Closing or reloading the page asks first while a patch entry or the tech whiteboard has unsaved changes. Closing the mod drawer asks first while its notes are unsaved.
+- The patch list refreshes when you return to the main tab, so entries saved from the tech whiteboard tab show up.
+- The What-If queue and its result survive leaving the Validate tab.
+- Script Impact and Script Docs reload after a re-index, and no longer show an old report after a failed load or a refused Ignore.
+- The Encyclopedia goes back to the last page when its results shrink, instead of showing an empty one.
+- The New Playset dialog keeps the name you typed when creating the playset fails, and cannot be submitted twice.
+- Send to Patch is turned off, with the reason, for content that cannot be patched one object at a time.
+- A failed load-order move can be tried again without closing the preview.
 - **Validate says "Mentions this version" instead of "Confirmed" (`ValidateView.tsx`):** the badge and its filter only ever meant that the Steam description names your game version.
 - **A damaged Steam metadata cache or an unexpected Steam reply no longer breaks pages that use it (`playsets/steam_api.py`).** The cache and the load-order suggestions are also no longer recomputed on every request, and What-If no longer hashes the same textures again each time.
 - **Technology edits stay inside the block (`catalog/tech_tree.py`):** Adding a tier or prerequisites to a one-line technology, or replacing a tier written as `@[ a + b ]`, no longer leaves stray text in the patch. The tech tree also reads the right lines from files with unusual line separators.

@@ -100,6 +100,11 @@ export function CatalogView({
         offset,
       });
       if (reqId !== entriesReqIdRef.current) return;
+      if (res.items.length === 0 && res.total > 0 && offset > 0) {
+        // The results shrank below this page: changing the offset fetches the last one.
+        setOffset(Math.floor((res.total - 1) / PAGE_SIZE) * PAGE_SIZE);
+        return;
+      }
       setItems(res.items);
       setTotal(res.total);
     } catch (err) {

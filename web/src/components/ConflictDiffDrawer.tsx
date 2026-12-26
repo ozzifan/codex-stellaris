@@ -25,6 +25,7 @@ import type {
   ProvenanceEntryDto,
 } from "../api/types";
 import { ManualMergeModal } from "./ManualMergeModal";
+import { NON_PATCHABLE_RULES } from "../utils/patchRules";
 
 interface ConflictDiffDrawerProps {
   conflict: ConflictRecordDto | null;
@@ -221,7 +222,6 @@ function formatLayerLabel(entry: ProvenanceEntryDto): string {
 }
 
 const BINARY_EXT_RE = /\.(dds|wav|ogg|mp3|mesh|anim|png|tga|bmp|font|ttf|otf|bin|cur|ico|bik|webm)$/i;
-const UNSUPPORTED_OBJECT_RULES = new Set(["MERGE", "DUPL", "REPLACE_PATH"]);
 
 export function ConflictDiffDrawer({
   conflict,
@@ -385,7 +385,7 @@ export function ConflictDiffDrawer({
   const rightEntry = sortedTimeline.find((e) => e.layer_index === rightLayer) ?? null;
 
   const isUnsupportedObjectRule =
-    conflict.tier === "object" && UNSUPPORTED_OBJECT_RULES.has(conflict.rule.toUpperCase());
+    conflict.tier === "object" && NON_PATCHABLE_RULES.has(conflict.rule.toUpperCase());
 
   const isBinaryTier1 =
     conflict.tier === "file" &&

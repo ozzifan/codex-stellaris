@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import {
   AlertTriangle,
   Copy,
@@ -11,10 +11,16 @@ import {
   Trash2,
   Upload,
 } from "lucide-react";
-import { api } from "../api/client";
 import type { ParadoxStatus, PlaysetSummary, StatusResponse } from "../api/types";
 import type { UiMode } from "../App";
+import { conflictCounts } from "../utils/conflictCounts";
 import { ModalShell } from "./ModalShell";
+
+const PARADOX_IDLE: ParadoxStatus = {
+  stellaris_running: false,
+  launcher_running: false,
+  blocked_apply: false,
+};
 
 interface TopBarProps {
   status: StatusResponse | null;
@@ -26,7 +32,8 @@ interface TopBarProps {
   modeChromeReady?: boolean;
   onSetUiMode?: (mode: UiMode) => void;
   onSelectPlayset: (slug: string) => void;
-  onCreatePlayset: (name: string, cloneFrom?: string) => Promise<void>;
+  /** Resolves to false when no playset was created. */
+  onCreatePlayset: (name: string, cloneFrom?: string) => Promise<boolean>;
   onDeletePlayset: (slug: string) => Promise<void>;
   onExportPlayset: (slug: string) => Promise<void>;
   onReindex: (full: boolean) => Promise<void>;
@@ -38,7 +45,7 @@ interface TopBarProps {
 
 export function TopBar({
   status,
-  paradoxStatus: paradoxStatusProp,
+  paradoxStatus = PARADOX_IDLE,
   playsets,
   activeSlug,
   busyAction,
@@ -59,53 +66,12 @@ export function TopBar({
   const simpleMode = resolved && uiMode === "simple";
   const showToggle = resolved && Boolean(onSetUiMode);
   const pendingResolution = modeChromeReady === false || uiMode === null;
-  const [internalParadoxStatus, setInternalParadoxStatus] = useState<ParadoxStatus>({
-    stellaris_running: false,
-    launcher_running: false,
-    blocked_apply: false,
-  });
-  const paradoxStatus = paradoxStatusProp ?? internalParadoxStatus;
   const [showCreateDialog, setShowCreateDialog] = useState(false);
   const [createMode, setCreateMode] = useState<"new" | "clone">("new");
   const [newPlaysetName, setNewPlaysetName] = useState("");
   const [launchMenuOpen, setLaunchMenuOpen] = useState(false);
   const [versionMenuOpen, setVersionMenuOpen] = useState(false);
   const [customVersionInput, setCustomVersionInput] = useState("");
-
-  useEffect(() => {
-    if (paradoxStatusProp !== undefined) return;
-    let cancelled = false;
-
-    const poll = async () => {
-      if (document.visibilityState !== "visible") return;
-      try {
-        const res = await api.getParadoxStatus();
-        if (!cancelled) {
-          setInternalParadoxStatus(res);
-        }
-      } catch {
-        // Ignore transient polling errors
-      }
-    };
-
-    void poll();
-    const timer = window.setInterval(() => {
-      void poll();
-    }, 3000);
-
-    const onVisibility = () => {
-      if (document.visibilityState === "visible") {
-        void poll();
-      }
-    };
-    document.addEventListener("visibilitychange", onVisibility);
-
-    return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", onVisibility);
-    };
-  }, [paradoxStatusProp]);
 
   const handleOpenCreate = (mode: "new" | "clone") => {
     setCreateMode(mode);
@@ -117,11 +83,12 @@ export function TopBar({
   const handleCreateSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = newPlaysetName.trim();
-    if (!trimmed) return;
-    await onCreatePlayset(
+    if (!trimmed || busyAction !== null) return;
+    const created = await onCreatePlayset(
       trimmed,
       createMode === "clone" && activeSlug ? activeSlug : undefined,
     );
+    if (!created) return;
     setShowCreateDialog(false);
     setNewPlaysetName("");
   };
@@ -129,12 +96,7 @@ export function TopBar({
   const applyDisabled =
     !activeSlug || paradoxStatus.blocked_apply || busyAction !== null;
 
-  const unreviewedConflicts = status
-    ? (status.unreviewed_mod_conflicts ?? status.mod_conflicts)
-    : 0;
-  const conflictsTitle = status
-    ? `${unreviewedConflicts} unreviewed of ${status.non_identical_mod_conflicts ?? status.mod_conflicts} non-identical mod conflicts (${status.accepted_mod_conflicts ?? 0} accepted, ${status.mod_conflicts} total incl. identical)`
-    : undefined;
+  const { unreviewed: unreviewedConflicts, title: conflictsTitle } = conflictCounts(status);
 
   return (
     <header className="border-b border-slate-800/90 bg-slate-900/95 backdrop-blur">
@@ -579,7 +541,7 @@ export function TopBar({
               </button>
               <button
                 type="submit"
-                disabled={!newPlaysetName.trim()}
+                disabled={!newPlaysetName.trim() || busyAction !== null}
                 className="rounded-md bg-cyan-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-cyan-500 disabled:opacity-50"
               >
                 {createMode === "clone" ? "Clone Playset" : "Create Playset"}

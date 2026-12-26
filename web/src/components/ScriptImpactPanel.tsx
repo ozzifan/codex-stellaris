@@ -28,6 +28,8 @@ import type {
 
 interface ScriptImpactPanelProps {
   activePlaysetSlug?: string | null;
+  /** Changes when a re-index has dropped the cached report. */
+  refreshToken?: number;
   onInspectMod: (registryId: string) => void;
   onJumpToConflicts: (registryId?: string) => void;
 }
@@ -86,6 +88,7 @@ function kindBadge(kind: ScriptImpactKind): { label: string; cls: string } {
 
 export function ScriptImpactPanel({
   activePlaysetSlug,
+  refreshToken = 0,
   onInspectMod,
   onJumpToConflicts,
 }: ScriptImpactPanelProps) {
@@ -112,6 +115,17 @@ export function ScriptImpactPanel({
     activePlaysetSlugRef.current = activePlaysetSlug;
   }, [activePlaysetSlug]);
 
+  /** Show a new report and drop mod filters it has no findings for. */
+  const showReport = useCallback((data: ScriptImpactReportDto) => {
+    setReport(data);
+    setAffectedModFilter((prev) =>
+      data.findings.some((f) => f.affected_registry_id === prev) ? prev : "all",
+    );
+    setWinningModFilter((prev) =>
+      data.findings.some((f) => f.winning_registry_id === prev) ? prev : "all",
+    );
+  }, []);
+
   const loadCached = useCallback(async (includeIgnored = false) => {
     const loadSeq = ++loadSeqRef.current;
     const epoch = ++reportEpochRef.current;
@@ -122,10 +136,11 @@ export function ScriptImpactPanel({
         ? await api.fetchScriptImpact(true)
         : await api.fetchScriptImpact();
       if (loadSeq === loadSeqRef.current && epoch === reportEpochRef.current) {
-        setReport(data);
+        showReport(data);
       }
     } catch (err) {
       if (loadSeq === loadSeqRef.current && epoch === reportEpochRef.current) {
+        setReport(null);
         setError(err instanceof ApiError ? err.detail : "Failed to load script impact report.");
       }
     } finally {
@@ -133,14 +148,14 @@ export function ScriptImpactPanel({
         setLoading(false);
       }
     }
-  }, []);
+  }, [showReport]);
 
   useEffect(() => {
-    // Invalidate any in-flight scan from a previous playset when activePlaysetSlug changes
+    // Invalidate any in-flight scan of a previous playset or a previous index
     scanSeqRef.current += 1;
     setScanning(false);
     void loadCached(showIgnoredRef.current);
-  }, [loadCached, activePlaysetSlug]);
+  }, [loadCached, activePlaysetSlug, refreshToken]);
 
   const handleToggleShowIgnored = () => {
     const next = !showIgnoredRef.current;
@@ -163,7 +178,7 @@ export function ScriptImpactPanel({
         reportEpochRef.current += 1;
         setExpandedIds({});
         if (showIgnoredRef.current === requestedIncludeIgnored) {
-          setReport(data);
+          showReport(data);
         } else {
           await loadCached(showIgnoredRef.current);
         }
@@ -196,6 +211,8 @@ export function ScriptImpactPanel({
       }
       await loadCached(showIgnoredRef.current);
     } catch (err) {
+      // 409: the report on screen is out of date.
+      if (err instanceof ApiError && err.status === 409) await loadCached(showIgnoredRef.current);
       setError(
         err instanceof ApiError ? err.detail : "Failed to update script impact ignore state.",
       );

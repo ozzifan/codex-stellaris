@@ -18,6 +18,8 @@ import type {
 
 interface ScriptDocPanelProps {
   activePlaysetSlug?: string | null;
+  /** Changes when a re-index has dropped the cached report. */
+  refreshToken?: number;
   onInspectMod?: (registryId: string) => void;
 }
 
@@ -122,6 +124,7 @@ function FindingsTable({
 
 export function ScriptDocPanel({
   activePlaysetSlug,
+  refreshToken = 0,
   onInspectMod,
 }: ScriptDocPanelProps) {
   const [report, setReport] = useState<ScriptDocReportDto | null>(null);
@@ -138,6 +141,12 @@ export function ScriptDocPanel({
   const scanSeqRef = useRef(0);
   const reportEpochRef = useRef(0);
 
+  /** Show a new report and drop a mod filter it has no findings for. */
+  const showReport = useCallback((data: ScriptDocReportDto) => {
+    setReport(data);
+    setModFilter((prev) => (data.findings.some((f) => f.mod_name === prev) ? prev : "all"));
+  }, []);
+
   const loadCached = useCallback(async () => {
     const loadSeq = ++loadSeqRef.current;
     const epoch = ++reportEpochRef.current;
@@ -146,10 +155,11 @@ export function ScriptDocPanel({
     try {
       const data = await api.fetchScriptDocs();
       if (loadSeq === loadSeqRef.current && epoch === reportEpochRef.current) {
-        setReport(data);
+        showReport(data);
       }
     } catch (err) {
       if (loadSeq === loadSeqRef.current && epoch === reportEpochRef.current) {
+        setReport(null);
         setError(
           err instanceof ApiError
             ? err.detail
@@ -161,13 +171,13 @@ export function ScriptDocPanel({
         setLoading(false);
       }
     }
-  }, []);
+  }, [showReport]);
 
   useEffect(() => {
     scanSeqRef.current += 1;
     setScanning(false);
     void loadCached();
-  }, [loadCached, activePlaysetSlug]);
+  }, [loadCached, activePlaysetSlug, refreshToken]);
 
   const handleScan = async () => {
     const scanSeq = ++scanSeqRef.current;
@@ -177,7 +187,7 @@ export function ScriptDocPanel({
     try {
       const data = await api.scanScriptDocs();
       if (scanSeq === scanSeqRef.current && epoch === reportEpochRef.current) {
-        setReport(data);
+        showReport(data);
       }
     } catch (err) {
       if (scanSeq === scanSeqRef.current && epoch === reportEpochRef.current) {

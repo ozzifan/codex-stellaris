@@ -1193,6 +1193,68 @@ describe("Views smoke tests", () => {
     });
   });
 
+  it("CatalogView goes back to the last page when the results shrink below the offset (SC-606)", async () => {
+    const row = (object_id: string) => ({
+      category: "common/technology",
+      category_id: "technology",
+      object_id,
+      name: object_id,
+      description: "",
+      kind: "entry",
+      winner_layer: 0,
+      winner_mod: "Vanilla",
+      winner_registry_id: "vanilla",
+      relpath: "a.txt",
+      conflict_id: null,
+      layer_count: 1,
+    });
+    vi.mocked(api.getCatalogCategories).mockResolvedValue({ categories: [] });
+    let total = 120;
+    vi.mocked(api.getCatalogEntries).mockImplementation(async (q) => {
+      const offset = q?.offset ?? 0;
+      return { total, limit: 50, offset, items: offset < total ? [row(`row_${offset}`)] : [] };
+    });
+    const view = (token: number) => (
+      <CatalogView mods={SAMPLE_MODS} refreshToken={token} onInspectEntity={vi.fn()} />
+    );
+    const { rerender } = render(view(0));
+    expect((await screen.findAllByText("row_0")).length).toBeGreaterThan(0);
+    // The search box resets the page once, 220 ms after mounting.
+    await new Promise((r) => setTimeout(r, 260));
+    fireEvent.click(screen.getByRole("button", { name: /Next/i }));
+    expect((await screen.findAllByText("row_50")).length).toBeGreaterThan(0);
+    total = 20;
+    rerender(view(1));
+    expect((await screen.findAllByText("row_0")).length).toBeGreaterThan(0);
+  });
+
+  it("ModInspectorDrawer asks before dropping a notes draft and does not refetch for the same mod (SC-506, SC-510)", async () => {
+    vi.mocked(api.getModDetail).mockResolvedValue(SAMPLE_MODS[0]);
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const onClose = vi.fn();
+    const drawer = (fallback: ModSummary) => (
+      <ModInspectorDrawer
+        registryId="mod_1"
+        fallbackMod={fallback}
+        onClose={onClose}
+        onViewConflicts={vi.fn()}
+      />
+    );
+    const { rerender } = render(drawer(SAMPLE_MODS[0]));
+    await waitFor(() => expect(api.getModDetail).toHaveBeenCalledTimes(1));
+    rerender(drawer({ ...SAMPLE_MODS[0] }));
+    expect(api.getModDetail).toHaveBeenCalledTimes(1);
+
+    fireEvent.change(screen.getByLabelText("Notes"), { target: { value: "draft" } });
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(confirmSpy).toHaveBeenCalledTimes(1);
+    expect(onClose).not.toHaveBeenCalled();
+    confirmSpy.mockReturnValue(true);
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    confirmSpy.mockRestore();
+  });
+
   it("CatalogView ignores stale out-of-order getCatalogEntries responses (M8)", async () => {
     vi.mocked(api.getCatalogCategories).mockResolvedValue({
       categories: [

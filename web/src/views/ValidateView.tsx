@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type SetStateAction } from "react";
 import {
   Activity,
   AlertCircle,
@@ -36,6 +36,15 @@ import type {
 } from "../api/types";
 
 export type ValidateSubTab = "baseline" | "triage" | "whatif" | "script-impact" | "script-docs";
+
+/** The What-If sandbox queue and its last report, kept by the parent across tab changes. */
+export interface WhatIfState {
+  addMods: Record<string, WhatIfAddMod>;
+  disableIds: string[];
+  result: { playsetKey: string; report: WhatIfReport } | null;
+}
+export const EMPTY_WHAT_IF: WhatIfState = { addMods: {}, disableIds: [], result: null };
+
 type WhatIfResultTab = "new" | "resolved" | "winners" | "audit";
 
 interface ValidateViewProps {
@@ -56,6 +65,10 @@ interface ValidateViewProps {
   onDisableMod?: (registryId: string) => Promise<DisableModResult>;
   subTab?: ValidateSubTab;
   onSubTabChange?: (tab: ValidateSubTab) => void;
+  whatIf?: WhatIfState;
+  onWhatIfChange?: (update: SetStateAction<WhatIfState>) => void;
+  /** Changes after each re-index, which drops the cached script reports. */
+  indexEpoch?: number;
 }
 
 const TIER_OPTIONS: { value: RiskTier | "all"; label: string }[] = [
@@ -147,6 +160,9 @@ export function ValidateView({
   onDisableMod,
   subTab: controlledSubTab,
   onSubTabChange,
+  whatIf: controlledWhatIf,
+  onWhatIfChange,
+  indexEpoch,
 }: ValidateViewProps) {
   const [localSubTab, setLocalSubTab] = useState<ValidateSubTab>("baseline");
   const subTab = controlledSubTab ?? localSubTab;
@@ -172,17 +188,20 @@ export function ValidateView({
   const [triageSearch, setTriageSearch] = useState("");
 
   // What-If Sandbox state
-  const [selectedAddMods, setSelectedAddMods] = useState<Record<string, WhatIfAddMod>>({});
-  const [disableModIds, setDisableModIds] = useState<string[]>([]);
+  const [localWhatIf, setLocalWhatIf] = useState(EMPTY_WHAT_IF);
+  const whatIf = controlledWhatIf ?? localWhatIf;
+  const setWhatIf = onWhatIfChange ?? setLocalWhatIf;
+  const { addMods: selectedAddMods, disableIds: disableModIds } = whatIf;
+  const setSelectedAddMods = (
+    update: (prev: WhatIfState["addMods"]) => WhatIfState["addMods"],
+  ) => setWhatIf((prev) => ({ ...prev, addMods: update(prev.addMods) }));
+  const setDisableModIds = (update: (prev: string[]) => string[]) =>
+    setWhatIf((prev) => ({ ...prev, disableIds: update(prev.disableIds) }));
   const [activeModSearch, setActiveModSearch] = useState("");
   const [manualAddQuery, setManualAddQuery] = useState("");
   // A simulation is only valid for the playset revision it was run against.
   const playsetKey = activePlayset ? `${activePlayset.slug}@${activePlayset.updated_at}` : "";
-  const [whatIfResult, setWhatIfResult] = useState<{
-    playsetKey: string;
-    report: WhatIfReport;
-  } | null>(null);
-  const whatIfReport = whatIfResult?.playsetKey === playsetKey ? whatIfResult.report : null;
+  const whatIfReport = whatIf.result?.playsetKey === playsetKey ? whatIf.result.report : null;
   const [whatIfLoading, setWhatIfLoading] = useState(false);
   const [whatIfError, setWhatIfError] = useState<string | null>(null);
   const [whatIfResultTab, setWhatIfResultTab] = useState<WhatIfResultTab>("new");
@@ -195,13 +214,6 @@ export function ValidateView({
     }
     return map;
   }, [mods]);
-
-  const gameVersionLabel = useMemo(() => {
-    const counts = baselineReport?.summary;
-    void counts;
-    return "Game";
-  }, [baselineReport]);
-  void gameVersionLabel;
 
   const loadCachedCandidates = useCallback(async () => {
     setTriageLoading(true);
@@ -381,7 +393,7 @@ export function ValidateView({
         disable_mods: disableModIds,
         reorder_moves: [],
       });
-      setWhatIfResult({ playsetKey, report: res });
+      setWhatIf((prev) => ({ ...prev, result: { playsetKey, report: res } }));
     } catch (err) {
       setWhatIfError(err instanceof ApiError ? err.detail : "What-If simulation failed.");
     } finally {
@@ -394,9 +406,7 @@ export function ValidateView({
     setApplyingSimulation(true);
     try {
       await onApplySimulatedOrder(whatIfReport.simulated_enabled_order);
-      setSelectedAddMods({});
-      setDisableModIds([]);
-      setWhatIfResult(null);
+      setWhatIf(EMPTY_WHAT_IF);
     } finally {
       setApplyingSimulation(false);
     }
@@ -815,7 +825,7 @@ export function ValidateView({
                 {selectedAddList.length > 0 && (
                   <button
                     type="button"
-                    onClick={() => setSelectedAddMods({})}
+                    onClick={() => setSelectedAddMods(() => ({}))}
                     className="text-[11px] text-slate-400 hover:text-slate-200"
                   >
                     Clear All
@@ -940,7 +950,7 @@ export function ValidateView({
                 {disableModIds.length > 0 && (
                   <button
                     type="button"
-                    onClick={() => setDisableModIds([])}
+                    onClick={() => setDisableModIds(() => [])}
                     className="text-[11px] text-slate-400 hover:text-slate-200"
                   >
                     Clear All
@@ -1235,6 +1245,7 @@ export function ValidateView({
       {subTab === "script-impact" && (
         <ScriptImpactPanel
           activePlaysetSlug={activePlayset?.slug ?? null}
+          refreshToken={indexEpoch}
           onInspectMod={onInspectMod}
           onJumpToConflicts={onJumpToConflicts}
         />
@@ -1243,6 +1254,7 @@ export function ValidateView({
       {subTab === "script-docs" && (
         <ScriptDocPanel
           activePlaysetSlug={activePlayset?.slug ?? null}
+          refreshToken={indexEpoch}
           onInspectMod={onInspectMod}
         />
       )}

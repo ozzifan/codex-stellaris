@@ -269,6 +269,86 @@ describe("App smoke tests", () => {
     window.history.replaceState({}, "", "/");
   });
 
+  it("keeps an unread error toast when a later action succeeds (SC-508)", async () => {
+    vi.mocked(api.getStatus).mockResolvedValue(makeStatus());
+    vi.mocked(api.refreshSteam).mockRejectedValueOnce(new ApiError(502, "Steam is down"));
+    render(<App />);
+    expect(await screen.findByText("Alpha Mod")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Refresh Steam/i }));
+    expect(await screen.findByText("Steam is down")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Refresh Steam/i }));
+    expect(await screen.findByText(/Refreshed Steam metadata/i)).toBeInTheDocument();
+    expect(screen.getByText("Steam is down")).toBeInTheDocument();
+
+    fireEvent.click(screen.getAllByRole("button", { name: "Dismiss notification" })[0]);
+    expect(screen.queryByText("Steam is down")).not.toBeInTheDocument();
+    expect(screen.getByText(/Refreshed Steam metadata/i)).toBeInTheDocument();
+  });
+
+  it("reloads the patch list when the tab becomes visible again (SC-512)", async () => {
+    vi.mocked(api.getStatus).mockResolvedValue(makeStatus());
+    render(<App />);
+    expect(await screen.findByText("Alpha Mod")).toBeInTheDocument();
+    const patchTab = screen.getByRole("tab", { name: /Patch Builder/i });
+    expect(patchTab).toHaveTextContent("Patch Builder0");
+
+    vi.mocked(api.listPatches).mockResolvedValue({
+      patches: [
+        {
+          slug: "tech",
+          name: "Tech",
+          description: "",
+          supported_version: "",
+          tags: [],
+          entry_count: 1,
+          latest_sha: null,
+          last_deployed_sha: null,
+          deployed: true,
+          needs_deploy: false,
+          registry_id: "mod/codex_patch_tech.mod",
+        },
+      ],
+    });
+    fireEvent(document, new Event("visibilitychange"));
+    await waitFor(() => expect(patchTab).toHaveTextContent("Patch Builder1"));
+  });
+
+  it("keeps the queued What-If mods when leaving Validate and coming back (SC-513)", async () => {
+    vi.mocked(api.getStatus).mockResolvedValue(makeStatus());
+    render(<App />);
+    expect(await screen.findByText("Alpha Mod")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("tab", { name: /Validate/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /What-If Sandbox/i }));
+    fireEvent.click(await screen.findByRole("checkbox", { name: /Alpha Mod/i }));
+    expect(screen.getByText(/Simulate Disabling Active Mods \(1\)/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("tab", { name: /Conflicts/i }));
+    fireEvent.click(screen.getByRole("tab", { name: /Validate/i }));
+    expect(await screen.findByText(/Simulate Disabling Active Mods \(1\)/i)).toBeInTheDocument();
+  });
+
+  it("keeps the create dialog and its name when creating a playset fails (SC-609)", async () => {
+    vi.mocked(api.getStatus).mockResolvedValue(makeStatus());
+    let reject!: (e: unknown) => void;
+    vi.mocked(api.createPlayset).mockReturnValue(new Promise((_, r) => (reject = r)));
+    render(<App />);
+    expect(await screen.findByText("Alpha Mod")).toBeInTheDocument();
+    fireEvent.click(screen.getByTitle("New Playset"));
+    const name = await screen.findByPlaceholderText("Playset name...");
+    fireEvent.change(name, { target: { value: "Fresh" } });
+    const submit = screen.getByRole("button", { name: "Create Playset" });
+    fireEvent.click(submit);
+    await waitFor(() => expect(submit).toBeDisabled());
+    fireEvent.submit(name.closest("form")!);
+    expect(api.createPlayset).toHaveBeenCalledTimes(1);
+
+    await act(async () => reject(new ApiError(500, "Disk full")));
+    expect(await screen.findByText("Disk full")).toBeInTheDocument();
+    expect(screen.getByPlaceholderText("Playset name...")).toHaveValue("Fresh");
+    expect(submit).toBeEnabled();
+  });
+
   it("renders indexing progress screen while indexing, then transitions to Load Order workspace once ready", async () => {
     vi.mocked(api.getStatus)
       .mockResolvedValueOnce(
@@ -3021,7 +3101,6 @@ describe("Simple/Advanced UI mode", () => {
       vi.mocked(api.listMods).mockResolvedValue({ mods: [SAMPLE_MOD, PATCH_MOD] });
       vi.mocked(api.getStatus).mockResolvedValue(
         makeStatus({
-          auto_disable_seq: 1,
           auto_disable_at: ts,
           auto_disabled_patches: [adp],
         }),
@@ -3060,7 +3139,6 @@ describe("Simple/Advanced UI mode", () => {
       };
       const status = () =>
         makeStatus({
-          auto_disable_seq: 1,
           auto_disable_at: "2026-12-25T01:02:03Z",
           auto_disabled_patches: [{ ...adp }],
         });
@@ -3131,7 +3209,6 @@ describe("Simple/Advanced UI mode", () => {
         reindexed: true,
         refreshed_steam_count: 0,
         auto_disabled_patches: [adp],
-        auto_disable_seq: 1,
         auto_disable_at: ts,
       });
 
@@ -3140,7 +3217,6 @@ describe("Simple/Advanced UI mode", () => {
 
       vi.mocked(api.getStatus).mockResolvedValue(
         makeStatus({
-          auto_disable_seq: 1,
           auto_disable_at: ts,
           auto_disabled_patches: [adp],
         }),
@@ -3221,7 +3297,6 @@ describe("Simple/Advanced UI mode", () => {
       const deployBtn = await screen.findByRole("button", { name: /^Deploy$/i });
       vi.mocked(api.getStatus).mockResolvedValue(
         makeStatus({
-          auto_disable_seq: 1,
           auto_disable_at: ts,
           auto_disabled_patches: [adp],
         }),

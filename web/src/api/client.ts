@@ -575,10 +575,6 @@ export const api = {
     return requestJson<BaselineReport>(`/api/validate/baseline${qs}`);
   },
 
-  getBaselineReport(includeIgnored = false): Promise<BaselineReport> {
-    return this.fetchValidateBaseline(includeIgnored);
-  },
-
   fetchValidateCandidates(): Promise<CandidatesReport> {
     return requestJson<CandidatesReport>("/api/validate/candidates");
   },
@@ -736,6 +732,7 @@ export const api = {
     );
   },
 
+  /** Not used by this app; kept, like its route, for external callers. */
   comparePlaysets(
     left: string,
     right: string,
@@ -875,13 +872,3 @@ export const api = {
     });
   },
 };
-
-export const fetchValidateBaseline = (includeIgnored = false) =>
-  api.fetchValidateBaseline(includeIgnored);
-export const fetchValidateCandidates = () => api.fetchValidateCandidates();
-export const scanValidateCandidates = () => api.scanValidateCandidates();
-export const runWhatIfSimulation = (req: WhatIfRequest) => api.runWhatIfSimulation(req);
-export const fetchScriptImpact = (includeIgnored = false) => api.fetchScriptImpact(includeIgnored);
-export const scanScriptImpact = (includeIgnored = false) => api.scanScriptImpact(includeIgnored);
-export const fetchScriptDocs = () => api.fetchScriptDocs();
-export const scanScriptDocs = () => api.scanScriptDocs();

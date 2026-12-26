@@ -4,6 +4,7 @@ import type {
   ConflictScope,
   ProvenanceEntryDto,
 } from "../../api/types";
+import { NON_PATCHABLE_RULES } from "../../utils/patchRules";
 
 function scopeBadge(scope: ConflictScope): { label: string; cls: string } {
   switch (scope) {
@@ -62,8 +63,6 @@ function isEligibleReorderMod(entry: ProvenanceEntryDto | undefined): entry is P
   if (reg.startsWith("mod/codex_patch_") || reg.startsWith("codex_patch_")) return false;
   return true;
 }
-
-const NON_PATCHABLE_RULES = new Set(["MERGE", "DUPL", "REPLACE_PATH"]);
 
 interface ConflictRowProps {
   conflict: ConflictRecordDto;

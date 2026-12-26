@@ -70,7 +70,6 @@ export interface StatusResponse {
   indexing?: IndexingProgressDto;
   last_workshop_sync?: WorkshopSyncSummary | null;
   auto_disabled_patches?: AutoDisabledPatchDto[];
-  auto_disable_seq?: number;
   auto_disable_at?: string | null;
 }
 
@@ -203,7 +202,6 @@ export interface SyncWorkshopResponse extends WorkshopSyncSummary {
   reindexed: boolean;
   refreshed_steam_count: number;
   auto_disabled_patches?: AutoDisabledPatchDto[];
-  auto_disable_seq?: number;
   auto_disable_at?: string | null;
 }
 
