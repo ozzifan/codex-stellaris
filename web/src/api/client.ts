@@ -272,10 +272,10 @@ export const api = {
     );
   },
 
-  applyPlayset(slug: string): Promise<ApplyPlaysetResponse> {
+  applyPlayset(slug: string, launcherChoice?: string): Promise<ApplyPlaysetResponse> {
     return requestJson<ApplyPlaysetResponse>(
       `/api/playsets/${encodeURIComponent(slug)}/apply`,
-      { method: "POST" },
+      { method: "POST", body: JSON.stringify({ launcher_choice: launcherChoice }) },
     );
   },
 

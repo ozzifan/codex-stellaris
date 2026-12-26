@@ -17,6 +17,7 @@ import type {
   BaselineReport,
   ConflictRecordDto,
   DisableModResult,
+  LauncherPlaysetMatch,
   ModRecordDto,
   ModRecordsResponse,
   ModSuggestionsBundleDto,
@@ -37,6 +38,7 @@ import {
 } from "./components/EntityInspectorDrawer";
 import { ImportModal, type ImportMode } from "./components/ImportModal";
 import { IndexingProgressCard } from "./components/IndexingProgressCard";
+import { LauncherPlaysetDialog } from "./components/LauncherPlaysetDialog";
 import { ModInspectorDrawer } from "./components/ModInspectorDrawer";
 import { TopBar } from "./components/TopBar";
 import { CatalogView } from "./views/CatalogView";
@@ -351,6 +353,10 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
   const [importOpen, setImportOpen] = useState(false);
   const [importMode, setImportMode] = useState<ImportMode>("paradox");
   const [resumeOpen, setResumeOpen] = useState(false);
+  const [launcherQuestion, setLauncherQuestion] = useState<{
+    slug: string;
+    matches: LauncherPlaysetMatch[];
+  } | null>(null);
   const [inspectedModId, setInspectedModId] = useState<string | null>(null);
   const [inspectedEntity, setInspectedEntity] = useState<InspectedCatalogTarget | null>(null);
   const [selectedConflict, setSelectedConflict] = useState<ConflictRecordDto | null>(null);
@@ -851,10 +857,15 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
     }
   };
 
-  const handleApplyToParadox = async (slug: string) => {
+  const handleApplyToParadox = async (slug: string, launcherChoice?: string) => {
+    setLauncherQuestion(null);
     setBusyAction("apply");
     try {
-      const res = await api.applyPlayset(slug);
+      const res = await api.applyPlayset(slug, launcherChoice);
+      if (res.launcher_matches?.length) {
+        setLauncherQuestion({ slug, matches: res.launcher_matches });
+        return;
+      }
       await refreshAll();
       const skipped = res.skipped_unregistered_mods ?? [];
       const baseMsg = `Applied ${res.enabled_count ?? 0} enabled mod(s) to Paradox Launcher.`;
@@ -1311,7 +1322,7 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
         onDeletePlayset={handleDeletePlayset}
         onExportPlayset={handleExportPlayset}
         onReindex={handleReindex}
-        onApplyToParadox={handleApplyToParadox}
+        onApplyToParadox={(slug) => handleApplyToParadox(slug)}
         onLaunch={handleLaunch}
         onOpenResume={() => setResumeOpen(true)}
         onSetTargetVersion={handleSetTargetVersion}
@@ -1615,6 +1626,17 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
         onChanged={refreshAllVoid}
         onToast={showToast}
       />
+
+      {launcherQuestion && (
+        <LauncherPlaysetDialog
+          playsetName={
+            playsets.find((p) => p.slug === launcherQuestion.slug)?.name ?? launcherQuestion.slug
+          }
+          matches={launcherQuestion.matches}
+          onChoose={(choice) => void handleApplyToParadox(launcherQuestion.slug, choice)}
+          onClose={() => setLauncherQuestion(null)}
+        />
+      )}
 
       <ModInspectorDrawer
         registryId={inspectedModId}

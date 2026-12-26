@@ -146,6 +146,12 @@ export interface ExportPlaysetResponse {
   warnings: string[];
 }
 
+export interface LauncherPlaysetMatch {
+  id: string;
+  mod_count: number;
+  created_on: number | string | null;
+}
+
 export interface ApplyPlaysetResponse {
   applied: boolean;
   enabled_count: number;
@@ -153,6 +159,8 @@ export interface ApplyPlaysetResponse {
   sqlite_updated: boolean;
   backups: string[];
   skipped_unregistered_mods: string[];
+  /** Not empty when nothing was applied because the user has to choose first. */
+  launcher_matches?: LauncherPlaysetMatch[];
   warnings?: string[];
   link_moves?: LinkMoveDto[];
   link_warnings?: string[];

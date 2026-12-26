@@ -669,6 +669,72 @@ describe("App smoke tests", () => {
     expect(await screen.findByRole("status")).toHaveTextContent("Could not read the disabled DLC list.");
   });
 
+  describe("asking about a launcher playset with the same name (SC-P01)", () => {
+    const applied = {
+      applied: true,
+      enabled_count: 1,
+      playset_id: "ps-1",
+      sqlite_updated: true,
+      backups: [],
+      skipped_unregistered_mods: [],
+    };
+    const asking = {
+      ...applied,
+      applied: false,
+      enabled_count: 0,
+      launcher_matches: [
+        { id: "ps-1", mod_count: 285, created_on: 1700000000000 },
+        { id: "ps-2", mod_count: 1, created_on: "not a date" },
+        { id: "ps-3", mod_count: 0, created_on: null },
+      ],
+    };
+
+    async function applyAndAsk() {
+      vi.mocked(api.getStatus).mockResolvedValue(makeStatus());
+      vi.mocked(api.applyPlayset).mockReset();
+      vi.mocked(api.applyPlayset).mockResolvedValueOnce(asking).mockResolvedValueOnce(applied);
+      render(<App />);
+      await screen.findByText("Alpha Mod");
+      const button = screen.getAllByRole("button", { name: /Apply/i })[0];
+      await waitFor(() => expect(button).not.toBeDisabled());
+      fireEvent.click(button);
+      return screen.findByRole("dialog", { name: "Use the existing launcher playset?" });
+    }
+
+    it("offers every match, without a success message or an invalid date", async () => {
+      const dialog = await applyAndAsk();
+      expect(dialog).toHaveTextContent(`already has a playset named "${SAMPLE_PLAYSET.name}"`);
+      const date = new Date(1700000000000).toLocaleDateString(undefined, { dateStyle: "medium" });
+      const labels = within(dialog)
+        .getAllByRole("button", { name: /^Use existing/ })
+        .map((b) => b.textContent);
+      expect(labels[0]).toContain(`Use existing: 285 mods, created ${date}`);
+      expect(labels[1]).toMatch(/^Use existing: 1 modReplaces/);
+      expect(labels[2]).toMatch(/^Use existing: 0 modsReplaces/);
+      expect(screen.queryByText(/enabled mod\(s\) to Paradox Launcher/)).not.toBeInTheDocument();
+    });
+
+    it.each([
+      [/^Use existing: 285 mods/, "ps-1"],
+      [/^Create a separate playset/, "new"],
+    ])("sends the choice %s", async (name, choice) => {
+      const dialog = await applyAndAsk();
+      fireEvent.click(within(dialog).getByRole("button", { name }));
+      await waitFor(() =>
+        expect(api.applyPlayset).toHaveBeenLastCalledWith(expect.any(String), choice),
+      );
+      expect(await screen.findByRole("status")).toHaveTextContent("Applied 1 enabled mod(s)");
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+
+    it("sends nothing on Cancel", async () => {
+      const dialog = await applyAndAsk();
+      fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(api.applyPlayset).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it("preserves separators and unrelated items when toggling a mod in Load Order", async () => {
     const betaMod: ModSummary = {
       ...SAMPLE_MOD,
