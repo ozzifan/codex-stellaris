@@ -64,6 +64,49 @@ def test_status_names_an_unreadable_patch(tmp_path: Path, content: bytes) -> Non
     assert meta.read_bytes() == content
 
 
+def test_status_checks_files_under_the_lock_and_once_per_change(tmp_path: Path, monkeypatch) -> None:
+    """On Windows a save fails while another thread has the same file open."""
+    client = _client(tmp_path)
+    assert client.post("/api/playsets", json={"name": "Good", "slug": "good"}).status_code == 200
+    assert client.post("/api/patches", json={"name": "p", "slug": "p"}).status_code == 200
+    state = client.app.state.codex
+    data = tmp_path / "data"
+    checked = {data / "playsets" / "good.json", data / "codex_patches" / "p" / "patch.json"}
+    real_read = Path.read_text
+    owned: list[bool] = []
+
+    def read_text(self: Path, *args, **kwargs) -> str:
+        if self in checked:
+            owned.append(state._lock._is_owned())
+        return real_read(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+    assert _warnings(client) == []
+    assert owned and all(owned)
+
+    reads: list[Path] = []
+    monkeypatch.setattr(
+        Path, "read_text", lambda self, *a, **k: (reads.append(self), real_read(self, *a, **k))[1]
+    )
+    assert state.store.unreadable_files() == state.workspace.unreadable_patches() == []
+    assert reads == []
+
+
+def test_startup_import_leaves_a_damaged_default_playset(tmp_path: Path) -> None:
+    game, user = _dirs(tmp_path)
+    (user / "dlc_load.json").write_text(
+        json.dumps({"enabled_mods": ["mod/ugc_1.mod"]}), encoding="utf-8"
+    )
+    damaged = tmp_path / "data" / "playsets" / "default.json"
+    damaged.parent.mkdir(parents=True)
+    damaged.write_bytes(BAD)
+    app = create_app(paths=discover_paths(game_dir=game, user_dir=user), data_root=tmp_path / "data")
+    client = TestClient(app, base_url="http://127.0.0.1:8765")
+    assert damaged.read_bytes() == BAD
+    assert any(str(damaged) in w for w in _warnings(client))
+    assert client.get("/api/status").json()["active_playset_slug"] == "default-2"
+
+
 @pytest.mark.parametrize("content", [BAD, b"[]", b'{"game_dir": "\xff"}'])
 def test_unusable_config_is_reported(tmp_path: Path, content: bytes) -> None:
     game, user = _dirs(tmp_path)

@@ -12,8 +12,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
 
-from stellaris_codex.patch.materializer import PatchEntry, materialize_patch_tree, validate_patch_entry
-from stellaris_codex.playsets.store import validate_slug
+from stellaris_codex.patch.materializer import (
+    FilenameSelectionError,
+    PatchEntry,
+    materialize_patch_tree,
+    validate_patch_entry,
+)
+from stellaris_codex.playsets.store import find_unreadable, validate_slug
 from stellaris_codex.utils import atomic_write_json as _atomic_write_json
 from stellaris_codex.utils import slugify_name as _base_slugify_name
 
@@ -108,6 +113,7 @@ class PatchWorkspace:
 
     def __init__(self, root: Path) -> None:
         self.root = Path(root)
+        self._known_good: dict[Path, tuple[int, int]] = {}
 
     @property
     def _deploy_state_path(self) -> Path:
@@ -308,19 +314,10 @@ class PatchWorkspace:
 
     def unreadable_patches(self) -> list[Path]:
         """`patch.json` files that `list_patches` skips because they cannot be read."""
-        if not self.root.is_dir():
-            return []
-        bad: list[Path] = []
-        for meta_path in sorted(self.root.glob("*/patch.json")):
-            if meta_path.parent.name.startswith("."):
-                continue
-            try:
-                self._load_meta(meta_path.parent.name)
-            except FileNotFoundError:
-                continue  # deleted while listing
-            except (OSError, ValueError, KeyError, TypeError, AttributeError):
-                bad.append(meta_path)
-        return bad
+        paths = (
+            p for p in sorted(self.root.glob("*/patch.json")) if not p.parent.name.startswith(".")
+        )
+        return find_unreadable(paths, lambda p: self._load_meta(p.parent.name), self._known_good)
 
     def list_patches(self) -> list[dict[str, Any]]:
         if not self.root.is_dir():
@@ -590,6 +587,7 @@ class PatchWorkspace:
         If other corrupt entries remain after this deletion, the file is still removed and committed, but
         ``mod_tree`` is left untouched rather than rebuilt without the unreadable entries. Deploys stay blocked
         until every corrupt file is fixed or deleted; deleting the last one triggers a normal strict rebuild.
+        The same holds while the remaining entries still claim the same path.
         Returns the deleted file's entry stem.
         """
         self._ensure_repo()
@@ -614,7 +612,10 @@ class PatchWorkspace:
 
             entries, remaining_corrupt = self._scan_entries(slug)
             if not remaining_corrupt:
-                materialize_patch_tree(patch_dir, slug, entries)
+                try:
+                    materialize_patch_tree(patch_dir, slug, entries)
+                except FilenameSelectionError:
+                    pass  # the next deletion can clear it; until then a deploy reports it
         except Exception:
             self._restore_snapshot(snap)
             raise
@@ -692,9 +693,9 @@ class PatchWorkspace:
         if mode == "revert":
             if slug is not None:
                 touched = self._run_git(
-                    ["diff-tree", "--root", "--no-commit-id", "--name-only", "-r", sha]
-                ).stdout.splitlines()
-                if any(not path.startswith(f"{slug}/") for path in touched):
+                    ["diff-tree", "--root", "--no-commit-id", "--name-only", "-r", "-z", sha]
+                ).stdout.split("\0")
+                if any(path and not path.startswith(f"{slug}/") for path in touched):
                     raise ValueError(
                         f"Commit {sha[:7]} also changes other patches, so it cannot be reverted "
                         f"for '{slug}' alone."
@@ -726,9 +727,12 @@ class PatchWorkspace:
                         self._run_git(["checkout", sha, "--", f"{slug}/"])
                     new_sha = self._commit_if_staged(f"patch({slug}): restore to {short_sha}")
                 except GitCommandError:
-                    # Every write is committed, so HEAD is the state to go back to.
-                    self._run_git(["reset", "-q", "HEAD", "--", f"{slug}/"], check=False)
-                    self._run_git(["checkout", "HEAD", "--", f"{slug}/"], check=False)
+                    # Every write is committed, so HEAD is the state to go back to. `git restore`
+                    # also removes files that only the restored commit has.
+                    self._run_git(
+                        ["restore", "--source=HEAD", "--staged", "--worktree", "--", f"{slug}/"],
+                        check=False,
+                    )
                     raise
             else:
                 self._run_git(["read-tree", "--reset", "-u", sha])

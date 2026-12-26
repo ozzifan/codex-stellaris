@@ -152,6 +152,7 @@ class CodexState:
         self.manifest_warnings = list(self.workshop_sync_warnings)
         self._refresh_descriptors()
         self._load_acf_times()
+        self._unreadable_files: list[Path] = []
         self._init_active_playset()
         if target_game_version is not None:
             self._save_ui_state()
@@ -388,6 +389,7 @@ class CodexState:
                     imported = None
 
             if imported is not None:
+                imported.slug = self._unique_slug(imported.slug)  # a damaged file may hold it
                 if self.read_only:
                     self._readonly_playset = imported
                     self.active_slug = imported.slug
@@ -785,6 +787,13 @@ class CodexState:
                 if active_ps is not None
                 else {}
             )
+            # Only under the lock: on Windows a save fails while its file is open for reading.
+            if lock_acquired:
+                self._unreadable_files = [
+                    *self.store.unreadable_files(),
+                    *self.workspace.unreadable_patches(),
+                ]
+            unreadable = self._unreadable_files
         finally:
             if lock_acquired:
                 self._lock.release()
@@ -820,7 +829,6 @@ class CodexState:
 
         unreviewed_mod_conflicts = non_identical_mod_conflicts - accepted_mod_conflicts
 
-        unreadable = [*self.store.unreadable_files(), *self.workspace.unreadable_patches()]
         warnings: list[str] = []
         seen_w: set[str] = set()
         for w in [

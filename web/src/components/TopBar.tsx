@@ -33,7 +33,7 @@ interface TopBarProps {
   onSetUiMode?: (mode: UiMode) => void;
   onSelectPlayset: (slug: string) => void;
   /** Resolves to false when no playset was created. */
-  onCreatePlayset: (name: string, cloneFrom?: string) => Promise<boolean>;
+  onCreatePlayset: (name: string, cloneFrom?: string) => Promise<string | null>;
   onDeletePlayset: (slug: string) => Promise<void>;
   onExportPlayset: (slug: string) => Promise<void>;
   onReindex: (full: boolean) => Promise<void>;
@@ -69,6 +69,7 @@ export function TopBar({
   const [showCreateDialog, setShowCreateDialog] = useState(false);
   const [createMode, setCreateMode] = useState<"new" | "clone">("new");
   const [newPlaysetName, setNewPlaysetName] = useState("");
+  const [createError, setCreateError] = useState<string | null>(null);
   const [launchMenuOpen, setLaunchMenuOpen] = useState(false);
   const [versionMenuOpen, setVersionMenuOpen] = useState(false);
   const [customVersionInput, setCustomVersionInput] = useState("");
@@ -99,6 +100,7 @@ export function TopBar({
     setCreateMode(mode);
     const active = playsets.find((p) => p.slug === activeSlug);
     setNewPlaysetName(mode === "clone" && active ? `${active.name} (Copy)` : "");
+    setCreateError(null);
     setShowCreateDialog(true);
   };
 
@@ -106,11 +108,15 @@ export function TopBar({
     e.preventDefault();
     const trimmed = newPlaysetName.trim();
     if (!trimmed || busyAction !== null) return;
-    const created = await onCreatePlayset(
+    setCreateError(null);
+    const error = await onCreatePlayset(
       trimmed,
       createMode === "clone" && activeSlug ? activeSlug : undefined,
     );
-    if (!created) return;
+    if (error) {
+      setCreateError(error);
+      return;
+    }
     setShowCreateDialog(false);
     setNewPlaysetName("");
   };
@@ -556,6 +562,11 @@ export function TopBar({
               placeholder="Playset name..."
               className="mt-3 w-full rounded-md border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 focus:border-cyan-500 focus:outline-none"
             />
+            {createError && (
+              <p role="alert" className="mt-2 text-xs text-rose-300">
+                {createError}
+              </p>
+            )}
             <div className="mt-4 flex justify-end gap-2">
               <button
                 type="button"

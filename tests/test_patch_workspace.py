@@ -7,7 +7,11 @@ from pathlib import Path
 
 import pytest
 
-from stellaris_codex.patch.materializer import PatchEntry
+from stellaris_codex.patch.materializer import (
+    FilenameSelectionError,
+    PatchEntry,
+    materialize_patch_tree,
+)
 from stellaris_codex.patch.workspace import (
     GitCommandError,
     GitConflictError,
@@ -659,6 +663,53 @@ def test_failed_scoped_restore_leaves_the_patch_as_it_was(tmp_path: Path, monkey
         ws.revert_or_restore(first, mode="restore", slug="patch-a")
     assert _git_status(ws.root) == ""
     assert ws.get_patch("patch-a") == before
+
+
+def test_failed_commit_during_restore_leaves_no_extra_files(tmp_path: Path, monkeypatch) -> None:
+    ws, _first = _two_patches(tmp_path)
+    with_entry = ws.get_patch_latest_sha("patch-a")
+    assert with_entry
+    ws.delete_entry("patch-a", ws.get_patch("patch-a")["entries"][0]["entry_id"])
+    before = ws.get_patch("patch-a")
+
+    def failing(_message: str) -> None:
+        raise GitCommandError("simulated commit failure")
+
+    monkeypatch.setattr(ws, "_commit_if_staged", failing)
+    with pytest.raises(GitCommandError, match="simulated commit failure"):
+        ws.revert_or_restore(with_entry, mode="restore", slug="patch-a")
+    assert _git_status(ws.root) == ""
+    assert ws.get_patch("patch-a") == before
+
+
+def test_revert_with_a_slug_accepts_non_ascii_file_names(tmp_path: Path) -> None:
+    ws, _first = _two_patches(tmp_path)
+    ws.upsert_entry("patch-b", _file_entry("e1", "\u00fcnit.txt"))
+    sha = ws.get_patch_latest_sha("patch-b")
+    assert sha
+    ws.revert_or_restore(sha, mode="revert", slug="patch-b")
+    assert ws.get_patch("patch-b")["entries"] == []
+
+
+def test_entries_sharing_one_path_can_be_deleted_one_by_one(tmp_path: Path) -> None:
+    """Older versions could save several full-file entries for the same path."""
+    ws, _first = _two_patches(tmp_path)
+    ws.upsert_entry("patch-b", _file_entry("e1", "a.txt"))
+    entries_dir = ws.root / "patch-b" / "entries"
+    first = json.loads((entries_dir / "e1.json").read_text(encoding="utf-8"))
+    for eid in ("e2", "e3"):
+        (entries_dir / f"{eid}.json").write_text(
+            json.dumps({**first, "entry_id": eid, "content": f"{eid} = {{}}\n"}), encoding="utf-8"
+        )
+
+    ws.delete_entry("patch-b", "e1")
+    assert not (entries_dir / "e1.json").exists()
+    with pytest.raises(FilenameSelectionError):  # what a deploy runs into
+        materialize_patch_tree(ws.root / "patch-b", "patch-b", ws._load_entries("patch-b", strict=True))
+    ws.delete_entry("patch-b", "e2")
+    written = ws.root / "patch-b" / "mod_tree" / "common" / "buildings" / "a.txt"
+    assert written.read_text(encoding="utf-8") == "e3 = {}\n"
+    assert _git_status(ws.root) == ""
 
 
 def test_revert_with_a_slug_refuses_a_commit_that_touches_other_patches(tmp_path: Path) -> None:

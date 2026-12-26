@@ -105,6 +105,20 @@ def test_crlf_source_gives_lf_content_and_file(tmp_path: Path, monkeypatch, rout
     )
 
 
+def test_tech_layout_refuses_a_tech_with_a_full_file_override(tmp_path: Path, monkeypatch) -> None:
+    client = _client(
+        tmp_path, monkeypatch, {"111": {f"{TECH}/a.txt": TECH_B}, "222": {f"{TECH}/b.txt": TECH_A}}
+    )
+    _resolve(client, _conflict(client, "tech_x"), MOD_B, tier_override="file")
+    before = client.get("/api/patches/p").json()
+    res = client.post(
+        "/api/patches/p/tech-layout", json={"edits": [{"tech_id": "tech_x", "tier": 3}]}
+    )
+    assert res.status_code == 409, res.text
+    assert "tech_x" in res.json()["detail"]
+    assert client.get("/api/patches/p").json() == before
+
+
 def test_custom_and_edited_entry_content_is_stored_with_lf(tmp_path: Path, monkeypatch) -> None:
     client = _client(tmp_path, monkeypatch, {})
     body = {"tier": "object", "category": TECH, "key": "tech_n", "content": "tech_n = {\r\n}\r\n"}

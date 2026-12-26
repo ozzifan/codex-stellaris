@@ -291,6 +291,10 @@ function addToast(toasts: Toast[], next: Toast): Toast[] {
   ];
 }
 
+type RefreshResult =
+  | { ok: true; baselineOk: boolean; status: StatusResponse }
+  | { ok: false; error: string; baselineOk: false };
+
 interface MainAppProps {
   onTriggerReindex: (full: boolean) => Promise<StatusResponse | null>;
   readyEpoch?: number;
@@ -335,6 +339,7 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
   const baselineIncludeIgnoredRef = useRef(false);
   const baselineReqSeqRef = useRef(0);
   const refreshSeqRef = useRef(0);
+  const latestRefreshRef = useRef<Promise<RefreshResult> | null>(null);
 
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [toasts, setToasts] = useState<Toast[]>([]);
@@ -501,11 +506,8 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
     }
   }, []);
 
-  const refreshAll = useCallback(
-    async (): Promise<
-      | { ok: true; baselineOk: boolean; status: StatusResponse }
-      | { ok: false; error: string; baselineOk: false }
-    > => {
+  const runRefresh = useCallback(
+    async (): Promise<RefreshResult> => {
       const refreshSeq = ++refreshSeqRef.current;
       const baselineSeq = ++baselineReqSeqRef.current;
       try {
@@ -540,10 +542,8 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
             )
           : null;
         const baselineOk = baselineRes !== null;
-        // A newer refresh owns the screen now; its answers replace these.
-        if (refreshSeq !== refreshSeqRef.current) {
-          return { ok: true, baselineOk, status: statusRes };
-        }
+        // A newer refresh owns the screen now; callers read the state, so wait for it.
+        if (refreshSeq !== refreshSeqRef.current) return latestRefreshRef.current!;
         setStatus(statusRes);
         setPlaysets(listRes.playsets);
         setMods(modsRes.mods);
@@ -598,6 +598,7 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
         setConflictRefreshToken((n) => n + 1);
         return { ok: true, baselineOk, status: statusRes };
       } catch (err) {
+        if (refreshSeq !== refreshSeqRef.current) return latestRefreshRef.current!;
         const msg = err instanceof ApiError ? err.detail : "Failed to load Codex state.";
         showToast("err", msg);
         return { ok: false, error: msg, baselineOk: false };
@@ -608,6 +609,11 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
       }
     },
     [applyModRecordsSnapshot, showToast, surfaceModRecordWarnings],
+  );
+
+  const refreshAll = useCallback(
+    () => (latestRefreshRef.current = runRefresh()),
+    [runRefresh],
   );
 
   const refreshAllVoid = useCallback(async () => {
@@ -689,8 +695,7 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
     // Claimed before the refresh, whose new status would otherwise start another one.
     lastNotifiedAutoDisableAtRef.current = at;
     void (async () => {
-      const refreshed = await refreshAll();
-      if (!refreshed.ok) return;
+      await refreshAll();
       rememberAnnouncedAutoDisableAt(at);
       showToast("warn", formatAutoDisabledPatchesWarning(disabled));
     })();
@@ -765,7 +770,8 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
     }
   };
 
-  const handleCreatePlayset = async (name: string, cloneFrom?: string): Promise<boolean> => {
+  /** Returns the error when no playset was created; the dialog shows it. */
+  const handleCreatePlayset = async (name: string, cloneFrom?: string): Promise<string | null> => {
     setBusyAction("create");
     let playsetCreated = false;
     try {
@@ -779,11 +785,13 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
         appendLinkMovesSummary(`Created playset "${created.name}".${warn}`, res.link_moves),
       );
     } catch (err) {
-      showToast("err", err instanceof ApiError ? err.detail : "Failed to create playset.");
+      const msg = err instanceof ApiError ? err.detail : "Failed to create playset.";
+      if (!playsetCreated) return msg;
+      showToast("err", msg);
     } finally {
       setBusyAction(null);
     }
-    return playsetCreated;
+    return null;
   };
 
   const handleDeletePlayset = async (slug: string) => {

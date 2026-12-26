@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import re
 import shutil
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -278,10 +278,9 @@ def parse_and_validate_playset_items(raw_items: Sequence[Any]) -> list[PlaysetIt
     return items
 
 
-def _read_json_dir(folder: Path, parse: Callable[[Any], _T]) -> tuple[list[_T], list[Path]]:
-    """Parse every `*.json` in `folder`; return the results and the files that could not be read."""
+def _read_json_dir(folder: Path, parse: Callable[[Any], _T]) -> list[_T]:
+    """Parse every `*.json` in `folder`, skipping files that cannot be read."""
     parsed: list[_T] = []
-    unreadable: list[Path] = []
     for path in sorted(folder.glob("*.json")):
         if not path.is_file():
             continue
@@ -290,8 +289,29 @@ def _read_json_dir(folder: Path, parse: Callable[[Any], _T]) -> tuple[list[_T], 
         except FileNotFoundError:
             continue  # deleted while listing
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
-            unreadable.append(path)
-    return parsed, unreadable
+            continue  # `unreadable_files` names them
+    return parsed
+
+
+def find_unreadable(
+    paths: Iterable[Path],
+    load: Callable[[Path], object],
+    known_good: dict[Path, tuple[int, int]],
+) -> list[Path]:
+    """The files that `load` cannot read. `known_good` spares unchanged files a second read."""
+    bad: list[Path] = []
+    for path in paths:
+        try:
+            stat = path.stat()
+            signature = (stat.st_mtime_ns, stat.st_size)
+            if known_good.get(path) != signature:
+                load(path)
+                known_good[path] = signature
+        except FileNotFoundError:
+            continue  # deleted while listing
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            bad.append(path)
+    return bad
 
 
 class PlaysetStore:
@@ -299,6 +319,7 @@ class PlaysetStore:
 
     def __init__(self, root: Path) -> None:
         self.root = Path(root)
+        self._known_good: dict[Path, tuple[int, int]] = {}
 
     def _snapshots_dir(self, slug: str) -> Path:
         return self.root / ".snapshots" / validate_slug(slug)
@@ -306,14 +327,18 @@ class PlaysetStore:
     def list_playsets(self) -> list[Playset]:
         if not self.root.exists():
             return []
-        return _read_json_dir(self.root, _playset_from_dict)[0]
+        return _read_json_dir(self.root, _playset_from_dict)
 
     def unreadable_files(self) -> list[Path]:
         """Playset and snapshot files that the lists skip because they cannot be read."""
-        bad = _read_json_dir(self.root, _playset_from_dict)[1]
-        for snap_dir in sorted((self.root / ".snapshots").glob("*/")):
-            bad += _read_json_dir(snap_dir, _snapshot_from_dict)[1]
-        return bad
+
+
+        def load(path: Path) -> object:
+            parse = _playset_from_dict if path.parent == self.root else _snapshot_from_dict
+            return parse(json.loads(path.read_text(encoding="utf-8")))
+
+        paths = [*sorted(self.root.glob("*.json")), *sorted(self.root.glob(".snapshots/*/*.json"))]
+        return find_unreadable((p for p in paths if p.is_file()), load, self._known_good)
 
     def get_playset(self, slug: str) -> Playset:
         slug = validate_slug(slug)
@@ -401,7 +426,7 @@ class PlaysetStore:
         snap_dir = self._snapshots_dir(slug)
         if not snap_dir.is_dir():
             return []
-        snaps = _read_json_dir(snap_dir, _snapshot_from_dict)[0]
+        snaps = _read_json_dir(snap_dir, _snapshot_from_dict)
 
         def _sort_key(s: PlaysetSnapshot) -> tuple[datetime, str]:
             try:

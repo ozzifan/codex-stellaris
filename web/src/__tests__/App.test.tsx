@@ -366,7 +366,9 @@ describe("App smoke tests", () => {
     expect(api.createPlayset).toHaveBeenCalledTimes(1);
 
     await act(async () => reject(new ApiError(500, "Disk full")));
-    expect(await screen.findByText("Disk full")).toBeInTheDocument();
+    // In the dialog itself: a toast would sit behind its backdrop.
+    const dialog = screen.getByRole("dialog");
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("Disk full");
     expect(screen.getByPlaceholderText("Playset name...")).toHaveValue("Fresh");
     expect(submit).toBeEnabled();
   });
@@ -3201,6 +3203,83 @@ describe("Simple/Advanced UI mode", () => {
 
       await act(async () => finishOld(off));
       expect(screen.getByLabelText("Enable Alpha Mod")).toBeChecked();
+    });
+
+    it("finishes a Disable whose refresh was overtaken by a newer one", async () => {
+      const both = makePlayset([modItem("mod_1", true), modItem("mod_2", true)]);
+      const alphaOff = makePlayset([modItem("mod_1", false), modItem("mod_2", true)]);
+      let server = both;
+      vi.mocked(api.getStatus).mockResolvedValue(makeStatus());
+      vi.mocked(api.listMods).mockResolvedValue({ mods: [SAMPLE_MOD, BETA_MOD] });
+      vi.mocked(api.getPlayset).mockImplementation(async () => server);
+      vi.mocked(api.updatePlayset).mockImplementation(async () => (server = alphaOff));
+      vi.mocked(api.fetchValidateBaseline).mockResolvedValue(makeBaselineWithMod1Finding());
+      vi.mocked(api.applyPlayset).mockResolvedValue({
+        applied: true,
+        enabled_count: 1,
+        playset_id: null,
+        sqlite_updated: false,
+        backups: [],
+        skipped_unregistered_mods: [],
+        warnings: [],
+      });
+      render(<App />);
+      await screen.findByText("Alpha Mod");
+      fireEvent.click(screen.getByRole("tab", { name: /Validate/i }));
+      const disable = await screen.findByRole("button", { name: /^Disable$/i });
+
+      // The Disable refresh and then the Apply refresh each wait on their baseline.
+      const finish: Array<() => void> = [];
+      vi.mocked(api.fetchValidateBaseline).mockImplementation(
+        () =>
+          new Promise((resolve) =>
+            finish.push(() => resolve(makeBaselineWithMod1Finding())),
+          ),
+      );
+      fireEvent.click(disable);
+      await waitFor(() => expect(finish).toHaveLength(1));
+      const apply = screen.getAllByRole("button", { name: /Apply/i })[0];
+      await waitFor(() => expect(apply).not.toBeDisabled());
+      fireEvent.click(apply);
+      await waitFor(() => expect(finish).toHaveLength(2));
+
+      await act(async () => finish[0]());
+      expect(screen.queryByText(/remained enabled/)).not.toBeInTheDocument();
+      await act(async () => finish[1]());
+      expect(await screen.findByRole("button", { name: "Undo" })).toBeInTheDocument();
+      expect(screen.queryByText(/remained enabled/)).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("tab", { name: /Load Order/i }));
+      fireEvent.click(await screen.findByLabelText("Enable Beta Mod"));
+      await waitFor(() => expect(api.updatePlayset).toHaveBeenCalledTimes(2));
+      expect(JSON.stringify(vi.mocked(api.updatePlayset).mock.calls[1])).toMatch(
+        /"registry_id":"mod_1","enabled":false/,
+      );
+    });
+
+    it("shows the auto-disable warning when the refresh after it fails", async () => {
+      const adp: AutoDisabledPatchDto = {
+        slug: "my-patch",
+        name: "My Patch",
+        registry_id: PATCH_REG,
+        missing_source_ids: ["mod_1"],
+        missing_source_names: ["Alpha Mod"],
+        active_source_ids: [],
+        active_source_names: [],
+      };
+      vi.mocked(api.listMods).mockResolvedValue({ mods: [SAMPLE_MOD, PATCH_MOD] });
+      vi.mocked(api.getPlayset).mockResolvedValue(makePlayset([modItem(PATCH_REG, false)]));
+      const status = makeStatus({
+        auto_disable_at: "2026-12-25T05:06:07Z",
+        auto_disabled_patches: [adp],
+      });
+      // The readiness check, the startup refresh, then the refresh that fails.
+      vi.mocked(api.getStatus)
+        .mockResolvedValueOnce(status)
+        .mockResolvedValueOnce(status)
+        .mockRejectedValue(new ApiError(500, "Status failed"));
+      render(<App />);
+      expect(await screen.findByText(/Disabled patch "My Patch"/)).toBeInTheDocument();
     });
 
     it("8. Sync Workshop shows a single warn toast and does not duplicate on status poll", async () => {

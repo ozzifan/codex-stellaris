@@ -457,6 +457,14 @@ def apply_tech_layout(
             wo = world_index.winning_objects[("common/technology", edit.tech_id)]
             conflict = conflict_for_object(world_index, wo, compat_version)
             existing = existing_by_id.get(conflict.conflict_id)
+            if existing is not None and existing["tier"] == "file":
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        f"'{edit.tech_id}' is part of a full-file override in this patch. "
+                        "Edit that entry in Patch Builder, or delete it first."
+                    ),
+                )
             if existing is not None:
                 entry = PatchEntry(**existing)
                 entry.content = entry.content.replace("\r\n", "\n")
