@@ -635,7 +635,7 @@ export function ValidateView({
                   onChange={(e) => setConfirmedOnly(e.target.checked)}
                   className="h-3.5 w-3.5 rounded border-slate-600 bg-slate-900 text-cyan-500 focus:ring-cyan-500"
                 />
-                Confirmed for Game
+                Mentions Game Version
               </label>
 
               <div className="relative">
@@ -727,11 +727,11 @@ export function ValidateView({
 
                             {c.confirmed_for_game && (
                               <span
-                                title={c.confirmed_snippet || "Confirmed in Steam description"}
+                                title={c.confirmed_snippet || "Game version mentioned in the Steam description"}
                                 className="inline-flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300"
                               >
                                 <CheckCircle2 className="h-3 w-3" />
-                                Confirmed
+                                Mentions this version
                               </span>
                             )}
 

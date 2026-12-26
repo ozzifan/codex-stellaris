@@ -1591,3 +1591,47 @@ def test_reorder_relative_undone_by_link_relative_order_and_revert(tmp_path: Pat
     assert viol_after.status_code == 409
     assert viol_after.json()["detail"]["preview"]["undone_by_link"] is True
     assert _enabled_order(client.get("/api/playsets/relorder").json()["items"]) == [X, A, Q, B]
+
+
+def test_suggestions_are_computed_once_until_an_input_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    _mock_paradox_idle(monkeypatch)
+    client, app = _make_client(*_setup_env(tmp_path))
+    state = app.state.codex
+    from stellaris_codex.api.routers import mod_records as router
+
+    calls: list[int] = []
+    extract = router.extract_steam_suggestions
+    monkeypatch.setattr(
+        router, "extract_steam_suggestions", lambda *a: calls.append(1) or extract(*a)
+    )
+
+    def total() -> int:
+        return client.get("/api/mod-records/suggestions").json()["total_suggestions"]
+
+    assert (total(), total(), len(calls)) == (0, 0, 1)
+    state.steam_client._save_cache({"items": {"222": {"description": "Load Mod A below this mod."}}})
+    assert (total(), total(), len(calls)) == (1, 1, 2)
+
+    state._refresh_descriptors()
+    assert (total(), len(calls)) == (1, 3)
+
+    pair = {"registry_id": "mod/ugc_111.mod", "target_registry_id": "mod/ugc_222.mod"}
+    assert client.post("/api/mod-records/suggestions/dismiss", json=pair).status_code == 200
+    assert (total(), total(), len(calls)) == (0, 0, 4)
+
+
+def test_whatif_shares_the_digest_cache(tmp_path: Path):
+    game, user, data = _setup_env(tmp_path)
+    for mod_dir in ("ugc_111", "ugc_222"):
+        texture = tmp_path / "ws" / mod_dir / "gfx" / "x.dds"
+        texture.parent.mkdir(parents=True)
+        texture.write_text(mod_dir, encoding="utf-8")
+    client, app = _make_client(game, user, data)
+    digests = app.state.codex._digest_cache
+    before = dict(digests)
+    assert len(before) == 2
+    digests.clear()
+    assert client.post("/api/validate/whatif", json={}).status_code == 200
+    assert digests == before

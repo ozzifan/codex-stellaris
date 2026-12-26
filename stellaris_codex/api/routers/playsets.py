@@ -31,7 +31,6 @@ from stellaris_codex.api.schemas import (
     UpdatePlaysetRequest,
 )
 from stellaris_codex.api.state import CodexState
-from stellaris_codex.formats.workshop_sync import sync_workshop_descriptors
 from stellaris_codex.index.cache import LayerManifest, build_or_load_layer_manifest
 from stellaris_codex.index.resolver import VfsLayerInput, WorldIndex, resolve_world_index
 from stellaris_codex.index.vfs import DigestCache
@@ -404,8 +403,7 @@ def update_playset(
             if valid == state.active_slug:
                 try:
                     try:
-                        raw_items = state.steam_client._load_cache().get("items")
-                        steam_items = raw_items if isinstance(raw_items, dict) else None
+                        steam_items = state.steam_client.cached_items()
                     except Exception:
                         steam_items = None
                     combined_overrides = set(ps.missing_dep_override_patch_ids) | set(
@@ -692,7 +690,7 @@ def preview_fix_dependencies(
             world_index = state.world_index
             descriptors = dict(state.descriptor_map)
             cache_dir = state.cache_dir
-            steam_items = state.steam_client._load_cache().get("items", {})
+            steam_items = state.steam_client.cached_items()
             game_version = state.effective_game_version()
             user_dir = state.paths.user_dir
             workspace = state.workspace
@@ -709,6 +707,7 @@ def preview_fix_dependencies(
             user_dir=user_dir,
             patch_workspace=workspace,
             acyclic_links=acyclic_links,
+            digest_cache=state._digest_cache,
         )
         whatif_summary = dict(report.summary)
         simulated_enabled_order = list(report.simulated_enabled_order)
@@ -1282,7 +1281,7 @@ def reorder_playset_relative(
 
 @router.get("/api/mods")
 def list_mods(state: CodexState = Depends(get_codex_state)) -> dict[str, Any]:
-    steam_items = state.steam_client._load_cache().get("items", {})
+    steam_items = state.steam_client.cached_items()
     wins, losses = state._mod_win_loss_counts()
     mods_out = [
         state._serialize_mod(
@@ -1305,7 +1304,7 @@ def get_mod_detail(
     desc = state.descriptor_map.get(registry_id)
     if desc is None:
         raise HTTPException(status_code=404, detail=f"Mod not found: {registry_id}")
-    steam_items = state.steam_client._load_cache().get("items", {})
+    steam_items = state.steam_client.cached_items()
     wins, losses = state._mod_win_loss_counts()
     return state._serialize_mod(
         desc,
@@ -1334,32 +1333,11 @@ def sync_workshop(state: CodexState = Depends(get_codex_state)) -> dict[str, Any
         raise HTTPException(status_code=403, detail="Workshop sync is disabled in read-only mode.")
     if state.is_indexing():
         raise HTTPException(status_code=409, detail="Indexing already in progress")
-    user_dir = state.paths.user_dir
-    if user_dir is None or not user_dir.is_dir():
-        raise HTTPException(status_code=400, detail="Stellaris user_dir is not configured.")
-    workshop_dir = state.paths.workshop_dir
-    if workshop_dir is None or not workshop_dir.is_dir():
-        raise HTTPException(
-            status_code=400,
-            detail="Stellaris workshop_dir is not configured or not found on disk.",
-        )
-    if resolve_paradox_status_fn()().get("blocked_apply"):
-        raise HTTPException(
-            status_code=409,
-            detail="Cannot sync Workshop descriptors while Stellaris or Paradox Launcher is running.",
-        )
 
     with state._lock:
         if state.is_indexing():
             raise HTTPException(status_code=409, detail="Indexing already in progress")
-        sync_res = sync_workshop_descriptors(
-            user_dir,
-            workshop_dir,
-            appworkshop_acf=state.paths.appworkshop_acf,
-            backup_root=state.data_root / "backups" / "workshop_sync",
-        )
-        state.last_workshop_sync = sync_res
-        state.workshop_sync_warnings = list(sync_res.warnings)
+        sync_res = state.sync_workshop()
         changed = bool(sync_res.created or sync_res.updated or sync_res.pruned)
         pre_seq = state._auto_disable_event[0]
         if changed:

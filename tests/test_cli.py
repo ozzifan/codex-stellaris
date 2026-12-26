@@ -198,7 +198,7 @@ def test_cli_check_and_validate_stay_synchronous(tmp_path: Path, monkeypatch, ca
             self.cache_dir = tmp_path / "cache"
             self.acf_installed_times = {}
             self.acf_latest_times = {}
-            self.steam_client = SimpleNamespace(_load_cache=lambda: {"items": {}})
+            self.steam_client = SimpleNamespace(cached_items=dict)
 
         def status_payload(self):
             return {

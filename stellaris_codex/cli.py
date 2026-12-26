@@ -224,7 +224,7 @@ def _run_cli(args: argparse.Namespace, paths) -> int:
             read_only=True,
         )
         active_ps = state.get_active_playset()
-        steam_items = state.steam_client._load_cache().get("items", {})
+        steam_items = state.steam_client.cached_items()
 
         game_version = (
             state.effective_game_version()

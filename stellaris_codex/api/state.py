@@ -144,6 +144,8 @@ class CodexState:
         self.tech_graph: TechGraph | None = None
         self._catalog_epoch: int = 0
         self.error_log_cache: ErrorLogCache | None = None
+        # Steam items, descriptors and mod records that the suggestion bundles were computed from.
+        self.suggestions_cache: tuple[Any, Any, Any, dict[str, Any]] | None = None
         self._auto_disable_event: tuple[int, str | None, list[dict[str, Any]]] = (0, None, [])
 
         self._maybe_sync_workshop_descriptors()
@@ -287,21 +289,34 @@ class CodexState:
     def _refresh_manifest_warnings(self) -> None:
         self.manifest_warnings = [*self.workshop_sync_warnings, *self._vanilla_manifest_warnings]
 
-    def _maybe_sync_workshop_descriptors(self) -> WorkshopSyncResult | None:
-        if (
-            self.read_only
-            or self.paths.user_dir is None
-            or not self.paths.user_dir.is_dir()
-            or self.paths.workshop_dir is None
-            or not self.paths.workshop_dir.is_dir()
-        ):
-            self.workshop_sync_warnings = []
-            return None
+    def _maybe_sync_workshop_descriptors(self) -> None:
+        try:
+            self.sync_workshop()
+        except HTTPException as exc:
+            self.workshop_sync_warnings = (
+                ["Skipped Steam Workshop descriptor sync because Stellaris or Paradox Launcher is running."]
+                if exc.status_code == 409
+                else []
+            )
+
+    def sync_workshop(self) -> WorkshopSyncResult:
+        """Sync the Workshop descriptors, or raise the HTTP error that says why it cannot run."""
+        if self.read_only:
+            raise HTTPException(
+                status_code=403, detail="Workshop sync is disabled in read-only mode."
+            )
+        if self.paths.user_dir is None or not self.paths.user_dir.is_dir():
+            raise HTTPException(status_code=400, detail="Stellaris user_dir is not configured.")
+        if self.paths.workshop_dir is None or not self.paths.workshop_dir.is_dir():
+            raise HTTPException(
+                status_code=400,
+                detail="Stellaris workshop_dir is not configured or not found on disk.",
+            )
         if resolve_paradox_status_fn()().get("blocked_apply"):
-            self.workshop_sync_warnings = [
-                "Skipped Steam Workshop descriptor sync because Stellaris or Paradox Launcher is running."
-            ]
-            return None
+            raise HTTPException(
+                status_code=409,
+                detail="Cannot sync Workshop descriptors while Stellaris or Paradox Launcher is running.",
+            )
         result = sync_workshop_descriptors(
             self.paths.user_dir,
             self.paths.workshop_dir,
@@ -478,8 +493,7 @@ class CodexState:
         try:
             ps = self.store.get_playset(self.active_slug)
             try:
-                raw_items = self.steam_client._load_cache().get("items")
-                steam_items = raw_items if isinstance(raw_items, dict) else None
+                steam_items = self.steam_client.cached_items()
             except Exception:
                 steam_items = None
             prev_overrides = list(ps.missing_dep_override_patch_ids)
