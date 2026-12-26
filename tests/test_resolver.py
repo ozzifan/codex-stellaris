@@ -180,6 +180,67 @@ def test_non_recursive_replace_path_and_zip_archive(tmp_path: Path):
     assert "common/buildings/sub/00_sub.txt" in idx.active_files
 
 
+def _replace_path_records(layers: list[VfsLayerInput]):
+    idx = resolve_world_index(layers, compat_version="4.5")
+    return idx, {c.key: c for c in idx.conflicts if c.rule == "REPLACE_PATH"}
+
+
+def test_replace_path_removes_files_of_earlier_mods_only(tmp_path: Path):
+    # Seen in game on 4.6.2 with the events folder: the earlier mod's file is gone, the later mod's file loads.
+    idx, records = _replace_path_records([
+        _make_layer(tmp_path, "Vanilla", 0, {"events/00_vanilla.txt": "namespace = van\n"}),
+        _make_layer(tmp_path, "Earlier", 1, {"events/earlier.txt": "namespace = early\n"}),
+        _make_layer(tmp_path, "Declarer", 2, {"events/declarer.txt": "namespace = decl\n"}, ["events"]),
+        _make_layer(tmp_path, "Later", 3, {"events/later.txt": "namespace = late\n"}),
+    ])
+
+    assert set(idx.active_files) == {"events/declarer.txt", "events/later.txt"}
+    assert set(records) == {"events/00_vanilla.txt", "events/earlier.txt"}
+    earlier = records["events/earlier.txt"]
+    assert (earlier.scope, earlier.winner_layer, earlier.losing_layers) == ("mod_conflict", 2, (1,))
+    assert [(e.layer_index, e.status) for e in earlier.timeline] == [
+        (1, "suppressed_by_replace_path"),
+        (2, "winner"),
+    ]
+    vanilla = records["events/00_vanilla.txt"]
+    assert (vanilla.scope, vanilla.winner_layer, vanilla.losing_layers) == ("vanilla_override", 2, (0,))
+
+
+def test_file_provided_again_after_replace_path_wins(tmp_path: Path):
+    idx, records = _replace_path_records([
+        _make_layer(tmp_path, "Earlier", 1, {"events/shared.txt": "namespace = early\n"}),
+        _make_layer(tmp_path, "Declarer", 2, {"events/declarer.txt": "namespace = decl\n"}, ["events"]),
+        _make_layer(tmp_path, "Later", 3, {"events/shared.txt": "namespace = late\n"}),
+        _make_layer(tmp_path, "Last", 4, {"events/shared.txt": "namespace = last\n"}),
+    ])
+
+    assert idx.active_files["events/shared.txt"][0] == 4
+    assert [c.rule for c in idx.conflicts if c.tier == "file"] == ["REPLACE_PATH"]
+    record = records["events/shared.txt"]
+    assert (record.scope, record.winner_layer, record.losing_layers) == ("mod_conflict", 4, (1, 3))
+    assert "#2 (Declarer)" in record.resolution_reason
+    assert [(e.layer_index, e.status) for e in record.timeline] == [
+        (1, "suppressed_by_replace_path"),
+        (3, "shadowed_by_file"),
+        (4, "winner"),
+    ]
+
+
+def test_two_mods_replacing_the_same_folder(tmp_path: Path):
+    # Pins what Codex does; two declarers of one folder have not been tried in game.
+    idx, records = _replace_path_records([
+        _make_layer(tmp_path, "Vanilla", 0, {"events/00_vanilla.txt": "namespace = van\n"}),
+        _make_layer(tmp_path, "First", 1, {"events/first.txt": "namespace = first\n"}, ["events"]),
+        _make_layer(tmp_path, "Second", 2, {"events/second.txt": "namespace = second\n"}, ["events"]),
+    ])
+
+    assert set(idx.active_files) == {"events/second.txt"}
+    assert {k: (r.scope, r.winner_layer, r.losing_layers) for k, r in records.items()} == {
+        "events/00_vanilla.txt": ("vanilla_override", 2, (0,)),
+        "events/first.txt": ("mod_conflict", 2, (1,)),
+    }
+
+
 def test_cross_language_localisation_does_not_collide_and_replace_wins(tmp_path: Path):
     vanilla = _make_layer(tmp_path, "Vanilla", 0, {
         "localisation/english/00_aaa_l_english.yml": 'l_english:\n KEY_SHARED:0 "English"\n KEY_ONLY_LANG:0 "Hello"\n',
