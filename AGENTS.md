@@ -16,6 +16,16 @@ Two rules that are not in those files:
   `codex-stellaris` and the Python package is `stellaris_codex`.
 - **Branches:** work on a branch and commit there; never commit or push to
   `main` directly.
-  - Under Project Supervisor, do not push or open pull requests: it does both.
-  - Otherwise open a pull request, unless the maintainer asks for a local merge.
-    Then leave the branch unpushed and wait for the maintainer to accept it.
+  - Outside Project Supervisor, open a pull request unless the maintainer asks for
+    a local merge. Then leave the branch unpushed and wait for the maintainer to
+    accept it.
+
+## Under Project Supervisor
+
+- Test: `python -m pytest -q`
+- Lint: `ruff check stellaris_codex tests`
+- If anything under `web/` changed, also run `npm run lint --prefix web`,
+  `npm test --prefix web` and `npm run build --prefix web`, one after another and
+  not while pytest runs, and commit the rebuilt `stellaris_codex/static/`.
+- Specs go in `docs/specs/`, plans in `docs/plans/`.
+- Do not push or open pull requests. The Supervisor or the owner does.
