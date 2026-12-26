@@ -120,8 +120,9 @@ codex-stellaris --user-dir <copy of the Stellaris user folder> --data-root <empt
 
 - Codex still finds and reads the real game and Workshop folders. To test
   against other copies, also give `--game-dir` and `--workshop-dir`.
-- Codex keeps its playsets, patches and backups in its data root, which is
-  the folder it is started from unless `--data-root` says otherwise. If the
+- Codex keeps its playsets, patches and backups in its data root, which it
+  prints at every start. Started from a repository clone, that is the clone
+  unless `--data-root` or `STELLARIS_DATA_ROOT` says otherwise. If the
   maintainer runs Codex from the repository clone, that clone holds real
   playsets: tests need their own `--data-root`.
 - `--check` and `--validate` are read-only and safe on real folders.

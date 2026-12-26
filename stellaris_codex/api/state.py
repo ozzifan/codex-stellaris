@@ -23,7 +23,7 @@ from stellaris_codex.api.state_helpers import (
     parse_acf_workshop_times,
 )
 from stellaris_codex.catalog import LocaStore, TechGraph, build_loca_store, build_tech_graph
-from stellaris_codex.env import classify_supported_version, discover_paths
+from stellaris_codex.env import classify_supported_version, discover_paths, resolve_data_root
 from stellaris_codex.formats.descriptor import discover_descriptors
 from stellaris_codex.formats.workshop_sync import WorkshopSyncResult, sync_workshop_descriptors
 from stellaris_codex.index.cache import LayerManifest, build_or_load_layer_manifest, default_cache_dir
@@ -85,7 +85,7 @@ class CodexState:
         read_only: bool = False,
     ) -> None:
         self.paths: StellarisPaths = paths if paths is not None else discover_paths()
-        self.data_root: Path = Path(data_root) if data_root is not None else Path.cwd()
+        self.data_root: Path = resolve_data_root(data_root)
         self.read_only: bool = read_only
         self.playsets_dir: Path = self.data_root / "playsets"
         self.cache_dir: Path = default_cache_dir(self.data_root)

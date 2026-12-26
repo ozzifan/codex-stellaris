@@ -181,7 +181,7 @@ def test_check_prints_a_config_error(tmp_path: Path, monkeypatch, capsys) -> Non
     game, user = _dirs(tmp_path)
     config = tmp_path / "config.json"
     config.write_bytes(BAD)
-    monkeypatch.setattr(env, "_load_config", lambda _path, errors: _load_config(config, errors))
+    monkeypatch.setattr(env, "_load_config", lambda _path, errors, _root=None: _load_config(config, errors))
     args = ["--check", "--game-dir", str(game), "--user-dir", str(user)]
     assert main([*args, "--data-root", str(tmp_path / "data")]) == 0
     assert str(config) in capsys.readouterr().out

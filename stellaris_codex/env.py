@@ -70,12 +70,53 @@ def classify_supported_version(
     return "newer"
 
 
-def _load_config(config_path: Path | None, errors: list[str]) -> dict[str, Any]:
+def default_data_root() -> Path:
+    """Return the per-user folder for Codex's own data on this system."""
+    if sys.platform == "win32":
+        base = os.environ.get("LOCALAPPDATA")
+        return (Path(base) if base else Path.home() / "AppData" / "Local") / "StellarisCodex"
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "StellarisCodex"
+    base = os.environ.get("XDG_DATA_HOME")
+    return (Path(base) if base else Path.home() / ".local" / "share") / "stellaris-codex"
+
+
+def resolve_data_root(data_root: Path | None = None) -> Path:
+    """Pick the data folder: given path > STELLARIS_DATA_ROOT > current project folder > per-user folder.
+
+    The current folder counts only when it holds ``pyproject.toml`` or ``config.json``, so starting Codex
+    from an unrelated folder does not scatter data there.
+    """
+    explicit = _resolve_override(data_root, "STELLARIS_DATA_ROOT", {}, "")
+    if explicit is not None:
+        return explicit.absolute()
+    cwd = Path.cwd()
+    if (cwd / "pyproject.toml").is_file() or (cwd / "config.json").is_file():
+        return cwd
+    return default_data_root()
+
+
+def legacy_data_warning(data_root: Path) -> str | None:
+    """Point out data an earlier version left in the current folder when the per-user folder is used instead."""
+    cwd = Path.cwd()
+    if data_root == cwd or data_root != default_data_root():
+        return None
+    if not any((cwd / name).is_dir() for name in (".stellariscodex_cache", "playsets", "codex_patches")):
+        return None
+    return (
+        f"{cwd} holds Codex data that is not in use: Codex now keeps its data in {data_root}. "
+        f'To keep using the old data, start Codex with --data-root "{cwd}" or move the files.'
+    )
+
+
+def _load_config(config_path: Path | None, errors: list[str], data_root: Path | None = None) -> dict[str, Any]:
     candidates: list[Path] = []
     if config_path is not None:
         candidates.append(config_path)
     else:
         candidates.append(Path.cwd() / "config.json")
+        if data_root is not None and data_root != Path.cwd():
+            candidates.append(data_root / "config.json")
         repo_root = Path(__file__).resolve().parent.parent
         if repo_root != Path.cwd():
             candidates.append(repo_root / "config.json")
@@ -253,10 +294,14 @@ def discover_paths(
     user_dir: Path | None = None,
     workshop_dir: Path | None = None,
     config_path: Path | None = None,
+    data_root: Path | None = None,
 ) -> StellarisPaths:
-    """Resolve Stellaris game, user, and Workshop paths with CLI > env > config > OS precedence."""
+    """Resolve Stellaris game, user, and Workshop paths with CLI > env > config > OS precedence.
+
+    ``data_root`` only adds that folder's ``config.json`` to the places searched.
+    """
     errors: list[str] = []
-    cfg = _load_config(config_path, errors)
+    cfg = _load_config(config_path, errors, data_root)
 
     explicit_game = _resolve_override(game_dir, "STELLARIS_GAME", cfg, "game_dir")
     explicit_user = _resolve_override(user_dir, "STELLARIS_USER", cfg, "user_dir")

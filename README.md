@@ -168,8 +168,19 @@ python -m stellaris_codex
 | `--game-dir` | auto | Override the Stellaris game installation directory |
 | `--user-dir` | auto | Override the Paradox Interactive Stellaris user data directory |
 | `--workshop-dir` | auto | Override the Steam Workshop `281990` content directory |
-| `--data-root` | cwd | Directory where Codex stores `playsets/`, `mod_records.json` (plus `mod_records.json.lock`), `campaign_records.json`, and `.stellariscodex_cache/` |
+| `--data-root` | see below | Directory where Codex stores `playsets/`, `mod_records.json` (plus `mod_records.json.lock`), `campaign_records.json`, and `.stellariscodex_cache/` |
 | `--target-version` | `auto` | Override target Stellaris compatibility version (e.g. `4.6` or `auto`) |
+
+### Where Codex Keeps Its Data
+
+Codex uses the first of these folders for its playsets, patches, records and cache, and prints the choice at every start:
+
+1. `--data-root`
+2. The `STELLARIS_DATA_ROOT` environment variable
+3. The folder you start it from, if that folder holds `pyproject.toml` or `config.json` (so starting from a clone of this repository keeps the data in the clone)
+4. One folder per user: `%LOCALAPPDATA%\StellarisCodex` on Windows, `~/Library/Application Support/StellarisCodex` on macOS, `$XDG_DATA_HOME/stellaris-codex` or `~/.local/share/stellaris-codex` on Linux
+
+Earlier versions always used the folder you started from. Codex never moves old data: if it finds some there but uses the per-user folder instead, it says so. Start it with `--data-root <old folder>`, or move the files, to keep using them.
 
 ### Configuration & Path Discovery Precedence
 
@@ -177,7 +188,7 @@ python -m stellaris_codex
 
 1. **CLI flags:** `--game-dir`, `--user-dir`, `--workshop-dir`
 2. **Environment variables:** `STELLARIS_GAME`, `STELLARIS_USER`, `STELLARIS_WORKSHOP`
-3. **`config.json`:** Placed in the current working directory (or repository root). Copy `config.example.json` to `config.json` and edit the paths:
+3. **`config.json`:** Placed in the current working directory, the data folder, or the repository root (searched in that order). Copy `config.example.json` to `config.json` and edit the paths:
    ```json
    {
      "game_dir": "D:\\Steam\\steamapps\\common\\Stellaris",
@@ -185,7 +196,7 @@ python -m stellaris_codex
      "workshop_dir": "D:\\Steam\\steamapps\\workshop\\content\\281990"
    }
    ```
-   A `config.json` that cannot be read is ignored; `codex-stellaris --check` prints why.
+   A `config.json` that cannot be read is ignored; Codex prints why when it starts and shows it in the web UI.
 4. **Cross-platform OS & Steam auto-discovery:**
    - **Windows:** Reads Steam install paths from the Windows Registry and `libraryfolders.vdf`, checks GOG (`C:\GOG Games\Stellaris`) and Xbox (`C:\XboxGames\Stellaris\Content`) fallbacks, and resolves the Documents folder via `SHGetFolderPathW`.
    - **macOS:** Checks `~/Library/Application Support/Steam` and `~/Documents/Paradox Interactive/Stellaris`.
