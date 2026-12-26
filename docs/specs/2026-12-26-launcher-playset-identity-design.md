@@ -47,7 +47,7 @@ Add `launcher_playset_id: str | None = None` as the **last** field of `Playset` 
 | Action | Stored ID |
 |---|---|
 | Apply or Resume Campaign | Set to the launcher playset that was written |
-| Import from the launcher database (Import dialog, and the first-start import) | Set, unless another Codex playset already holds that ID |
+| Import from the launcher database (Import dialog, and the first-start import) | Set, unless another Codex playset already holds that ID. `import_from_sqlite` always fills it in; its two callers clear it when it is claimed |
 | Rename, edit, restore a snapshot | Kept |
 | Clone, merge, new campaign playset, import from JSON, a Steam collection or `dlc_load.json` | Empty |
 
@@ -55,7 +55,7 @@ Add `launcher_playset_id: str | None = None` as the **last** field of `Playset` 
 
 ### 3.2 Choosing the launcher playset
 
-A launcher playset is **live** when its row exists and is not marked `isRemoved`. `isRemoved` stays out of the required schema: if the column is missing, every row counts as live.
+A launcher playset is **live** when its row exists and carries neither removal marker the launcher has: `isRemoved` set, or `state` equal to `'removedByUser'`. Neither column joins the required schema; a missing column counts as "not removed".
 
 A launcher playset is **claimed** when another readable Codex playset stores its ID. A stored ID counts as a **link** only when it is live and not claimed by another playset. This covers a playset file copied by hand: the first of the two to be applied gets its own launcher playset, and the other keeps the link.
 
@@ -107,15 +107,16 @@ Resume Campaign restores, applies and launches in one step, so it never asks. Wh
 
 - A function in `paradox_sync.py` works out the table: it takes the playset, the user folder and the claimed IDs, and returns the linked ID or the list of matches. It only reads. It raises `SchemaMismatchError` like the rest of the module, and returns "no link, no matches" when the database is missing.
 - `apply_playset_to_paradox` gains a keyword-only `launcher_playset_id: str | None = None`. It writes to that row, or creates one when it is `None` or no longer live. **It no longer looks anything up by name.**
-- Both callers (`apply_playset` in `api/routers/playsets.py` and the resume route in `api/routers/saves.py`) collect the claimed IDs from `store.list_playsets()` under the existing lock, and save the returned `playset_id` without creating a snapshot or changing `updated_at`. When there is no launcher database, the stored ID is left alone.
-- If saving the ID fails after a successful apply, the apply still counts as done and a warning says that Codex could not remember the launcher playset. The next Apply then asks.
+- Both callers (`apply_playset` in `api/routers/playsets.py` and the resume route in `api/routers/saves.py`) collect the claimed IDs from `store.list_playsets()` under the existing lock, and save the returned `playset_id` straight after the apply returns, without creating a snapshot or changing `updated_at`. When there is no launcher database, the stored ID is left alone. For Resume Campaign this means the ID is kept even if a later step, such as starting the game, fails.
+- If saving the ID fails after a successful apply, the apply still counts as done and a warning says that Codex could not remember the launcher playset. The next Apply then asks; the next Resume Campaign, which cannot ask, creates another launcher playset.
 
-Stellaris Advisor imports `import_from_sqlite` and two error classes from this module. Their signatures do not change, and it does not call the apply function.
+Stellaris Advisor imports `import_from_sqlite`, `get_paradox_process_status` and two error classes from this module. Their signatures do not change, and it does not call the apply function.
 
 ---
 
 ## 4. Risks
 
+- **Not verified:** which removal marker the launcher sets when a playset is deleted, or whether it deletes the row. The design accepts all three, and the manual check covers it.
 - **Not verified:** how the Paradox Launcher displays two playsets with the same name. The manual check in section 5 covers it.
 - **Resume Campaign before the first Apply** creates a same-name launcher playset for a playset that Codex wrote before this change. Applying each playset once first avoids it. The old one can be deleted in the launcher.
 - **A damaged Codex playset file** claims nothing while it is unreadable, so its launcher playset can appear in the question. It is never taken without an answer.
@@ -130,10 +131,10 @@ Stellaris Advisor imports `import_from_sqlite` and two error classes from this m
   - asking changes nothing: `launcher-v2.sqlite`, `dlc_load.json`, the playset file and the list of backups stay the same;
   - "use existing", "new", and a choice that is no longer valid;
   - two same-name Codex playsets end up with separate launcher playsets, and a rename updates the linked one;
-  - Resume Campaign stores the ID, so resuming twice does not create two playsets;
+  - Resume Campaign stores the ID, so resuming twice does not create two playsets, also when starting the game failed the first time;
   - a failed ID save still reports the apply, with a warning;
   - `test_apply_preserves_existing_created_on_and_reports_unregistered_mods` relies on the name match and passes the ID instead.
 - **Frontend (`App.test.tsx`):** the dialog appears for `launcher_matches`, each button sends the right choice, and Cancel sends nothing and shows no success message.
 - **Checks:** `ruff check stellaris_codex tests`, `pytest`, web lint, tests and build, with the rebuilt `stellaris_codex/static/` committed.
-- **Manual check by the maintainer, with the game and launcher closed for each Apply:** apply a playset whose name matches, choose "Create a separate playset", open the launcher and confirm that both are listed and the old one is unchanged. Then rename it in Codex, apply again and confirm that the launcher shows the new name.
+- **Manual check by the maintainer, with the game and launcher closed for each Apply:** apply a playset whose name matches, choose "Create a separate playset", open the launcher and confirm that both are listed and the old one is unchanged. Then rename it in Codex, apply again and confirm that the launcher shows the new name. Last, delete that playset in the launcher, apply again and confirm that a new one appears.
 - **Docs:** `CHANGELOG.md`, the "Safe Paradox Launcher Sync" part of `README.md`, `docs/steam-changenotes.md`, and step 6 of "Apply to Paradox" in `docs/specs/2026-12-13-stellaris-codex-core-design.md`, which specifies the name match.
