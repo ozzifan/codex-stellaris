@@ -440,12 +440,12 @@ export function ConflictDiffDrawer({
     setResolvingState({ key: reqKey, side });
     setResolveIssue(null);
     try {
-      await api.resolveConflictToPatch(selectedPatch.slug, {
+      const res = await api.resolveConflictToPatch(selectedPatch.slug, {
         conflict_id: reqConflictId,
         source_layer: sourceLayer,
       });
       await onResolved(
-        `Resolved "${reqConflictLabel}" from ${sourceMod} into patch "${selectedPatch.name}".`,
+        `Resolved "${reqConflictLabel}" from ${sourceMod} into patch "${selectedPatch.name}".${res.replaced ? " Replaced existing entry." : ""}`,
       );
     } catch (err) {
       if (activeConflictKeyRef.current === reqKey) {
@@ -1075,8 +1075,10 @@ export function ConflictDiffDrawer({
           rightText={diffData.right_text}
           initialSeedSide="right"
           onClose={() => setManualMergeOpen(false)}
-          onSaved={async () => {
-            await onResolved(`Saved manual merge for "${conflict.key}" into "${selectedPatch.name}".`);
+          onSaved={async (res) => {
+            await onResolved(
+              `Saved manual merge for "${conflict.key}" into "${selectedPatch.name}".${res.replaced ? " Replaced existing entry." : ""}`,
+            );
           }}
         />
       )}

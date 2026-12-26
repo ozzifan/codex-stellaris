@@ -441,8 +441,10 @@ export function PatchBuilderView({
       if (res.commits.length === 0) {
         setSelectedSha(null);
         setCommitDiff("");
-      } else if (!selectedSha || !res.commits.some((c) => c.sha === selectedSha)) {
-        setSelectedSha(res.commits[0].sha);
+      } else {
+        setSelectedSha((prev) =>
+          res.commits.some((c) => c.sha === prev) ? prev : res.commits[0].sha,
+        );
       }
     } catch (err) {
       onToast("err", err instanceof ApiError ? err.detail : "Failed to load Git history.");
@@ -450,7 +452,7 @@ export function PatchBuilderView({
     } finally {
       setLoadingHistory(false);
     }
-  }, [historyScope, selectedSlug, selectedSha, onToast]);
+  }, [historyScope, selectedSlug, onToast]);
 
   useEffect(() => {
     if (subTab === "history") {
@@ -500,7 +502,7 @@ export function PatchBuilderView({
 
   const handleCreatePatch = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newPatchName.trim()) return;
+    if (!newPatchName.trim() || !confirmDiscardEdits()) return;
     setBusyAction("create-patch");
     try {
       const created = await api.createPatch({
@@ -671,6 +673,7 @@ export function PatchBuilderView({
   const handleAddCustomEntry = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedSlug || !customCategory.trim() || !customKey.trim()) return;
+    if (!confirmDiscardEdits()) return;
     setBusyAction("add-entry");
     try {
       const res = await api.createPatchEntry(selectedSlug, {
@@ -708,6 +711,12 @@ export function PatchBuilderView({
         `Restore patch "${scopeSlug}" to commit ${sha.slice(0, 7)}?`,
       );
       if (!confirmed) return;
+    } else if (
+      !window.confirm(
+        `Revert commit ${sha.slice(0, 7)}?\n\nThis will undo that commit's changes (creating a new revert commit).`,
+      )
+    ) {
+      return;
     }
 
     setBusyAction(`${mode}:${sha}`);

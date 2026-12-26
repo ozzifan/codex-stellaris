@@ -316,6 +316,7 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
   const [baselineIncludeIgnored, setBaselineIncludeIgnored] = useState(false);
   const baselineIncludeIgnoredRef = useRef(false);
   const baselineReqSeqRef = useRef(0);
+  const refreshSeqRef = useRef(0);
 
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [toast, setToast] = useState<{
@@ -489,6 +490,7 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
       | { ok: true; baselineOk: boolean; status: StatusResponse }
       | { ok: false; error: string; baselineOk: false }
     > => {
+      const refreshSeq = ++refreshSeqRef.current;
       const baselineSeq = ++baselineReqSeqRef.current;
       try {
         const [statusRes, listRes, modsRes, patchesResult, baselineRes, recordsResult] =
@@ -515,6 +517,17 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
               }),
             ),
           ]);
+        const playsetResult = listRes.active_slug
+          ? await api.getPlayset(listRes.active_slug).then(
+              (playset) => ({ ok: true as const, playset }),
+              (error: unknown) => ({ ok: false as const, error }),
+            )
+          : null;
+        const baselineOk = baselineRes !== null;
+        // A newer refresh owns the screen now; its answers replace these.
+        if (refreshSeq !== refreshSeqRef.current) {
+          return { ok: true, baselineOk, status: statusRes };
+        }
         setStatus(statusRes);
         setPlaysets(listRes.playsets);
         setMods(modsRes.mods);
@@ -538,13 +551,13 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
             `Mod records unavailable, links not enforced: ${recordsResult.detail}`,
           ]);
         }
-        const baselineOk = baselineRes !== null;
         if (baselineSeq === baselineReqSeqRef.current && baselineRes) {
           setBaselineReport(baselineRes);
         }
 
-        if (listRes.active_slug) {
-          const ps = await api.getPlayset(listRes.active_slug);
+        if (playsetResult) {
+          if (!playsetResult.ok) throw playsetResult.error;
+          const ps = playsetResult.playset;
           const confirmedPatches = new Set<string>();
           for (const item of ps.items) {
             if (
@@ -657,10 +670,11 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
       lastNotifiedAutoDisableAtRef.current = at;
       return;
     }
+    // Claimed before the refresh, whose new status would otherwise start another one.
+    lastNotifiedAutoDisableAtRef.current = at;
     void (async () => {
       const refreshed = await refreshAll();
       if (!refreshed.ok) return;
-      lastNotifiedAutoDisableAtRef.current = at;
       rememberAnnouncedAutoDisableAt(at);
       showToast("warn", formatAutoDisabledPatchesWarning(disabled));
     })();

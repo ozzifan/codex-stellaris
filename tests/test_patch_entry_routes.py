@@ -164,3 +164,29 @@ def test_send_to_patch_rejects_a_layer_that_lacks_the_object(tmp_path: Path, mon
     body = {"slug": "p", "category": "common/buildings", "object_id": "b_1", "source_layer": 1}
     assert client.post("/api/catalog/send-to-patch", json=body).status_code == 404
     assert client.post("/api/catalog/send-to-patch", json={**body, "source_layer": 2}).status_code == 200
+
+
+def test_saving_the_same_object_again_reports_a_replacement(tmp_path: Path, monkeypatch) -> None:
+    client = _client(
+        tmp_path,
+        monkeypatch,
+        {
+            "111": {"common/buildings/a.txt": b"b_1 = { cost = 1 }\nb_2 = { cost = 1 }\n"},
+            "222": {"common/buildings/b.txt": b"b_1 = { cost = 9 }\nb_2 = { cost = 9 }\n"},
+        },
+    )
+    routes = {
+        "/api/patches/p/resolve-conflict": {
+            "conflict_id": _conflict(client, "b_1")["conflict_id"],
+            "source_layer": _layer(_conflict(client, "b_1"), MOD_A),
+        },
+        "/api/catalog/send-to-patch": {
+            "slug": "p",
+            "category": "common/buildings",
+            "object_id": "b_2",
+            "source_layer": _layer(_conflict(client, "b_2"), MOD_A),
+        },
+    }
+    for url, body in routes.items():
+        replaced = [client.post(url, json=body).json()["replaced"] for _ in range(2)]
+        assert replaced == [False, True], url

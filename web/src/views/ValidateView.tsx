@@ -176,7 +176,13 @@ export function ValidateView({
   const [disableModIds, setDisableModIds] = useState<string[]>([]);
   const [activeModSearch, setActiveModSearch] = useState("");
   const [manualAddQuery, setManualAddQuery] = useState("");
-  const [whatIfReport, setWhatIfReport] = useState<WhatIfReport | null>(null);
+  // A simulation is only valid for the playset revision it was run against.
+  const playsetKey = activePlayset ? `${activePlayset.slug}@${activePlayset.updated_at}` : "";
+  const [whatIfResult, setWhatIfResult] = useState<{
+    playsetKey: string;
+    report: WhatIfReport;
+  } | null>(null);
+  const whatIfReport = whatIfResult?.playsetKey === playsetKey ? whatIfResult.report : null;
   const [whatIfLoading, setWhatIfLoading] = useState(false);
   const [whatIfError, setWhatIfError] = useState<string | null>(null);
   const [whatIfResultTab, setWhatIfResultTab] = useState<WhatIfResultTab>("new");
@@ -375,7 +381,7 @@ export function ValidateView({
         disable_mods: disableModIds,
         reorder_moves: [],
       });
-      setWhatIfReport(res);
+      setWhatIfResult({ playsetKey, report: res });
     } catch (err) {
       setWhatIfError(err instanceof ApiError ? err.detail : "What-If simulation failed.");
     } finally {
@@ -390,7 +396,7 @@ export function ValidateView({
       await onApplySimulatedOrder(whatIfReport.simulated_enabled_order);
       setSelectedAddMods({});
       setDisableModIds([]);
-      setWhatIfReport(null);
+      setWhatIfResult(null);
     } finally {
       setApplyingSimulation(false);
     }

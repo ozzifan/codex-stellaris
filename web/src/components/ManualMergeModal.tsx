@@ -36,7 +36,7 @@ interface ManualMergeModalProps {
   rightText: string;
   initialSeedSide?: "left" | "right";
   onClose: () => void;
-  onSaved: (result: { entry: PatchEntryDto; patch: PatchDetail }) => void | Promise<void>;
+  onSaved: (result: { entry: PatchEntryDto; patch: PatchDetail; replaced?: boolean }) => void | Promise<void>;
 }
 
 type ModalTab = "smart" | "raw";

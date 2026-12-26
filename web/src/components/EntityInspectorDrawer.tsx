@@ -188,7 +188,9 @@ export function EntityInspectorDrawer({
         object_id: detail.object_id,
         source_layer: selectedLayer,
       });
-      const msg = `Added "${detail.object_id}" (${res.entry.target_filename}) to patch "${targetSlug}".`;
+      const msg = res.replaced
+        ? `Replaced existing entry "${detail.object_id}" (${res.entry.target_filename}) in patch "${targetSlug}".`
+        : `Added "${detail.object_id}" (${res.entry.target_filename}) to patch "${targetSlug}".`;
       setSendSuccess(msg);
       await onSentToPatch(msg);
     } catch (err) {

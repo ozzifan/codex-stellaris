@@ -11,6 +11,12 @@ All notable changes to **Codex: Stellaris** will be documented in this file.
 - **Patch Builder sidebar grouping, pending count, and stable card positions (`App.tsx`, `PatchBuilderView.tsx`):** Group patches into **Not Deployed**, **Unpublished Changes**, **Deployed, not in playset**, and **Deployed** (omitting empty groups, sorted alphabetically by name within each group, with count headings) and auto-select the top sorted patch. Keep card positions frozen after in-place actions (**Deploy**, **Redeploy**, **Undeploy**, **Save & Commit**, **Revert**, **Restore**) until the user leaves and reopens the tab or switches the active playset, while still updating badges and buttons immediately in place and inserting brand-new patches at the top of their live group. Include undeployed patches (`!p.deployed`) alongside `needs_deploy` patches in the **Patch Builder** tab's `N pending` badge.
 
 ### Fixed
+- A What-If simulation can no longer be applied after the active playset was switched or changed; run it again first.
+- Patch Builder asks before reverting a commit, and before Add Custom Entry or New Patch would discard unsaved entry text.
+- Selecting a commit in the Patch Builder history loads only its diff instead of reloading the whole list.
+- An error while drawing the page shows its text and a Reload button instead of a blank page.
+- When two refreshes overlap, the newest one decides what is shown, and an auto-disabled patch notice starts a single refresh.
+- Saving a conflict or catalog object to a patch says "Replaced existing entry" when the patch already had one for it.
 - **Clearing a technology's prerequisites writes `prerequisites = {}` (`catalog/tech_tree.py`):** The line used to be removed, which could leave the earlier definition's prerequisites in force because the game merges technology fields.
 - **A failed background index build logs its traceback to stderr (`api/state.py`).**
 - **Saving a patch entry no longer fails now and then with "Access is denied" on Windows (`patch/materializer.py`):** The last rename waits briefly while another program, such as antivirus, has a file open.

@@ -223,9 +223,10 @@ def resolve_conflict_to_patch(
         )
         validate_entry_id(entry.entry_id)
         with state._lock:
+            replaced = state.workspace.has_entry(valid, entry.entry_id)
             saved = state.workspace.upsert_entry(valid, entry, blob_bytes=blob_bytes)
             patch_detail = state.workspace.get_patch(valid)
-            return {"entry": asdict(saved), "patch": patch_detail}
+            return {"entry": asdict(saved), "patch": patch_detail, "replaced": replaced}
 
 
 @router.post("/api/patches/{slug}/entries")

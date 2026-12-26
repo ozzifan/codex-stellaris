@@ -23,6 +23,9 @@ vi.mock("../api/client", () => {
       createPatchEntry: vi.fn(),
       updatePatchEntry: vi.fn(),
       deletePatchEntry: vi.fn(),
+      createPatch: vi.fn(),
+      getPatchCommitDiff: vi.fn(),
+      revertPatchCommit: vi.fn(),
     },
   };
 });
@@ -730,5 +733,95 @@ describe("PatchBuilderView grouping, sorting, and pinned card order", () => {
       "Deployed (1)",
     ]);
     expect(getRenderedCardSlugs(container)).toEqual(["p-a", "p-b"]);
+  });
+});
+
+function commit(sha: string) {
+  return {
+    sha,
+    short_sha: sha.slice(0, 7),
+    message: `commit ${sha}`,
+    author_name: "Codex",
+    author_date: "2026-12-26T00:00:00Z",
+  };
+}
+
+async function openHistory() {
+  vi.mocked(api.getPatchesHistory).mockReset();
+  vi.mocked(api.getPatchesHistory).mockResolvedValue({
+    commits: [commit("aaaaaaa1"), commit("bbbbbbb2")],
+  } as never);
+  vi.mocked(api.getPatchCommitDiff).mockReset();
+  vi.mocked(api.getPatchCommitDiff).mockImplementation(
+    async (sha: string) => ({ sha, diff: `diff of ${sha}` }) as never,
+  );
+  vi.mocked(api.revertPatchCommit).mockReset();
+  vi.mocked(api.revertPatchCommit).mockResolvedValue({} as never);
+  vi.mocked(api.getPatch).mockResolvedValue(detail("p", [entry("e1", "one")]));
+  renderView();
+  await screen.findByDisplayValue("one");
+  fireEvent.click(screen.getByRole("button", { name: /History/i }));
+  await screen.findByText("commit aaaaaaa1");
+}
+
+describe("PatchBuilderView creating while an entry has unsaved edits (SC-502)", () => {
+  async function renderDirty() {
+    vi.mocked(api.getPatchesHistory).mockResolvedValue({ commits: [] } as never);
+    vi.mocked(api.getPatch).mockResolvedValue(detail("p", [entry("e1", "one")]));
+    vi.mocked(api.createPatch).mockReset();
+    vi.mocked(api.createPatchEntry).mockReset();
+    renderView();
+    fireEvent.change(await screen.findByDisplayValue("one"), { target: { value: "one edited" } });
+    return vi.spyOn(window, "confirm").mockReturnValue(false);
+  }
+
+  it("asks before Add Custom Entry replaces the edited entry", async () => {
+    const confirmSpy = await renderDirty();
+    fireEvent.click(screen.getByRole("button", { name: "Add Custom Entry" }));
+    fireEvent.change(screen.getByPlaceholderText("Category (e.g. common/buildings)"), {
+      target: { value: "common/buildings" },
+    });
+    fireEvent.change(screen.getByPlaceholderText("Object key or relpath"), { target: { value: "X" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add & Commit" }));
+    await waitFor(() => expect(confirmSpy).toHaveBeenCalledTimes(1));
+    expect(api.createPatchEntry).not.toHaveBeenCalled();
+    expect(screen.getByDisplayValue("one edited")).toBeTruthy();
+  });
+
+  it("asks before New Patch switches away from the edited entry", async () => {
+    const confirmSpy = await renderDirty();
+    fireEvent.click(screen.getByRole("button", { name: "New Patch" }));
+    const name = screen.getByPlaceholderText(/name/i);
+    fireEvent.change(name, { target: { value: "Q" } });
+    fireEvent.submit(name.closest("form")!);
+    await waitFor(() => expect(confirmSpy).toHaveBeenCalledTimes(1));
+    expect(api.createPatch).not.toHaveBeenCalled();
+    expect(screen.getByDisplayValue("one edited")).toBeTruthy();
+  });
+});
+
+describe("PatchBuilderView Git history", () => {
+  it("fetches only the diff when a commit is selected (SC-503)", async () => {
+    await openHistory();
+    await screen.findByText(/diff of aaaaaaa1/);
+    const calls = vi.mocked(api.getPatchesHistory).mock.calls.length;
+    fireEvent.click(screen.getByText("commit bbbbbbb2"));
+    expect(screen.getByText("commit aaaaaaa1")).toBeTruthy();
+    await screen.findByText(/diff of bbbbbbb2/);
+    expect(api.getPatchesHistory).toHaveBeenCalledTimes(calls);
+  });
+
+  it("asks before reverting a commit (COORD-SC-1)", async () => {
+    await openHistory();
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(false);
+    fireEvent.click(screen.getAllByRole("button", { name: "Revert Commit" })[0]);
+    expect(confirmSpy).toHaveBeenCalledTimes(1);
+    expect(api.revertPatchCommit).not.toHaveBeenCalled();
+
+    confirmSpy.mockReturnValue(true);
+    fireEvent.click(screen.getAllByRole("button", { name: "Revert Commit" })[0]);
+    await waitFor(() =>
+      expect(api.revertPatchCommit).toHaveBeenCalledWith("aaaaaaa1", { mode: "revert", slug: null }),
+    );
   });
 });

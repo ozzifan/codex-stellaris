@@ -628,6 +628,59 @@ describe("Mod Records UI (Phase 4)", () => {
     expect(screen.getByText(/Mod A below Mod B/)).toBeInTheDocument();
   });
 
+  it.each([
+    ["switching the active playset", { slug: "other" }],
+    ["changing the playset", { updated_at: "2026-12-24T00:00:00Z" }],
+  ])("ValidateView drops a simulation after %s (SC-501)", async (_label, change) => {
+    const report: WhatIfReport = {
+      summary: {
+        baseline_mod_conflicts: 0,
+        simulated_mod_conflicts: 0,
+        delta_mod_conflicts: 0,
+        new_conflicts_count: 0,
+        resolved_conflicts_count: 0,
+        winner_changed_count: 0,
+        new_audit_errors: 0,
+        resolved_audit_errors: 0,
+      },
+      new_conflicts: [],
+      resolved_conflicts: [],
+      winner_changed: [],
+      audit_delta: { new_findings: [], resolved_findings: [] },
+      simulated_enabled_order: ["mod/a.mod"],
+    };
+    vi.mocked(api.runWhatIfSimulation).mockResolvedValue(report);
+    const view = (playset: PlaysetDetail) => (
+      <ValidateView
+        activePlayset={playset}
+        mods={[MOD_A, MOD_B]}
+        baselineReport={null}
+        baselineLoading={false}
+        busyAction={null}
+        onRefreshBaseline={() => {}}
+        onInspectMod={() => {}}
+        onJumpToConflicts={() => {}}
+        onJumpToPatchBuilder={() => {}}
+        onRefreshSteam={async () => {}}
+        onApplySimulatedOrder={async () => {}}
+        subTab="whatif"
+      />
+    );
+    const { rerender } = render(view(TWO_MOD_PLAYSET));
+    fireEvent.click(screen.getByRole("button", { name: /Run Simulation/i }));
+    await screen.findByRole("button", { name: /Apply Simulation to Playset/i });
+
+    // A plain refresh of the same playset keeps the result.
+    rerender(view({ ...TWO_MOD_PLAYSET }));
+    expect(screen.getByRole("button", { name: /Apply Simulation to Playset/i })).toBeInTheDocument();
+
+    rerender(view({ ...TWO_MOD_PLAYSET, ...change }));
+    expect(screen.queryByRole("button", { name: /Apply Simulation to Playset/i })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: /Run Simulation/i }));
+    await screen.findByRole("button", { name: /Apply Simulation to Playset/i });
+  });
+
   it("PatchBuilderView appends link_moves summary to deploy toast", async () => {
     const onToast = vi.fn();
     vi.mocked(api.getPatch).mockResolvedValue({

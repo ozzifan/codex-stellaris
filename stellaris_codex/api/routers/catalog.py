@@ -236,9 +236,10 @@ def catalog_send_to_patch(
         entry, _ = build_patch_entry(world_index, valid, conflict, req.source_layer)
         entry.conflict_id = wo.conflict_id
         with state._lock:
+            replaced = state.workspace.has_entry(valid, entry.entry_id)
             saved = state.workspace.upsert_entry(valid, entry)
             patch_detail = state.workspace.get_patch(valid)
-            return {"entry": asdict(saved), "patch": patch_detail}
+            return {"entry": asdict(saved), "patch": patch_detail, "replaced": replaced}
 
 
 @router.get("/api/catalog/tech-tree")

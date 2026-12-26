@@ -119,6 +119,31 @@ describe("EntityInspectorDrawer patch selection", () => {
     });
   });
 
+  it("says when an existing entry was replaced (SC-602)", async () => {
+    vi.mocked(api.getCatalogEntity).mockResolvedValue(sampleDetail);
+    vi.mocked(api.sendCatalogEntityToPatch).mockResolvedValue({
+      entry: { target_filename: "~zz_test.txt" },
+      patch: {} as never,
+      replaced: true,
+    } as never);
+    const onSentToPatch = vi.fn().mockResolvedValue(undefined);
+    render(
+      <EntityInspectorDrawer
+        target={target}
+        patches={[makePatch("p", "P")]}
+        onClose={vi.fn()}
+        onSentToPatch={onSentToPatch}
+      />,
+    );
+    await screen.findByRole("combobox");
+    fireEvent.click(screen.getByRole("button", { name: /send to patch/i }));
+    await waitFor(() =>
+      expect(onSentToPatch).toHaveBeenCalledWith(
+        expect.stringContaining('Replaced existing entry "tech_lasers_2"'),
+      ),
+    );
+  });
+
   it("keeps a valid non-first selection when the patch list refreshes", async () => {
     vi.mocked(api.getCatalogEntity).mockResolvedValue(sampleDetail);
 

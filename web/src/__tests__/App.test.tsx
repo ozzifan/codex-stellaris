@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
 import { api, ApiError } from "../api/client";
@@ -3026,6 +3026,61 @@ describe("Simple/Advanced UI mode", () => {
       render(<App />);
       expect(await screen.findByText("My Patch")).toBeInTheDocument();
       expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    });
+
+    it("starts one refresh per auto_disable_at and keeps the newest refresh (SC-505)", async () => {
+      const adp: AutoDisabledPatchDto = {
+        slug: "my-patch",
+        name: "My Patch",
+        registry_id: PATCH_REG,
+        missing_source_ids: ["mod_1"],
+        missing_source_names: ["Alpha Mod"],
+        active_source_ids: [],
+        active_source_names: [],
+      };
+      const status = () =>
+        makeStatus({
+          auto_disable_seq: 1,
+          auto_disable_at: "2026-12-25T01:02:03Z",
+          auto_disabled_patches: [{ ...adp }],
+        });
+      vi.mocked(api.listMods).mockResolvedValue({ mods: [SAMPLE_MOD, PATCH_MOD] });
+      vi.mocked(api.getStatus).mockImplementation(async () => status());
+      // Slow enough that a refreshed status arrives before the refresh is done.
+      vi.mocked(api.getPlayset).mockImplementation(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        return makePlayset([modItem(PATCH_REG, false)]);
+      });
+
+      render(<App />);
+      await screen.findByRole("status");
+      await screen.findByText("My Patch");
+      // One startup refresh, one started by the auto-disable notice.
+      expect(api.listPlaysets).toHaveBeenCalledTimes(2);
+    });
+
+    it("ignores an older refresh that finishes after a newer one (SC-505)", async () => {
+      vi.mocked(api.getStatus).mockResolvedValue(makeStatus());
+      vi.mocked(api.listMods).mockResolvedValue({ mods: [SAMPLE_MOD] });
+      const on = makePlayset([modItem("mod_1", true)]);
+      const off = makePlayset([modItem("mod_1", false)]);
+      vi.mocked(api.getPlayset).mockResolvedValue(on);
+      vi.mocked(api.updatePlayset).mockResolvedValueOnce(off).mockResolvedValueOnce(on);
+      render(<App />);
+      const box = await screen.findByLabelText("Enable Alpha Mod");
+      const before = vi.mocked(api.getPlayset).mock.calls.length;
+      let finishOld!: (value: PlaysetDetail) => void;
+      vi.mocked(api.getPlayset).mockReturnValueOnce(
+        new Promise<PlaysetDetail>((resolve) => (finishOld = resolve)),
+      );
+
+      fireEvent.click(box);
+      await waitFor(() => expect(api.getPlayset).toHaveBeenCalledTimes(before + 1));
+      fireEvent.click(screen.getByLabelText("Enable Alpha Mod"));
+      await waitFor(() => expect(api.getPlayset).toHaveBeenCalledTimes(before + 2));
+
+      await act(async () => finishOld(off));
+      expect(screen.getByLabelText("Enable Alpha Mod")).toBeChecked();
     });
 
     it("8. Sync Workshop shows a single warn toast and does not duplicate on status poll", async () => {

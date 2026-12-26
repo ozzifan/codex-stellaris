@@ -484,6 +484,10 @@ class PatchWorkspace:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(data)
 
+    def has_entry(self, slug: str, entry_id: str) -> bool:
+        validate_entry_id(entry_id)
+        return (self._patch_dir(validate_slug(slug)) / "entries" / f"{entry_id}.json").is_file()
+
     def upsert_entry(
         self,
         slug: str,

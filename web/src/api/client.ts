@@ -509,8 +509,8 @@ export const api = {
   resolveConflictToPatch(
     slug: string,
     payload: ResolveConflictRequest,
-  ): Promise<{ entry: PatchEntryDto; patch: PatchDetail }> {
-    return requestJson<{ entry: PatchEntryDto; patch: PatchDetail }>(
+  ): Promise<{ entry: PatchEntryDto; patch: PatchDetail; replaced?: boolean }> {
+    return requestJson<{ entry: PatchEntryDto; patch: PatchDetail; replaced?: boolean }>(
       `/api/patches/${encodeURIComponent(slug)}/resolve-conflict`,
       {
         method: "POST",
@@ -669,8 +669,8 @@ export const api = {
 
   sendCatalogEntityToPatch(
     payload: SendCatalogToPatchRequest,
-  ): Promise<{ entry: PatchEntryDto; patch: PatchDetail }> {
-    return requestJson<{ entry: PatchEntryDto; patch: PatchDetail }>("/api/catalog/send-to-patch", {
+  ): Promise<{ entry: PatchEntryDto; patch: PatchDetail; replaced?: boolean }> {
+    return requestJson<{ entry: PatchEntryDto; patch: PatchDetail; replaced?: boolean }>("/api/catalog/send-to-patch", {
       method: "POST",
       body: JSON.stringify(payload),
     });
