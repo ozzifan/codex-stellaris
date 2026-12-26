@@ -110,7 +110,7 @@ In folders where every block is named after its type (such as `weapon_component_
 - **Python:** 3.11 or newer
 - **Runtime dependencies** (declared in `pyproject.toml`): `fastapi>=0.115`, `uvicorn>=0.30`, `httpx>=0.27`, `psutil>=5.9`
 - **Dev dependencies** (`[dev]`): `packaging>=23`, `pytest>=8.0`, `ruff>=0.8`
-- **Git:** required for the Patch Builder, which keeps each patch in its own Git repository
+- **Git:** required for the Patch Builder, which keeps all patches in one local Git repository
 - **Optional (UI development only):** Node.js 20+ and npm (only needed if you modify `web/`)
 
 Install in editable mode from the repository root:

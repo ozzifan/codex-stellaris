@@ -92,6 +92,18 @@ def test_status_checks_files_under_the_lock_and_once_per_change(tmp_path: Path, 
     assert reads == []
 
 
+@pytest.mark.parametrize("content", [BAD, b"[]", b'{"slug": "good", "items": [1]}', b"{}"])
+def test_active_playset_damaged_while_running_is_named(tmp_path: Path, content: bytes) -> None:
+    client = _client(tmp_path)
+    assert client.post("/api/playsets", json={"name": "Good", "slug": "good"}).status_code == 200
+    assert client.post("/api/playsets/good/activate").status_code == 200
+    path = tmp_path / "data" / "playsets" / "good.json"
+    path.write_bytes(content)
+    assert any(str(path) in w for w in _warnings(client))
+    assert client.post("/api/reindex").status_code == 200
+    assert path.read_bytes() == content
+
+
 def test_startup_import_leaves_a_damaged_default_playset(tmp_path: Path) -> None:
     game, user = _dirs(tmp_path)
     (user / "dlc_load.json").write_text(

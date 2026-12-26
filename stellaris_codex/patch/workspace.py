@@ -727,16 +727,15 @@ class PatchWorkspace:
                         self._run_git(["checkout", sha, "--", f"{slug}/"])
                     new_sha = self._commit_if_staged(f"patch({slug}): restore to {short_sha}")
                 except GitCommandError:
-                    # Every write is committed, so HEAD is the state to go back to. `git restore`
-                    # also removes files that only the restored commit has.
-                    self._run_git(
-                        ["restore", "--source=HEAD", "--staged", "--worktree", "--", f"{slug}/"],
-                        check=False,
-                    )
+                    self._reset_to_head(f"{slug}/")
                     raise
             else:
-                self._run_git(["read-tree", "--reset", "-u", sha])
-                new_sha = self._commit_if_staged(f"patch: restore tree to {short_sha}")
+                try:
+                    self._run_git(["read-tree", "--reset", "-u", sha])
+                    new_sha = self._commit_if_staged(f"patch: restore tree to {short_sha}")
+                except GitCommandError:
+                    self._reset_to_head(".")
+                    raise
 
             if new_sha is None:
                 new_sha = self._run_git(["rev-parse", "HEAD"]).stdout.strip()
@@ -749,6 +748,13 @@ class PatchWorkspace:
             }
 
         raise ValueError(f"Unsupported revert_or_restore mode: {mode!r}")
+
+    def _reset_to_head(self, pathspec: str) -> None:
+        """Undo a failed restore. Every write is committed, so HEAD is the state to go back to."""
+        # `git restore` also removes files that only the restored commit has.
+        self._run_git(
+            ["restore", "--source=HEAD", "--staged", "--worktree", "--", pathspec], check=False
+        )
 
     def _prune_empty_dirs(self, target: Path) -> None:
         if not target.is_dir():

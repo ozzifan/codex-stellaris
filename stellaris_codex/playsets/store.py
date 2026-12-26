@@ -346,7 +346,10 @@ class PlaysetStore:
         if not path.is_file():
             raise FileNotFoundError(f"Playset not found: {slug}")
         data = json.loads(path.read_text(encoding="utf-8"))
-        return _playset_from_dict(data)
+        try:
+            return _playset_from_dict(data)
+        except (KeyError, TypeError, AttributeError) as exc:
+            raise ValueError(f"Playset file is damaged: {path}") from exc
 
     def save_playset(self, playset: Playset, create_auto_snapshot: bool = True) -> Path:
         validate_slug(playset.slug)

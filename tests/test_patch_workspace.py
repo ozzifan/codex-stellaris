@@ -665,7 +665,10 @@ def test_failed_scoped_restore_leaves_the_patch_as_it_was(tmp_path: Path, monkey
     assert ws.get_patch("patch-a") == before
 
 
-def test_failed_commit_during_restore_leaves_no_extra_files(tmp_path: Path, monkeypatch) -> None:
+@pytest.mark.parametrize("scope", ["patch-a", None])
+def test_failed_commit_during_restore_leaves_no_extra_files(
+    tmp_path: Path, monkeypatch, scope: str | None
+) -> None:
     ws, _first = _two_patches(tmp_path)
     with_entry = ws.get_patch_latest_sha("patch-a")
     assert with_entry
@@ -677,7 +680,7 @@ def test_failed_commit_during_restore_leaves_no_extra_files(tmp_path: Path, monk
 
     monkeypatch.setattr(ws, "_commit_if_staged", failing)
     with pytest.raises(GitCommandError, match="simulated commit failure"):
-        ws.revert_or_restore(with_entry, mode="restore", slug="patch-a")
+        ws.revert_or_restore(with_entry, mode="restore", slug=scope)
     assert _git_status(ws.root) == ""
     assert ws.get_patch("patch-a") == before
 
