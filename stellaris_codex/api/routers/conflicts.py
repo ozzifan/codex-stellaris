@@ -29,7 +29,7 @@ from stellaris_codex.playsets.triage import (
     build_layer_reg_map,
     compute_conflict_fingerprint,
 )
-from stellaris_codex.validate.rules import match_dependency_name
+from stellaris_codex.validate.rules import match_dependency_name, same_bracket_words
 
 router = APIRouter()
 
@@ -107,7 +107,8 @@ def _declared_dependency_layers(
 ) -> dict[int, set[int]]:
     """Map each mod layer to the active layers its descriptor names as dependencies.
 
-    Loose word-overlap matches are left out: they can pick a different mod with a similar name.
+    Loose word-overlap matches, and names whose brackets say more than a version, are left out: they can
+    pick a different mod with a similar name, such as "Base Mod (Compatibility Patch)" for "Base Mod".
     """
     layer_by_reg = {str(l.registry_id): int(l.layer_index) for l in world_index.layers if int(l.layer_index) > 0}
     names: dict[str, list[str]] = {}
@@ -121,7 +122,9 @@ def _declared_dependency_layers(
         for dep_name in descriptor.dependencies if descriptor else ():
             kind, matched = match_dependency_name(dep_name, names)
             if kind in ("exact", "normalized"):
-                result.setdefault(layer_index, set()).update(layer_by_reg[m] for m in matched)
+                result.setdefault(layer_index, set()).update(
+                    layer_by_reg[m] for m in matched if same_bracket_words(dep_name, descriptors[m].name)
+                )
     return result
 
 

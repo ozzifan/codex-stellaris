@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 
 from stellaris_codex.api.app import create_app
 from stellaris_codex.env import discover_paths
-from stellaris_codex.validate.rules import match_dependency_name
+from stellaris_codex.validate.rules import match_dependency_name, same_bracket_words
 
 # "Star Map Extra" is not installed; a mod with a similar name must not stand in for it.
 # Load order. Each "zz_/90_/50_/10_" file name makes the later mod win its objects.
@@ -15,6 +15,7 @@ MODS = {
     "base": ("Big Overhaul", []),
     "other": ("Other Mod", []),
     "similar": ("Star Map Extra Fix", []),
+    "patch": ("Big Overhaul (Compatibility Patch)", []),
     "sub": ("Submod", ["Big Overhaul (4.6)", "Star Map Extra"]),
 }
 
@@ -29,7 +30,8 @@ def client(tmp_path: Path) -> TestClient:
         "base": ["b_expected", "b_partly", "b_vanilla", "b_reversed"],
         "other": ["b_partly", "b_unrelated"],
         "similar": ["b_similar_name"],
-        "sub": ["b_expected", "b_partly", "b_unrelated", "b_similar_name"],
+        "patch": ["b_bracket_name"],
+        "sub": ["b_expected", "b_partly", "b_unrelated", "b_similar_name", "b_bracket_name"],
     }
     for number, (slug, (name, deps)) in enumerate(MODS.items(), start=1):
         root = tmp_path / "mods" / slug
@@ -66,10 +68,29 @@ def test_the_similar_name_would_match_loosely():
     assert match_dependency_name("Star Map Extra", names) == ("jaccard", ["similar"])
 
 
+def test_normalized_match_keeps_letters_of_every_script():
+    assert match_dependency_name("行星视图 UI", {"星际地图 UI": ["a"]}) == ("missing", [])
+    assert match_dependency_name("行星视图 4.6", {"行星视图": ["a"]}) == ("normalized", ["a"])
+
+
+@pytest.mark.parametrize(
+    ("dependency", "mod", "same"),
+    [
+        ("Big Overhaul (4.6)", "Big Overhaul", True),
+        ("Big Overhaul [v4.4+]", "Big Overhaul (4.6)", True),
+        ("Big Overhaul (Legacy)", "Big Overhaul [legacy] 4.6", True),
+        ("Big Overhaul (4.6)", "Big Overhaul (Compatibility Patch)", False),
+        ("行星视图", "行星视图 (补丁)", False),
+    ],
+)
+def test_only_version_brackets_are_ignored(dependency: str, mod: str, same: bool):
+    assert same_bracket_words(dependency, mod) is same
+
+
 def test_only_conflicts_with_every_loser_declared_are_expected(client: TestClient):
     items = client.get("/api/conflicts").json()["items"]
     keys = {c["key"] for c in items}
-    assert keys == EXPECTED | {"b_partly", "b_unrelated", "b_similar_name", "b_vanilla", "b_reversed"}
+    assert keys == EXPECTED | {"b_partly", "b_unrelated", "b_similar_name", "b_bracket_name", "b_vanilla", "b_reversed"}
     assert {c["key"] for c in items if c["expected"]} == EXPECTED
 
 
