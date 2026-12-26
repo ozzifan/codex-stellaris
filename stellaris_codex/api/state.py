@@ -26,7 +26,7 @@ from stellaris_codex.catalog import LocaStore, TechGraph, build_loca_store, buil
 from stellaris_codex.env import classify_supported_version, discover_paths
 from stellaris_codex.formats.descriptor import discover_descriptors
 from stellaris_codex.formats.workshop_sync import WorkshopSyncResult, sync_workshop_descriptors
-from stellaris_codex.index.cache import LayerManifest, build_or_load_layer_manifest
+from stellaris_codex.index.cache import LayerManifest, build_or_load_layer_manifest, default_cache_dir
 from stellaris_codex.index.resolver import VfsLayerInput, WorldIndex, resolve_world_index
 from stellaris_codex.index.vfs import DigestCache
 from stellaris_codex.model.types import GameVersionInfo, ModDescriptor, Playset, StellarisPaths
@@ -88,7 +88,7 @@ class CodexState:
         self.data_root: Path = Path(data_root) if data_root is not None else Path.cwd()
         self.read_only: bool = read_only
         self.playsets_dir: Path = self.data_root / "playsets"
-        self.cache_dir: Path = self.data_root / ".stellariscodex_cache"
+        self.cache_dir: Path = default_cache_dir(self.data_root)
         self.state_file: Path = self.cache_dir / "active_playset.json"
         self._readonly_playset: Playset | None = None
 

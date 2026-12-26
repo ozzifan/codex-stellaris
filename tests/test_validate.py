@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from stellaris_codex.index.cache import LayerManifest, _save_manifest
+from stellaris_codex.index.cache import LayerManifest, save_manifest
 from stellaris_codex.model.types import GameVersionInfo, ModDescriptor
 from stellaris_codex.validate.rules import (
     analyze_version_signals,
@@ -33,7 +33,7 @@ def test_cache_unique_tmp_and_version_signals(tmp_path: Path, monkeypatch: pytes
         orig_replace(src, dst)
 
     monkeypatch.setattr(os, "replace", spy_replace)
-    _save_manifest(cache_file, manifest)
+    save_manifest(cache_file, manifest)
 
     assert cache_file.is_file()
     expected_tmp = cache_file.with_name("mod_layer.4242.9999.tmp")
@@ -47,7 +47,7 @@ def test_cache_unique_tmp_and_version_signals(tmp_path: Path, monkeypatch: pytes
 
     monkeypatch.setattr(os, "replace", failing_replace)
     with pytest.raises(OSError, match="disk full"):
-        _save_manifest(cache_file, manifest)
+        save_manifest(cache_file, manifest)
     assert not expected_tmp.exists()
 
     # extract_game_codename

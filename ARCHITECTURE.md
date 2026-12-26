@@ -14,7 +14,7 @@ Browser UI (React, web/src)  ──HTTP──▶  FastAPI server (stellaris_code
 ```
 
 1. **Discovery & Workshop Descriptor Sync (`env.py`, `formats/workshop_sync.py`, `formats/descriptor.py`):** Locates `game_dir`, `user_dir`, `workshop_dir`, and `appworkshop_281990.acf`, synchronizes `<user_dir>/mod/ugc_<id>.mod` descriptors for loose and archive Workshop items (preserving hand-edits and pruning orphans only when confirmed unsubscribed by `appworkshop_281990.acf` while Stellaris and Paradox Launcher are closed), and parses `.mod` descriptors into `ModDescriptor` dataclasses.
-2. **Manifest Caching (`index/cache.py`, `formats/clausewitz.py`, `formats/localisation.py`):** Parses script `.txt` blocks and English `.yml` localisation into per-layer JSON manifests under `.stellariscodex_cache/` (lazily deferring binary asset SHA-256 hashing until collision).
+2. **Manifest Caching (`index/cache.py`, `formats/clausewitz.py`, `formats/localisation.py`):** Parses script `.txt` blocks and English `.yml` localisation into per-layer JSON manifests under `.stellariscodex_cache/` (lazily deferring binary asset SHA-256 hashing until collision). The names a separate local project (Stellaris Advisor) imports from this package are pinned by `tests/test_stellaris_advisor_surface.py`.
 3. **Two-Tier Resolution (`index/vfs.py`, `index/rules.py`, `index/resolver.py`):**
    - **Tier 1 (`build_vfs_plan`):** Applies `replace_path` rules and same-path `LOAD_ORDER` overrides.
    - **Tier 2 (`resolve_world_index`):** Groups Clausewitz objects by folder & ID and picks winners via `FIOS`, `LIOS`, `MERGE`, `DUPL`, `LOCA_ORDINARY`, or `LOCA_REPLACE` rules.

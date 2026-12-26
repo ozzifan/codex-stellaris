@@ -101,13 +101,20 @@ class LayerManifest:
         )
 
 
-def _safe_cache_filename(layer_key: str) -> str:
+def default_cache_dir(data_root: Path) -> Path:
+    """Return the manifest cache folder inside a data folder."""
+    return data_root / ".stellariscodex_cache"
+
+
+def cache_filename(layer_key: str) -> str:
+    """Return the cache file name for a layer key."""
     cleaned = _SAFE_KEY_RE.sub("_", layer_key).strip("._") or "layer"
     digest = hashlib.sha256(layer_key.encode("utf-8")).hexdigest()[:12]
     return f"{cleaned}_{digest}.json"
 
 
-def _load_cached_manifest(cache_file: Path, layer_key: str) -> LayerManifest | None:
+def load_cached_manifest(cache_file: Path, layer_key: str) -> LayerManifest | None:
+    """Return the cached manifest, or None when it is missing, damaged, outdated or for another layer."""
     if not cache_file.is_file():
         return None
     try:
@@ -121,7 +128,8 @@ def _load_cached_manifest(cache_file: Path, layer_key: str) -> LayerManifest | N
         return None
 
 
-def _save_manifest(cache_file: Path, manifest: LayerManifest) -> None:
+def save_manifest(cache_file: Path, manifest: LayerManifest) -> None:
+    """Write a manifest atomically, creating the cache folder when needed."""
     cache_file.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = cache_file.with_name(f"{cache_file.stem}.{os.getpid()}.{threading.get_ident()}.tmp")
     try:
@@ -133,6 +141,12 @@ def _save_manifest(cache_file: Path, manifest: LayerManifest) -> None:
         except OSError:
             pass
         raise
+
+
+# Stellaris Advisor still imports the old private names; remove these when it uses the public ones.
+_safe_cache_filename = cache_filename
+_load_cached_manifest = load_cached_manifest
+_save_manifest = save_manifest
 
 
 _SKIP_TOP_DIRS = frozenset({"__macosx", "__pycache__", "node_modules"})
@@ -188,8 +202,8 @@ def build_or_load_layer_manifest(
     write_cache: bool = True,
 ) -> tuple[LayerManifest, list[str]]:
     """Build or incrementally load a `LayerManifest` for a loose folder or `.zip` archive."""
-    cache_file = cache_dir / _safe_cache_filename(layer_key)
-    cached = None if force_rebuild else _load_cached_manifest(cache_file, layer_key)
+    cache_file = cache_dir / cache_filename(layer_key)
+    cached = None if force_rebuild else load_cached_manifest(cache_file, layer_key)
     warnings: list[str] = []
 
     if archive_path is not None:
@@ -249,7 +263,7 @@ def build_or_load_layer_manifest(
             files=files,
         )
         if write_cache:
-            _save_manifest(cache_file, manifest)
+            save_manifest(cache_file, manifest)
         return manifest, warnings
 
     if root_path is None or not root_path.is_dir():
@@ -317,5 +331,5 @@ def build_or_load_layer_manifest(
         files=files,
     )
     if write_cache and (dirty or len(files) != len(cached_files)):
-        _save_manifest(cache_file, manifest)
+        save_manifest(cache_file, manifest)
     return manifest, warnings
