@@ -727,6 +727,15 @@ describe("App smoke tests", () => {
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     });
 
+    it("stays on top of a drawer that was opened meanwhile", async () => {
+      const dialog = await applyAndAsk();
+      fireEvent.click(screen.getByText("Alpha Mod"));
+      await waitFor(() => expect(screen.getAllByRole("dialog")).toHaveLength(2));
+      fireEvent.keyDown(window, { key: "Escape" });
+      expect(dialog).not.toBeInTheDocument();
+      expect(screen.getAllByRole("dialog")).toHaveLength(1);
+    });
+
     it("sends nothing on Cancel", async () => {
       const dialog = await applyAndAsk();
       fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));

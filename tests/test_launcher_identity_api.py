@@ -188,11 +188,7 @@ def test_apply_without_a_launcher_database_keeps_the_id(env: Env):
 
 
 def test_resume_never_asks_and_remembers_the_id(env: Env, monkeypatch: pytest.MonkeyPatch):
-    env.add("mine")
-    _write_sav(env.user, "camp", "a.sav", empire_name="Empire", mod_names=["Mod Beta"])
-    env.client.post("/api/playsets/mine/activate")
-    env.client.delete("/api/playsets/start")
-    body = {"campaign_dir": "camp", "save_filename": "a.sav"}
+    body = _prepare_resume(env, SAME_NAME)
     popen = "stellaris_codex.api.routers.saves.subprocess.Popen"
 
     def fail(*_args, **_kwargs):
@@ -216,3 +212,92 @@ def test_resume_never_asks_and_remembers_the_id(env: Env, monkeypatch: pytest.Mo
         "Created a separate launcher playset, because Codex does not know whether it created "
         f'the existing one named "{SAME_NAME}".'
     ]
+
+
+def _fail_dlc_write(*_args, **_kwargs):
+    raise PermissionError("dlc_load.json is read-only")
+
+
+DLC_WRITE = "stellaris_codex.playsets.paradox_sync._atomic_write_json"
+
+
+def test_failed_dlc_write_leaves_no_launcher_playset_behind(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+):
+    env.client = TestClient(
+        env.client.app,
+        base_url="http://127.0.0.1:8765",
+        headers={"X-Codex-Request": "1"},
+        raise_server_exceptions=False,
+    )
+    env.add("mine", "Fresh")
+    with monkeypatch.context() as m:
+        m.setattr(DLC_WRITE, _fail_dlc_write)
+        assert env.client.post("/api/playsets/mine/apply").status_code == 500
+    assert env.sql("SELECT id, name, isActive FROM playsets") == [("ps-1", SAME_NAME, 1)]
+    assert env.apply("mine")["applied"] is True
+
+
+def _prepare_resume(env: Env, name: str) -> dict:
+    env.add("mine", name)
+    _write_sav(env.user, "camp", "a.sav", empire_name="Empire", mod_names=["Mod Beta"])
+    env.client.post("/api/playsets/mine/activate")
+    env.client.delete("/api/playsets/start")
+    return {"campaign_dir": "camp", "save_filename": "a.sav"}
+
+
+def test_resume_retries_after_failed_dlc_write_do_not_pile_up(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+):
+    body = _prepare_resume(env, "Fresh")
+    monkeypatch.setattr(DLC_WRITE, _fail_dlc_write)
+    for _ in range(2):
+        assert env.client.post("/api/saves/resume", json=body).status_code == 500
+    assert env.names() == {"ps-1": SAME_NAME}
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "stellaris_codex.api.routers.saves.subprocess.Popen",
+        "stellaris_codex.api.routers.saves.write_continue_game",
+    ],
+)
+def test_failed_resume_still_reports_the_separate_playset(
+    env: Env, monkeypatch: pytest.MonkeyPatch, target: str
+):
+    body = _prepare_resume(env, SAME_NAME)
+
+    def fail(*_args, **_kwargs):
+        raise OSError("no exe")
+
+    monkeypatch.setattr(target, fail)
+    res = env.client.post("/api/saves/resume", json=body)
+    assert res.status_code == 500
+    assert "Created a separate launcher playset" in res.json()["detail"]
+
+
+def test_resume_when_the_id_cannot_be_saved(env: Env, monkeypatch: pytest.MonkeyPatch):
+    body = _prepare_resume(env, "Fresh")
+    monkeypatch.setattr(
+        "stellaris_codex.api.routers.saves.subprocess.Popen", lambda *_a, **_k: object()
+    )
+    save = env.state.store.save_playset
+
+    def fail_with_id(ps, *args, **kwargs):
+        if ps.launcher_playset_id:
+            raise OSError("disk full")
+        return save(ps, *args, **kwargs)
+
+    monkeypatch.setattr(env.state.store, "save_playset", fail_with_id)
+    res = env.client.post("/api/saves/resume", json=body)
+    assert res.status_code == 200
+    assert res.json()["launched"] is True
+    assert any("could not remember" in w for w in res.json()["warnings"])
+
+
+def test_choice_for_a_linked_playset_is_ignored(env: Env):
+    env.add("mine")
+    env.apply("mine", "ps-1")
+    assert env.apply("mine", "new")["playset_id"] == "ps-1"
+    assert env.names() == {"ps-1": SAME_NAME}

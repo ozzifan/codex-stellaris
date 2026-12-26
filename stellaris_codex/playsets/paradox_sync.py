@@ -402,6 +402,7 @@ def apply_playset_to_paradox(
                 "Cannot apply playset while Stellaris or Paradox Launcher is running."
             )
 
+    dlc_load = {"disabled_dlcs": disabled_dlcs, "enabled_mods": enabled_mods}
     playset_id: str | None = None
     sqlite_updated = False
     skipped_unregistered_mods: list[str] = []
@@ -466,6 +467,8 @@ def apply_playset_to_paradox(
                     seen_mod_ids.add(mod_id)
                     position += 1
 
+            # Before the commit, so that a failed write leaves no launcher playset without a stored id.
+            _atomic_write_json(dlc_path, dlc_load)
             con.execute("COMMIT")
             sqlite_updated = True
         except Exception:
@@ -476,14 +479,8 @@ def apply_playset_to_paradox(
             raise
         finally:
             con.close()
-
-    _atomic_write_json(
-        dlc_path,
-        {
-            "disabled_dlcs": disabled_dlcs,
-            "enabled_mods": enabled_mods,
-        },
-    )
+    else:
+        _atomic_write_json(dlc_path, dlc_load)
 
     return {
         "applied": True,

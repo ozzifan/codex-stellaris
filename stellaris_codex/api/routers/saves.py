@@ -173,6 +173,7 @@ def _format_partial_state_detail(
     continue_written: bool,
     launched: bool,
     error: Exception | str,
+    notes: list[str],
 ) -> str:
     applied_note = (
         "Changes were applied to Paradox Launcher."
@@ -189,7 +190,7 @@ def _format_partial_state_detail(
         prefix = f"Activated playset '{playset_name}', but {step} failed: {error}."
     else:
         prefix = f"Could not resume campaign because {step} failed: {error}."
-    return f"{prefix} {applied_note} {continue_note} {launch_note}"
+    return " ".join([prefix, applied_note, continue_note, launch_note, *notes])
 
 
 def _load_records_best_effort(
@@ -539,6 +540,7 @@ def resume_campaign(
         restored_ps: Playset | None = None
         resp: dict[str, Any] = {}
         applied = False
+        apply_notes: list[str] = []
         continue_written = False
         cg_path = user_dir / "continue_game.json"
         prev_cg_bytes: bytes | None = None
@@ -559,11 +561,12 @@ def resume_campaign(
             )
             remember_launcher_playset(state, restored_ps, apply_result)
             if matches:
-                resp["warnings"].append(
+                apply_notes.append(
                     "Created a separate launcher playset, because Codex does not know whether "
                     f'it created the existing one named "{restored_ps.name}".'
                 )
-            resp["warnings"].extend(apply_result.get("warnings", []))
+            apply_notes.extend(apply_result.get("warnings", []))
+            resp["warnings"].extend(apply_notes)
             applied = True
 
             # Step 3: re-check running status & write continue_game.json
@@ -578,6 +581,7 @@ def resume_campaign(
                         continue_written=False,
                         launched=False,
                         error="Stellaris or Paradox Launcher started running",
+                        notes=apply_notes,
                     ),
                 )
 
@@ -606,6 +610,7 @@ def resume_campaign(
                         continue_written=False,
                         launched=False,
                         error=exc,
+                        notes=apply_notes,
                     ),
                 ) from exc
         except HTTPException:
@@ -620,6 +625,7 @@ def resume_campaign(
                     continue_written=continue_written,
                     launched=False,
                     error=exc,
+                    notes=apply_notes,
                 ),
             ) from exc
         except SchemaMismatchError as exc:
@@ -632,6 +638,7 @@ def resume_campaign(
                     continue_written=continue_written,
                     launched=False,
                     error=exc,
+                    notes=apply_notes,
                 ),
             ) from exc
         except FileNotFoundError as exc:
@@ -644,6 +651,7 @@ def resume_campaign(
                     continue_written=continue_written,
                     launched=False,
                     error=exc,
+                    notes=apply_notes,
                 ),
             ) from exc
         except Exception as exc:
@@ -656,6 +664,7 @@ def resume_campaign(
                     continue_written=continue_written,
                     launched=False,
                     error=exc,
+                    notes=apply_notes,
                 ),
             ) from exc
 

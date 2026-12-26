@@ -1627,17 +1627,6 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
         onToast={showToast}
       />
 
-      {launcherQuestion && (
-        <LauncherPlaysetDialog
-          playsetName={
-            playsets.find((p) => p.slug === launcherQuestion.slug)?.name ?? launcherQuestion.slug
-          }
-          matches={launcherQuestion.matches}
-          onChoose={(choice) => void handleApplyToParadox(launcherQuestion.slug, choice)}
-          onClose={() => setLauncherQuestion(null)}
-        />
-      )}
-
       <ModInspectorDrawer
         registryId={inspectedModId}
         fallbackMod={inspectedFallbackMod}
@@ -1692,6 +1681,18 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
         enabledModIds={enabledModIds}
         onDisableMod={handleDisableMod}
       />
+
+      {/* After the drawers: ModalShell gives the keyboard to the last dialog in the page. */}
+      {launcherQuestion && (
+        <LauncherPlaysetDialog
+          playsetName={
+            playsets.find((p) => p.slug === launcherQuestion.slug)?.name ?? launcherQuestion.slug
+          }
+          matches={launcherQuestion.matches}
+          onChoose={(choice) => void handleApplyToParadox(launcherQuestion.slug, choice)}
+          onClose={() => setLauncherQuestion(null)}
+        />
+      )}
     </div>
   );
 }
