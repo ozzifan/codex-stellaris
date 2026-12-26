@@ -11,6 +11,11 @@ All notable changes to **Codex: Stellaris** will be documented in this file.
 - **Patch Builder sidebar grouping, pending count, and stable card positions (`App.tsx`, `PatchBuilderView.tsx`):** Group patches into **Not Deployed**, **Unpublished Changes**, **Deployed, not in playset**, and **Deployed** (omitting empty groups, sorted alphabetically by name within each group, with count headings) and auto-select the top sorted patch. Keep card positions frozen after in-place actions (**Deploy**, **Redeploy**, **Undeploy**, **Save & Commit**, **Revert**, **Restore**) until the user leaves and reopens the tab or switches the active playset, while still updating badges and buttons immediately in place and inserting brand-new patches at the top of their live group. Include undeployed patches (`!p.deployed`) alongside `needs_deploy` patches in the **Patch Builder** tab's `N pending` badge.
 
 ### Fixed
+- **Damaged files are named instead of vanishing (`playsets/store.py`, `patch/workspace.py`, `env.py`):** `/api/status` lists every playset, snapshot, `patch.json` and `config.json` that could not be read; the files are left untouched. `--check` prints a bad `config.json`. A `config.json` that is not valid UTF-8 no longer stops Codex from starting.
+- **A failed first backup no longer leaves a partial `.codex.orig.bak` that later counted as the original (`playsets/paradox_sync.py`).**
+- **Applying a playset warns when the disabled DLC list in `dlc_load.json` could not be read (`playsets/paradox_sync.py`).**
+- **Workshop sync never prunes the descriptor of a mod whose Workshop folder still exists (`formats/workshop_sync.py`).**
+- **Patch history errors (`patch/workspace.py`):** A failed restore puts the patch back as it was, a revert for one patch refuses a commit that also changes others, Git failures show Git's own message, and a damaged deploy state counts as "not deployed".
 - A What-If simulation can no longer be applied after the active playset was switched or changed; run it again first.
 - Patch Builder asks before reverting a commit, and before Add Custom Entry or New Patch would discard unsaved entry text.
 - Selecting a commit in the Patch Builder history loads only its diff instead of reloading the whole list.

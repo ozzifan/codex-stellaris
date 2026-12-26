@@ -806,6 +806,7 @@ class CodexState:
 
         unreviewed_mod_conflicts = non_identical_mod_conflicts - accepted_mod_conflicts
 
+        unreadable = [*self.store.unreadable_files(), *self.workspace.unreadable_patches()]
         warnings: list[str] = []
         seen_w: set[str] = set()
         for w in [
@@ -813,6 +814,8 @@ class CodexState:
             *manifest_warnings,
             *world_index.parse_warnings,
             *triage_warnings,
+            *self.paths.errors,
+            *(f"Skipped unreadable file {path}; it was left as it is." for path in unreadable),
         ]:
             if w not in seen_w:
                 seen_w.add(w)

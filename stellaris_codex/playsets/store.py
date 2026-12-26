@@ -3,11 +3,11 @@ from __future__ import annotations
 import json
 import re
 import shutil
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, TypeVar
 from uuid import uuid4
 
 from stellaris_codex.model.types import ModDescriptor, Playset, PlaysetItem
@@ -17,6 +17,8 @@ from stellaris_codex.utils import slugify_name as _base_slugify_name
 _SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*\Z")
 _SNAPSHOT_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*\Z")
 _UGC_RE = re.compile(r"ugc_(\d+)\.mod$", re.IGNORECASE)
+
+_T = TypeVar("_T")
 
 MAX_SNAPSHOTS_PER_PLAYSET = 25
 AUTO_EDIT_COALESCE_SECONDS = 10.0
@@ -276,6 +278,22 @@ def parse_and_validate_playset_items(raw_items: Sequence[Any]) -> list[PlaysetIt
     return items
 
 
+def _read_json_dir(folder: Path, parse: Callable[[Any], _T]) -> tuple[list[_T], list[Path]]:
+    """Parse every `*.json` in `folder`; return the results and the files that could not be read."""
+    parsed: list[_T] = []
+    unreadable: list[Path] = []
+    for path in sorted(folder.glob("*.json")):
+        if not path.is_file():
+            continue
+        try:
+            parsed.append(parse(json.loads(path.read_text(encoding="utf-8"))))
+        except FileNotFoundError:
+            continue  # deleted while listing
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            unreadable.append(path)
+    return parsed, unreadable
+
+
 class PlaysetStore:
     """JSON-backed storage for Codex playsets."""
 
@@ -288,16 +306,14 @@ class PlaysetStore:
     def list_playsets(self) -> list[Playset]:
         if not self.root.exists():
             return []
-        playsets: list[Playset] = []
-        for path in sorted(self.root.glob("*.json")):
-            if not path.is_file():
-                continue
-            try:
-                data = json.loads(path.read_text(encoding="utf-8"))
-                playsets.append(_playset_from_dict(data))
-            except (OSError, ValueError, KeyError, TypeError):
-                continue
-        return playsets
+        return _read_json_dir(self.root, _playset_from_dict)[0]
+
+    def unreadable_files(self) -> list[Path]:
+        """Playset and snapshot files that the lists skip because they cannot be read."""
+        bad = _read_json_dir(self.root, _playset_from_dict)[1]
+        for snap_dir in sorted((self.root / ".snapshots").glob("*/")):
+            bad += _read_json_dir(snap_dir, _snapshot_from_dict)[1]
+        return bad
 
     def get_playset(self, slug: str) -> Playset:
         slug = validate_slug(slug)
@@ -401,15 +417,7 @@ class PlaysetStore:
         snap_dir = self._snapshots_dir(slug)
         if not snap_dir.is_dir():
             return []
-        snaps: list[PlaysetSnapshot] = []
-        for path in snap_dir.glob("*.json"):
-            if not path.is_file():
-                continue
-            try:
-                data = json.loads(path.read_text(encoding="utf-8"))
-                snaps.append(_snapshot_from_dict(data))
-            except (OSError, ValueError, KeyError, TypeError):
-                continue
+        snaps = _read_json_dir(snap_dir, _snapshot_from_dict)[0]
 
         def _sort_key(s: PlaysetSnapshot) -> tuple[datetime, str]:
             try:

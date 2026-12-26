@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import shutil
 import subprocess
 from pathlib import Path
@@ -8,6 +9,7 @@ import pytest
 
 from stellaris_codex.patch.materializer import PatchEntry
 from stellaris_codex.patch.workspace import (
+    GitCommandError,
     GitConflictError,
     GitUnavailableError,
     PatchWorkspace,
@@ -619,3 +621,71 @@ def test_r2_corrupt_entry_with_non_id_filename_can_be_deleted(tmp_path: Path) ->
     for bad in ("../patch", "..\\patch", ".hidden", "Not There", ""):
         with pytest.raises(ValueError, match="Invalid entry_id"):
             ws.delete_entry("odd", bad)
+
+
+def _two_patches(tmp_path: Path) -> tuple[PatchWorkspace, str]:
+    ws = PatchWorkspace(tmp_path / "codex_patches")
+    ws.create_patch("Patch A", slug="patch-a")
+    first = ws.get_patch_latest_sha("patch-a")
+    assert first is not None
+    ws.upsert_entry(
+        "patch-a",
+        PatchEntry(
+            entry_id="entry_a1",
+            tier="object",
+            category="common/buildings",
+            key="b_a",
+            rule="LIOS",
+            target_filename="~zz_codex_patch-a.txt",
+            content="b_a = { cost = 1 }\n",
+        ),
+    )
+    ws.create_patch("Patch B", slug="patch-b")
+    return ws, first
+
+
+def test_failed_scoped_restore_leaves_the_patch_as_it_was(tmp_path: Path, monkeypatch) -> None:
+    ws, first = _two_patches(tmp_path)
+    before = ws.get_patch("patch-a")
+    run_git = ws._run_git
+
+    def failing(args: list[str], **kwargs):
+        if args[:2] == ["checkout", first]:
+            raise GitCommandError("simulated checkout failure")
+        return run_git(args, **kwargs)
+
+    monkeypatch.setattr(ws, "_run_git", failing)
+    with pytest.raises(GitCommandError, match="simulated checkout failure"):
+        ws.revert_or_restore(first, mode="restore", slug="patch-a")
+    assert _git_status(ws.root) == ""
+    assert ws.get_patch("patch-a") == before
+
+
+def test_revert_with_a_slug_refuses_a_commit_that_touches_other_patches(tmp_path: Path) -> None:
+    ws, first = _two_patches(tmp_path)
+    ws.revert_or_restore(first, mode="restore")  # one commit that spans both patches
+    spanning = ws._run_git(["rev-parse", "HEAD"]).stdout.strip()
+    with pytest.raises(ValueError, match="other patches"):
+        ws.revert_or_restore(spanning, mode="revert", slug="patch-a")
+    assert ws._run_git(["rev-parse", "HEAD"]).stdout.strip() == spanning
+    ws.revert_or_restore(spanning, mode="revert")
+
+    edit = ws.get_patch_latest_sha("patch-b")
+    ws.create_patch("Patch C", slug="patch-c")
+    own = ws.get_patch_latest_sha("patch-c")
+    assert edit and own
+    assert ws.revert_or_restore(own, mode="revert", slug="patch-c")["mode"] == "revert"
+
+
+def test_git_failure_raises_a_git_command_error(tmp_path: Path) -> None:
+    ws, _first = _two_patches(tmp_path)
+    with pytest.raises(GitCommandError, match="not-a-ref"):
+        ws._run_git(["checkout", "not-a-ref"])
+
+
+@pytest.mark.parametrize("value", ["abc", None, ["x"]])
+def test_non_object_deploy_state_counts_as_not_deployed(tmp_path: Path, value: object) -> None:
+    ws, _first = _two_patches(tmp_path)
+    ws._deploy_state_path.write_text(json.dumps({"patch-a": value}), encoding="utf-8")
+    assert ws.get_patch("patch-a")["deployed"] is False
+    assert [p["deployed"] for p in ws.list_patches()] == [False, False]

@@ -69,6 +69,7 @@ vi.mock("../api/client", () => {
       syncWorkshop: vi.fn(),
       createPlayset: vi.fn(),
       activatePlayset: vi.fn(),
+      applyPlayset: vi.fn(),
       updatePlayset: vi.fn(),
       runWhatIfSimulation: vi.fn(),
       getModRecords: vi.fn(),
@@ -525,6 +526,25 @@ describe("App smoke tests", () => {
     await new Promise((r) => setTimeout(r, 30));
 
     expect(screen.queryByText("Stale ignored delisted finding")).not.toBeInTheDocument();
+  });
+
+  it("shows apply warnings in the toast (SC-008)", async () => {
+    vi.mocked(api.getStatus).mockResolvedValue(makeStatus());
+    vi.mocked(api.applyPlayset).mockResolvedValue({
+      applied: true,
+      enabled_count: 1,
+      playset_id: null,
+      sqlite_updated: false,
+      backups: [],
+      skipped_unregistered_mods: [],
+      warnings: ["Could not read the disabled DLC list."],
+    });
+    render(<App />);
+    await screen.findByText("Alpha Mod");
+    const button = screen.getAllByRole("button", { name: /Apply/i })[0];
+    await waitFor(() => expect(button).not.toBeDisabled());
+    fireEvent.click(button);
+    expect(await screen.findByRole("status")).toHaveTextContent("Could not read the disabled DLC list.");
   });
 
   it("preserves separators and unrelated items when toggling a mod in Load Order", async () => {

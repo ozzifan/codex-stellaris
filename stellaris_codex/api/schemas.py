@@ -256,6 +256,7 @@ class ApplyPlaysetResponse(BaseModel):
     sqlite_updated: bool = False
     backups: list[str] = Field(default_factory=list)
     skipped_unregistered_mods: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
     link_moves: list[dict[str, Any]] = Field(default_factory=list)
     link_warnings: list[str] = Field(default_factory=list)
 

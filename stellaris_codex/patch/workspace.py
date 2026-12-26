@@ -25,6 +25,10 @@ class GitUnavailableError(RuntimeError):
     """Raised when the Git CLI is not installed or not available on PATH."""
 
 
+class GitCommandError(RuntimeError):
+    """Raised when a Git command fails; carries Git's own message."""
+
+
 class GitConflictError(RuntimeError):
     """Raised when a Git revert or merge operation encounters a conflict."""
 
@@ -135,7 +139,7 @@ class PatchWorkspace:
             check=False,
         )
         if check and proc.returncode != 0:
-            raise RuntimeError(
+            raise GitCommandError(
                 f"Git command failed ({' '.join(args)}): {proc.stderr.strip() or proc.stdout.strip()}"
             )
         return proc
@@ -266,7 +270,7 @@ class PatchWorkspace:
             return {}
         if not isinstance(data, dict):
             return {}
-        return data
+        return {slug: value for slug, value in data.items() if isinstance(value, dict)}
 
     def set_deploy_state(
         self,
@@ -302,6 +306,22 @@ class PatchWorkspace:
         sha = proc.stdout.strip()
         return sha or None
 
+    def unreadable_patches(self) -> list[Path]:
+        """`patch.json` files that `list_patches` skips because they cannot be read."""
+        if not self.root.is_dir():
+            return []
+        bad: list[Path] = []
+        for meta_path in sorted(self.root.glob("*/patch.json")):
+            if meta_path.parent.name.startswith("."):
+                continue
+            try:
+                self._load_meta(meta_path.parent.name)
+            except FileNotFoundError:
+                continue  # deleted while listing
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                bad.append(meta_path)
+        return bad
+
     def list_patches(self) -> list[dict[str, Any]]:
         if not self.root.is_dir():
             return []
@@ -315,7 +335,7 @@ class PatchWorkspace:
                 continue
             try:
                 meta = self._load_meta(child.name)
-            except (OSError, ValueError, KeyError, TypeError):
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):
                 continue
             entries, corrupt = self._scan_entries(meta.slug)
             latest_sha = self.get_patch_latest_sha(meta.slug)
@@ -670,6 +690,15 @@ class PatchWorkspace:
             raise FileNotFoundError(f"Commit not found: {sha}")
 
         if mode == "revert":
+            if slug is not None:
+                touched = self._run_git(
+                    ["diff-tree", "--root", "--no-commit-id", "--name-only", "-r", sha]
+                ).stdout.splitlines()
+                if any(not path.startswith(f"{slug}/") for path in touched):
+                    raise ValueError(
+                        f"Commit {sha[:7]} also changes other patches, so it cannot be reverted "
+                        f"for '{slug}' alone."
+                    )
             proc = self._run_git(["revert", "--no-edit", sha], check=False)
             if proc.returncode != 0:
                 self._run_git(["revert", "--abort"], check=False)
@@ -687,14 +716,20 @@ class PatchWorkspace:
         if mode == "restore":
             short_sha = sha[:7]
             if slug is not None:
-                self._run_git(["rm", "-rf", "--ignore-unmatch", "--", f"{slug}/"])
-                tree_check = self._run_git(
-                    ["ls-tree", "-d", "--name-only", sha, "--", slug],
-                    check=False,
-                )
-                if tree_check.returncode == 0 and tree_check.stdout.strip():
-                    self._run_git(["checkout", sha, "--", f"{slug}/"])
-                new_sha = self._commit_if_staged(f"patch({slug}): restore to {short_sha}")
+                try:
+                    self._run_git(["rm", "-rf", "--ignore-unmatch", "--", f"{slug}/"])
+                    tree_check = self._run_git(
+                        ["ls-tree", "-d", "--name-only", sha, "--", slug],
+                        check=False,
+                    )
+                    if tree_check.returncode == 0 and tree_check.stdout.strip():
+                        self._run_git(["checkout", sha, "--", f"{slug}/"])
+                    new_sha = self._commit_if_staged(f"patch({slug}): restore to {short_sha}")
+                except GitCommandError:
+                    # Every write is committed, so HEAD is the state to go back to.
+                    self._run_git(["reset", "-q", "HEAD", "--", f"{slug}/"], check=False)
+                    self._run_git(["checkout", "HEAD", "--", f"{slug}/"], check=False)
+                    raise
             else:
                 self._run_git(["read-tree", "--reset", "-u", sha])
                 new_sha = self._commit_if_staged(f"patch: restore tree to {short_sha}")

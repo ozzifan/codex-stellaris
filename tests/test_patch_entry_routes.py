@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 
 from stellaris_codex.api.app import create_app
 from stellaris_codex.env import discover_paths
+from stellaris_codex.patch.workspace import GitCommandError, PatchWorkspace
 
 MOD_A = "mod/ugc_111.mod"
 MOD_B = "mod/ugc_222.mod"
@@ -190,3 +191,15 @@ def test_saving_the_same_object_again_reports_a_replacement(tmp_path: Path, monk
     for url, body in routes.items():
         replaced = [client.post(url, json=body).json()["replaced"] for _ in range(2)]
         assert replaced == [False, True], url
+
+
+def test_git_failure_reaches_the_client_with_its_message(tmp_path: Path, monkeypatch) -> None:
+    client = _client(tmp_path, monkeypatch, {})
+    monkeypatch.setattr(
+        PatchWorkspace,
+        "_commit_if_staged",
+        lambda *_args: (_ for _ in ()).throw(GitCommandError("index.lock exists")),
+    )
+    res = client.post("/api/patches", json={"name": "Q", "slug": "q"})
+    assert res.status_code == 500
+    assert "index.lock exists" in res.json()["detail"]

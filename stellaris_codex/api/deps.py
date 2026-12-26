@@ -16,7 +16,11 @@ if TYPE_CHECKING:
 from stellaris_codex.model.types import ConflictRecord
 from stellaris_codex.patch.deploy import UnmanagedModError
 from stellaris_codex.patch.materializer import FilenameSelectionError
-from stellaris_codex.patch.workspace import GitConflictError, GitUnavailableError
+from stellaris_codex.patch.workspace import (
+    GitCommandError,
+    GitConflictError,
+    GitUnavailableError,
+)
 from stellaris_codex.playsets.paradox_sync import ParadoxRunningError, get_paradox_process_status
 from stellaris_codex.playsets.store import validate_slug, validate_snapshot_id
 
@@ -52,6 +56,8 @@ def _patch_http_errors() -> Iterator[None]:
         ) from exc
     except GitUnavailableError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except GitCommandError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
     except (GitConflictError, ParadoxRunningError, UnmanagedModError) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:

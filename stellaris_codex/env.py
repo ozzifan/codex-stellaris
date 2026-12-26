@@ -70,7 +70,7 @@ def classify_supported_version(
     return "newer"
 
 
-def _load_config(config_path: Path | None) -> dict[str, Any]:
+def _load_config(config_path: Path | None, errors: list[str]) -> dict[str, Any]:
     candidates: list[Path] = []
     if config_path is not None:
         candidates.append(config_path)
@@ -86,7 +86,9 @@ def _load_config(config_path: Path | None) -> dict[str, Any]:
                 data = json.loads(candidate.read_text(encoding="utf-8-sig"))
                 if isinstance(data, dict):
                     return data
-            except (OSError, json.JSONDecodeError):
+                errors.append(f"Ignored {candidate}: it must hold a JSON object.")
+            except (OSError, ValueError) as exc:  # ValueError covers bad JSON and bad UTF-8
+                errors.append(f"Ignored {candidate}: {exc}")
                 return {}
     return {}
 
@@ -253,8 +255,8 @@ def discover_paths(
     config_path: Path | None = None,
 ) -> StellarisPaths:
     """Resolve Stellaris game, user, and Workshop paths with CLI > env > config > OS precedence."""
-    cfg = _load_config(config_path)
     errors: list[str] = []
+    cfg = _load_config(config_path, errors)
 
     explicit_game = _resolve_override(game_dir, "STELLARIS_GAME", cfg, "game_dir")
     explicit_user = _resolve_override(user_dir, "STELLARIS_USER", cfg, "user_dir")

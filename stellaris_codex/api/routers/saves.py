@@ -550,6 +550,7 @@ def resume_campaign(
             # Step 2: apply playset to Paradox Launcher
             current_step = "applying playset to Paradox Launcher"
             apply_result = apply_playset_to_paradox(restored_ps, user_dir)
+            resp["warnings"].extend(apply_result.get("warnings", []))
             applied = True
 
             # Step 3: re-check running status & write continue_game.json

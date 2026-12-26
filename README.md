@@ -183,6 +183,7 @@ python -m stellaris_codex
      "workshop_dir": "D:\\Steam\\steamapps\\workshop\\content\\281990"
    }
    ```
+   A `config.json` that cannot be read is ignored; `codex-stellaris --check` prints why.
 4. **Cross-platform OS & Steam auto-discovery:**
    - **Windows:** Reads Steam install paths from the Windows Registry and `libraryfolders.vdf`, checks GOG (`C:\GOG Games\Stellaris`) and Xbox (`C:\XboxGames\Stellaris\Content`) fallbacks, and resolves the Documents folder via `SHGetFolderPathW`.
    - **macOS:** Checks `~/Library/Application Support/Steam` and `~/Documents/Paradox Interactive/Stellaris`.

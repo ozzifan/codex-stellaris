@@ -366,7 +366,7 @@ def _prune_orphan_descriptors(
         if match is None:
             continue
         wid = match.group(1)
-        if wid in valid_wids or wid in acf_known_ids:
+        if wid in valid_wids or wid in acf_known_ids or (workshop_dir / wid).exists():
             continue
 
         existing = parse_descriptor_file(mod_file, user_dir=user_dir)

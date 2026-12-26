@@ -812,7 +812,11 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
         skipped.length > 0
           ? ` Ready for Direct Executable launch via dlc_load.json. Unregistered in launcher SQLite (${skipped.join(", ")}): if launching via Paradox Launcher / Steam, open Paradox Launcher once to register, close it, then click Apply again.`
           : "";
-      showToast("ok", appendLinkMovesSummary(`${baseMsg}${skippedNote}`, res.link_moves));
+      const warnings = res.warnings ?? [];
+      showToast(
+        warnings.length > 0 ? "warn" : "ok",
+        appendLinkMovesSummary([`${baseMsg}${skippedNote}`, ...warnings].join(" "), res.link_moves),
+      );
     } catch (err) {
       showToast(
         "err",

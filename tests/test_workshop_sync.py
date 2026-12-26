@@ -593,3 +593,23 @@ def test_backup_rotation_keeps_newest_folders(tmp_path: Path):
     assert len(folders) == 10
     assert Path(res.backup_dir).name in folders
     assert "2020010" + "00T000000000000Z" not in folders
+
+
+def test_present_but_invalid_workshop_folder_is_not_pruned(tmp_path: Path):
+    user, ws = tmp_path / "user", tmp_path / "workshop" / "content" / "281990"
+    (user / "mod").mkdir(parents=True)
+    (ws / "1001").mkdir(parents=True)  # present, but holds no descriptor
+    acf = tmp_path / "workshop" / "appworkshop_281990.acf"
+    _write_acf(acf, installed=["2"])
+    descriptor = user / "mod" / "ugc_1001.mod"
+    descriptor.write_text(
+        f'name="Kept"\npath="{(ws / "1001").resolve().as_posix()}"\nremote_file_id="1001"\n',
+        encoding="utf-8",
+    )
+    res = sync_workshop_descriptors(user, ws, appworkshop_acf=acf, backup_root=tmp_path / "bak")
+    assert res.pruned == []
+    assert descriptor.is_file()
+
+    (ws / "1001").rmdir()
+    res = sync_workshop_descriptors(user, ws, appworkshop_acf=acf, backup_root=tmp_path / "bak")
+    assert res.pruned == ["mod/ugc_1001.mod"]

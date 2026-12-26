@@ -114,10 +114,16 @@ def _create_file_backups(src_path: Path, backups: list[str], *, is_sqlite: bool 
     """Create a one-time .codex.orig.bak and rolling timestamped backups (keeping newest 10)."""
     orig_bak = src_path.with_name(f"{src_path.name}.codex.orig.bak")
     if not orig_bak.exists():
-        if is_sqlite:
-            _backup_sqlite_file(src_path, orig_bak)
-        else:
-            shutil.copy2(src_path, orig_bak)
+        # A partial file under the final name would count as the original forever.
+        partial = orig_bak.with_name(f"{orig_bak.name}.tmp")
+        try:
+            if is_sqlite:
+                _backup_sqlite_file(src_path, partial)
+            else:
+                shutil.copy2(src_path, partial)
+            partial.replace(orig_bak)
+        finally:
+            partial.unlink(missing_ok=True)
         backups.append(str(orig_bak))
 
     ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
@@ -326,13 +332,17 @@ def apply_playset_to_paradox(
 
     enabled_mods, disabled_mods = _extract_ordered_mods(playset)
 
+    warnings: list[str] = []
     disabled_dlcs: list[Any] = []
     if dlc_path.is_file():
         try:
             existing_dlc = json.loads(dlc_path.read_text(encoding="utf-8"))
             disabled_dlcs = list(existing_dlc.get("disabled_dlcs", []))
-        except (OSError, ValueError, TypeError):
-            disabled_dlcs = []
+        except (OSError, ValueError, TypeError, AttributeError) as exc:
+            warnings.append(
+                f"Could not read the disabled DLC list in {dlc_path} ({exc}), so every DLC is now "
+                "enabled. The previous file was backed up first."
+            )
 
     if force_check_processes:
         status = get_paradox_process_status()
@@ -434,4 +444,5 @@ def apply_playset_to_paradox(
         "sqlite_updated": sqlite_updated,
         "backups": backups,
         "skipped_unregistered_mods": skipped_unregistered_mods,
+        "warnings": warnings,
     }

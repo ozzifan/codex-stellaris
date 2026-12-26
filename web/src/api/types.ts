@@ -154,6 +154,7 @@ export interface ApplyPlaysetResponse {
   sqlite_updated: boolean;
   backups: string[];
   skipped_unregistered_mods: string[];
+  warnings?: string[];
   link_moves?: LinkMoveDto[];
   link_warnings?: string[];
 }

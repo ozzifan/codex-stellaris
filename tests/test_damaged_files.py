@@ -1,0 +1,105 @@
+"""Damaged store and config files are skipped, left as they are, and named in the status."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from stellaris_codex import env
+from stellaris_codex.api.app import create_app
+from stellaris_codex.cli import main
+from stellaris_codex.env import _load_config, discover_paths
+
+BAD = b"{ not json"
+
+
+def _dirs(tmp_path: Path) -> tuple[Path, Path]:
+    game, user = tmp_path / "game", tmp_path / "user"
+    game.mkdir()
+    (user / "mod").mkdir(parents=True)
+    return game, user
+
+
+def _client(tmp_path: Path) -> TestClient:
+    game, user = _dirs(tmp_path)
+    app = create_app(paths=discover_paths(game_dir=game, user_dir=user), data_root=tmp_path / "data")
+    return TestClient(app, base_url="http://127.0.0.1:8765", headers={"X-Codex-Request": "1"})
+
+
+def _warnings(client: TestClient) -> list[str]:
+    return client.get("/api/status").json()["parse_warnings"]
+
+
+@pytest.mark.parametrize("content", [BAD, b"[]", b'{"slug": "x", "items": 5}'])
+def test_status_names_an_unreadable_playset_and_snapshot(tmp_path: Path, content: bytes) -> None:
+    client = _client(tmp_path)
+    assert client.post("/api/playsets", json={"name": "Good", "slug": "good"}).status_code == 200
+    assert _warnings(client) == []
+    playsets = tmp_path / "data" / "playsets"
+    broken = playsets / "broken.json"
+    snapshot = playsets / ".snapshots" / "good" / "20260101-000000-000000-abcdef.json"
+    snapshot.parent.mkdir(parents=True, exist_ok=True)
+    for path in (broken, snapshot):
+        path.write_bytes(content)
+
+    warnings = _warnings(client)
+    assert len([w for w in warnings if str(broken) in w]) == 1
+    assert len([w for w in warnings if str(snapshot) in w]) == 1
+    assert broken.read_bytes() == snapshot.read_bytes() == content
+
+
+@pytest.mark.parametrize("content", [BAD, b"[]"])
+def test_status_names_an_unreadable_patch(tmp_path: Path, content: bytes) -> None:
+    client = _client(tmp_path)
+    for slug in ("good", "broken"):
+        assert client.post("/api/patches", json={"name": slug, "slug": slug}).status_code == 200
+    meta = tmp_path / "data" / "codex_patches" / "broken" / "patch.json"
+    meta.write_bytes(content)
+
+    assert len([w for w in _warnings(client) if str(meta) in w]) == 1
+    assert [p["slug"] for p in client.get("/api/patches").json()["patches"]] == ["good"]
+    assert meta.read_bytes() == content
+
+
+@pytest.mark.parametrize("content", [BAD, b"[]", b'{"game_dir": "\xff"}'])
+def test_unusable_config_is_reported(tmp_path: Path, content: bytes) -> None:
+    game, user = _dirs(tmp_path)
+    config = tmp_path / "config.json"
+    config.write_bytes(content)
+    paths = discover_paths(game_dir=game, user_dir=user, config_path=config)
+    assert len([e for e in paths.errors if str(config) in e]) == 1
+    client = TestClient(
+        create_app(paths=paths, data_root=tmp_path / "data"), base_url="http://127.0.0.1:8765"
+    )
+    assert any(str(config) in w for w in _warnings(client))
+
+
+def test_missing_config_is_silent(tmp_path: Path) -> None:
+    game, user = _dirs(tmp_path)
+    assert discover_paths(game_dir=game, user_dir=user, config_path=tmp_path / "no.json").errors == []
+
+
+def test_non_object_config_falls_through_to_the_next_candidate(tmp_path: Path, monkeypatch) -> None:
+    cwd, repo = tmp_path / "cwd", tmp_path / "repo"
+    (repo / "pkg").mkdir(parents=True)
+    cwd.mkdir()
+    (cwd / "config.json").write_text("[]", encoding="utf-8")
+    (repo / "config.json").write_text(json.dumps({"game_dir": "G"}), encoding="utf-8")
+    monkeypatch.chdir(cwd)
+    monkeypatch.setattr(env, "__file__", str(repo / "pkg" / "env.py"))
+    errors: list[str] = []
+    assert _load_config(None, errors) == {"game_dir": "G"}
+    assert len(errors) == 1 and str(cwd / "config.json") in errors[0]
+
+
+def test_check_prints_a_config_error(tmp_path: Path, monkeypatch, capsys) -> None:
+    game, user = _dirs(tmp_path)
+    config = tmp_path / "config.json"
+    config.write_bytes(BAD)
+    monkeypatch.setattr(env, "_load_config", lambda _path, errors: _load_config(config, errors))
+    args = ["--check", "--game-dir", str(game), "--user-dir", str(user)]
+    assert main([*args, "--data-root", str(tmp_path / "data")]) == 0
+    assert str(config) in capsys.readouterr().out

@@ -361,3 +361,46 @@ def test_m14_snapshot_coalescing_uses_fixed_burst_window(tmp_path: Path, monkeyp
     assert len(store.list_snapshots("burst")) == 2
 
 
+
+
+def _idle_launcher(monkeypatch) -> None:
+    monkeypatch.setattr(
+        "stellaris_codex.playsets.paradox_sync.get_paradox_process_status",
+        lambda: {"stellaris_running": False, "launcher_running": False, "blocked_apply": False},
+    )
+
+
+@pytest.mark.parametrize("name", ["dlc_load.json", "launcher-v2.sqlite"])
+def test_failed_first_backup_leaves_no_partial_original(tmp_path: Path, monkeypatch, name: str):
+    _idle_launcher(monkeypatch)
+    (tmp_path / "dlc_load.json").write_text("{}", encoding="utf-8")
+    if name.endswith(".sqlite"):
+        _init_mock_sqlite(tmp_path / name)
+
+    def _partial(_src, dst):
+        Path(dst).write_bytes(b"partial")
+        raise OSError("disk full")
+
+    target = "_backup_sqlite_file" if name.endswith(".sqlite") else "shutil.copy2"
+    monkeypatch.setattr(f"stellaris_codex.playsets.paradox_sync.{target}", _partial)
+    ps = Playset("p", "P", "manual", "2026-12-14T00:00:00Z", [])
+    with pytest.raises(OSError, match="disk full"):
+        apply_playset_to_paradox(ps, tmp_path)
+    assert list(tmp_path.glob(f"{name}.codex.orig.bak*")) == []
+
+    monkeypatch.undo()
+    _idle_launcher(monkeypatch)
+    original = (tmp_path / "dlc_load.json").read_bytes()
+    apply_playset_to_paradox(ps, tmp_path)
+    assert (tmp_path / "dlc_load.json.codex.orig.bak").read_bytes() == original
+
+
+@pytest.mark.parametrize("content", ["{ not json", "[]", '{"disabled_dlcs": null}'])
+def test_apply_warns_when_disabled_dlcs_could_not_be_read(tmp_path: Path, monkeypatch, content: str):
+    _idle_launcher(monkeypatch)
+    dlc = tmp_path / "dlc_load.json"
+    dlc.write_text(content, encoding="utf-8")
+    ps = Playset("p", "P", "manual", "2026-12-14T00:00:00Z", [])
+    first = apply_playset_to_paradox(ps, tmp_path)
+    assert len(first["warnings"]) == 1 and "dlc_load.json" in first["warnings"][0]
+    assert apply_playset_to_paradox(ps, tmp_path)["warnings"] == []
