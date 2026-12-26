@@ -426,3 +426,76 @@ def test_m15_windows_unsafe_relpaths_and_case_collisions_rejected(tmp_path: Path
         materialize_patch_tree(patch_dir, "win-patch", [e_upper, e_lower])
     assert col_exc.value.status_code == 409
 
+
+
+def _file_entry(relpath: str, content: str, entry_id: str = "f1") -> PatchEntry:
+    return PatchEntry(
+        entry_id=entry_id,
+        tier="file",
+        category=relpath.rsplit("/", 1)[0],
+        key=relpath,
+        rule="LOAD_ORDER",
+        source_relpath=relpath,
+        target_filename=relpath,
+        content=content,
+    )
+
+
+@pytest.mark.parametrize(
+    ("relpath", "content", "bom"),
+    [
+        ("common/defines/00_x.txt", "\n# keep\nNGameplay = {\n\tA = 1\n}\nNCamera = { B = 2 }\n\n", b""),
+        (
+            "events/two_ns.txt",
+            "namespace = alpha\nnamespace = beta\n\ncountry_event = { id = beta.1 }\ncountry_event = { id = alpha.1 }",
+            b"",
+        ),
+        ("localisation/german/x_l_german.yml", 'l_german:\n # note\n\n KEY:0 "Hallo"\n', b"\xef\xbb\xbf"),
+        ("common/buildings/00_b.txt", "\n\nb_1 = { cost = 1 }", b""),
+    ],
+)
+def test_file_tier_text_is_written_verbatim(
+    tmp_path: Path, relpath: str, content: str, bom: bytes
+) -> None:
+    assert materialize_patch_tree(tmp_path, "p", [_file_entry(relpath, content)]) == [relpath]
+    assert (tmp_path / "mod_tree" / relpath).read_bytes() == bom + content.encode("utf-8")
+
+
+def test_file_tier_path_shared_with_different_content_is_rejected(tmp_path: Path) -> None:
+    rel = "common/buildings/00_b.txt"
+    same = [_file_entry(rel, "b_1 = { }\n", "f1"), _file_entry(rel, "b_1 = { }\n", "f2")]
+    assert materialize_patch_tree(tmp_path, "p", same) == [rel]
+    assert (tmp_path / "mod_tree" / rel).read_bytes() == b"b_1 = { }\n"
+
+    obj = PatchEntry(
+        entry_id="o1",
+        tier="object",
+        category="common/buildings",
+        key="b_2",
+        rule="LIOS",
+        target_filename="00_b.txt",
+        content="b_2 = { }",
+    )
+    for clash in (_file_entry(rel, "b_9 = { }\n", "f2"), obj):
+        for pair in ([same[0], clash], [clash, same[0]]):
+            with pytest.raises(FilenameSelectionError) as exc_info:
+                materialize_patch_tree(tmp_path, "p", pair)
+            assert exc_info.value.status_code == 409
+            assert exc_info.value.blocking_relpath == rel
+
+
+def test_rendered_text_uses_lf_for_crlf_content(tmp_path: Path) -> None:
+    obj = PatchEntry(
+        entry_id="o1",
+        tier="object",
+        category="common/buildings",
+        key="b_1",
+        rule="LIOS",
+        target_filename="~zz_codex_p.txt",
+        content="b_1 = {\r\n\tcost = 1\r\n}\r\n",
+    )
+    rel = "common/buildings/00_f.txt"
+    materialize_patch_tree(tmp_path, "p", [obj, _file_entry(rel, "x = 1\r\ny = 2\r\n")])
+    tree = tmp_path / "mod_tree"
+    assert (tree / "common/buildings/~zz_codex_p.txt").read_bytes() == b"b_1 = {\n\tcost = 1\n}\n"
+    assert (tree / rel).read_bytes() == b"x = 1\ny = 2\n"

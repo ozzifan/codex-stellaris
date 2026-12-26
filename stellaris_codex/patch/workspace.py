@@ -466,6 +466,7 @@ class PatchWorkspace:
                 )
         else:
             entry.blob_path = None
+            entry.content = entry.content.replace("\r\n", "\n")
             if blob_file.exists():
                 blob_file.unlink()
 

@@ -201,7 +201,7 @@ run.py / stellaris_codex/__main__.py
   ├── playsets/              # store.py, saves.py, mod_records.py, steam_suggestions.py, triage.py, paradox_sync.py, steam_api.py, diff.py, sorter.py
   ├── index/                 # rules.py, vfs.py, cache.py, resolver.py (Tier 1 & Tier 2 engine)
   ├── catalog/               # loca.py, categories.py, parser.py, tech_tree.py (Encyclopedia & Tech Whiteboard)
-  ├── patch/                 # materializer.py, smart_merge.py, workspace.py, deploy.py (Git-backed Patch Builder & Smart Merge)
+  ├── patch/                 # entry_builder.py, materializer.py, smart_merge.py, workspace.py, deploy.py (Git-backed Patch Builder & Smart Merge)
   ├── validate/              # rules.py, baseline.py, candidates.py, whatif.py, script_impact.py, script_docs.py, script_check.py (Audit, What-If, Script Impact & Script Docs)
   ├── api/app.py             # FastAPI REST endpoints & SPA static serving
   └── static/                # Pre-built Vite/React/Tailwind production bundle

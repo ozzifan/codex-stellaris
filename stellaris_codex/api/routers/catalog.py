@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import hashlib
 from dataclasses import asdict
-from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -19,19 +17,9 @@ from stellaris_codex.catalog import (
     map_folder_to_category,
 )
 from stellaris_codex.catalog.tech_tree import _extract_top_vars
-from stellaris_codex.index.resolver import WinningObject, WorldIndex, read_layer_bytes, read_layer_lines
+from stellaris_codex.index.resolver import WinningObject, WorldIndex, read_layer_lines
 from stellaris_codex.index.rules import lookup_folder_rule
-from stellaris_codex.patch.materializer import (
-    FilenameSelectionError,
-    PatchEntry,
-    choose_target_filename,
-    extract_referenced_local_vars,
-)
-from stellaris_codex.patch.source_tracking import (
-    is_codex_patch_registry_id,
-    object_hash_in_layer,
-    pick_source_provenance,
-)
+from stellaris_codex.patch.entry_builder import build_patch_entry, conflict_for_object
 
 router = APIRouter()
 
@@ -244,115 +232,9 @@ def catalog_send_to_patch(
         )
 
     with _patch_http_errors():
-        _, rule_spec = lookup_folder_rule(wo.relpath, compat_version=compat_version)
-        rule = rule_spec.rule
-        if rule.strip().upper() in {"MERGE", "DUPL", "REPLACE_PATH"}:
-            raise FilenameSelectionError(
-                status_code=400,
-                reason=(
-                    f"Object-level new-file patching is not supported for {rule.strip().upper()} folders "
-                    f"({wo.category}): creating a new file causes duplicate execution / double-firing. "
-                    "Use a Tier 1 full-file override instead."
-                ),
-            )
-
-        conflict = (
-            next((c for c in world_index.conflicts if c.conflict_id == wo.conflict_id), None)
-            if wo.conflict_id
-            else None
-        )
-        if req.source_layer is not None and conflict is not None:
-            prov = next((e for e in conflict.timeline if e.layer_index == req.source_layer), None)
-            if prov is None:
-                raise HTTPException(
-                    status_code=404,
-                    detail=f"Layer {req.source_layer} does not participate in {wo.object_id}.",
-                )
-            source_layer_idx = prov.layer_index
-            source_mod = prov.mod_name
-            source_relpath = prov.relpath
-            start_line = prov.start_line
-            end_line = prov.end_line
-        else:
-            source_layer_idx = req.source_layer if req.source_layer is not None else wo.winner_layer
-            source_mod = wo.winner_mod
-            source_relpath = wo.relpath
-            start_line = wo.start_line
-            end_line = wo.end_line
-
-        layer_input = next((l for l in world_index.layers if l.layer_index == source_layer_idx), None)
-        if layer_input is None:
-            raise HTTPException(status_code=404, detail=f"Layer not found: {source_layer_idx}")
-
-        target_patch_reg_id = f"mod/codex_patch_{valid}.mod"
-        existing_basenames: list[str] = []
-        if wo.winner_registry_id != target_patch_reg_id and wo.relpath:
-            existing_basenames.append(Path(wo.relpath.replace("\\", "/")).name)
-        if conflict is not None:
-            for ev in conflict.timeline:
-                if ev.relpath and ev.registry_id != target_patch_reg_id:
-                    existing_basenames.append(Path(ev.relpath.replace("\\", "/")).name)
-
-        target_filename = choose_target_filename(
-            rule,
-            wo.category,
-            valid,
-            existing_basenames,
-            source_relpath=source_relpath,
-        )
-
-        raw_bytes = read_layer_bytes(layer_input, source_relpath)
-        content = read_layer_lines(layer_input, source_relpath, start_line, end_line).replace(
-            "\r\n", "\n"
-        )
-        local_vars: dict[str, str] = {}
-        if not cat_norm.startswith("common/scripted_variables") and not cat_norm.startswith("localisation"):
-            full_file_text = raw_bytes.decode("utf-8-sig", errors="replace")
-            local_vars = extract_referenced_local_vars(full_file_text, content)
-
-        if conflict is not None:
-            picked = pick_source_provenance(conflict.timeline, source_layer_idx)
-            if picked is not None:
-                rec_source_mod = picked.mod_name
-                rec_source_relpath = picked.relpath
-                source_registry_id = picked.registry_id
-                source_hash = picked.normalized_hash or ""
-            else:
-                rec_source_mod = source_mod
-                rec_source_relpath = source_relpath
-                source_registry_id = ""
-                source_hash = ""
-        else:
-            rec_source_mod = source_mod
-            rec_source_relpath = source_relpath
-            if not is_codex_patch_registry_id(layer_input.registry_id):
-                source_registry_id = layer_input.registry_id
-                source_hash = object_hash_in_layer(
-                    layer_input, source_relpath, wo.object_id, start_line
-                )
-            else:
-                source_registry_id = ""
-                source_hash = ""
-
-        entry_id = hashlib.sha256(
-            f"object:{wo.category}:{wo.object_id}".encode("utf-8")
-        ).hexdigest()[:16]
-        entry = PatchEntry(
-            entry_id=entry_id,
-            tier="object",
-            category=wo.category,
-            key=wo.object_id,
-            rule=rule,
-            conflict_id=wo.conflict_id,
-            source_mod=rec_source_mod,
-            source_relpath=rec_source_relpath,
-            target_filename=target_filename,
-            content_kind="text",
-            local_vars=local_vars,
-            content=content,
-            source_registry_id=source_registry_id,
-            source_hash=source_hash,
-        )
+        conflict = conflict_for_object(world_index, wo, compat_version)
+        entry, _ = build_patch_entry(world_index, valid, conflict, req.source_layer)
+        entry.conflict_id = wo.conflict_id
         with state._lock:
             saved = state.workspace.upsert_entry(valid, entry)
             patch_detail = state.workspace.get_patch(valid)
