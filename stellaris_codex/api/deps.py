@@ -89,6 +89,7 @@ def _serialize_conflict(
     resolution_fingerprint: str = "",
     accepted: bool = False,
     accepted_at: str | None = None,
+    expected: bool = False,
 ) -> dict[str, Any]:
     return {
         "conflict_id": c.conflict_id,
@@ -106,6 +107,7 @@ def _serialize_conflict(
         "resolution_fingerprint": resolution_fingerprint,
         "accepted": accepted,
         "accepted_at": accepted_at,
+        "expected": expected,
     }
 
 

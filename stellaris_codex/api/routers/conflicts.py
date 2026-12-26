@@ -22,13 +22,14 @@ from stellaris_codex.api.schemas import (
 )
 from stellaris_codex.api.state import CodexState
 from stellaris_codex.index.resolver import WorldIndex, read_layer_bytes, read_layer_lines
-from stellaris_codex.model.types import ConflictRecord, ProvenanceEntry
+from stellaris_codex.model.types import ConflictRecord, ModDescriptor, ProvenanceEntry
 from stellaris_codex.patch.smart_merge import build_merge_preview
 from stellaris_codex.playsets.triage import (
     _resolve_layer_registry_id,
     build_layer_reg_map,
     compute_conflict_fingerprint,
 )
+from stellaris_codex.validate.rules import match_dependency_name
 
 router = APIRouter()
 
@@ -101,6 +102,40 @@ def _winner_and_loser_tokens(
     return winner_reg, winner_tokens, loser_tokens
 
 
+def _declared_dependency_layers(
+    world_index: WorldIndex, descriptors: dict[str, ModDescriptor]
+) -> dict[int, set[int]]:
+    """Map each mod layer to the active layers its descriptor names as dependencies.
+
+    Loose word-overlap matches are left out: they can pick a different mod with a similar name.
+    """
+    layer_by_reg = {str(l.registry_id): int(l.layer_index) for l in world_index.layers if int(l.layer_index) > 0}
+    names: dict[str, list[str]] = {}
+    for reg_id in layer_by_reg:
+        if reg_id in descriptors:
+            names.setdefault(descriptors[reg_id].name, []).append(reg_id)
+
+    result: dict[int, set[int]] = {}
+    for reg_id, layer_index in layer_by_reg.items():
+        descriptor = descriptors.get(reg_id)
+        for dep_name in descriptor.dependencies if descriptor else ():
+            kind, matched = match_dependency_name(dep_name, names)
+            if kind in ("exact", "normalized"):
+                result.setdefault(layer_index, set()).update(layer_by_reg[m] for m in matched)
+    return result
+
+
+def _is_expected(c: ConflictRecord, dependency_layers: dict[int, set[int]]) -> bool:
+    """True when the winning mod declares a dependency on every mod it overrides.
+
+    A hint about intent only: the winner can still drop content the other mod needs.
+    """
+    if c.scope != "mod_conflict" or c.winner_layer not in dependency_layers:
+        return False
+    losers = {e.layer_index for e in c.timeline} - {0, c.winner_layer}
+    return bool(losers) and losers <= dependency_layers[c.winner_layer]
+
+
 def _matches_non_category_filters(
     c: ConflictRecord,
     filters: ConflictFilterPayload,
@@ -167,6 +202,7 @@ def _evaluate_conflicts(
     patched_map: dict[str, list[dict[str, Any]]],
     accepted_map: dict[str, dict[str, Any]],
     layer_reg_map: dict[int, str],
+    dependency_layers: dict[int, set[int]],
     filters: ConflictFilterPayload,
     *,
     include_accepted: bool = False,
@@ -210,6 +246,8 @@ def _evaluate_conflicts(
     matched_rows: list[tuple[ConflictRecord, str, bool, str | None]] = []
 
     for c in world_index.conflicts:
+        if filters.expected_only and not _is_expected(c, dependency_layers):
+            continue
         if not _matches_non_category_filters(
             c,
             filters,
@@ -259,6 +297,7 @@ def list_conflicts(
     search: str | None = Query(default=None),
     hide_identical: bool = Query(default=False),
     hide_patched: bool = Query(default=False),
+    expected_only: bool = Query(default=False),
     include_accepted: bool = Query(default=False),
     limit: int = Query(default=100, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
@@ -274,6 +313,7 @@ def list_conflicts(
             else {}
         )
         layer_reg_map = build_layer_reg_map(world_index.layers)
+        dependency_layers = _declared_dependency_layers(world_index, state.descriptor_map)
 
     filters = ConflictFilterPayload(
         scope=scope,
@@ -286,12 +326,14 @@ def list_conflicts(
         search=search,
         hide_identical=hide_identical,
         hide_patched=hide_patched,
+        expected_only=expected_only,
     )
     matched_rows, accepted_count, unaccepted_count, category_counts = _evaluate_conflicts(
         world_index,
         patched_map,
         accepted_map,
         layer_reg_map,
+        dependency_layers,
         filters,
         include_accepted=include_accepted,
     )
@@ -312,6 +354,7 @@ def list_conflicts(
                 resolution_fingerprint=fp,
                 accepted=is_acc,
                 accepted_at=acc_at,
+                expected=_is_expected(c, dependency_layers),
             )
             for c, fp, is_acc, acc_at in page
         ],
@@ -366,6 +409,7 @@ def accept_conflicts_endpoint(
                 patched_map,
                 accepted_map,
                 layer_reg_map,
+                _declared_dependency_layers(world_index, state.descriptor_map),
                 req.filters,
                 include_accepted=False,
             )
@@ -467,6 +511,7 @@ def unaccept_conflicts_endpoint(
                 patched_map,
                 accepted_map,
                 layer_reg_map,
+                _declared_dependency_layers(world_index, state.descriptor_map),
                 req.filters,
                 include_accepted=True,
             )

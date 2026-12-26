@@ -254,6 +254,7 @@ export interface ConflictRecordDto {
   resolution_fingerprint?: string;
   accepted?: boolean;
   accepted_at?: string | null;
+  expected?: boolean;
 }
 
 export interface CategoryCountDto {
@@ -294,6 +295,7 @@ export interface ConflictFilterPayload {
   search?: string | null;
   hide_identical?: boolean;
   hide_patched?: boolean;
+  expected_only?: boolean;
 }
 
 export type AcceptConflictsRequest =

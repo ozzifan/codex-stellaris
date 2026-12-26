@@ -350,6 +350,58 @@ describe("Conflict triage, filtering, guarded Flip Order modal, and Validate ign
     expect(onApplied).not.toHaveBeenCalled();
   });
 
+  it("marks expected conflicts and accepts only those when Expected only is on", async () => {
+    const plain = makeLoadOrderConflict();
+    const expected = { ...plain, conflict_id: "expected-1", key: "interface/expected.gui", expected: true };
+    vi.mocked(api.listConflicts).mockImplementation(async (params) => {
+      const items = params.expected_only ? [expected] : [plain, expected];
+      return {
+        total: items.length,
+        limit: 50,
+        offset: 0,
+        accepted_count: 0,
+        unaccepted_count: items.length,
+        category_counts: [],
+        items,
+      };
+    });
+    vi.mocked(api.acceptConflicts).mockResolvedValue({
+      playset_slug: "default",
+      accepted_added: 1,
+      total_accepted: 1,
+      added_fingerprints: ["fp"],
+    });
+
+    render(
+      <ConflictsView
+        mods={SAMPLE_MODS}
+        modFilter={null}
+        onModFilterChange={vi.fn()}
+        onSelectConflict={vi.fn()}
+        activePlaysetSlug="default"
+        onToast={vi.fn()}
+        onTriageChanged={vi.fn()}
+      />,
+    );
+
+    await screen.findByRole("button", { name: /Accept All Matching Filter \(2\)/i });
+    expect(screen.getAllByText("Expected")).toHaveLength(1);
+
+    fireEvent.click(screen.getByLabelText("Expected Only"));
+    fireEvent.click(await screen.findByRole("button", { name: /Accept All Matching Filter \(1\)/i }));
+    await waitFor(() =>
+      expect(api.acceptConflicts).toHaveBeenCalledWith(
+        expect.objectContaining({
+          accept_filtered: true,
+          filters: expect.objectContaining({ expected_only: true }),
+        }),
+      ),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Reset/i }));
+    expect(screen.getByLabelText("Expected Only")).not.toBeChecked();
+  });
+
   it("disables Accept All Matching Filter while the list reloads for a changed filter", async () => {
     const c1 = makeLoadOrderConflict();
     let release: (() => void) | null = null;

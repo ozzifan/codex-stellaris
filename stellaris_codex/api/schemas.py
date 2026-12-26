@@ -189,6 +189,7 @@ class ConflictFilterPayload(BaseModel):
     search: str | None = None
     hide_identical: bool = False
     hide_patched: bool = False
+    expected_only: bool = False
 
 
 class AcceptConflictsRequest(BaseModel):

@@ -29,6 +29,10 @@ export const RULE_OPTIONS: { value: string; label: string }[] = [
   { value: "UNKNOWN_DEFAULT", label: "UNKNOWN_DEFAULT" },
 ];
 
+export const EXPECTED_HINT =
+  "The winning mod lists every mod it overrides here as a dependency, so the override is probably intended. " +
+  "This is a hint, not a check: the winning version can still leave out content from the other mod.";
+
 export const PAGE_SIZE_OPTIONS = [25, 50, 100] as const;
 
 const COMMON_CATEGORIES = [
@@ -76,6 +80,8 @@ interface ConflictFilterBarProps {
   onHideIdenticalChange: (val: boolean) => void;
   hidePatched: boolean;
   onHidePatchedChange: (val: boolean) => void;
+  expectedOnly: boolean;
+  onExpectedOnlyChange: (val: boolean) => void;
   includeAccepted: boolean;
   onIncludeAcceptedChange: (val: boolean) => void;
   acceptedCount: number;
@@ -111,6 +117,8 @@ export function ConflictFilterBar({
   onHideIdenticalChange,
   hidePatched,
   onHidePatchedChange,
+  expectedOnly,
+  onExpectedOnlyChange,
   includeAccepted,
   onIncludeAcceptedChange,
   acceptedCount,
@@ -161,6 +169,19 @@ export function ConflictFilterBar({
               className="h-3.5 w-3.5 rounded border-slate-600 bg-slate-950 text-cyan-500 focus:ring-cyan-500"
             />
             Hide Patched
+          </label>
+
+          <label
+            title={EXPECTED_HINT}
+            className="flex cursor-pointer items-center gap-2 text-xs text-slate-300 select-none"
+          >
+            <input
+              type="checkbox"
+              checked={expectedOnly}
+              onChange={(e) => onExpectedOnlyChange(e.target.checked)}
+              className="h-3.5 w-3.5 rounded border-slate-600 bg-slate-950 text-cyan-500 focus:ring-cyan-500"
+            />
+            Expected Only
           </label>
 
           <button

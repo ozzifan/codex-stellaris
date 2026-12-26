@@ -66,6 +66,7 @@ export function ConflictsView({
   const [debouncedSearch, setDebouncedSearch] = useState<string>("");
   const [hideIdentical, setHideIdentical] = useState<boolean>(true);
   const [hidePatched, setHidePatched] = useState<boolean>(false);
+  const [expectedOnly, setExpectedOnly] = useState<boolean>(false);
   const [includeAccepted, setIncludeAccepted] = useState<boolean>(false);
   const [pageSize, setPageSize] = useState<number>(50);
   const [offset, setOffset] = useState<number>(0);
@@ -95,6 +96,7 @@ export function ConflictsView({
     debouncedSearch,
     hideIdentical,
     hidePatched,
+    expectedOnly,
     includeAccepted,
   ]);
   const prevFilterSignatureRef = useRef(filterSignature);
@@ -157,6 +159,7 @@ export function ConflictsView({
         search: debouncedSearch || undefined,
         hide_identical: hideIdentical,
         hide_patched: hidePatched,
+        expected_only: expectedOnly,
         include_accepted: includeAccepted,
         limit: pageSize,
         offset,
@@ -223,6 +226,7 @@ export function ConflictsView({
     debouncedSearch,
     hideIdentical,
     hidePatched,
+    expectedOnly,
     includeAccepted,
     pageSize,
     offset,
@@ -252,6 +256,7 @@ export function ConflictsView({
       search: debouncedSearch || null,
       hide_identical: hideIdentical,
       hide_patched: hidePatched,
+      expected_only: expectedOnly,
     }),
     [
       scope,
@@ -264,6 +269,7 @@ export function ConflictsView({
       debouncedSearch,
       hideIdentical,
       hidePatched,
+      expectedOnly,
     ],
   );
 
@@ -278,6 +284,7 @@ export function ConflictsView({
     modFilter !== null ||
     !hideIdentical ||
     hidePatched ||
+    expectedOnly ||
     includeAccepted;
 
   const clearSelection = () => {
@@ -296,6 +303,7 @@ export function ConflictsView({
     setDebouncedSearch("");
     setHideIdentical(true);
     setHidePatched(false);
+    setExpectedOnly(false);
     setIncludeAccepted(false);
     setOffset(0);
     clearSelection();
@@ -585,6 +593,12 @@ export function ConflictsView({
         hidePatched={hidePatched}
         onHidePatchedChange={(val) => {
           setHidePatched(val);
+          setOffset(0);
+          clearSelection();
+        }}
+        expectedOnly={expectedOnly}
+        onExpectedOnlyChange={(val) => {
+          setExpectedOnly(val);
           setOffset(0);
           clearSelection();
         }}

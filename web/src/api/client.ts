@@ -351,6 +351,7 @@ export const api = {
     search?: string;
     hide_identical?: boolean;
     hide_patched?: boolean;
+    expected_only?: boolean;
     include_accepted?: boolean;
     limit?: number;
     offset?: number;
@@ -370,6 +371,7 @@ export const api = {
     if (params.hide_patched !== undefined) {
       qs.set("hide_patched", params.hide_patched ? "true" : "false");
     }
+    if (params.expected_only) qs.set("expected_only", "true");
     if (params.include_accepted !== undefined) {
       qs.set("include_accepted", params.include_accepted ? "true" : "false");
     }
