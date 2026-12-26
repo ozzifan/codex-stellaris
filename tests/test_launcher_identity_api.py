@@ -301,3 +301,13 @@ def test_choice_for_a_linked_playset_is_ignored(env: Env):
     env.apply("mine", "ps-1")
     assert env.apply("mine", "new")["playset_id"] == "ps-1"
     assert env.names() == {"ps-1": SAME_NAME}
+
+
+def test_exported_and_imported_copy_is_not_linked(env: Env):
+    env.add("mine")
+    env.apply("mine", "ps-1")
+    exported = env.client.get("/api/playsets/mine/export/json").json()["export"]
+    res = env.client.post("/api/playsets/import/json", json={"data": exported, "slug": "copy"})
+    assert res.status_code == 200, res.text
+    assert env.linked_id("copy") is None
+    assert env.apply("mine")["playset_id"] == "ps-1"
