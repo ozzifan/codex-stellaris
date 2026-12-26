@@ -104,6 +104,33 @@ def test_active_playset_damaged_while_running_is_named(tmp_path: Path, content: 
     assert path.read_bytes() == content
 
 
+@pytest.mark.parametrize("content", [BAD, b"[]", b'{"slug": "good", "items": [1]}', b"\xff\xfe"])
+def test_using_a_damaged_playset_or_snapshot_names_the_file(tmp_path: Path, content: bytes) -> None:
+    client = _client(tmp_path)
+    assert client.post("/api/playsets", json={"name": "Good", "slug": "good"}).status_code == 200
+    made = client.post("/api/playsets/good/snapshots", json={})
+    assert made.status_code == 200
+    root = tmp_path / "data" / "playsets"
+    snapshot = next(p for p in root.rglob("*.json") if p.parent != root)
+    snapshot.write_bytes(content)
+    restored = client.post(f"/api/playsets/good/snapshots/{snapshot.stem}/restore")
+    assert restored.status_code >= 400
+    assert snapshot.name in restored.json()["detail"]
+
+    path = root / "good.json"
+    path.write_bytes(content)
+    for method, url, body in [
+        ("GET", "/api/playsets/good", None),
+        ("PUT", "/api/playsets/good", {"items": []}),
+        ("POST", "/api/playsets/good/activate", None),
+        ("POST", "/api/playsets/good/snapshots", {}),
+    ]:
+        response = client.request(method, url, json=body)
+        assert response.status_code >= 400
+        assert "good.json" in response.json()["detail"], url
+    assert path.read_bytes() == content
+
+
 def test_startup_import_leaves_a_damaged_default_playset(tmp_path: Path) -> None:
     game, user = _dirs(tmp_path)
     (user / "dlc_load.json").write_text(

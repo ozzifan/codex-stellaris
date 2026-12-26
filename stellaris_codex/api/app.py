@@ -24,6 +24,7 @@ from stellaris_codex.api.routers import (
 from stellaris_codex.api.state import CodexState, IndexingProgress
 from stellaris_codex.model.types import StellarisPaths
 from stellaris_codex.playsets.paradox_sync import get_paradox_process_status
+from stellaris_codex.playsets.store import DamagedPlaysetFileError
 
 __all__ = [
     "CodexState",
@@ -69,6 +70,10 @@ def create_app(
     app.state._paradox_cache_lock = threading.Lock()
     app.state._paradox_cache_ts = 0.0
     app.state._paradox_cache_val = None
+
+    @app.exception_handler(DamagedPlaysetFileError)
+    async def damaged_playset_file(_request: Request, exc: DamagedPlaysetFileError) -> JSONResponse:
+        return JSONResponse({"detail": str(exc)}, status_code=500)
 
     @app.middleware("http")
     async def _readiness_gate(request: Request, call_next):

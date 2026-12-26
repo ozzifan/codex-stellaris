@@ -314,6 +314,17 @@ def find_unreadable(
     return bad
 
 
+class DamagedPlaysetFileError(ValueError):
+    """A playset or snapshot file exists but cannot be read. The file is never overwritten."""
+
+
+def _load_file(path: Path, parse: Callable[[Any], _T]) -> _T:
+    try:
+        return parse(json.loads(path.read_text(encoding="utf-8")))
+    except (ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise DamagedPlaysetFileError(f"The file is damaged and was left as it is: {path}") from exc
+
+
 class PlaysetStore:
     """JSON-backed storage for Codex playsets."""
 
@@ -345,11 +356,7 @@ class PlaysetStore:
         path = self.root / f"{slug}.json"
         if not path.is_file():
             raise FileNotFoundError(f"Playset not found: {slug}")
-        data = json.loads(path.read_text(encoding="utf-8"))
-        try:
-            return _playset_from_dict(data)
-        except (KeyError, TypeError, AttributeError) as exc:
-            raise ValueError(f"Playset file is damaged: {path}") from exc
+        return _load_file(path, _playset_from_dict)
 
     def save_playset(self, playset: Playset, create_auto_snapshot: bool = True) -> Path:
         validate_slug(playset.slug)
@@ -447,8 +454,7 @@ class PlaysetStore:
         path = self._snapshots_dir(slug) / f"{snapshot_id}.json"
         if not path.is_file():
             raise FileNotFoundError(f"Snapshot not found: {slug}/{snapshot_id}")
-        data = json.loads(path.read_text(encoding="utf-8"))
-        return _snapshot_from_dict(data)
+        return _load_file(path, _snapshot_from_dict)
 
     def create_snapshot(
         self,
