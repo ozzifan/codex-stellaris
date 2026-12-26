@@ -5,7 +5,7 @@
 **Workflow Kind:** `feature`
 **Parent Project:** Codex: Stellaris (`stellaris_codex`)
 **Proposal:** SC-P01 (approved 2026-12-26)
-**Status:** waiting for the maintainer's approval
+**Status:** approved by the maintainer on 2026-12-26
 
 ---
 
