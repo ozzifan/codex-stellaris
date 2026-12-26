@@ -658,7 +658,7 @@ class ModRecordStore:
 
     def _load_internal(self) -> LoadedModRecords:
         try:
-            raw_text = self._read_text_with_retry()
+            return _parse_and_validate_text(self._read_text_with_retry())
         except FileNotFoundError:
             return _empty_loaded()
         except _CorruptFileError as exc:
@@ -666,37 +666,11 @@ class ModRecordStore:
                 return _empty_loaded([f"Corrupt {MOD_RECORDS_FILENAME} ignored (read-only): {exc}"])
             with self._file_lock():
                 try:
-                    raw_text = self._read_text_with_retry()
+                    return _parse_and_validate_text(self._read_text_with_retry())
                 except FileNotFoundError:
                     return _empty_loaded(
                         [f"Corrupt {MOD_RECORDS_FILENAME} was already quarantined by another process."]
                     )
-                except _CorruptFileError as re_exc:
-                    warning = self._quarantine_file_locked(str(re_exc))
-                    return _empty_loaded([warning])
-                try:
-                    return _parse_and_validate_text(raw_text)
-                except _CorruptFileError as re_exc:
-                    warning = self._quarantine_file_locked(str(re_exc))
-                    return _empty_loaded([warning])
-
-        try:
-            return _parse_and_validate_text(raw_text)
-        except _CorruptFileError as exc:
-            if self.read_only:
-                return _empty_loaded([f"Corrupt {MOD_RECORDS_FILENAME} ignored (read-only): {exc}"])
-            with self._file_lock():
-                try:
-                    raw_text = self._read_text_with_retry()
-                except FileNotFoundError:
-                    return _empty_loaded(
-                        [f"Corrupt {MOD_RECORDS_FILENAME} was already quarantined by another process."]
-                    )
-                except _CorruptFileError as re_exc:
-                    warning = self._quarantine_file_locked(str(re_exc))
-                    return _empty_loaded([warning])
-                try:
-                    return _parse_and_validate_text(raw_text)
                 except _CorruptFileError as re_exc:
                     warning = self._quarantine_file_locked(str(re_exc))
                     return _empty_loaded([warning])

@@ -2,7 +2,9 @@
 
 This repository uses Claude to help maintain it, through Anthropic's official
 [Claude Code GitHub Action](https://github.com/anthropics/claude-code-action).
-Claude suggests and drafts; the maintainer merges and publishes.
+Claude suggests and drafts; the maintainer publishes. Feature PRs run by the
+maintainer's Project Supervisor are merged by it once CI and the Claude review
+pass (see [`review-process.md`](review-process.md)); the maintainer merges the rest.
 
 | Workflow | Runs when | What it does | Can it change code? |
 |---|---|---|---|

@@ -27,6 +27,7 @@ from stellaris_codex.validate.script_impact import (
     analyze_script_impact,
     overlay_script_impact_triage,
     script_impact_evidence_hash,
+    unscanned_script_impact_report,
 )
 from stellaris_codex.validate.whatif import (
     WhatIfAddMod,
@@ -265,29 +266,7 @@ def validate_script_impact_cached(
                 ignored_map,
                 include_ignored=include_ignored,
             )
-    return {
-        "scanned": False,
-        "playset_slug": playset_slug,
-        "generated_at": "",
-        "elapsed_ms": 0,
-        "affected_mod_count": 0,
-        "scanned_file_count": 0,
-        "truncated": False,
-        "total_findings": 0,
-        "ignored_count": 0,
-        "summary": {
-            "total": 0,
-            "errors": 0,
-            "warnings": 0,
-            "infos": 0,
-            "missing_reference": 0,
-            "broken_reference": 0,
-            "dropped_producer": 0,
-            "overridden_dependency": 0,
-        },
-        "override_groups": [],
-        "findings": [],
-    }
+    return overlay_script_impact_triage(unscanned_script_impact_report(playset_slug), {})
 
 
 @router.post("/api/validate/script-impact/scan")

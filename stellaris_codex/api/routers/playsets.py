@@ -807,7 +807,8 @@ def _snapshot_reorder_inputs(state: CodexState) -> _ReorderResolveInputs:
 def _resolve_playset_world_index(inputs: _ReorderResolveInputs, playset: Playset) -> WorldIndex:
     """Resolve `playset` from snapshotted inputs. Newly built manifests stay in `inputs` only."""
     # On-disk layer caches are Codex-owned and safe to write (skipped in read-only mode);
-    # only the in-memory shared state is left untouched.
+    # the shared in-memory manifests are left untouched. The live digest cache is shared and
+    # gains entries here.
     cache_kwargs: dict[str, Any] = {"write_cache": False} if inputs.read_only else {}
     vanilla_manifest = inputs.vanilla_manifest
     if vanilla_manifest is None:

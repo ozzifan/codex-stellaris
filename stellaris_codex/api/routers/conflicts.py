@@ -559,7 +559,9 @@ def get_conflict_merge_preview(
     right_layer: int = Query(...),
     state: CodexState = Depends(get_codex_state),
 ) -> MergePreviewResponse:
-    conflict = next((c for c in state.world_index.conflicts if c.conflict_id == conflict_id), None)
+    with state._lock:
+        world_index = state.world_index
+    conflict = next((c for c in world_index.conflicts if c.conflict_id == conflict_id), None)
     if conflict is None:
         raise HTTPException(status_code=404, detail=f"Conflict not found: {conflict_id}")
 
@@ -570,7 +572,7 @@ def get_conflict_merge_preview(
             detail="Requested left_layer or right_layer does not participate in this conflict.",
         )
 
-    layer_by_idx = {l.layer_index: l for l in state.world_index.layers}
+    layer_by_idx = {l.layer_index: l for l in world_index.layers}
     left_entry = entry_by_layer[left_layer]
     right_entry = entry_by_layer[right_layer]
 

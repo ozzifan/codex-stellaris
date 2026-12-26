@@ -109,7 +109,8 @@ In folders where every block is named after its type (such as `weapon_component_
 
 - **Python:** 3.11 or newer
 - **Runtime dependencies** (declared in `pyproject.toml`): `fastapi>=0.115`, `uvicorn>=0.30`, `httpx>=0.27`, `psutil>=5.9`
-- **Dev dependencies** (`[dev]`): `pytest>=8.0`, `ruff>=0.4`
+- **Dev dependencies** (`[dev]`): `packaging>=23`, `pytest>=8.0`, `ruff>=0.8`
+- **Git:** required for the Patch Builder, which keeps each patch in its own Git repository
 - **Optional (UI development only):** Node.js 20+ and npm (only needed if you modify `web/`)
 
 Install in editable mode from the repository root:
@@ -204,7 +205,8 @@ run.py / stellaris_codex/__main__.py
   ├── catalog/               # loca.py, categories.py, parser.py, tech_tree.py (Encyclopedia & Tech Whiteboard)
   ├── patch/                 # entry_builder.py, materializer.py, smart_merge.py, workspace.py, deploy.py (Git-backed Patch Builder & Smart Merge)
   ├── validate/              # rules.py, baseline.py, candidates.py, whatif.py, script_impact.py, script_docs.py, script_check.py (Audit, What-If, Script Impact & Script Docs)
-  ├── api/app.py             # FastAPI REST endpoints & SPA static serving
+  ├── api/app.py             # FastAPI app, security middleware & SPA static serving
+  ├── api/routers/           # REST endpoints
   └── static/                # Pre-built Vite/React/Tailwind production bundle
 web/                         # React + TypeScript + Tailwind frontend source
 tests/                       # Pytest unit and FastAPI integration suite

@@ -9,6 +9,7 @@ import pytest
 from stellaris_codex import cli
 from stellaris_codex.cli import main as cli_main
 from stellaris_codex.model.types import StellarisPaths
+from stellaris_codex.validate.baseline import BaselineReport
 
 
 def _dummy_paths(tmp_path: Path) -> StellarisPaths:
@@ -199,6 +200,10 @@ def test_cli_check_and_validate_stay_synchronous(tmp_path: Path, monkeypatch, ca
             self.acf_installed_times = {}
             self.acf_latest_times = {}
             self.steam_client = SimpleNamespace(cached_items=dict)
+            self.triage_store = SimpleNamespace(ignored_findings_map=lambda slug, source: {})
+
+        def effective_game_version(self):
+            return None
 
         def status_payload(self):
             return {
@@ -225,7 +230,7 @@ def test_cli_check_and_validate_stay_synchronous(tmp_path: Path, monkeypatch, ca
     def fake_audit(**kwargs):
         audit_calls.append(kwargs)
         return (
-            SimpleNamespace(summary={"health_score": 100, "errors": 0, "warnings": 0, "infos": 0}, findings=[]),
+            BaselineReport(summary={}, counts_by_code={}),
             None,
         )
 

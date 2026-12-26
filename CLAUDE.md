@@ -31,9 +31,11 @@ React/TypeScript frontend (`web/`) whose built bundle is committed in
 - A version-bump pull request also renames `## [Unreleased]` in
   `docs/steam-changenotes.md` to the new version and makes that short Steam note
   (Steam formatting tags, plain player-facing words) match the CHANGELOG.
-- Work on a branch and open a pull request; never push to `main`.
+- Work on a branch and open a pull request; never push to `main`. Under Project
+  Supervisor, or when the maintainer asks for a local merge, do not push or open
+  a pull request.
 
-How features are planned, built and reviewed (roles, draft PRs, the
+How features are planned, built and reviewed (roles, the supervised and manual PR paths, the
 final-acceptance review checklist, safe real-game testing) is in
 `docs/review-process.md`. When asked for a final-acceptance review, follow it:
 read the spec, plan and plan-review notes first, and write findings up for the

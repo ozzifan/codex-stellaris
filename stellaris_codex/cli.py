@@ -226,11 +226,7 @@ def _run_cli(args: argparse.Namespace, paths) -> int:
         active_ps = state.get_active_playset()
         steam_items = state.steam_client.cached_items()
 
-        game_version = (
-            state.effective_game_version()
-            if hasattr(state, "effective_game_version")
-            else state.paths.game_version
-        )
+        game_version = state.effective_game_version()
         acyclic_links, link_warnings = state.load_acyclic_links_safe()
         for warn in link_warnings:
             print(f"Link warning: {warn}")
@@ -258,23 +254,12 @@ def _run_cli(args: argparse.Namespace, paths) -> int:
             write_cache=False,
         )
 
-        triage_store = getattr(state, "triage_store", None)
         ignored_map = (
-            triage_store.ignored_findings_map(active_ps.slug, source="baseline")
-            if (triage_store is not None and active_ps is not None)
+            state.triage_store.ignored_findings_map(active_ps.slug, source="baseline")
+            if active_ps is not None
             else {}
         )
-        if hasattr(report, "error_log_mtime"):
-            overlaid = overlay_baseline_triage(report, ignored_map, include_ignored=False)
-        else:
-            overlaid = {
-                "summary": dict(report.summary),
-                "ignored_count": 0,
-                "findings": [
-                    f if isinstance(f, dict) else {"severity": f.severity, "code": f.code, "title": f.title}
-                    for f in report.findings
-                ],
-            }
+        overlaid = overlay_baseline_triage(report, ignored_map, include_ignored=False)
 
         s = overlaid["summary"]
         ignored_suffix = f", ignored={overlaid['ignored_count']}" if overlaid["ignored_count"] > 0 else ""
