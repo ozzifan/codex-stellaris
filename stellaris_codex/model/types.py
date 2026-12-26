@@ -65,6 +65,7 @@ class Playset:
     updated_at: str
     items: list[PlaysetItem] = field(default_factory=list)
     missing_dep_override_patch_ids: list[str] = field(default_factory=list)
+    launcher_playset_id: str | None = None  # the row in launcher-v2.sqlite this playset is applied to
 
 
 @dataclass(frozen=True)

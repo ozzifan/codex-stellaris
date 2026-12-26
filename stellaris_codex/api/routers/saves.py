@@ -17,6 +17,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from stellaris_codex.api.deps import (
     _utc_now_iso,
     get_codex_state,
+    remember_launcher_playset,
     resolve_paradox_status_fn,
 )
 from stellaris_codex.api.routers.mod_records import enforce_links_and_save
@@ -32,6 +33,7 @@ from stellaris_codex.playsets.paradox_sync import (
     ParadoxRunningError,
     SchemaMismatchError,
     apply_playset_to_paradox,
+    find_launcher_playset,
 )
 from stellaris_codex.playsets.saves import (
     CampaignRecord,
@@ -549,7 +551,18 @@ def resume_campaign(
 
             # Step 2: apply playset to Paradox Launcher
             current_step = "applying playset to Paradox Launcher"
-            apply_result = apply_playset_to_paradox(restored_ps, user_dir)
+            launcher_id, matches = find_launcher_playset(
+                restored_ps, user_dir, state.store.claimed_launcher_ids(restored_ps.slug)
+            )
+            apply_result = apply_playset_to_paradox(
+                restored_ps, user_dir, launcher_playset_id=launcher_id
+            )
+            remember_launcher_playset(state, restored_ps, apply_result)
+            if matches:
+                resp["warnings"].append(
+                    "Created a separate launcher playset, because Codex does not know whether "
+                    f'it created the existing one named "{restored_ps.name}".'
+                )
             resp["warnings"].extend(apply_result.get("warnings", []))
             applied = True
 

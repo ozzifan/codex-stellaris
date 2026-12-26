@@ -91,6 +91,7 @@ def _playset_from_dict(raw: dict[str, Any]) -> Playset:
         if isinstance(raw_overrides, list)
         else []
     )
+    launcher_id = raw.get("launcher_playset_id")
     return Playset(
         slug=slug,
         name=str(raw.get("name", slug)),
@@ -98,6 +99,7 @@ def _playset_from_dict(raw: dict[str, Any]) -> Playset:
         updated_at=str(raw.get("updated_at", "")),
         items=items,
         missing_dep_override_patch_ids=overrides,
+        launcher_playset_id=launcher_id if isinstance(launcher_id, str) and launcher_id else None,
     )
 
 
@@ -340,6 +342,14 @@ class PlaysetStore:
             return []
         return _read_json_dir(self.root, _playset_from_dict)
 
+    def claimed_launcher_ids(self, except_slug: str) -> set[str]:
+        """Launcher playset ids that the other readable playsets are linked to."""
+        return {
+            ps.launcher_playset_id
+            for ps in self.list_playsets()
+            if ps.slug != except_slug and ps.launcher_playset_id
+        }
+
     def unreadable_files(self) -> list[Path]:
         """Playset and snapshot files that the lists skip because they cannot be read."""
 
@@ -496,6 +506,7 @@ class PlaysetStore:
             updated_at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             items=[PlaysetItem(**asdict(item)) for item in target.items],
             missing_dep_override_patch_ids=list(current.missing_dep_override_patch_ids),
+            launcher_playset_id=current.launcher_playset_id,
         )
         self.save_playset(restored, create_auto_snapshot=False)
         return restored

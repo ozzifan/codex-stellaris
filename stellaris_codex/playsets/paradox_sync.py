@@ -7,6 +7,7 @@ import shutil
 import sqlite3
 import time
 import uuid
+from collections.abc import Collection
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -159,6 +160,49 @@ def _check_sqlite_schema(con: sqlite3.Connection) -> None:
             )
 
 
+def _live_playsets(con: sqlite3.Connection) -> list[tuple[str, str]]:
+    """(id, name) of the launcher playsets that were not removed, oldest first."""
+    columns = {row[1] for row in con.execute("PRAGMA table_info(playsets)")}
+    live = []
+    if "isRemoved" in columns:
+        live.append("NOT COALESCE(isRemoved, 0)")
+    if "state" in columns:
+        live.append("COALESCE(state, '') <> 'removedByUser'")
+    where = f"WHERE {' AND '.join(live)}" if live else ""
+    rows = con.execute(f"SELECT id, name FROM playsets {where} ORDER BY createdOn, id")
+    return [(str(row[0]), str(row[1])) for row in rows]
+
+
+def find_launcher_playset(
+    playset: Playset, user_dir: Path, claimed_ids: Collection[str]
+) -> tuple[str | None, list[dict[str, Any]]]:
+    """Return the linked launcher playset's id, or the unclaimed ones that share the name.
+
+    `claimed_ids` are the launcher playsets that other Codex playsets are linked to. Only reads.
+    """
+    db_path = Path(user_dir) / "launcher-v2.sqlite"
+    if not db_path.is_file():
+        return None, []
+    con = sqlite3.connect(db_path)
+    try:
+        _check_sqlite_schema(con)
+        free = [(pid, name) for pid, name in _live_playsets(con) if pid not in claimed_ids]
+    finally:
+        con.close()
+    if playset.launcher_playset_id in {pid for pid, _ in free}:
+        return playset.launcher_playset_id, []
+    details = {str(row["id"]): row for row in list_sqlite_playsets(user_dir)}
+    return None, [
+        {
+            "id": pid,
+            "mod_count": details[pid]["mod_count"],
+            "created_on": details[pid]["created_on"],
+        }
+        for pid, name in free
+        if name == playset.name
+    ]
+
+
 def list_sqlite_playsets(user_dir: Path) -> list[dict[str, Any]]:
     """List playsets stored in Paradox Launcher's launcher-v2.sqlite."""
     db_path = Path(user_dir) / "launcher-v2.sqlite"
@@ -245,6 +289,7 @@ def import_from_sqlite(
         source="paradox:sqlite",
         updated_at=updated_at,
         items=drop_duplicate_mods(items),
+        launcher_playset_id=str(target_id),
     )
 
 
@@ -303,8 +348,14 @@ def apply_playset_to_paradox(
     playset: Playset,
     user_dir: Path,
     force_check_processes: bool = True,
+    *,
+    launcher_playset_id: str | None = None,
 ) -> dict[str, Any]:
-    """Safely apply a playset to dlc_load.json and launcher-v2.sqlite with process & schema guards."""
+    """Safely apply a playset to dlc_load.json and launcher-v2.sqlite with process & schema guards.
+
+    Writes to the launcher playset `launcher_playset_id`, or to a new one when that is None or was
+    removed. Playsets that only share the name are left alone; see `find_launcher_playset`.
+    """
     user_dir = Path(user_dir)
     if force_check_processes:
         status = get_paradox_process_status()
@@ -359,17 +410,14 @@ def apply_playset_to_paradox(
         try:
             con.execute("BEGIN")
             now_ms = int(time.time() * 1000)
-            row = con.execute(
-                "SELECT id FROM playsets WHERE name = ?",
-                (playset.name,),
-            ).fetchone()
+            live_ids = {pid for pid, _ in _live_playsets(con)}
 
             con.execute("UPDATE playsets SET isActive = 0")
-            if row is not None:
-                playset_id = str(row[0])
+            if launcher_playset_id in live_ids:
+                playset_id = launcher_playset_id
                 con.execute(
-                    "UPDATE playsets SET isActive = 1, loadOrder = ? WHERE id = ?",
-                    ("custom", playset_id),
+                    "UPDATE playsets SET name = ?, isActive = 1, loadOrder = ? WHERE id = ?",
+                    (playset.name, "custom", playset_id),
                 )
             else:
                 playset_id = str(uuid.uuid4())

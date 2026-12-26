@@ -15,10 +15,12 @@ from stellaris_codex.api.deps import (
     _validate_slug_or_400,
     _validate_snapshot_id_or_400,
     get_codex_state,
+    remember_launcher_playset,
     resolve_paradox_status_fn,
 )
 from stellaris_codex.api.routers.mod_records import enforce_links_and_save
 from stellaris_codex.api.schemas import (
+    ApplyPlaysetRequest,
     ApplyPlaysetResponse,
     CreatePlaysetRequest,
     CreateSnapshotRequest,
@@ -45,6 +47,7 @@ from stellaris_codex.playsets.paradox_sync import (
     ParadoxRunningError,
     SchemaMismatchError,
     apply_playset_to_paradox,
+    find_launcher_playset,
     import_from_dlc_load,
     import_from_sqlite,
     list_sqlite_playsets,
@@ -245,6 +248,8 @@ def import_paradox_playset(
                 if req.name:
                     ps.name = req.name
                 ps.slug = state._unique_slug(ps.name, req.slug)
+                if ps.launcher_playset_id in state.store.claimed_launcher_ids(ps.slug):
+                    ps.launcher_playset_id = None  # the first copy keeps the link
             elif source == "dlc_load":
                 name = req.name or "Imported dlc_load"
                 slug = state._unique_slug(name, req.slug)
@@ -518,7 +523,11 @@ def export_json_playset(
 
 
 @router.post("/api/playsets/{slug}/apply", response_model=ApplyPlaysetResponse)
-def apply_playset(slug: str, state: CodexState = Depends(get_codex_state)) -> dict[str, Any]:
+def apply_playset(
+    slug: str,
+    req: ApplyPlaysetRequest | None = None,
+    state: CodexState = Depends(get_codex_state),
+) -> dict[str, Any]:
     valid = _validate_slug_or_400(slug)
     user_dir = state.paths.user_dir
     if user_dir is None:
@@ -563,6 +572,19 @@ def apply_playset(slug: str, state: CodexState = Depends(get_codex_state)) -> di
                 detail="Cannot apply playset while Stellaris or Paradox Launcher is running.",
             )
 
+        try:
+            launcher_id, matches = find_launcher_playset(
+                ps, user_dir, state.store.claimed_launcher_ids(ps.slug)
+            )
+        except SchemaMismatchError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        if matches:
+            choice = req.launcher_choice if req is not None else None
+            if choice in {m["id"] for m in matches}:
+                launcher_id = choice
+            elif choice != "new":
+                return {"applied": False, "enabled_count": 0, "launcher_matches": matches}
+
         ps, link_moves, link_warnings = enforce_links_and_save(
             state,
             ps,
@@ -571,13 +593,14 @@ def apply_playset(slug: str, state: CodexState = Depends(get_codex_state)) -> di
         )
 
         try:
-            apply_result = apply_playset_to_paradox(ps, user_dir)
+            apply_result = apply_playset_to_paradox(ps, user_dir, launcher_playset_id=launcher_id)
         except ParadoxRunningError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except SchemaMismatchError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+        remember_launcher_playset(state, ps, apply_result)
 
         try:
             records_data = state.campaign_store.load()
