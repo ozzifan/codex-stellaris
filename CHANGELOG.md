@@ -14,6 +14,7 @@ All notable changes to **Codex: Stellaris** will be documented in this file.
 - **Patch Builder sidebar grouping, pending count, and stable card positions (`App.tsx`, `PatchBuilderView.tsx`):** Group patches into **Not Deployed**, **Unpublished Changes**, **Deployed, not in playset**, and **Deployed** (omitting empty groups, sorted alphabetically by name within each group, with count headings) and auto-select the top sorted patch. Keep card positions frozen after in-place actions (**Deploy**, **Redeploy**, **Undeploy**, **Save & Commit**, **Revert**, **Restore**) until the user leaves and reopens the tab or switches the active playset, while still updating badges and buttons immediately in place and inserting brand-new patches at the top of their live group. Include undeployed patches (`!p.deployed`) alongside `needs_deploy` patches in the **Patch Builder** tab's `N pending` badge.
 
 ### Fixed
+- Dependency names in Chinese, Cyrillic and other non-Latin scripts are compared in full. Before, only their Latin letters and digits counted, so Validate and Fix Late Deps could take an unrelated mod for the dependency or miss the right one.
 - If the only playset file is damaged, starting Codex no longer replaces it with the launcher's load order; the import gets its own name.
 - The tech whiteboard refuses to change a technology that the patch overrides with a full file, instead of moving that override to a wrong folder.
 - Restoring the whole patch folder from Git history is undone cleanly when Git fails partway.
