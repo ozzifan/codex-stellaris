@@ -14,6 +14,10 @@ All notable changes to **Codex: Stellaris** will be documented in this file.
 - If the only playset file is damaged, starting Codex no longer replaces it with the launcher's load order; the import gets its own name.
 - The tech whiteboard refuses to change a technology that the patch overrides with a full file, instead of moving that override to a wrong folder.
 - Restoring the whole patch folder from Git history is undone cleanly when Git fails partway.
+- Renaming a separator or moving a mod by position stays with its row when the list changes while the box is open.
+- A new playset shows up in the list even when switching to it fails.
+- Reverting a commit from one patch's history no longer reverts other patches that the commit changed; it is refused, and the question under All Patches says that every touched patch is reverted.
+- A patch with two binary files, or a binary and a text file, for one path is refused instead of one silently winning.
 - A patch in which several full-file entries claim the same path can be repaired by deleting them one at a time.
 - Keyboard and screen-reader access: mod rows open with Enter; patch cards, commits, encyclopedia layers and whiteboard cards are real buttons; staged rows in Compare have move up and down buttons; the Launch and target-version menus close with Escape or an outside click; icon buttons and inputs have names.
 - Moving the pointer over the tech whiteboard, or scrolling it, no longer redraws every card.

@@ -788,6 +788,8 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
       const msg = err instanceof ApiError ? err.detail : "Failed to create playset.";
       if (!playsetCreated) return msg;
       showToast("err", msg);
+      // The playset exists, so the list must show it. The error above already says what failed.
+      await refreshAll().catch(() => undefined);
     } finally {
       setBusyAction(null);
     }

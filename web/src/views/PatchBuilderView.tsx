@@ -702,7 +702,7 @@ export function PatchBuilderView({
   };
 
   const handleRevertOrRestore = async (sha: string, mode: "revert" | "restore") => {
-    const scopeSlug = mode === "restore" && historyScope === "selected" ? selectedSlug : null;
+    const scopeSlug = historyScope === "selected" ? selectedSlug : null;
     if (mode === "restore" && !scopeSlug) {
       const confirmed = window.confirm(
         `Restore ENTIRE codex_patches/ tree to commit ${sha.slice(0, 7)}?\n\nThis will revert all patches in the workspace to their state at that commit (creating a new restore commit).`,
@@ -715,7 +715,7 @@ export function PatchBuilderView({
       if (!confirmed) return;
     } else if (
       !window.confirm(
-        `Revert commit ${sha.slice(0, 7)}?\n\nThis will undo that commit's changes (creating a new revert commit).`,
+        `Revert commit ${sha.slice(0, 7)}?\n\nThis will undo that commit's changes${scopeSlug ? ` to "${scopeSlug}"` : " in every patch it touched"} (creating a new revert commit).`,
       )
     ) {
       return;

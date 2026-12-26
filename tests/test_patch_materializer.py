@@ -523,3 +523,38 @@ def test_moving_the_finished_tree_retries_while_windows_holds_it(
         with pytest.raises(PermissionError):
             materialize_patch_tree(tmp_path, "p", [entry])
         assert len(calls) < 20
+
+
+@pytest.mark.parametrize("second_kind", ["text", "binary"])
+@pytest.mark.parametrize("binary_first", [True, False])
+def test_binary_entry_does_not_share_its_path(
+    tmp_path: Path, second_kind: str, binary_first: bool
+) -> None:
+    patch_dir = tmp_path / "patch"
+    (patch_dir / "blobs").mkdir(parents=True)
+    (patch_dir / "blobs" / "a.bin").write_bytes(b"one")
+    (patch_dir / "blobs" / "b.bin").write_bytes(b"two")
+
+    def entry(entry_id: str, **kwargs: str) -> PatchEntry:
+        return PatchEntry(
+            entry_id=entry_id,
+            tier="file",
+            category="gfx",
+            key="gfx/a.dds",
+            rule="LOAD_ORDER",
+            target_filename="gfx/a.dds",
+            **kwargs,
+        )
+
+    first = entry("e1", content_kind="binary", blob_path="blobs/a.bin")
+    same = entry("e2", content_kind="binary", blob_path="blobs/a.bin")
+    if second_kind == "binary":
+        other = entry("e3", content_kind="binary", blob_path="blobs/b.bin")
+    else:
+        other = entry("e3", content="one")
+    pair = [first, other] if binary_first else [other, first]
+
+    with pytest.raises(FilenameSelectionError) as exc:
+        materialize_patch_tree(patch_dir, "p", pair)
+    assert exc.value.status_code == 409
+    assert materialize_patch_tree(patch_dir, "p", [first, same]) == ["gfx/a.dds"]

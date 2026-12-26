@@ -491,7 +491,7 @@ def materialize_patch_tree(
     generated: set[str] = set()
     generated_lower: dict[str, str] = {}
     text_groups: dict[str, list[PatchEntry]] = {}
-    whole_files: dict[str, str] = {}
+    whole_files: dict[str, str | bytes] = {}
 
     def _register_relpath(relpath: str) -> None:
         key = relpath.lower()
@@ -523,12 +523,9 @@ def materialize_patch_tree(
                 src_blob = patch_dir / blob_rel
                 if not src_blob.resolve().is_relative_to(patch_dir_resolved):
                     raise ValueError(f"Blob path escapes patch_dir: {entry.blob_path!r}")
-                _register_relpath(relpath)
-                dst = staging / relpath
-                if not dst.resolve().is_relative_to(staging_resolved):
-                    raise ValueError(f"Target path escapes mod_tree: {relpath!r}")
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                dst.write_bytes(src_blob.read_bytes())
+                data = src_blob.read_bytes()
+                if whole_files.setdefault(relpath, data) != data:
+                    raise _shared_path_error(relpath)
             elif entry.tier == "file":
                 if whole_files.setdefault(relpath, entry.content) != entry.content:
                     raise _shared_path_error(relpath)
@@ -539,6 +536,13 @@ def materialize_patch_tree(
             if relpath in text_groups:
                 raise _shared_path_error(relpath)
             _register_relpath(relpath)
+            if isinstance(content, bytes):
+                dst = staging / relpath
+                if not dst.resolve().is_relative_to(staging_resolved):
+                    raise ValueError(f"Target path escapes mod_tree: {relpath!r}")
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                dst.write_bytes(content)
+                continue
             # Reading a source drops its BOM, and the game needs one on localisation files.
             bom = "\ufeff" if relpath.lower().endswith(".yml") else ""
             _write_text(relpath, bom + content.removeprefix("\ufeff"))

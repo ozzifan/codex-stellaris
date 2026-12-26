@@ -133,6 +133,10 @@ const SEPARATOR_COLORS: Record<
   },
 };
 
+function separatorKey(item: PlaysetItemDto, index: number): string {
+  return item.id ?? `sep-${index}`;
+}
+
 function getSeparatorTheme(color: string | null | undefined) {
   return SEPARATOR_COLORS[color ?? "cyan"] ?? SEPARATOR_COLORS.cyan;
 }
@@ -223,7 +227,7 @@ export function LoadOrderView({
   const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
 
   const [targetSepKey, setTargetSepKey] = useState<string | null>(null);
-  const [pickingSepForIndex, setPickingSepForIndex] = useState<number | null>(null);
+  const [pickingSepForKey, setPickingSepForKey] = useState<string | null>(null);
 
   const [addingSeparator, setAddingSeparator] = useState(false);
   const [newSepTitle, setNewSepTitle] = useState("");
@@ -233,10 +237,10 @@ export function LoadOrderView({
   const [addModSearch, setAddModSearch] = useState("");
   const [selectedAddModId, setSelectedAddModId] = useState("");
 
-  const [editingSepIndex, setEditingSepIndex] = useState<number | null>(null);
+  const [editingSepKey, setEditingSepKey] = useState<string | null>(null);
   const [editingSepTitle, setEditingSepTitle] = useState("");
 
-  const [movingPosIndex, setMovingPosIndex] = useState<number | null>(null);
+  const [movingPosKey, setMovingPosKey] = useState<string | null>(null);
   const [movingPosValue, setMovingPosValue] = useState("");
 
   const [contextMenu, setContextMenu] = useState<{
@@ -279,8 +283,8 @@ export function LoadOrderView({
 
   useEffect(() => {
     setTargetSepKey(null);
-    setPickingSepForIndex(null);
-    setMovingPosIndex(null);
+    setPickingSepForKey(null);
+    setMovingPosKey(null);
     setAddingMod(false);
     setAddModSearch("");
     setSelectedAddModId("");
@@ -333,7 +337,7 @@ export function LoadOrderView({
         .map((item, index) => ({
           item,
           index,
-          key: item.id ?? `sep-${index}`,
+          key: separatorKey(item, index),
         }))
         .filter((entry) => entry.item.type === "separator"),
     [items],
@@ -446,7 +450,7 @@ export function LoadOrderView({
 
   const moveToTargetPosition = (fromIdx: number, rawPos: string) => {
     const targetPos = Number.parseInt(rawPos.trim(), 10);
-    setMovingPosIndex(null);
+    setMovingPosKey(null);
     if (Number.isNaN(targetPos) || targetPos < 1 || items.length === 0) {
       return;
     }
@@ -466,7 +470,7 @@ export function LoadOrderView({
   };
 
   const moveToSeparatorBottom = (fromIdx: number, sepKey: string) => {
-    setPickingSepForIndex(null);
+    setPickingSepForKey(null);
     const sepEntry = separators.find((s) => s.key === sepKey);
     if (!sepEntry) return;
 
@@ -514,13 +518,13 @@ export function LoadOrderView({
   const saveSeparatorRename = (idx: number) => {
     const trimmed = editingSepTitle.trim();
     if (!trimmed) {
-      setEditingSepIndex(null);
+      setEditingSepKey(null);
       return;
     }
     const next = items.map((item, i) =>
       i === idx ? { ...item, title: trimmed } : item,
     );
-    setEditingSepIndex(null);
+    setEditingSepKey(null);
     void onUpdateItems(next);
   };
 
@@ -1090,13 +1094,13 @@ export function LoadOrderView({
 
               if (item.type === "separator") {
                 const theme = getSeparatorTheme(item.color);
-                const isEditing = editingSepIndex === index;
-                const sepKey = item.id ?? `sep-${index}`;
+                const sepKey = separatorKey(item, index);
+                const isEditing = editingSepKey === sepKey;
                 const isTargetSep = targetSep?.key === sepKey;
 
                 return (
                   <div
-                    key={item.id ?? `sep-${index}`}
+                    key={sepKey}
                     draggable={!isEditing}
                     onDragStart={() => setDragIndex(index)}
                     onDragOver={(e) => {
@@ -1145,7 +1149,7 @@ export function LoadOrderView({
                             onChange={(e) => setEditingSepTitle(e.target.value)}
                             onKeyDown={(e) => {
                               if (e.key === "Enter") saveSeparatorRename(index);
-                              if (e.key === "Escape") setEditingSepIndex(null);
+                              if (e.key === "Escape") setEditingSepKey(null);
                             }}
                             className="h-7 rounded border border-slate-600 bg-slate-950 px-2 text-xs text-slate-100 focus:border-cyan-400 focus:outline-none"
                           />
@@ -1160,7 +1164,7 @@ export function LoadOrderView({
                           <button
                             aria-label="Cancel rename"
                             type="button"
-                            onClick={() => setEditingSepIndex(null)}
+                            onClick={() => setEditingSepKey(null)}
                             className="rounded bg-slate-800 p-1 text-slate-300 hover:bg-slate-700"
                           >
                             <X className="h-3.5 w-3.5" />
@@ -1219,7 +1223,7 @@ export function LoadOrderView({
                         type="button"
                         title="Rename separator"
                         onClick={() => {
-                          setEditingSepIndex(index);
+                          setEditingSepKey(sepKey);
                           setEditingSepTitle(item.title ?? "");
                         }}
                         className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
@@ -1584,7 +1588,7 @@ export function LoadOrderView({
                       </button>
 
                       {separators.length > 0 && (
-                        pickingSepForIndex === index ? (
+                        pickingSepForKey === regId ? (
                           <div className="ml-1 flex items-center gap-1">
                             <select
                               autoFocus
@@ -1597,7 +1601,7 @@ export function LoadOrderView({
                               }}
                               onKeyDown={(e) => {
                                 if (e.key === "Escape") {
-                                  setPickingSepForIndex(null);
+                                  setPickingSepForKey(null);
                                 }
                               }}
                               className="h-6 max-w-[160px] rounded border border-cyan-500/60 bg-slate-950 px-1.5 text-[11px] text-slate-100 focus:outline-none"
@@ -1614,7 +1618,7 @@ export function LoadOrderView({
                             <button
                               type="button"
                               title="Cancel"
-                              onClick={() => setPickingSepForIndex(null)}
+                              onClick={() => setPickingSepForKey(null)}
                               className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-200"
                             >
                               <X className="h-3.5 w-3.5" />
@@ -1633,7 +1637,7 @@ export function LoadOrderView({
                           <button
                             type="button"
                             title="Move to Separator..."
-                            onClick={() => setPickingSepForIndex(index)}
+                            onClick={() => setPickingSepForKey(regId)}
                             className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-cyan-300"
                           >
                             <FolderSymlink className="h-3.5 w-3.5" />
@@ -1641,7 +1645,7 @@ export function LoadOrderView({
                         )
                       )}
 
-                      {movingPosIndex === index ? (
+                      {movingPosKey === regId ? (
                         <form
                           onSubmit={(e) => {
                             e.preventDefault();
@@ -1658,7 +1662,7 @@ export function LoadOrderView({
                             onChange={(e) => setMovingPosValue(e.target.value)}
                             onKeyDown={(e) => {
                               if (e.key === "Escape") {
-                                setMovingPosIndex(null);
+                                setMovingPosKey(null);
                               }
                             }}
                             aria-label="Target priority position"
@@ -1674,7 +1678,7 @@ export function LoadOrderView({
                           <button
                             type="button"
                             title="Cancel Move"
-                            onClick={() => setMovingPosIndex(null)}
+                            onClick={() => setMovingPosKey(null)}
                             className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-200"
                           >
                             <X className="h-3.5 w-3.5" />
@@ -1685,7 +1689,7 @@ export function LoadOrderView({
                           type="button"
                           title="Move to Position"
                           onClick={() => {
-                            setMovingPosIndex(index);
+                            setMovingPosKey(regId);
                             setMovingPosValue(String(priority ?? index + 1));
                           }}
                           className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-cyan-300"
@@ -1837,7 +1841,7 @@ export function LoadOrderView({
               moveToSeparatorBottom(activeContextMenu.index, targetSep.key);
             }
           }}
-          onPickSection={() => setPickingSepForIndex(activeContextMenu.index)}
+          onPickSection={() => setPickingSepForKey(activeContextMenu.registryId)}
           onPickLoadAfter={() =>
             setPickLinkMode({
               sourceRegistryId: activeContextMenu.registryId,

@@ -863,7 +863,20 @@ describe("PatchBuilderView Git history", () => {
     confirmSpy.mockReturnValue(true);
     fireEvent.click(screen.getAllByRole("button", { name: "Revert Commit" })[0]);
     await waitFor(() =>
+      expect(api.revertPatchCommit).toHaveBeenCalledWith("aaaaaaa1", { mode: "revert", slug: "p" }),
+    );
+  });
+
+  it("names the patches a revert changes when all patches are shown", async () => {
+    await openHistory();
+    fireEvent.click(screen.getByRole("button", { name: "All Patches" }));
+    await waitFor(() => expect(api.getPatchesHistory).toHaveBeenCalledTimes(2));
+    vi.mocked(api.getPatchesHistory).mockClear();
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true);
+    fireEvent.click(screen.getAllByRole("button", { name: "Revert Commit" })[0]);
+    await waitFor(() =>
       expect(api.revertPatchCommit).toHaveBeenCalledWith("aaaaaaa1", { mode: "revert", slug: null }),
     );
+    expect(confirmSpy.mock.calls[0][0]).toContain("every patch");
   });
 });

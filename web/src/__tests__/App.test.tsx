@@ -350,6 +350,24 @@ describe("App smoke tests", () => {
     expect(await screen.findByText(/Simulate Disabling Active Mods \(1\)/i)).toBeInTheDocument();
   });
 
+  it("reloads the playset list when a new playset cannot be activated", async () => {
+    vi.mocked(api.getStatus).mockResolvedValue(makeStatus());
+    vi.mocked(api.createPlayset).mockResolvedValue({ slug: "fresh", name: "Fresh" } as never);
+    vi.mocked(api.activatePlayset).mockRejectedValue(new ApiError(500, "Activation broke"));
+    render(<App />);
+    expect(await screen.findByText("Alpha Mod")).toBeInTheDocument();
+    const before = vi.mocked(api.listPlaysets).mock.calls.length;
+    fireEvent.click(screen.getByTitle("New Playset"));
+    fireEvent.change(await screen.findByPlaceholderText("Playset name..."), {
+      target: { value: "Fresh" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Create Playset" }));
+    expect(await screen.findByText("Activation broke")).toBeInTheDocument();
+    await waitFor(() =>
+      expect(vi.mocked(api.listPlaysets).mock.calls.length).toBeGreaterThan(before),
+    );
+  });
+
   it("keeps the create dialog and its name when creating a playset fails (SC-609)", async () => {
     vi.mocked(api.getStatus).mockResolvedValue(makeStatus());
     let reject!: (e: unknown) => void;

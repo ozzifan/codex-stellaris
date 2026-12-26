@@ -272,6 +272,45 @@ describe("Views smoke tests", () => {
     expect(screen.queryByText("Untiered", { selector: "span" })).not.toBeInTheDocument();
   });
 
+  it("LoadOrderView row edits stay with their row when the list is reordered (SC-511)", () => {
+    const sep = (id: string) =>
+      ({ type: "separator", registry_id: null, enabled: true, note: "", id, title: id,
+        collapsed: false, color: null }) as const;
+    const mod = (id: string) =>
+      ({ type: "mod", registry_id: id, enabled: true, note: "", id: null, title: null,
+        collapsed: false, color: null }) as const;
+    const onUpdateItems = vi.fn();
+    const view = (items: PlaysetDetail["items"]) => (
+      <LoadOrderView
+        playset={{ slug: "default", name: "Default", items } as unknown as PlaysetDetail}
+        mods={SAMPLE_MODS}
+        busyAction={null}
+        onUpdateItems={onUpdateItems}
+        onOpenImport={vi.fn()}
+        onRefreshSteam={vi.fn()}
+        onInspectMod={vi.fn()}
+      />
+    );
+    const [a, b, m1, m2] = [sep("sep-a"), sep("sep-b"), mod("mod_1"), mod("mod_2")];
+    const { rerender } = render(view([a, b, m1, m2]));
+
+    fireEvent.click(screen.getAllByTitle("Rename separator")[0]);
+    rerender(view([b, a, m1, m2]));
+    fireEvent.change(screen.getByLabelText("Separator name"), { target: { value: "New" } });
+    fireEvent.click(screen.getByLabelText("Save separator name"));
+    expect(onUpdateItems.mock.lastCall![0]).toEqual([b, { ...a, title: "New" }, m1, m2]);
+
+    fireEvent.click(screen.getAllByTitle("Move to Position")[0]);
+    rerender(view([b, a, m2, m1]));
+    const row = screen.getByLabelText("Target priority position").closest("[data-mod-row-id]");
+    expect(row).toHaveAttribute("data-mod-row-id", "mod_1");
+
+    fireEvent.click(screen.getAllByTitle("Move to Separator...")[0]);
+    rerender(view([b, a, m1, m2]));
+    const picker = screen.getByLabelText("Choose target separator").closest("[data-mod-row-id]");
+    expect(picker).toHaveAttribute("data-mod-row-id", "mod_2");
+  });
+
   it("LoadOrderView renders playset items cleanly", () => {
     const playset: PlaysetDetail = {
       slug: "default",
