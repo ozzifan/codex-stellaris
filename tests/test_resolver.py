@@ -411,3 +411,23 @@ def test_lazy_binary_hashing_dirty_manifest_and_newline_alignment(tmp_path: Path
     assert extracted.startswith("trait_test = {")
     assert extracted.strip().endswith("}")
 
+
+
+def test_traits_use_the_newest_rule_when_the_game_version_is_unknown():
+    for version in (None, "", "unknown"):
+        _, spec = lookup_folder_rule("common/traits/00_traits.txt", version)
+        assert spec.rule == "LIOS"
+        assert "unknown" in spec.notes.lower()
+
+
+def test_non_object_manifest_file_is_rebuilt(tmp_path: Path):
+    layer = _make_layer(tmp_path, "M", 0, {"common/buildings/a.txt": "b = { cost = 1 }\n"})
+    (cache_file,) = (tmp_path / ".cache").glob("*.json")
+    good = cache_file.read_text(encoding="utf-8")
+    for bad in ("[]", '"text"', good[: good.index('"files"')] + '"files":[]}'):
+        cache_file.write_text(bad, encoding="utf-8")
+        manifest, warns = build_or_load_layer_manifest(
+            tmp_path / ".cache", "layer_M", layer.root_path, None
+        )
+        assert warns == []
+        assert manifest.files.keys() == layer.manifest.files.keys()

@@ -14,12 +14,15 @@ from stellaris_codex.catalog.parser import (
     parse_clausewitz_block,
 )
 from stellaris_codex.formats.clausewitz import (
-    _ONE_CHAR_OPS,
-    _TWO_CHAR_OPS,
     _find_matching_rbrace,
     _tokenize_clausewitz,
 )
-from stellaris_codex.index.resolver import WinningObject, WorldIndex, read_layer_lines
+from stellaris_codex.index.resolver import (
+    WinningObject,
+    WorldIndex,
+    read_layer_lines,
+    split_lines,
+)
 
 _LOGIC_KEYWORDS: frozenset[str] = frozenset({"OR", "NOR", "AND", "NOT"})
 
@@ -55,14 +58,6 @@ class TechGraph:
     nodes: dict[str, TechNode] = field(default_factory=dict)
     areas: list[str] = field(default_factory=list)
     max_tier: int = 0
-
-
-@dataclass(frozen=True)
-class _SpanToken:
-    kind: str
-    value: str
-    start: int
-    end: int
 
 
 def _extract_top_vars(text: str) -> dict[str, str]:
@@ -179,7 +174,7 @@ def build_tech_graph(world_index: WorldIndex, loca: LocaStore) -> TechGraph:
         file_text = read_layer_lines(layer, relpath, None, None)
         file_vars = _extract_top_vars(file_text)
         var_map = {**global_vars, **file_vars}
-        lines = file_text.splitlines(keepends=True)
+        lines = split_lines(file_text)
 
         for wo in tech_objs:
             s = max(0, wo.start_line - 1)
@@ -348,67 +343,6 @@ def detect_cycle_from_nodes(
     return None
 
 
-def _scan_span_tokens(text: str) -> list[_SpanToken]:
-    tokens: list[_SpanToken] = []
-    i = 0
-    n = len(text)
-
-    while i < n:
-        ch = text[i]
-        if ch.isspace():
-            i += 1
-            continue
-        if ch == "#":
-            while i < n and text[i] != "\n":
-                i += 1
-            continue
-        if ch == "{":
-            tokens.append(_SpanToken("LBRACE", "{", i, i + 1))
-            i += 1
-            continue
-        if ch == "}":
-            tokens.append(_SpanToken("RBRACE", "}", i, i + 1))
-            i += 1
-            continue
-        if i + 1 < n and text[i : i + 2] in _TWO_CHAR_OPS:
-            tokens.append(_SpanToken("OP", text[i : i + 2], i, i + 2))
-            i += 2
-            continue
-        if ch in _ONE_CHAR_OPS:
-            tokens.append(_SpanToken("OP", ch, i, i + 1))
-            i += 1
-            continue
-        if ch == '"':
-            start = i
-            i += 1
-            buf: list[str] = []
-            while i < n:
-                c = text[i]
-                if c == "\\" and i + 1 < n:
-                    buf.append(text[i + 1])
-                    i += 2
-                elif c == '"':
-                    i += 1
-                    break
-                else:
-                    buf.append(c)
-                    i += 1
-            tokens.append(_SpanToken("QSTR", "".join(buf), start, i))
-            continue
-
-        start = i
-        while (
-            i < n
-            and not text[i].isspace()
-            and text[i] not in ("{", "}", "#", '"', "=", "<", ">")
-            and not (i + 1 < n and text[i : i + 2] in _TWO_CHAR_OPS)
-        ):
-            i += 1
-        tokens.append(_SpanToken("ATOM", text[start:i], start, i))
-
-    return tokens
-
-
 def _expand_line_deletion_span(text: str, start: int, end: int) -> tuple[int, int]:
     """Expand `(start, end)` to consume surrounding line indentation and trailing newline."""
     line_start = start
@@ -446,7 +380,7 @@ def rewrite_tech_block(
     if new_tier is None and new_prerequisites is None:
         return block_text
 
-    tokens = _scan_span_tokens(block_text)
+    tokens, _ = _tokenize_clausewitz(block_text)
     lbrace_idx = next((idx for idx, tok in enumerate(tokens) if tok.kind == "LBRACE"), None)
     if lbrace_idx is None:
         return block_text
@@ -494,8 +428,11 @@ def rewrite_tech_block(
 
     open_brace_end = tokens[lbrace_idx].end
     first_nl = block_text.find("\n", open_brace_end)
-    top_insert_pos = (first_nl + 1) if first_nl != -1 else open_brace_end
-    top_insert_prefix = "" if first_nl != -1 else nl
+    next_token = next(iter(tokens[lbrace_idx + 1 :]), None)
+    # That line end is inside this block only when nothing stands between it and the brace.
+    line_is_free = first_nl != -1 and (next_token is None or next_token.start > first_nl)
+    top_insert_pos = (first_nl + 1) if line_is_free else open_brace_end
+    top_insert_prefix = "" if line_is_free else nl
 
     if new_tier is not None:
         tier_line = f"tier = {new_tier}"

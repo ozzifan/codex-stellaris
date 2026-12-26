@@ -180,6 +180,7 @@ def test_descriptor_unc_rule_only_applies_to_path_fields(tmp_path: Path):
     assert parsed.name == r"\o/ yay"
     assert parsed.path == Path("C:/mods/x")
     assert parsed.version == "2.0"
+    assert parsed.replace_path == ["common/buildings", "events"]
     assert not any("unterminated" in w.lower() for w in parsed.parse_warnings)
 
 

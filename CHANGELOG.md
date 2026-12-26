@@ -11,6 +11,11 @@ All notable changes to **Codex: Stellaris** will be documented in this file.
 - **Patch Builder sidebar grouping, pending count, and stable card positions (`App.tsx`, `PatchBuilderView.tsx`):** Group patches into **Not Deployed**, **Unpublished Changes**, **Deployed, not in playset**, and **Deployed** (omitting empty groups, sorted alphabetically by name within each group, with count headings) and auto-select the top sorted patch. Keep card positions frozen after in-place actions (**Deploy**, **Redeploy**, **Undeploy**, **Save & Commit**, **Revert**, **Restore**) until the user leaves and reopens the tab or switches the active playset, while still updating badges and buttons immediately in place and inserting brand-new patches at the top of their live group. Include undeployed patches (`!p.deployed`) alongside `needs_deploy` patches in the **Patch Builder** tab's `N pending` badge.
 
 ### Fixed
+- **Technology edits stay inside the block (`catalog/tech_tree.py`):** Adding a tier or prerequisites to a one-line technology, or replacing a tier written as `@[ a + b ]`, no longer leaves stray text in the patch. The tech tree also reads the right lines from files with unusual line separators.
+- **The encyclopedia and the conflict list agree on localisation (`index/rules.py`, `catalog/loca.py`):** Both now use one rule for which files are English, which are replace files, and which line wins inside a file. The first re-index after updating rebuilds the layer cache.
+- **`replace_path = { "a" "b" }` in a mod descriptor is read (`formats/descriptor.py`).**
+- **Traits use the 4.6+ rule when the game version is unknown (`index/rules.py`).**
+- **A damaged layer cache file is rebuilt instead of stopping the index (`index/cache.py`).**
 - **Damaged files are named instead of vanishing (`playsets/store.py`, `patch/workspace.py`, `env.py`):** `/api/status` lists every playset, snapshot, `patch.json` and `config.json` that could not be read; the files are left untouched. `--check` prints a bad `config.json`. A `config.json` that is not valid UTF-8 no longer stops Codex from starting.
 - **A failed first backup no longer leaves a partial `.codex.orig.bak` that later counted as the original (`playsets/paradox_sync.py`).**
 - **Applying a playset warns when the disabled DLC list in `dlc_load.json` could not be read (`playsets/paradox_sync.py`).**

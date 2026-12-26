@@ -12,11 +12,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from stellaris_codex.formats.clausewitz import extract_clausewitz_objects
-from stellaris_codex.formats.localisation import parse_localisation_yml
+from stellaris_codex.formats.localisation import is_english_localisation_text, parse_localisation_yml
+from stellaris_codex.index.rules import english_localisation_rule
 from stellaris_codex.model.types import FileEntry, ObjectDef
 
 # Bump CACHE_VERSION whenever parser output, warning collection, or object hashing changes.
-CACHE_VERSION = 6
+CACHE_VERSION = 7
 
 _CLAUSEWITZ_ROOTS = (
     "common/",
@@ -116,7 +117,7 @@ def _load_cached_manifest(cache_file: Path, layer_key: str) -> LayerManifest | N
         if data.get("layer_key") != layer_key:
             return None
         return LayerManifest.from_dict(data)
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
 
 
@@ -157,22 +158,10 @@ def _should_skip_relpath(relpath: str) -> bool:
     return is_non_mod_relpath(relpath)
 
 
-def _is_english_localisation(relpath: str) -> bool:
-    if not relpath.endswith(".yml"):
-        return False
-    if relpath.startswith("localisation/english/"):
-        return True
-    if relpath.startswith("localisation/replace/"):
-        if relpath.startswith("localisation/replace/english/"):
-            return True
-        return relpath.endswith("_l_english.yml")
-    return False
-
-
 def _needs_parse(relpath: str) -> bool:
-    return (relpath.endswith(".txt") and relpath.startswith(_CLAUSEWITZ_ROOTS)) or _is_english_localisation(
-        relpath
-    )
+    return (
+        relpath.endswith(".txt") and relpath.startswith(_CLAUSEWITZ_ROOTS)
+    ) or english_localisation_rule(relpath) is not None
 
 
 def _parse_file_objects(raw: bytes, relpath: str) -> tuple[tuple[ObjectDef, ...], list[str]]:
@@ -180,8 +169,10 @@ def _parse_file_objects(raw: bytes, relpath: str) -> tuple[tuple[ObjectDef, ...]
         text = raw.decode("utf-8-sig", errors="replace")
         objs, warns = extract_clausewitz_objects(text, relpath)
         return tuple(objs), warns
-    if _is_english_localisation(relpath):
+    if english_localisation_rule(relpath) is not None:
         text = raw.decode("utf-8-sig", errors="replace")
+        if not is_english_localisation_text(text, relpath):
+            return (), []
         objs, warns = parse_localisation_yml(text, relpath)
         return tuple(objs), warns
     return (), []
