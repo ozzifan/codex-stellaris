@@ -9,6 +9,7 @@ from stellaris_codex.playsets.paradox_sync import (
     ParadoxRunningError,
     SchemaMismatchError,
     apply_playset_to_paradox,
+    find_launcher_playset,
     has_unapplied_changes,
     import_from_dlc_load,
     import_from_sqlite,
@@ -184,7 +185,7 @@ def test_apply_preserves_existing_created_on_and_reports_unregistered_mods(tmp_p
             PlaysetItem(type="mod", registry_id="mod/codex_patch_disabled.mod", enabled=False),
         ],
     )
-    result = apply_playset_to_paradox(ps, user_dir)
+    result = apply_playset_to_paradox(ps, user_dir, launcher_playset_id="p1")
     assert result["skipped_unregistered_mods"] == [
         "mod/codex_patch_x.mod",
         "mod/codex_patch_disabled.mod",
@@ -223,6 +224,36 @@ def test_c3_sqlite_failure_does_not_modify_dlc_load(tmp_path: Path, monkeypatch)
 
     # dlc_load.json must remain untouched on SQLite failure
     assert json.loads((user_dir / "dlc_load.json").read_text(encoding="utf-8")) == orig_dlc
+
+
+@pytest.mark.parametrize("previous", [b'{"disabled_dlcs": [],\r\n "enabled_mods": ["mod/ugc_100.mod"]}', None])
+def test_failed_commit_puts_dlc_load_back(tmp_path: Path, monkeypatch, previous: bytes | None):
+    db_path = tmp_path / "launcher-v2.sqlite"
+    dlc_path = tmp_path / "dlc_load.json"
+    _init_mock_sqlite(db_path)
+    if previous is not None:
+        dlc_path.write_bytes(previous)
+    real_connect = sqlite3.connect
+    monkeypatch.setattr(
+        "stellaris_codex.playsets.paradox_sync.sqlite3.connect",
+        lambda *args, **kwargs: real_connect(*args, **{"timeout": 0.05, **kwargs}),
+    )
+    ps = Playset("new-ps", "New Pack", "manual", "", [PlaysetItem(type="mod", registry_id="mod/ugc_200.mod", enabled=True)])
+
+    # An open read lets every step succeed except the COMMIT.
+    reader = real_connect(db_path, isolation_level=None)
+    try:
+        reader.execute("BEGIN")
+        reader.execute("SELECT * FROM playsets").fetchall()
+        with pytest.raises(sqlite3.OperationalError, match="locked"):
+            apply_playset_to_paradox(ps, tmp_path, force_check_processes=False)
+        assert (dlc_path.read_bytes() if dlc_path.exists() else None) == previous
+        assert reader.execute("SELECT id, name, isActive FROM playsets").fetchall() == [("p1", "Old", 1)]
+    finally:
+        reader.close()
+
+    assert apply_playset_to_paradox(ps, tmp_path, force_check_processes=False)["applied"]
+    assert json.loads(dlc_path.read_text(encoding="utf-8"))["enabled_mods"] == ["mod/ugc_200.mod"]
 
 
 def test_c4_orig_backup_never_overwritten_and_wal_sqlite_backed_up(tmp_path: Path, monkeypatch):
@@ -361,3 +392,200 @@ def test_m14_snapshot_coalescing_uses_fixed_burst_window(tmp_path: Path, monkeyp
     assert len(store.list_snapshots("burst")) == 2
 
 
+
+
+def _idle_launcher(monkeypatch) -> None:
+    monkeypatch.setattr(
+        "stellaris_codex.playsets.paradox_sync.get_paradox_process_status",
+        lambda: {"stellaris_running": False, "launcher_running": False, "blocked_apply": False},
+    )
+
+
+@pytest.mark.parametrize("name", ["dlc_load.json", "launcher-v2.sqlite"])
+def test_failed_first_backup_leaves_no_partial_original(tmp_path: Path, monkeypatch, name: str):
+    _idle_launcher(monkeypatch)
+    (tmp_path / "dlc_load.json").write_text("{}", encoding="utf-8")
+    if name.endswith(".sqlite"):
+        _init_mock_sqlite(tmp_path / name)
+
+    def _partial(_src, dst):
+        Path(dst).write_bytes(b"partial")
+        raise OSError("disk full")
+
+    target = "_backup_sqlite_file" if name.endswith(".sqlite") else "shutil.copy2"
+    monkeypatch.setattr(f"stellaris_codex.playsets.paradox_sync.{target}", _partial)
+    ps = Playset("p", "P", "manual", "2026-12-14T00:00:00Z", [])
+    with pytest.raises(OSError, match="disk full"):
+        apply_playset_to_paradox(ps, tmp_path)
+    assert list(tmp_path.glob(f"{name}.codex.orig.bak*")) == []
+
+    monkeypatch.undo()
+    _idle_launcher(monkeypatch)
+    original = (tmp_path / "dlc_load.json").read_bytes()
+    apply_playset_to_paradox(ps, tmp_path)
+    assert (tmp_path / "dlc_load.json.codex.orig.bak").read_bytes() == original
+
+
+@pytest.mark.parametrize("content", ["{ not json", "[]", '{"disabled_dlcs": null}'])
+def test_apply_warns_when_disabled_dlcs_could_not_be_read(tmp_path: Path, monkeypatch, content: str):
+    _idle_launcher(monkeypatch)
+    dlc = tmp_path / "dlc_load.json"
+    dlc.write_text(content, encoding="utf-8")
+    ps = Playset("p", "P", "manual", "2026-12-14T00:00:00Z", [])
+    first = apply_playset_to_paradox(ps, tmp_path)
+    assert len(first["warnings"]) == 1 and "dlc_load.json" in first["warnings"][0]
+    assert apply_playset_to_paradox(ps, tmp_path)["warnings"] == []
+
+
+def _launcher_playset(slug: str, name: str, launcher_id: str | None = None) -> Playset:
+    return Playset(
+        slug,
+        name,
+        "manual",
+        "2026-12-26T00:00:00Z",
+        [PlaysetItem(type="mod", registry_id="mod/ugc_200.mod", enabled=True)],
+        launcher_playset_id=launcher_id,
+    )
+
+
+def test_launcher_id_round_trips_and_ignores_bad_values(tmp_path: Path):
+    store = PlaysetStore(tmp_path / "playsets")
+    path = store.save_playset(_launcher_playset("a", "A", "p1"))
+    assert store.get_playset("a").launcher_playset_id == "p1"
+
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    for bad in (5, [], "", None):
+        path.write_text(json.dumps({**raw, "launcher_playset_id": bad}), encoding="utf-8")
+        assert store.get_playset("a").launcher_playset_id is None
+    del raw["launcher_playset_id"]
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    assert store.get_playset("a").launcher_playset_id is None
+
+
+def test_restore_snapshot_keeps_launcher_id(tmp_path: Path):
+    store = PlaysetStore(tmp_path / "playsets")
+    store.save_playset(_launcher_playset("a", "A"))
+    snap = store.create_snapshot("a", reason="manual")
+    store.save_playset(_launcher_playset("a", "A", "p1"))
+    assert store.restore_snapshot("a", snap.snapshot_id).launcher_playset_id == "p1"
+    assert store.get_playset("a").launcher_playset_id == "p1"
+
+
+def test_claimed_launcher_ids_skips_self_and_damaged_files(tmp_path: Path):
+    store = PlaysetStore(tmp_path / "playsets")
+    store.save_playset(_launcher_playset("a", "A", "p1"))
+    store.save_playset(_launcher_playset("b", "B", "p2"))
+    store.save_playset(_launcher_playset("c", "C"))
+    (store.root / "broken.json").write_text('{"launcher_playset_id": "p3"', encoding="utf-8")
+    assert store.claimed_launcher_ids("a") == {"p2"}
+
+
+def test_import_from_sqlite_fills_in_the_launcher_id(tmp_path: Path):
+    _init_mock_sqlite(tmp_path / "launcher-v2.sqlite")
+    assert import_from_sqlite(tmp_path).launcher_playset_id == "p1"
+
+
+def _launcher_db(user_dir: Path, *inserts: str, removal_columns: bool = True) -> Path:
+    """The mock launcher database ('p1' is "Old", holding mod m1) plus extra rows."""
+    db = user_dir / "launcher-v2.sqlite"
+    _init_mock_sqlite(db)
+    con = sqlite3.connect(db)
+    if removal_columns:
+        con.execute("ALTER TABLE playsets ADD COLUMN isRemoved BOOLEAN NOT NULL DEFAULT false")
+        con.execute("ALTER TABLE playsets ADD COLUMN state TEXT NOT NULL DEFAULT 'private'")
+    for sql in inserts:
+        con.execute(sql)
+    con.commit()
+    con.close()
+    return db
+
+
+def _rows(db: Path, query: str) -> list[tuple]:
+    con = sqlite3.connect(db)
+    try:
+        return con.execute(query).fetchall()
+    finally:
+        con.close()
+
+
+@pytest.fixture
+def paradox_idle(monkeypatch):
+    monkeypatch.setattr(
+        "stellaris_codex.playsets.paradox_sync.get_paradox_process_status",
+        lambda: {"stellaris_running": False, "launcher_running": False, "blocked_apply": False},
+    )
+
+
+OLD = {"id": "p1", "mod_count": 1, "created_on": 1700000000000}
+
+
+@pytest.mark.parametrize(
+    ("name", "stored", "claimed", "extra", "expected"),
+    [
+        ("Renamed", "p1", set(), [], ("p1", [])),
+        ("Old", "p1", {"p1"}, [], (None, [])),
+        ("Old", "gone", set(), [], (None, [OLD])),
+        ("Old", None, set(), [], (None, [OLD])),
+        ("Other", None, set(), [], (None, [])),
+        ("Old", "p1", set(), ["UPDATE playsets SET isRemoved = 1"], (None, [])),
+        ("Old", "p1", set(), ["UPDATE playsets SET state = 'removedByUser'"], (None, [])),
+        (
+            "Old",
+            None,
+            set(),
+            ["INSERT INTO playsets (id, name, createdOn) VALUES ('p0', 'Old', 1600000000000)"],
+            (None, [{"id": "p0", "mod_count": 0, "created_on": 1600000000000}, OLD]),
+        ),
+        (
+            "Old",
+            None,
+            {"p1"},
+            ["INSERT INTO playsets (id, name, createdOn) VALUES ('p0', 'Old', 1600000000000)"],
+            (None, [{"id": "p0", "mod_count": 0, "created_on": 1600000000000}]),
+        ),
+    ],
+)
+def test_find_launcher_playset(tmp_path: Path, name, stored, claimed, extra, expected):
+    _launcher_db(tmp_path, *extra)
+    assert find_launcher_playset(_launcher_playset("a", name, stored), tmp_path, claimed) == expected
+
+
+def test_find_launcher_playset_without_removal_columns_or_database(tmp_path: Path):
+    ps = _launcher_playset("a", "Old", "p1")
+    assert find_launcher_playset(ps, tmp_path, set()) == (None, [])
+    assert not (tmp_path / "launcher-v2.sqlite").exists()
+    _launcher_db(tmp_path, removal_columns=False)
+    assert find_launcher_playset(ps, tmp_path, set()) == ("p1", [])
+
+
+def test_apply_without_id_leaves_same_name_playset_alone(tmp_path: Path, paradox_idle):
+    db = _launcher_db(tmp_path)
+    result = apply_playset_to_paradox(_launcher_playset("a", "Old"), tmp_path)
+    assert result["playset_id"] != "p1"
+    assert _rows(db, "SELECT id, isActive FROM playsets WHERE name = 'Old' ORDER BY createdOn") == [
+        ("p1", 0),
+        (result["playset_id"], 1),
+    ]
+    assert _rows(db, "SELECT modId, enabled FROM playsets_mods WHERE playsetId = 'p1'") == [("m1", 1)]
+
+
+def test_apply_with_id_updates_and_renames_that_playset(tmp_path: Path, paradox_idle):
+    db = _launcher_db(tmp_path)
+    result = apply_playset_to_paradox(
+        _launcher_playset("a", "Renamed"), tmp_path, launcher_playset_id="p1"
+    )
+    assert result["playset_id"] == "p1"
+    assert _rows(db, "SELECT id, name, isActive FROM playsets") == [("p1", "Renamed", 1)]
+    assert _rows(db, "SELECT modId, enabled FROM playsets_mods ORDER BY position") == [
+        ("m2", 1),
+        ("m1", 0),
+    ]
+
+
+def test_apply_with_removed_id_creates_a_playset(tmp_path: Path, paradox_idle):
+    db = _launcher_db(tmp_path, "UPDATE playsets SET isRemoved = 1")
+    result = apply_playset_to_paradox(
+        _launcher_playset("a", "Old"), tmp_path, launcher_playset_id="p1"
+    )
+    assert result["playset_id"] != "p1"
+    assert len(_rows(db, "SELECT id FROM playsets")) == 2

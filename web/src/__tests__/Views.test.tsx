@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, ApiError } from "../api/client";
@@ -155,6 +155,61 @@ describe("Views smoke tests", () => {
     expect(await screen.findByRole("button", { name: /common\/defines/i })).toBeInTheDocument();
   });
 
+  it("TechWhiteboardView does not redraw cards on hover or scroll and rewires from the keyboard (SC-506, SC-608, SC-610)", async () => {
+    window.history.replaceState({}, "", "/?view=tech-whiteboard");
+    let cardReads = 0;
+    const tech = (tech_id: string): TechNodeDto =>
+      Object.defineProperty(
+        {
+          tech_id,
+          name: `Name ${tech_id}`,
+          description: "",
+          area: "physics",
+          tier: 1,
+          raw_tier: "1",
+          cost: 1,
+          raw_cost: "1",
+          category: [],
+          is_dangerous: false,
+          levels: null,
+          winner_layer: 0,
+          winner_mod: "Vanilla",
+          relpath: "a.txt",
+          prerequisites: [],
+          has_complex_prerequisites: false,
+          unlocks: [],
+        } as unknown as TechNodeDto,
+        "is_rare",
+        { enumerable: true, get: () => { cardReads += 1; return false; } },
+      );
+    vi.mocked(api.getTechTree).mockResolvedValue({
+      areas: ["physics"],
+      max_tier: 1,
+      total: 2,
+      nodes: [tech("tech_a"), tech("tech_b")],
+    });
+    vi.mocked(api.listPatches).mockResolvedValue({ patches: [] });
+    const { container } = render(<TechWhiteboardView />);
+    const cardA = await screen.findByRole("button", { name: "Name tech_a" });
+    const card = cardA.closest<HTMLElement>("[draggable]")!;
+
+    cardReads = 0;
+    fireEvent.mouseEnter(card);
+    expect(cardReads).toBe(0);
+    const rects = vi.spyOn(Element.prototype, "getBoundingClientRect");
+    fireEvent.scroll(container.querySelector(".overflow-auto")!);
+    expect(rects).not.toHaveBeenCalled();
+    rects.mockRestore();
+
+    fireEvent.click(within(card).getByRole("button", { name: /Rewire Prereqs/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Name tech_b: prerequisite of tech_a" }));
+    expect(screen.getByTitle("Remove prerequisite tech_b")).toBeInTheDocument();
+    const leave = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(leave);
+    expect(leave.defaultPrevented).toBe(true);
+    window.history.replaceState({}, "", "/");
+  });
+
   it("TechWhiteboardView focus mode hides empty Tier columns", async () => {
     window.history.replaceState({}, "", "/?view=tech-whiteboard&tech=tech_a");
 
@@ -215,6 +270,45 @@ describe("Views smoke tests", () => {
     expect(screen.queryByText("Tier 4", { selector: "span" })).not.toBeInTheDocument();
     expect(screen.queryByText("Tier 5", { selector: "span" })).not.toBeInTheDocument();
     expect(screen.queryByText("Untiered", { selector: "span" })).not.toBeInTheDocument();
+  });
+
+  it("LoadOrderView row edits stay with their row when the list is reordered (SC-511)", () => {
+    const sep = (id: string) =>
+      ({ type: "separator", registry_id: null, enabled: true, note: "", id, title: id,
+        collapsed: false, color: null }) as const;
+    const mod = (id: string) =>
+      ({ type: "mod", registry_id: id, enabled: true, note: "", id: null, title: null,
+        collapsed: false, color: null }) as const;
+    const onUpdateItems = vi.fn();
+    const view = (items: PlaysetDetail["items"]) => (
+      <LoadOrderView
+        playset={{ slug: "default", name: "Default", items } as unknown as PlaysetDetail}
+        mods={SAMPLE_MODS}
+        busyAction={null}
+        onUpdateItems={onUpdateItems}
+        onOpenImport={vi.fn()}
+        onRefreshSteam={vi.fn()}
+        onInspectMod={vi.fn()}
+      />
+    );
+    const [a, b, m1, m2] = [sep("sep-a"), sep("sep-b"), mod("mod_1"), mod("mod_2")];
+    const { rerender } = render(view([a, b, m1, m2]));
+
+    fireEvent.click(screen.getAllByTitle("Rename separator")[0]);
+    rerender(view([b, a, m1, m2]));
+    fireEvent.change(screen.getByLabelText("Separator name"), { target: { value: "New" } });
+    fireEvent.click(screen.getByLabelText("Save separator name"));
+    expect(onUpdateItems.mock.lastCall![0]).toEqual([b, { ...a, title: "New" }, m1, m2]);
+
+    fireEvent.click(screen.getAllByTitle("Move to Position")[0]);
+    rerender(view([b, a, m2, m1]));
+    const row = screen.getByLabelText("Target priority position").closest("[data-mod-row-id]");
+    expect(row).toHaveAttribute("data-mod-row-id", "mod_1");
+
+    fireEvent.click(screen.getAllByTitle("Move to Separator...")[0]);
+    rerender(view([b, a, m1, m2]));
+    const picker = screen.getByLabelText("Choose target separator").closest("[data-mod-row-id]");
+    expect(picker).toHaveAttribute("data-mod-row-id", "mod_2");
   });
 
   it("LoadOrderView renders playset items cleanly", () => {
@@ -1191,6 +1285,68 @@ describe("Views smoke tests", () => {
     await waitFor(() => {
       expect(onSetTargetVersion).toHaveBeenCalledWith(null);
     });
+  });
+
+  it("CatalogView goes back to the last page when the results shrink below the offset (SC-606)", async () => {
+    const row = (object_id: string) => ({
+      category: "common/technology",
+      category_id: "technology",
+      object_id,
+      name: object_id,
+      description: "",
+      kind: "entry",
+      winner_layer: 0,
+      winner_mod: "Vanilla",
+      winner_registry_id: "vanilla",
+      relpath: "a.txt",
+      conflict_id: null,
+      layer_count: 1,
+    });
+    vi.mocked(api.getCatalogCategories).mockResolvedValue({ categories: [] });
+    let total = 120;
+    vi.mocked(api.getCatalogEntries).mockImplementation(async (q) => {
+      const offset = q?.offset ?? 0;
+      return { total, limit: 50, offset, items: offset < total ? [row(`row_${offset}`)] : [] };
+    });
+    const view = (token: number) => (
+      <CatalogView mods={SAMPLE_MODS} refreshToken={token} onInspectEntity={vi.fn()} />
+    );
+    const { rerender } = render(view(0));
+    expect((await screen.findAllByText("row_0")).length).toBeGreaterThan(0);
+    // The search box resets the page once, 220 ms after mounting.
+    await new Promise((r) => setTimeout(r, 260));
+    fireEvent.click(screen.getByRole("button", { name: /Next/i }));
+    expect((await screen.findAllByText("row_50")).length).toBeGreaterThan(0);
+    total = 20;
+    rerender(view(1));
+    expect((await screen.findAllByText("row_0")).length).toBeGreaterThan(0);
+  });
+
+  it("ModInspectorDrawer asks before dropping a notes draft and does not refetch for the same mod (SC-506, SC-510)", async () => {
+    vi.mocked(api.getModDetail).mockResolvedValue(SAMPLE_MODS[0]);
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const onClose = vi.fn();
+    const drawer = (fallback: ModSummary) => (
+      <ModInspectorDrawer
+        registryId="mod_1"
+        fallbackMod={fallback}
+        onClose={onClose}
+        onViewConflicts={vi.fn()}
+      />
+    );
+    const { rerender } = render(drawer(SAMPLE_MODS[0]));
+    await waitFor(() => expect(api.getModDetail).toHaveBeenCalledTimes(1));
+    rerender(drawer({ ...SAMPLE_MODS[0] }));
+    expect(api.getModDetail).toHaveBeenCalledTimes(1);
+
+    fireEvent.change(screen.getByLabelText("Notes"), { target: { value: "draft" } });
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(confirmSpy).toHaveBeenCalledTimes(1);
+    expect(onClose).not.toHaveBeenCalled();
+    confirmSpy.mockReturnValue(true);
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    confirmSpy.mockRestore();
   });
 
   it("CatalogView ignores stale out-of-order getCatalogEntries responses (M8)", async () => {

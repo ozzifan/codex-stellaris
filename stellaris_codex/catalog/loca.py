@@ -7,8 +7,12 @@ import re
 import zipfile
 from dataclasses import dataclass, field
 
-from stellaris_codex.formats.localisation import _ENTRY_RE, _HEADER_RE
+from stellaris_codex.formats.localisation import (
+    is_english_localisation_text,
+    match_localisation_entry,
+)
 from stellaris_codex.index.resolver import WorldIndex, read_layer_bytes
+from stellaris_codex.index.rules import english_localisation_rule
 from stellaris_codex.model.types import FileEntry
 
 _REF_RE = re.compile(r"\$([^$|]+?)(?:\|[^$]*)?\$")
@@ -146,32 +150,9 @@ def resolve_entity_loca(
     return loca.resolve_entity_loca(category, object_id, custom_desc_key=custom_desc_key)
 
 
-def _is_english_replace_path(relpath: str) -> bool:
-    base = posixpath.basename(relpath).lower()
-    if base.endswith("_l_english.yml"):
-        return True
-    return "_l_" not in base
-
-
-def _parse_yml_into(text: str, is_replace_ambiguous: bool, raw_map: dict[str, str]) -> None:
-    cleaned = text.lstrip("\ufeff")
-    if is_replace_ambiguous:
-        for line in cleaned.splitlines():
-            stripped = line.strip()
-            if not stripped or stripped.startswith("#"):
-                continue
-            if _HEADER_RE.match(line):
-                if not stripped.lower().startswith("l_english:"):
-                    return
-                break
-    for line in cleaned.splitlines():
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#") or _HEADER_RE.match(line):
-            continue
-        match = _ENTRY_RE.match(line)
-        if not match:
-            continue
-        raw_map[match.group(1)] = match.group(2)
+def _read_entries(text: str) -> list[tuple[str, str]]:
+    matches = (match_localisation_entry(line) for line in text.lstrip("\ufeff").splitlines())
+    return [(m.group(1), m.group(2)) for m in matches if m]
 
 
 def build_loca_store(world_index: WorldIndex) -> LocaStore:
@@ -179,16 +160,14 @@ def build_loca_store(world_index: WorldIndex) -> LocaStore:
     layer_by_idx = {layer.layer_index: layer for layer in world_index.layers}
 
     ordinary: list[tuple[int, FileEntry]] = []
-    replace: list[tuple[int, FileEntry, bool]] = []
+    replace: list[tuple[int, FileEntry]] = []
 
     for relpath, (layer_idx, fe) in world_index.active_files.items():
-        if not relpath.endswith(".yml"):
-            continue
-        if relpath.startswith("localisation/english/"):
+        rule = english_localisation_rule(relpath)
+        if rule == "LOCA_ORDINARY":
             ordinary.append((layer_idx, fe))
-        elif relpath.startswith("localisation/replace/") and _is_english_replace_path(relpath):
-            ambiguous = not relpath.endswith("_l_english.yml")
-            replace.append((layer_idx, fe, ambiguous))
+        elif rule == "LOCA_REPLACE":
+            replace.append((layer_idx, fe))
 
     # LOCA_ORDINARY: smallest UTF-8 basename wins -> process descending so winner is applied last
     ordinary.sort(
@@ -201,25 +180,21 @@ def build_loca_store(world_index: WorldIndex) -> LocaStore:
     )
 
     raw_map: dict[str, str] = {}
-
-    for layer_idx, fe in ordinary:
-        layer = layer_by_idx.get(layer_idx)
-        if layer is None:
-            continue
-        try:
-            data = read_layer_bytes(layer, fe.display_path)
-        except (FileNotFoundError, OSError, zipfile.BadZipFile):
-            continue
-        _parse_yml_into(data.decode("utf-8-sig", errors="replace"), False, raw_map)
-
-    for layer_idx, fe, ambiguous in replace:
-        layer = layer_by_idx.get(layer_idx)
-        if layer is None:
-            continue
-        try:
-            data = read_layer_bytes(layer, fe.display_path)
-        except (FileNotFoundError, OSError, zipfile.BadZipFile):
-            continue
-        _parse_yml_into(data.decode("utf-8-sig", errors="replace"), ambiguous, raw_map)
+    # Inside one file the first line wins in an ordinary file and the last in a replace file,
+    # as in `resolve_world_index`.
+    for files, first_line_wins in ((ordinary, True), (replace, False)):
+        for layer_idx, fe in files:
+            layer = layer_by_idx.get(layer_idx)
+            if layer is None:
+                continue
+            try:
+                data = read_layer_bytes(layer, fe.display_path)
+            except (FileNotFoundError, OSError, zipfile.BadZipFile):
+                continue
+            text = data.decode("utf-8-sig", errors="replace")
+            if not is_english_localisation_text(text, fe.relpath):
+                continue
+            entries = _read_entries(text)
+            raw_map.update(reversed(entries) if first_line_wins else entries)
 
     return LocaStore(raw_map=raw_map)

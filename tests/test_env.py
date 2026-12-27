@@ -209,3 +209,12 @@ def test_discover_paths_preserves_host_steam_when_only_user_dir_overridden(
     assert paths.user_dir == custom_user
     assert paths.workshop_dir == host_ws
     assert paths.appworkshop_acf == host_acf
+
+
+def test_suite_ignores_config_json_in_the_working_directory(tmp_path: Path, monkeypatch) -> None:
+    game, user, ws = (tmp_path / n for n in ("game", "user", "ws"))
+    for d in (game, user, ws):
+        d.mkdir()
+    (tmp_path / "config.json").write_text(json.dumps({"workshop_dir": str(ws)}), encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    assert discover_paths(game_dir=game, user_dir=user).workshop_dir is None

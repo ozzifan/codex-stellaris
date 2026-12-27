@@ -9,7 +9,7 @@ from typing import Any, Literal
 
 from stellaris_codex.index.cache import LayerManifest, build_or_load_layer_manifest
 from stellaris_codex.index.resolver import WorldIndex, resolve_world_index
-from stellaris_codex.index.vfs import VfsLayerInput
+from stellaris_codex.index.vfs import DigestCache, VfsLayerInput
 from stellaris_codex.model.types import (
     ConflictRecord,
     GameVersionInfo,
@@ -98,6 +98,7 @@ def simulate_whatif(
     manifests: dict[str, LayerManifest] | None = None,
     *,
     acyclic_links: Mapping[str, Sequence[str]] | None = None,
+    digest_cache: DigestCache | None = None,
 ) -> WhatIfReport:
     """Simulate playset changes in memory and return conflict and audit deltas without mutating state."""
     compat_version = game_version.mods_compatibility_version if game_version else None
@@ -198,6 +199,7 @@ def simulate_whatif(
         sim_layers,
         compat_version=compat_version,
         collect_winning_objects=False,
+        digest_cache=digest_cache,
     )
 
     sim_playset = Playset(

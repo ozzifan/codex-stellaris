@@ -11,10 +11,16 @@ import {
   Trash2,
   Upload,
 } from "lucide-react";
-import { api } from "../api/client";
 import type { ParadoxStatus, PlaysetSummary, StatusResponse } from "../api/types";
 import type { UiMode } from "../App";
+import { conflictCounts } from "../utils/conflictCounts";
 import { ModalShell } from "./ModalShell";
+
+const PARADOX_IDLE: ParadoxStatus = {
+  stellaris_running: false,
+  launcher_running: false,
+  blocked_apply: false,
+};
 
 interface TopBarProps {
   status: StatusResponse | null;
@@ -26,7 +32,8 @@ interface TopBarProps {
   modeChromeReady?: boolean;
   onSetUiMode?: (mode: UiMode) => void;
   onSelectPlayset: (slug: string) => void;
-  onCreatePlayset: (name: string, cloneFrom?: string) => Promise<void>;
+  /** Resolves to false when no playset was created. */
+  onCreatePlayset: (name: string, cloneFrom?: string) => Promise<string | null>;
   onDeletePlayset: (slug: string) => Promise<void>;
   onExportPlayset: (slug: string) => Promise<void>;
   onReindex: (full: boolean) => Promise<void>;
@@ -38,7 +45,7 @@ interface TopBarProps {
 
 export function TopBar({
   status,
-  paradoxStatus: paradoxStatusProp,
+  paradoxStatus = PARADOX_IDLE,
   playsets,
   activeSlug,
   busyAction,
@@ -59,69 +66,57 @@ export function TopBar({
   const simpleMode = resolved && uiMode === "simple";
   const showToggle = resolved && Boolean(onSetUiMode);
   const pendingResolution = modeChromeReady === false || uiMode === null;
-  const [internalParadoxStatus, setInternalParadoxStatus] = useState<ParadoxStatus>({
-    stellaris_running: false,
-    launcher_running: false,
-    blocked_apply: false,
-  });
-  const paradoxStatus = paradoxStatusProp ?? internalParadoxStatus;
   const [showCreateDialog, setShowCreateDialog] = useState(false);
   const [createMode, setCreateMode] = useState<"new" | "clone">("new");
   const [newPlaysetName, setNewPlaysetName] = useState("");
+  const [createError, setCreateError] = useState<string | null>(null);
   const [launchMenuOpen, setLaunchMenuOpen] = useState(false);
   const [versionMenuOpen, setVersionMenuOpen] = useState(false);
   const [customVersionInput, setCustomVersionInput] = useState("");
 
   useEffect(() => {
-    if (paradoxStatusProp !== undefined) return;
-    let cancelled = false;
-
-    const poll = async () => {
-      if (document.visibilityState !== "visible") return;
-      try {
-        const res = await api.getParadoxStatus();
-        if (!cancelled) {
-          setInternalParadoxStatus(res);
-        }
-      } catch {
-        // Ignore transient polling errors
-      }
+    if (!launchMenuOpen && !versionMenuOpen) return;
+    const onMouseDown = (e: MouseEvent) => {
+      const inside = (e.target as Element).closest<HTMLElement>("[data-menu]")?.dataset.menu;
+      if (inside !== "launch") setLaunchMenuOpen(false);
+      if (inside !== "version") setVersionMenuOpen(false);
     };
-
-    void poll();
-    const timer = window.setInterval(() => {
-      void poll();
-    }, 3000);
-
-    const onVisibility = () => {
-      if (document.visibilityState === "visible") {
-        void poll();
-      }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      // Focus would be lost with the menu: give it back to the button that opened it.
+      document.activeElement?.closest("[data-menu]")?.querySelector("button")?.focus();
+      setLaunchMenuOpen(false);
+      setVersionMenuOpen(false);
     };
-    document.addEventListener("visibilitychange", onVisibility);
-
+    document.addEventListener("mousedown", onMouseDown);
+    document.addEventListener("keydown", onKeyDown);
     return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", onVisibility);
+      document.removeEventListener("mousedown", onMouseDown);
+      document.removeEventListener("keydown", onKeyDown);
     };
-  }, [paradoxStatusProp]);
+  }, [launchMenuOpen, versionMenuOpen]);
 
   const handleOpenCreate = (mode: "new" | "clone") => {
     setCreateMode(mode);
     const active = playsets.find((p) => p.slug === activeSlug);
     setNewPlaysetName(mode === "clone" && active ? `${active.name} (Copy)` : "");
+    setCreateError(null);
     setShowCreateDialog(true);
   };
 
   const handleCreateSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = newPlaysetName.trim();
-    if (!trimmed) return;
-    await onCreatePlayset(
+    if (!trimmed || busyAction !== null) return;
+    setCreateError(null);
+    const error = await onCreatePlayset(
       trimmed,
       createMode === "clone" && activeSlug ? activeSlug : undefined,
     );
+    if (error) {
+      setCreateError(error);
+      return;
+    }
     setShowCreateDialog(false);
     setNewPlaysetName("");
   };
@@ -129,12 +124,7 @@ export function TopBar({
   const applyDisabled =
     !activeSlug || paradoxStatus.blocked_apply || busyAction !== null;
 
-  const unreviewedConflicts = status
-    ? (status.unreviewed_mod_conflicts ?? status.mod_conflicts)
-    : 0;
-  const conflictsTitle = status
-    ? `${unreviewedConflicts} unreviewed of ${status.non_identical_mod_conflicts ?? status.mod_conflicts} non-identical mod conflicts (${status.accepted_mod_conflicts ?? 0} accepted, ${status.mod_conflicts} total incl. identical)`
-    : undefined;
+  const { unreviewed: unreviewedConflicts, title: conflictsTitle } = conflictCounts(status);
 
   return (
     <header className="border-b border-slate-800/90 bg-slate-900/95 backdrop-blur">
@@ -151,7 +141,7 @@ export function TopBar({
                   Codex: Stellaris
                 </h1>
                 {status?.game_version && (
-                  <div className="relative">
+                  <div className="relative" data-menu="version">
                     <button
                       type="button"
                       title={
@@ -160,6 +150,7 @@ export function TopBar({
                           : "Target game version (Auto: installed Stellaris). Click to aim for another version."
                       }
                       disabled={busyAction !== null}
+                      aria-expanded={versionMenuOpen}
                       onClick={() => {
                         setCustomVersionInput(status.target_game_version ?? "");
                         setVersionMenuOpen((v) => !v);
@@ -463,9 +454,10 @@ export function TopBar({
             </button>
           )}
 
-          <div className="relative">
+          <div className="relative" data-menu="launch">
             <button
               type="button"
+              aria-expanded={launchMenuOpen}
               onClick={() => setLaunchMenuOpen((prev) => !prev)}
               disabled={busyAction !== null}
               className="inline-flex h-8 items-center gap-1.5 rounded-md border border-emerald-500/40 bg-emerald-600/90 px-3 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
@@ -562,6 +554,7 @@ export function TopBar({
                 : "Creates an empty playset ready for mods and separators."}
             </p>
             <input
+              aria-label="Playset name"
               type="text"
               autoFocus
               value={newPlaysetName}
@@ -569,6 +562,11 @@ export function TopBar({
               placeholder="Playset name..."
               className="mt-3 w-full rounded-md border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 focus:border-cyan-500 focus:outline-none"
             />
+            {createError && (
+              <p role="alert" className="mt-2 text-xs text-rose-300">
+                {createError}
+              </p>
+            )}
             <div className="mt-4 flex justify-end gap-2">
               <button
                 type="button"
@@ -579,7 +577,7 @@ export function TopBar({
               </button>
               <button
                 type="submit"
-                disabled={!newPlaysetName.trim()}
+                disabled={!newPlaysetName.trim() || busyAction !== null}
                 className="rounded-md bg-cyan-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-cyan-500 disabled:opacity-50"
               >
                 {createMode === "clone" ? "Clone Playset" : "Create Playset"}

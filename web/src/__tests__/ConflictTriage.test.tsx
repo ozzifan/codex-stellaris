@@ -173,6 +173,128 @@ describe("Conflict triage, filtering, guarded Flip Order modal, and Validate ign
     // Individual spies restore themselves before unmount cleanup
   });
 
+  it("leaves Apply enabled after an apply error that is not a link refusal (SC-604)", async () => {
+    const conflict = makeLoadOrderConflict();
+    const [loserEntry, winnerEntry] = conflict.timeline;
+    vi.mocked(api.reorderPlaysetRelative).mockImplementation(async (_slug, req) => {
+      if (!req.dry_run) throw new ApiError(500, "Server hiccup");
+      return {
+        applied: false,
+        slug: "default",
+        moved: req.registry_id,
+        moved_name: "Alpha Overhaul",
+        relation: req.relation,
+        target: req.target_registry_id,
+        target_name: "Beta Balance",
+        snapshot_id: null,
+        pair_conflicts_flipped: 1,
+        collateral_file_winner_changes: 0,
+        collateral_file_samples: [],
+        collateral_object_winner_changes: 0,
+        resurfaced_accepted_conflicts: 0,
+        new_late_dependencies: [],
+        replace_path_crossings: 0,
+        invalidates_caches: true,
+      };
+    });
+    render(
+      <ReorderPreviewModal
+        conflict={conflict}
+        activePlaysetSlug="default"
+        winner={winnerEntry}
+        eligibleLosers={[loserEntry]}
+        onClose={vi.fn()}
+        onApplied={vi.fn()}
+      />,
+    );
+    const applyBtn = await screen.findByRole("button", { name: /Apply Load-Order Move/i });
+    await waitFor(() => expect(applyBtn).not.toBeDisabled());
+    fireEvent.click(applyBtn);
+    expect(await screen.findByText("Server hiccup")).toBeInTheDocument();
+    await waitFor(() => expect(applyBtn).toBeEnabled());
+  });
+
+  describe("ScriptImpactPanel stale reports (SC-605)", () => {
+    const finding = (id: string, mod: string) => ({
+      finding_id: id,
+      kind: "missing_reference",
+      severity: "error",
+      tier: "script",
+      rule: "REF",
+      affected_layer: 1,
+      affected_mod: mod,
+      affected_registry_id: `mod/${mod}.mod`,
+      winning_layer: 2,
+      winning_mod: "W",
+      winning_registry_id: "mod/w.mod",
+      category: "common/technology",
+      symbol: id,
+      conflict_id: null,
+      source_relpath: "a.txt",
+      title: `Finding ${id}`,
+      detail: "",
+      call_site_count: 1,
+      sample_call_sites: [],
+      ignored: false,
+    });
+    const reportOf = (...findings: ReturnType<typeof finding>[]) =>
+      ({
+        scanned: true,
+        playset_slug: "default",
+        generated_at: "2026-12-19T10:00:00Z",
+        elapsed_ms: 1,
+        affected_mod_count: 1,
+        scanned_file_count: 1,
+        truncated: false,
+        total_findings: findings.length,
+        ignored_count: 0,
+        summary: {},
+        override_groups: [],
+        findings,
+      }) as unknown as ScriptImpactReportDto;
+    const panel = (refreshToken: number) => (
+      <ScriptImpactPanel
+        activePlaysetSlug="default"
+        refreshToken={refreshToken}
+        onInspectMod={vi.fn()}
+        onJumpToConflicts={vi.fn()}
+      />
+    );
+
+    it("reloads after a re-index and drops a mod filter the new report does not have", async () => {
+      vi.mocked(api.fetchScriptImpact).mockResolvedValue(reportOf(finding("f1", "Aaa")));
+      const { rerender } = render(panel(0));
+      expect(await screen.findByText("Finding f1")).toBeInTheDocument();
+      fireEvent.change(screen.getByRole("combobox", { name: /affected mod/i }), {
+        target: { value: "mod/Aaa.mod" },
+      });
+      vi.mocked(api.fetchScriptImpact).mockResolvedValue(reportOf(finding("f2", "Bbb")));
+      rerender(panel(1));
+      expect(await screen.findByText("Finding f2")).toBeInTheDocument();
+    });
+
+    it("clears the old report when a reload fails", async () => {
+      vi.mocked(api.fetchScriptImpact).mockResolvedValue(reportOf(finding("f1", "Aaa")));
+      const { rerender } = render(panel(0));
+      expect(await screen.findByText("Finding f1")).toBeInTheDocument();
+      vi.mocked(api.fetchScriptImpact).mockRejectedValue(new ApiError(500, "Broken"));
+      rerender(panel(1));
+      expect(await screen.findByText("Broken")).toBeInTheDocument();
+      expect(screen.queryByText("Finding f1")).not.toBeInTheDocument();
+    });
+
+    it("reloads the report and keeps the message when Ignore answers 409", async () => {
+      vi.mocked(api.fetchScriptImpact).mockResolvedValue(reportOf(finding("f1", "Aaa")));
+      render(panel(0));
+      expect(await screen.findByText("Finding f1")).toBeInTheDocument();
+      vi.mocked(api.fetchScriptImpact).mockResolvedValue(reportOf(finding("f2", "Bbb")));
+      vi.mocked(api.ignoreFindings).mockRejectedValue(new ApiError(409, "Scan again"));
+      fireEvent.click(screen.getByRole("button", { name: "Ignore" }));
+      expect(await screen.findByText("Finding f2")).toBeInTheDocument();
+      expect(screen.getByText("Scan again")).toBeInTheDocument();
+    });
+  });
+
   it("refreshes the Flip Order preview when Apply is refused because the playset changed", async () => {
     const conflict = makeLoadOrderConflict();
     const [loserEntry, winnerEntry] = conflict.timeline;
@@ -226,6 +348,58 @@ describe("Conflict triage, filtering, guarded Flip Order modal, and Validate ign
     ).not.toBeChecked();
     expect(screen.getByRole("button", { name: /Apply Load-Order Move/i })).toBeDisabled();
     expect(onApplied).not.toHaveBeenCalled();
+  });
+
+  it("marks expected conflicts and accepts only those when Expected only is on", async () => {
+    const plain = makeLoadOrderConflict();
+    const expected = { ...plain, conflict_id: "expected-1", key: "interface/expected.gui", expected: true };
+    vi.mocked(api.listConflicts).mockImplementation(async (params) => {
+      const items = params.expected_only ? [expected] : [plain, expected];
+      return {
+        total: items.length,
+        limit: 50,
+        offset: 0,
+        accepted_count: 0,
+        unaccepted_count: items.length,
+        category_counts: [],
+        items,
+      };
+    });
+    vi.mocked(api.acceptConflicts).mockResolvedValue({
+      playset_slug: "default",
+      accepted_added: 1,
+      total_accepted: 1,
+      added_fingerprints: ["fp"],
+    });
+
+    render(
+      <ConflictsView
+        mods={SAMPLE_MODS}
+        modFilter={null}
+        onModFilterChange={vi.fn()}
+        onSelectConflict={vi.fn()}
+        activePlaysetSlug="default"
+        onToast={vi.fn()}
+        onTriageChanged={vi.fn()}
+      />,
+    );
+
+    await screen.findByRole("button", { name: /Accept All Matching Filter \(2\)/i });
+    expect(screen.getAllByText("Expected")).toHaveLength(1);
+
+    fireEvent.click(screen.getByLabelText("Expected Only"));
+    fireEvent.click(await screen.findByRole("button", { name: /Accept All Matching Filter \(1\)/i }));
+    await waitFor(() =>
+      expect(api.acceptConflicts).toHaveBeenCalledWith(
+        expect.objectContaining({
+          accept_filtered: true,
+          filters: expect.objectContaining({ expected_only: true }),
+        }),
+      ),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Reset/i }));
+    expect(screen.getByLabelText("Expected Only")).not.toBeChecked();
   });
 
   it("disables Accept All Matching Filter while the list reloads for a changed filter", async () => {

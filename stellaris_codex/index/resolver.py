@@ -260,6 +260,12 @@ def read_layer_bytes(layer: VfsLayerInput, relpath: str) -> bytes:
     raise FileNotFoundError(f"Layer {layer.registry_id} has neither root_path nor archive_path")
 
 
+def split_lines(text: str) -> list[str]:
+    """Split on `\\n` only, as the parser counts lines, and keep the line ends."""
+    raw_parts = text.split("\n")
+    return [part + "\n" for part in raw_parts[:-1]] + raw_parts[-1:]
+
+
 def read_layer_lines(
     layer: VfsLayerInput,
     relpath: str,
@@ -272,11 +278,7 @@ def read_layer_lines(
     if start_line is None and end_line is None:
         return text
 
-    raw_parts = text.split("\n")
-    lines = [
-        part + ("\n" if i < len(raw_parts) - 1 else "")
-        for i, part in enumerate(raw_parts)
-    ]
+    lines = split_lines(text)
     s = max(0, (start_line - 1) if start_line is not None else 0)
     e = end_line if end_line is not None else len(lines)
     return "".join(lines[s:e])

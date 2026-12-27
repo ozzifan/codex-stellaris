@@ -100,6 +100,27 @@ afterEach(() => {
 });
 
 describe("ScriptDocPanel", () => {
+  it("reloads after a re-index, resets a missing mod filter and clears a report that fails (SC-605)", async () => {
+    const scanned = (i: number) =>
+      makeReport({ scanned: true, total_findings: 1, findings: [{ ...sampleFindings[0], name: `n${i}`, mod_name: `Mod ${i}` }] });
+    const panel = (refreshToken: number) => (
+      <ScriptDocPanel activePlaysetSlug="room" refreshToken={refreshToken} onInspectMod={vi.fn()} />
+    );
+    vi.mocked(api.fetchScriptDocs).mockResolvedValue(scanned(1));
+    const { rerender } = render(panel(0));
+    expect(await screen.findByText("n1")).toBeInTheDocument();
+    fireEvent.change(screen.getByRole("combobox", { name: /mod/i }), { target: { value: "Mod 1" } });
+
+    vi.mocked(api.fetchScriptDocs).mockResolvedValue(scanned(2));
+    rerender(panel(1));
+    expect(await screen.findByText("n2")).toBeInTheDocument();
+
+    vi.mocked(api.fetchScriptDocs).mockRejectedValue(new Error("x"));
+    rerender(panel(2));
+    expect(await screen.findByText(/Failed to load script documentation/i)).toBeInTheDocument();
+    expect(screen.queryByText("n2")).not.toBeInTheDocument();
+  });
+
   it("shows the names-only disclaimer, disables Scan when vanilla is missing, and re-checks missing docs", async () => {
     vi.mocked(api.fetchScriptDocs)
       .mockResolvedValueOnce(

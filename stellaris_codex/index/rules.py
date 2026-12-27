@@ -319,7 +319,11 @@ def lookup_folder_rule(relpath: str, compat_version: str | None = None) -> tuple
         if norm == prefix or norm.startswith(prefix + "/"):
             if prefix == "common/traits":
                 ver = _parse_compat_version(compat_version)
-                if ver is not None and ver >= (4, 6):
+                if ver is None:
+                    return prefix, RuleSpec(
+                        "LIOS", "Game version unknown: assuming the Stellaris 4.6+ rule (LIOS)."
+                    )
+                if ver >= (4, 6):
                     return prefix, RuleSpec(
                         "LIOS", "Stellaris 4.6+ uses LIOS for common/traits."
                     )
@@ -336,3 +340,19 @@ def lookup_folder_rule(relpath: str, compat_version: str | None = None) -> tuple
         )
 
     return folder, RuleSpec("FILE_ONLY", "Non-object asset or unmapped top-level folder.")
+
+
+def english_localisation_rule(relpath: str) -> str | None:
+    """Return `LOCA_ORDINARY` or `LOCA_REPLACE` for an English `.yml` file, else None.
+
+    A replace file without a language in its name is English only if its header says so too:
+    see `is_english_localisation_text`.
+    """
+    norm = relpath.replace("\\", "/").strip("/").lower()
+    if not norm.endswith(".yml"):
+        return None
+    rule = lookup_folder_rule(norm)[1].rule
+    if rule == "LOCA_REPLACE":
+        base = posixpath.basename(norm)
+        return rule if base.endswith("_l_english.yml") or "_l_" not in base else None
+    return rule if rule == "LOCA_ORDINARY" else None

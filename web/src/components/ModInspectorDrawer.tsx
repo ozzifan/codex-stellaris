@@ -131,12 +131,16 @@ export function ModInspectorDrawer({
     }
   }, [registryId, incomingNotes]);
 
+  // Refetch when the listed mod really changed, not each time the list is rebuilt.
+  const fallbackModRef = useRef(fallbackMod);
+  fallbackModRef.current = fallbackMod;
+  const fallbackKey = JSON.stringify(fallbackMod);
   useEffect(() => {
     if (!registryId) {
       setDetail(null);
       return;
     }
-    setDetail(fallbackMod);
+    setDetail(fallbackModRef.current);
     let cancelled = false;
     setLoading(true);
     api
@@ -153,7 +157,7 @@ export function ModInspectorDrawer({
     return () => {
       cancelled = true;
     };
-  }, [registryId, fallbackMod]);
+  }, [registryId, fallbackKey]);
 
   const existingTargets = useMemo(
     () => new Set((modRecord?.load_after ?? []).map((l) => l.target)),
@@ -194,6 +198,12 @@ export function ModInspectorDrawer({
   const suggestions = modSuggestions?.suggestions ?? [];
   const conflicts = modSuggestions?.conflicts ?? [];
   const advice = modSuggestions?.advice ?? [];
+
+  const confirmDiscardNotes = () =>
+    draftNotes === incomingNotes || window.confirm("Discard your unsaved notes for this mod?");
+  const handleClose = () => {
+    if (confirmDiscardNotes()) onClose();
+  };
 
   const handleSaveNotes = async () => {
     setRecordBusy("notes");
@@ -303,7 +313,7 @@ export function ModInspectorDrawer({
     <ModalShell
       ariaLabel={mod?.name ?? registryId}
       variant="drawer"
-      onClose={onClose}
+      onClose={handleClose}
       backdropClassName="fixed inset-0 z-40 flex justify-end bg-slate-950/60 backdrop-blur-[1px]"
       panelClassName="flex h-full w-full max-w-lg flex-col border-l border-slate-800 bg-slate-900 shadow-2xl"
     >
@@ -318,7 +328,8 @@ export function ModInspectorDrawer({
           </div>
           <button
             type="button"
-            onClick={onClose}
+            aria-label="Close"
+            onClick={handleClose}
             className="rounded-md p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
           >
             <X className="h-4 w-4" />
@@ -722,7 +733,9 @@ export function ModInspectorDrawer({
                 {!simpleMode && (
                   <button
                     type="button"
-                    onClick={() => onViewConflicts(mod.registry_id)}
+                    onClick={() => {
+                      if (confirmDiscardNotes()) onViewConflicts(mod.registry_id);
+                    }}
                     className="inline-flex items-center gap-1.5 rounded-md bg-cyan-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-cyan-500"
                   >
                     <Swords className="h-3.5 w-3.5" />

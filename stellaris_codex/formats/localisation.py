@@ -12,6 +12,24 @@ _ENTRY_RE = re.compile(r'^\s*([A-Za-z0-9_.\-@\'+]+)(?::\d*)?\s*"(.*)"\s*(?:#[^"]
 _ENTRY_QUOTED_COMMENT_RE = re.compile(r'^\s*([A-Za-z0-9_.\-@\'+]+)(?::\d*)?\s*"((?:[^"\\]|\\.)*)"\s*#.*$')
 
 
+def is_english_localisation_text(text: str, relpath: str) -> bool:
+    """Check the header of a replace file whose name does not give a language."""
+    norm = relpath.replace("\\", "/").lower()
+    if norm.startswith("localisation/english/") and "/replace/" not in norm:
+        return True
+    if norm.endswith("_l_english.yml"):
+        return True
+    for line in text.lstrip("\ufeff").splitlines():
+        if _HEADER_RE.match(line):
+            return line.strip().lower().startswith("l_english:")
+    return True
+
+
+def match_localisation_entry(line: str) -> re.Match[str] | None:
+    """Match one `key:0 "text"` line; group 1 is the key and group 2 the text."""
+    return _ENTRY_RE.match(line) or _ENTRY_QUOTED_COMMENT_RE.match(line)
+
+
 def parse_localisation_yml(text: str, relpath: str) -> tuple[list[ObjectDef], list[str]]:
     """Parse Paradox localisation `.yml` text into `ObjectDef` records."""
     cleaned = text.lstrip("\ufeff")
@@ -24,7 +42,7 @@ def parse_localisation_yml(text: str, relpath: str) -> tuple[list[ObjectDef], li
             continue
         if _HEADER_RE.match(line):
             continue
-        match = _ENTRY_RE.match(line) or _ENTRY_QUOTED_COMMENT_RE.match(line)
+        match = match_localisation_entry(line)
         if not match:
             warnings.append(f"{relpath}:{ln}: Unrecognized localisation line")
             continue

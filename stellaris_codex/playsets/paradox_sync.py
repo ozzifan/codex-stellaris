@@ -7,6 +7,7 @@ import shutil
 import sqlite3
 import time
 import uuid
+from collections.abc import Collection
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -14,7 +15,8 @@ from typing import Any
 import psutil
 
 from stellaris_codex.model.types import Playset, PlaysetItem
-from stellaris_codex.playsets.store import _atomic_write_json, _slugify_name, validate_slug
+from stellaris_codex.playsets.store import _atomic_write_json, _slugify_name, drop_duplicate_mods, validate_slug
+from stellaris_codex.utils import atomic_write_bytes
 
 
 class ParadoxRunningError(RuntimeError):
@@ -114,10 +116,16 @@ def _create_file_backups(src_path: Path, backups: list[str], *, is_sqlite: bool 
     """Create a one-time .codex.orig.bak and rolling timestamped backups (keeping newest 10)."""
     orig_bak = src_path.with_name(f"{src_path.name}.codex.orig.bak")
     if not orig_bak.exists():
-        if is_sqlite:
-            _backup_sqlite_file(src_path, orig_bak)
-        else:
-            shutil.copy2(src_path, orig_bak)
+        # A partial file under the final name would count as the original forever.
+        partial = orig_bak.with_name(f"{orig_bak.name}.tmp")
+        try:
+            if is_sqlite:
+                _backup_sqlite_file(src_path, partial)
+            else:
+                shutil.copy2(src_path, partial)
+            partial.replace(orig_bak)
+        finally:
+            partial.unlink(missing_ok=True)
         backups.append(str(orig_bak))
 
     ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
@@ -151,6 +159,49 @@ def _check_sqlite_schema(con: sqlite3.Connection) -> None:
             raise SchemaMismatchError(
                 f"launcher-v2.sqlite table '{table}' is missing required columns: {sorted(missing)}"
             )
+
+
+def _live_playsets(con: sqlite3.Connection) -> list[tuple[str, str]]:
+    """(id, name) of the launcher playsets that were not removed, oldest first."""
+    columns = {row[1] for row in con.execute("PRAGMA table_info(playsets)")}
+    live = []
+    if "isRemoved" in columns:
+        live.append("NOT COALESCE(isRemoved, 0)")
+    if "state" in columns:
+        live.append("COALESCE(state, '') <> 'removedByUser'")
+    where = f"WHERE {' AND '.join(live)}" if live else ""
+    rows = con.execute(f"SELECT id, name FROM playsets {where} ORDER BY createdOn, id")
+    return [(str(row[0]), str(row[1])) for row in rows]
+
+
+def find_launcher_playset(
+    playset: Playset, user_dir: Path, claimed_ids: Collection[str]
+) -> tuple[str | None, list[dict[str, Any]]]:
+    """Return the linked launcher playset's id, or the unclaimed ones that share the name.
+
+    `claimed_ids` are the launcher playsets that other Codex playsets are linked to. Only reads.
+    """
+    db_path = Path(user_dir) / "launcher-v2.sqlite"
+    if not db_path.is_file():
+        return None, []
+    con = sqlite3.connect(db_path)
+    try:
+        _check_sqlite_schema(con)
+        free = [(pid, name) for pid, name in _live_playsets(con) if pid not in claimed_ids]
+    finally:
+        con.close()
+    if playset.launcher_playset_id in {pid for pid, _ in free}:
+        return playset.launcher_playset_id, []
+    details = {str(row["id"]): row for row in list_sqlite_playsets(user_dir)}
+    return None, [
+        {
+            "id": pid,
+            "mod_count": details[pid]["mod_count"],
+            "created_on": details[pid]["created_on"],
+        }
+        for pid, name in free
+        if name == playset.name
+    ]
 
 
 def list_sqlite_playsets(user_dir: Path) -> list[dict[str, Any]]:
@@ -238,7 +289,8 @@ def import_from_sqlite(
         name=name,
         source="paradox:sqlite",
         updated_at=updated_at,
-        items=items,
+        items=drop_duplicate_mods(items),
+        launcher_playset_id=str(target_id),
     )
 
 
@@ -262,7 +314,7 @@ def import_from_dlc_load(
         name=name,
         source="paradox:dlc_load",
         updated_at=updated_at,
-        items=items,
+        items=drop_duplicate_mods(items),
     )
 
 
@@ -293,12 +345,32 @@ def has_unapplied_changes(playset: Playset, user_dir: Path) -> bool:
     return enabled_mods != current
 
 
+def _put_back(path: Path, previous: bytes | None) -> None:
+    """Undo a write to `path`: restore its previous bytes, or remove it when there was no file."""
+    try:
+        if previous is None:
+            path.unlink(missing_ok=True)
+        else:
+            atomic_write_bytes(path, previous)
+    except OSError as exc:
+        raise RuntimeError(
+            f"The launcher database could not be updated, and {path} could not be put back ({exc}). "
+            "Apply again, or restore its newest .bak file."
+        ) from exc
+
+
 def apply_playset_to_paradox(
     playset: Playset,
     user_dir: Path,
     force_check_processes: bool = True,
+    *,
+    launcher_playset_id: str | None = None,
 ) -> dict[str, Any]:
-    """Safely apply a playset to dlc_load.json and launcher-v2.sqlite with process & schema guards."""
+    """Safely apply a playset to dlc_load.json and launcher-v2.sqlite with process & schema guards.
+
+    Writes to the launcher playset `launcher_playset_id`, or to a new one when that is None or was
+    removed. Playsets that only share the name are left alone; see `find_launcher_playset`.
+    """
     user_dir = Path(user_dir)
     if force_check_processes:
         status = get_paradox_process_status()
@@ -326,13 +398,17 @@ def apply_playset_to_paradox(
 
     enabled_mods, disabled_mods = _extract_ordered_mods(playset)
 
+    warnings: list[str] = []
     disabled_dlcs: list[Any] = []
     if dlc_path.is_file():
         try:
             existing_dlc = json.loads(dlc_path.read_text(encoding="utf-8"))
             disabled_dlcs = list(existing_dlc.get("disabled_dlcs", []))
-        except (OSError, ValueError, TypeError):
-            disabled_dlcs = []
+        except (OSError, ValueError, TypeError, AttributeError) as exc:
+            warnings.append(
+                f"Could not read the disabled DLC list in {dlc_path} ({exc}), so every DLC is now "
+                "enabled. The previous file was backed up first."
+            )
 
     if force_check_processes:
         status = get_paradox_process_status()
@@ -341,25 +417,25 @@ def apply_playset_to_paradox(
                 "Cannot apply playset while Stellaris or Paradox Launcher is running."
             )
 
+    dlc_load = {"disabled_dlcs": disabled_dlcs, "enabled_mods": enabled_mods}
     playset_id: str | None = None
     sqlite_updated = False
     skipped_unregistered_mods: list[str] = []
     if db_path.is_file():
+        previous_dlc = dlc_path.read_bytes() if dlc_path.is_file() else None
+        dlc_written = False
         con = sqlite3.connect(db_path, isolation_level=None)
         try:
             con.execute("BEGIN")
             now_ms = int(time.time() * 1000)
-            row = con.execute(
-                "SELECT id FROM playsets WHERE name = ?",
-                (playset.name,),
-            ).fetchone()
+            live_ids = {pid for pid, _ in _live_playsets(con)}
 
             con.execute("UPDATE playsets SET isActive = 0")
-            if row is not None:
-                playset_id = str(row[0])
+            if launcher_playset_id in live_ids:
+                playset_id = launcher_playset_id
                 con.execute(
-                    "UPDATE playsets SET isActive = 1, loadOrder = ? WHERE id = ?",
-                    ("custom", playset_id),
+                    "UPDATE playsets SET name = ?, isActive = 1, loadOrder = ? WHERE id = ?",
+                    (playset.name, "custom", playset_id),
                 )
             else:
                 playset_id = str(uuid.uuid4())
@@ -408,6 +484,9 @@ def apply_playset_to_paradox(
                     seen_mod_ids.add(mod_id)
                     position += 1
 
+            # Before the commit, so that a failed write leaves no launcher playset without a stored id.
+            _atomic_write_json(dlc_path, dlc_load)
+            dlc_written = True
             con.execute("COMMIT")
             sqlite_updated = True
         except Exception:
@@ -415,17 +494,13 @@ def apply_playset_to_paradox(
                 con.execute("ROLLBACK")
             except sqlite3.Error:
                 pass
+            if dlc_written:
+                _put_back(dlc_path, previous_dlc)
             raise
         finally:
             con.close()
-
-    _atomic_write_json(
-        dlc_path,
-        {
-            "disabled_dlcs": disabled_dlcs,
-            "enabled_mods": enabled_mods,
-        },
-    )
+    else:
+        _atomic_write_json(dlc_path, dlc_load)
 
     return {
         "applied": True,
@@ -434,4 +509,5 @@ def apply_playset_to_paradox(
         "sqlite_updated": sqlite_updated,
         "backups": backups,
         "skipped_unregistered_mods": skipped_unregistered_mods,
+        "warnings": warnings,
     }

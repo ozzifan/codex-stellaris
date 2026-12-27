@@ -25,6 +25,7 @@ import type {
   ProvenanceEntryDto,
 } from "../api/types";
 import { ManualMergeModal } from "./ManualMergeModal";
+import { NON_PATCHABLE_RULES } from "../utils/patchRules";
 
 interface ConflictDiffDrawerProps {
   conflict: ConflictRecordDto | null;
@@ -221,7 +222,6 @@ function formatLayerLabel(entry: ProvenanceEntryDto): string {
 }
 
 const BINARY_EXT_RE = /\.(dds|wav|ogg|mp3|mesh|anim|png|tga|bmp|font|ttf|otf|bin|cur|ico|bik|webm)$/i;
-const UNSUPPORTED_OBJECT_RULES = new Set(["MERGE", "DUPL", "REPLACE_PATH"]);
 
 export function ConflictDiffDrawer({
   conflict,
@@ -385,7 +385,7 @@ export function ConflictDiffDrawer({
   const rightEntry = sortedTimeline.find((e) => e.layer_index === rightLayer) ?? null;
 
   const isUnsupportedObjectRule =
-    conflict.tier === "object" && UNSUPPORTED_OBJECT_RULES.has(conflict.rule.toUpperCase());
+    conflict.tier === "object" && NON_PATCHABLE_RULES.has(conflict.rule.toUpperCase());
 
   const isBinaryTier1 =
     conflict.tier === "file" &&
@@ -440,12 +440,12 @@ export function ConflictDiffDrawer({
     setResolvingState({ key: reqKey, side });
     setResolveIssue(null);
     try {
-      await api.resolveConflictToPatch(selectedPatch.slug, {
+      const res = await api.resolveConflictToPatch(selectedPatch.slug, {
         conflict_id: reqConflictId,
         source_layer: sourceLayer,
       });
       await onResolved(
-        `Resolved "${reqConflictLabel}" from ${sourceMod} into patch "${selectedPatch.name}".`,
+        `Resolved "${reqConflictLabel}" from ${sourceMod} into patch "${selectedPatch.name}".${res.replaced ? " Replaced existing entry." : ""}`,
       );
     } catch (err) {
       if (activeConflictKeyRef.current === reqKey) {
@@ -625,6 +625,7 @@ export function ConflictDiffDrawer({
               {creatingPatch && (
                 <div className="flex items-center gap-1.5">
                   <input
+                    aria-label="New patch name"
                     type="text"
                     value={newPatchName}
                     onChange={(e) => setNewPatchName(e.target.value)}
@@ -1075,8 +1076,10 @@ export function ConflictDiffDrawer({
           rightText={diffData.right_text}
           initialSeedSide="right"
           onClose={() => setManualMergeOpen(false)}
-          onSaved={async () => {
-            await onResolved(`Saved manual merge for "${conflict.key}" into "${selectedPatch.name}".`);
+          onSaved={async (res) => {
+            await onResolved(
+              `Saved manual merge for "${conflict.key}" into "${selectedPatch.name}".${res.replaced ? " Replaced existing entry." : ""}`,
+            );
           }}
         />
       )}

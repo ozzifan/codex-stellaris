@@ -264,7 +264,7 @@ def get_mod_records(state: CodexState = Depends(get_codex_state)) -> dict[str, A
         loaded = state.record_store.load()
     except (ModRecordsUnavailableError, ModRecordsSchemaError) as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
-    steam_items = state.steam_client._load_cache().get("items", {})
+    steam_items = state.steam_client.cached_items()
     return _build_records_payload(state, loaded, steam_items)
 
 
@@ -301,7 +301,7 @@ def create_mod_link(
         if target_id not in state.descriptor_map:
             raise HTTPException(status_code=404, detail=f"Mod not found: {target_id}")
 
-        steam_items = state.steam_client._load_cache().get("items", {})
+        steam_items = state.steam_client.cached_items()
         mod_updated = _current_steam_updated(state, mod_id, steam_items)
         target_updated = _current_steam_updated(state, target_id, steam_items)
 
@@ -388,7 +388,7 @@ def delete_mod_link(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    steam_items = state.steam_client._load_cache().get("items", {})
+    steam_items = state.steam_client.cached_items()
     payload = _build_records_payload(state, loaded, steam_items)
     return {"removed": removed, **payload}
 
@@ -400,7 +400,7 @@ def mark_mod_link_checked(
 ) -> dict[str, Any]:
     mod_id = req.registry_id.strip()
     target_id = req.target_registry_id.strip()
-    steam_items = state.steam_client._load_cache().get("items", {})
+    steam_items = state.steam_client.cached_items()
     mod_updated = _current_steam_updated(state, mod_id, steam_items)
     target_updated = _current_steam_updated(state, target_id, steam_items)
     try:
@@ -450,7 +450,7 @@ def update_mod_notes(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    steam_items = state.steam_client._load_cache().get("items", {})
+    steam_items = state.steam_client.cached_items()
     return _build_records_payload(state, loaded, steam_items)
 
 
@@ -460,13 +460,19 @@ def get_mod_suggestions(state: CodexState = Depends(get_codex_state)) -> dict[st
         loaded = state.record_store.load()
     except (ModRecordsUnavailableError, ModRecordsSchemaError) as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
-    raw_items = state.steam_client._load_cache().get("items", {})
-    steam_items = (
-        {k: v for k, v in raw_items.items() if isinstance(v, Mapping)}
-        if isinstance(raw_items, Mapping)
-        else {}
-    )
-    bundles = extract_steam_suggestions(state.descriptor_map, steam_items, loaded)
+    steam_items = state.steam_client.cached_items()
+    descriptors = state.descriptor_map
+    cached = state.suggestions_cache
+    if (
+        cached is not None
+        and cached[0] is steam_items
+        and cached[1] is descriptors
+        and cached[2] == loaded
+    ):
+        bundles = cached[3]
+    else:
+        bundles = extract_steam_suggestions(descriptors, steam_items, loaded)
+        state.suggestions_cache = (steam_items, descriptors, loaded, bundles)
     mods_out = {
         reg_id: {
             "registry_id": reg_id,
@@ -521,5 +527,5 @@ def dismiss_mod_suggestion(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    steam_items = state.steam_client._load_cache().get("items", {})
+    steam_items = state.steam_client.cached_items()
     return _build_records_payload(state, loaded, steam_items)

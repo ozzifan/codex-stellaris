@@ -5,6 +5,7 @@ from __future__ import annotations
 import ntpath
 import re
 import shutil
+import time
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Literal
@@ -449,6 +450,29 @@ def validate_patch_entry(entry: PatchEntry, slug: str) -> str:
     return relpath
 
 
+def _rename_with_retry(src: Path, dst: Path) -> None:
+    """Rename, waiting up to about two seconds while another program (often antivirus) has a file open."""
+    for attempt in range(10):
+        try:
+            src.rename(dst)
+            return
+        except PermissionError:
+            if attempt == 9:
+                raise
+            time.sleep(0.05 * (attempt + 1))
+
+
+def _shared_path_error(relpath: str) -> FilenameSelectionError:
+    return FilenameSelectionError(
+        status_code=409,
+        reason=(
+            f"A full-file override owns all of '{relpath}', but another entry in this patch writes "
+            "different content to the same path. Delete one of the two entries."
+        ),
+        blocking_relpath=relpath,
+    )
+
+
 def materialize_patch_tree(
     patch_dir: Path,
     slug: str,
@@ -467,6 +491,7 @@ def materialize_patch_tree(
     generated: set[str] = set()
     generated_lower: dict[str, str] = {}
     text_groups: dict[str, list[PatchEntry]] = {}
+    whole_files: dict[str, str | bytes] = {}
 
     def _register_relpath(relpath: str) -> None:
         key = relpath.lower()
@@ -480,6 +505,14 @@ def materialize_patch_tree(
         generated_lower[key] = relpath
         generated.add(relpath)
 
+    def _write_text(relpath: str, text: str) -> None:
+        dst = staging / relpath
+        if not dst.resolve().is_relative_to(staging_resolved):
+            raise ValueError(f"Target path escapes mod_tree: {relpath!r}")
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        # Same bytes on every OS, also for entries stored with CRLF by older versions.
+        dst.write_text(text.replace("\r\n", "\n"), encoding="utf-8", newline="\n")
+
     try:
         for entry in entries:
             relpath = _resolve_entry_relpath(entry, slug)
@@ -490,14 +523,29 @@ def materialize_patch_tree(
                 src_blob = patch_dir / blob_rel
                 if not src_blob.resolve().is_relative_to(patch_dir_resolved):
                     raise ValueError(f"Blob path escapes patch_dir: {entry.blob_path!r}")
-                _register_relpath(relpath)
+                data = src_blob.read_bytes()
+                if whole_files.setdefault(relpath, data) != data:
+                    raise _shared_path_error(relpath)
+            elif entry.tier == "file":
+                if whole_files.setdefault(relpath, entry.content) != entry.content:
+                    raise _shared_path_error(relpath)
+            else:
+                text_groups.setdefault(relpath, []).append(entry)
+
+        for relpath, content in whole_files.items():
+            if relpath in text_groups:
+                raise _shared_path_error(relpath)
+            _register_relpath(relpath)
+            if isinstance(content, bytes):
                 dst = staging / relpath
                 if not dst.resolve().is_relative_to(staging_resolved):
                     raise ValueError(f"Target path escapes mod_tree: {relpath!r}")
                 dst.parent.mkdir(parents=True, exist_ok=True)
-                dst.write_bytes(src_blob.read_bytes())
-            else:
-                text_groups.setdefault(relpath, []).append(entry)
+                dst.write_bytes(content)
+                continue
+            # Reading a source drops its BOM, and the game needs one on localisation files.
+            bom = "\ufeff" if relpath.lower().endswith(".yml") else ""
+            _write_text(relpath, bom + content.removeprefix("\ufeff"))
 
         final_groups: dict[str, tuple[list[PatchEntry], dict[str, str]]] = {}
         reserved_lower: set[str] = set(generated_lower.keys()) | {rp.lower() for rp in text_groups}
@@ -552,15 +600,11 @@ def materialize_patch_tree(
             else:
                 rendered = _render_generic_text(group_entries, local_vars)
 
-            dst = staging / relpath
-            if not dst.resolve().is_relative_to(staging_resolved):
-                raise ValueError(f"Target path escapes mod_tree: {relpath!r}")
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            dst.write_text(rendered, encoding="utf-8")
+            _write_text(relpath, rendered)
 
         if mod_tree.exists():
             shutil.rmtree(mod_tree)
-        staging.rename(mod_tree)
+        _rename_with_retry(staging, mod_tree)
     finally:
         if staging.exists():
             shutil.rmtree(staging, ignore_errors=True)

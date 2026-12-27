@@ -70,7 +70,6 @@ export interface StatusResponse {
   indexing?: IndexingProgressDto;
   last_workshop_sync?: WorkshopSyncSummary | null;
   auto_disabled_patches?: AutoDisabledPatchDto[];
-  auto_disable_seq?: number;
   auto_disable_at?: string | null;
 }
 
@@ -147,6 +146,12 @@ export interface ExportPlaysetResponse {
   warnings: string[];
 }
 
+export interface LauncherPlaysetMatch {
+  id: string;
+  mod_count: number;
+  created_on: number | string | null;
+}
+
 export interface ApplyPlaysetResponse {
   applied: boolean;
   enabled_count: number;
@@ -154,6 +159,9 @@ export interface ApplyPlaysetResponse {
   sqlite_updated: boolean;
   backups: string[];
   skipped_unregistered_mods: string[];
+  /** Not empty when nothing was applied because the user has to choose first. */
+  launcher_matches?: LauncherPlaysetMatch[];
+  warnings?: string[];
   link_moves?: LinkMoveDto[];
   link_warnings?: string[];
 }
@@ -202,7 +210,6 @@ export interface SyncWorkshopResponse extends WorkshopSyncSummary {
   reindexed: boolean;
   refreshed_steam_count: number;
   auto_disabled_patches?: AutoDisabledPatchDto[];
-  auto_disable_seq?: number;
   auto_disable_at?: string | null;
 }
 
@@ -247,6 +254,7 @@ export interface ConflictRecordDto {
   resolution_fingerprint?: string;
   accepted?: boolean;
   accepted_at?: string | null;
+  expected?: boolean;
 }
 
 export interface CategoryCountDto {
@@ -287,6 +295,7 @@ export interface ConflictFilterPayload {
   search?: string | null;
   hide_identical?: boolean;
   hide_patched?: boolean;
+  expected_only?: boolean;
 }
 
 export type AcceptConflictsRequest =

@@ -189,6 +189,7 @@ class ConflictFilterPayload(BaseModel):
     search: str | None = None
     hide_identical: bool = False
     hide_patched: bool = False
+    expected_only: bool = False
 
 
 class AcceptConflictsRequest(BaseModel):
@@ -248,6 +249,17 @@ class ParadoxStatusResponse(BaseModel):
     check_failed: bool = False
 
 
+class ApplyPlaysetRequest(BaseModel):
+    launcher_choice: str | None = None
+    """Answer to `launcher_matches`: the id of the launcher playset to use, or "new"."""
+
+
+class LauncherPlaysetMatch(BaseModel):
+    id: str
+    mod_count: int
+    created_on: Any = None
+
+
 class ApplyPlaysetResponse(BaseModel):
     model_config = ConfigDict(extra="allow")
     applied: bool
@@ -256,6 +268,9 @@ class ApplyPlaysetResponse(BaseModel):
     sqlite_updated: bool = False
     backups: list[str] = Field(default_factory=list)
     skipped_unregistered_mods: list[str] = Field(default_factory=list)
+    launcher_matches: list[LauncherPlaysetMatch] = Field(default_factory=list)
+    """Not empty when nothing was applied because the user has to choose first."""
+    warnings: list[str] = Field(default_factory=list)
     link_moves: list[dict[str, Any]] = Field(default_factory=list)
     link_warnings: list[str] = Field(default_factory=list)
 

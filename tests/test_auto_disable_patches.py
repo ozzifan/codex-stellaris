@@ -763,7 +763,7 @@ def test_sync_workshop_returns_auto_disabled_only_when_seq_advances(tmp_path: Pa
     # Also verify no crash when steam cache lookup fails
     monkeypatch.setattr(
         state.steam_client,
-        "_load_cache",
+        "cached_items",
         lambda: (_ for _ in ()).throw(RuntimeError("cache boom")),
     )
     r4 = client.put(

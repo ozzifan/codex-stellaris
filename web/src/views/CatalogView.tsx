@@ -100,6 +100,11 @@ export function CatalogView({
         offset,
       });
       if (reqId !== entriesReqIdRef.current) return;
+      if (res.items.length === 0 && res.total > 0 && offset > 0) {
+        // The results shrank below this page: changing the offset fetches the last one.
+        setOffset(Math.floor((res.total - 1) / PAGE_SIZE) * PAGE_SIZE);
+        return;
+      }
       setItems(res.items);
       setTotal(res.total);
     } catch (err) {
@@ -259,6 +264,7 @@ export function CatalogView({
             <div className="relative">
               <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
               <input
+                aria-label="Search the encyclopedia"
                 type="text"
                 value={searchInput}
                 onChange={(e) => setSearchInput(e.target.value)}
@@ -268,6 +274,7 @@ export function CatalogView({
             </div>
 
             <select
+              aria-label="Winning source"
               value={modFilter}
               onChange={(e) => {
                 setModFilter(e.target.value);

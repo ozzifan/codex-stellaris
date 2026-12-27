@@ -12,11 +12,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from stellaris_codex.formats.clausewitz import extract_clausewitz_objects
-from stellaris_codex.formats.localisation import parse_localisation_yml
+from stellaris_codex.formats.localisation import is_english_localisation_text, parse_localisation_yml
+from stellaris_codex.index.rules import english_localisation_rule
 from stellaris_codex.model.types import FileEntry, ObjectDef
 
 # Bump CACHE_VERSION whenever parser output, warning collection, or object hashing changes.
-CACHE_VERSION = 6
+CACHE_VERSION = 7
 
 _CLAUSEWITZ_ROOTS = (
     "common/",
@@ -100,13 +101,20 @@ class LayerManifest:
         )
 
 
-def _safe_cache_filename(layer_key: str) -> str:
+def default_cache_dir(data_root: Path) -> Path:
+    """Return the manifest cache folder inside a data folder."""
+    return data_root / ".stellariscodex_cache"
+
+
+def cache_filename(layer_key: str) -> str:
+    """Return the cache file name for a layer key."""
     cleaned = _SAFE_KEY_RE.sub("_", layer_key).strip("._") or "layer"
     digest = hashlib.sha256(layer_key.encode("utf-8")).hexdigest()[:12]
     return f"{cleaned}_{digest}.json"
 
 
-def _load_cached_manifest(cache_file: Path, layer_key: str) -> LayerManifest | None:
+def load_cached_manifest(cache_file: Path, layer_key: str) -> LayerManifest | None:
+    """Return the cached manifest, or None when it is missing, damaged, outdated or for another layer."""
     if not cache_file.is_file():
         return None
     try:
@@ -116,11 +124,12 @@ def _load_cached_manifest(cache_file: Path, layer_key: str) -> LayerManifest | N
         if data.get("layer_key") != layer_key:
             return None
         return LayerManifest.from_dict(data)
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
 
 
-def _save_manifest(cache_file: Path, manifest: LayerManifest) -> None:
+def save_manifest(cache_file: Path, manifest: LayerManifest) -> None:
+    """Write a manifest atomically, creating the cache folder when needed."""
     cache_file.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = cache_file.with_name(f"{cache_file.stem}.{os.getpid()}.{threading.get_ident()}.tmp")
     try:
@@ -132,6 +141,12 @@ def _save_manifest(cache_file: Path, manifest: LayerManifest) -> None:
         except OSError:
             pass
         raise
+
+
+# Stellaris Advisor still imports the old private names; remove these when it uses the public ones.
+_safe_cache_filename = cache_filename
+_load_cached_manifest = load_cached_manifest
+_save_manifest = save_manifest
 
 
 _SKIP_TOP_DIRS = frozenset({"__macosx", "__pycache__", "node_modules"})
@@ -157,22 +172,10 @@ def _should_skip_relpath(relpath: str) -> bool:
     return is_non_mod_relpath(relpath)
 
 
-def _is_english_localisation(relpath: str) -> bool:
-    if not relpath.endswith(".yml"):
-        return False
-    if relpath.startswith("localisation/english/"):
-        return True
-    if relpath.startswith("localisation/replace/"):
-        if relpath.startswith("localisation/replace/english/"):
-            return True
-        return relpath.endswith("_l_english.yml")
-    return False
-
-
 def _needs_parse(relpath: str) -> bool:
-    return (relpath.endswith(".txt") and relpath.startswith(_CLAUSEWITZ_ROOTS)) or _is_english_localisation(
-        relpath
-    )
+    return (
+        relpath.endswith(".txt") and relpath.startswith(_CLAUSEWITZ_ROOTS)
+    ) or english_localisation_rule(relpath) is not None
 
 
 def _parse_file_objects(raw: bytes, relpath: str) -> tuple[tuple[ObjectDef, ...], list[str]]:
@@ -180,8 +183,10 @@ def _parse_file_objects(raw: bytes, relpath: str) -> tuple[tuple[ObjectDef, ...]
         text = raw.decode("utf-8-sig", errors="replace")
         objs, warns = extract_clausewitz_objects(text, relpath)
         return tuple(objs), warns
-    if _is_english_localisation(relpath):
+    if english_localisation_rule(relpath) is not None:
         text = raw.decode("utf-8-sig", errors="replace")
+        if not is_english_localisation_text(text, relpath):
+            return (), []
         objs, warns = parse_localisation_yml(text, relpath)
         return tuple(objs), warns
     return (), []
@@ -197,8 +202,8 @@ def build_or_load_layer_manifest(
     write_cache: bool = True,
 ) -> tuple[LayerManifest, list[str]]:
     """Build or incrementally load a `LayerManifest` for a loose folder or `.zip` archive."""
-    cache_file = cache_dir / _safe_cache_filename(layer_key)
-    cached = None if force_rebuild else _load_cached_manifest(cache_file, layer_key)
+    cache_file = cache_dir / cache_filename(layer_key)
+    cached = None if force_rebuild else load_cached_manifest(cache_file, layer_key)
     warnings: list[str] = []
 
     if archive_path is not None:
@@ -258,7 +263,7 @@ def build_or_load_layer_manifest(
             files=files,
         )
         if write_cache:
-            _save_manifest(cache_file, manifest)
+            save_manifest(cache_file, manifest)
         return manifest, warnings
 
     if root_path is None or not root_path.is_dir():
@@ -326,5 +331,5 @@ def build_or_load_layer_manifest(
         files=files,
     )
     if write_cache and (dirty or len(files) != len(cached_files)):
-        _save_manifest(cache_file, manifest)
+        save_manifest(cache_file, manifest)
     return manifest, warnings

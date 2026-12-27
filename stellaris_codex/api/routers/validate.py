@@ -27,6 +27,7 @@ from stellaris_codex.validate.script_impact import (
     analyze_script_impact,
     overlay_script_impact_triage,
     script_impact_evidence_hash,
+    unscanned_script_impact_report,
 )
 from stellaris_codex.validate.whatif import (
     WhatIfAddMod,
@@ -39,7 +40,7 @@ router = APIRouter()
 
 
 def _audit_baseline_locked(state: CodexState, playset: Any) -> Any:
-    steam_items = state.steam_client._load_cache().get("items", {})
+    steam_items = state.steam_client.cached_items()
     acyclic_links, _ = state.load_acyclic_links_safe()
     report, updated_cache = audit_baseline(
         playset=playset,
@@ -126,7 +127,7 @@ def validate_candidates_scan(state: CodexState = Depends(get_codex_state)) -> di
         scan_epoch = state._candidates_epoch
         active_ps = state.get_active_playset()
         descriptors = dict(state.descriptor_map)
-        steam_items = state.steam_client._load_cache().get("items", {})
+        steam_items = state.steam_client.cached_items()
         game_version = state.effective_game_version()
         compat_version = state._compat_version()
         acf_installed_times = dict(state.acf_installed_times)
@@ -182,7 +183,7 @@ def validate_whatif(
         world_index = state.world_index
         descriptors = dict(state.descriptor_map)
         cache_dir = state.cache_dir
-        steam_items = state.steam_client._load_cache().get("items", {})
+        steam_items = state.steam_client.cached_items()
         game_version = state.effective_game_version()
         user_dir = state.paths.user_dir
         workspace = state.workspace
@@ -239,6 +240,7 @@ def validate_whatif(
             patch_workspace=workspace,
             manifests=extra_manifests,
             acyclic_links=acyclic_links,
+            digest_cache=state._digest_cache,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -264,29 +266,7 @@ def validate_script_impact_cached(
                 ignored_map,
                 include_ignored=include_ignored,
             )
-    return {
-        "scanned": False,
-        "playset_slug": playset_slug,
-        "generated_at": "",
-        "elapsed_ms": 0,
-        "affected_mod_count": 0,
-        "scanned_file_count": 0,
-        "truncated": False,
-        "total_findings": 0,
-        "ignored_count": 0,
-        "summary": {
-            "total": 0,
-            "errors": 0,
-            "warnings": 0,
-            "infos": 0,
-            "missing_reference": 0,
-            "broken_reference": 0,
-            "dropped_producer": 0,
-            "overridden_dependency": 0,
-        },
-        "override_groups": [],
-        "findings": [],
-    }
+    return overlay_script_impact_triage(unscanned_script_impact_report(playset_slug), {})
 
 
 @router.post("/api/validate/script-impact/scan")

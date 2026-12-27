@@ -130,11 +130,9 @@ export function ImportModal({
           setSubmitting(false);
           return;
         }
-        if (customName.trim() && !parsed.name) {
-          parsed.name = customName.trim();
-        }
+        const typedName = customName.trim();
         const ps = await api.importJsonPlayset({
-          data: parsed,
+          data: typedName ? { ...parsed, name: typedName } : parsed,
           activate: activateAfter,
         });
         await onImported(`Imported JSON playset "${ps.name}".`);
@@ -162,6 +160,7 @@ export function ImportModal({
         <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3.5">
           <h2 className="text-sm font-semibold text-slate-100">Import Playset</h2>
           <button
+            aria-label="Close"
             type="button"
             onClick={onClose}
             className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
@@ -284,7 +283,7 @@ export function ImportModal({
                     SQLite Playset
                   </label>
                   <select
-                    value={selectedPlaysetId}
+                    aria-label="Launcher playset" value={selectedPlaysetId}
                     onChange={(e) => setSelectedPlaysetId(e.target.value)}
                     className="w-full rounded-md border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 focus:border-cyan-500 focus:outline-none"
                   >
@@ -336,7 +335,7 @@ export function ImportModal({
               </div>
               <textarea
                 rows={7}
-                value={jsonText}
+                aria-label="Playset JSON" value={jsonText}
                 onChange={(e) => setJsonText(e.target.value)}
                 placeholder='{"game": "stellaris", "name": "My Playset", "mods": [...]}'
                 className="w-full rounded-md border border-slate-700 bg-slate-950 p-3 font-mono text-xs text-slate-100 focus:border-cyan-500 focus:outline-none"
@@ -350,7 +349,7 @@ export function ImportModal({
             </label>
             <input
               type="text"
-              value={customName}
+              aria-label="Playset name" value={customName}
               onChange={(e) => setCustomName(e.target.value)}
               placeholder="Leave blank to use source name"
               className="w-full rounded-md border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 focus:border-cyan-500 focus:outline-none"

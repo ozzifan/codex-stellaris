@@ -1,5 +1,7 @@
 from pathlib import Path
 
+import pytest
+
 from stellaris_codex.index.cache import build_or_load_layer_manifest
 from stellaris_codex.index.resolver import VfsLayerInput, resolve_world_index
 
@@ -552,9 +554,17 @@ def test_rewrite_tech_block_surgical_and_cycle_detection():
     assert "# keep comment" in updated
     assert "tier = 99 # nested must not be touched" in updated
 
-    # 2. Remove prerequisites when []
+    # 2. An empty list is written out: the game merges technology fields, so a missing
+    # line could leave the earlier definition's prerequisites in force.
     cleared = rewrite_tech_block(updated, new_prerequisites=[])
-    assert "prerequisites" not in cleared
+    assert cleared == updated.replace('{ "tech_lasers_1" "tech_lasers_2" }', "{}")
+    assert rewrite_tech_block("t = {\n\ttier = 1\n}", new_prerequisites=[]) == (
+        "t = {\n\tprerequisites = {}\n\ttier = 1\n}"
+    )
+    doubled = "t = {\n\tprerequisites = { a }\n\tprerequisites = { b }\n\ttier = 1\n}"
+    assert rewrite_tech_block(doubled, new_prerequisites=[]) == (
+        "t = {\n\tprerequisites = {}\n\ttier = 1\n}"
+    )
     assert "tier = 3" in cleared
     assert "cost = @tier2cost1" in cleared
 
@@ -593,3 +603,71 @@ def test_rewrite_tech_block_surgical_and_cycle_detection():
     assert set(cyc) == {"tech_a", "tech_b", "tech_c"}
 
 
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        "tech_x = { area = physics cost = 0 }\n",
+        "tech_x = { potential = {\n\t\talways = yes\n\t}\n\tcost = 0\n}\n",
+        "tech_x = {}\n",
+    ],
+)
+def test_rewrite_inserts_inside_a_block_without_a_free_first_line(block: str):
+    from stellaris_codex.catalog.parser import parse_clausewitz_block
+    from stellaris_codex.catalog.tech_tree import rewrite_tech_block
+
+    before = parse_clausewitz_block(block)["tech_x"] or {}
+    after = parse_clausewitz_block(rewrite_tech_block(block, 2, ["tech_y"]))
+    assert after == {"tech_x": {**before, "tier": "2", "prerequisites": ["tech_y"]}}
+
+
+def test_rewrite_replaces_an_inline_math_tier_whole():
+    from stellaris_codex.catalog.tech_tree import rewrite_tech_block
+
+    block = "tech_x = {\n\ttier = @[ base + 1 ]\n\tcost = @[ base * 2 ]\n}\n"
+    assert rewrite_tech_block(block, new_tier=3) == block.replace("@[ base + 1 ]", "3")
+
+
+def test_tech_graph_counts_lines_like_the_index(tmp_path: Path):
+    from stellaris_codex.catalog.loca import build_loca_store
+    from stellaris_codex.catalog.tech_tree import build_tech_graph
+
+    text = "# odd\rbreaks\u2028here\ntech_a = {\n\ttier = 1\n}\ntech_b = {\n\ttier = 4\n}\n"
+    index = resolve_world_index([_make_layer(tmp_path, "M", 0, {"common/technology/t.txt": text})])
+    graph = build_tech_graph(index, build_loca_store(index))
+    assert {k: n.tier for k, n in graph.nodes.items()} == {"tech_a": 1, "tech_b": 4}
+
+
+@pytest.mark.parametrize(
+    ("relpath", "text", "expected"),
+    [
+        ("localisation/english/replace/x_l_english.yml", 'l_english:\n k:0 "Fix"\n', "Fix"),
+        ("localisation/replace/fix.yml", 'l_english:\n k:0 "Fix"\n', "Fix"),
+        ("localisation/replace/fix.yml", 'l_french:\n k:0 "Fix"\n', "Base"),
+        ("localisation/replace/english/x_l_french.yml", 'l_french:\n k:0 "Fix"\n', "Base"),
+        # A comment that holds quotes; repeated keys: the last line wins in a replace file ...
+        ("localisation/replace/x_l_english.yml", 'l_english:\n k:0 "Fix" # was "Old" before\n', "Fix"),
+        ("localisation/replace/x_l_english.yml", 'l_english:\n k:0 "One"\n k:0 "Two"\n', "Two"),
+        # ... and the first line wins in an ordinary one.
+        ("localisation/english/00_l_english.yml", 'l_english:\n k:0 "One"\n k:0 "Two"\n', "One"),
+    ],
+)
+def test_conflict_winner_and_loca_store_agree(tmp_path: Path, relpath: str, text: str, expected: str):
+    from stellaris_codex.catalog.loca import build_loca_store
+    from stellaris_codex.index.resolver import read_layer_lines
+
+    base = 'l_english:\n k:0 "Base"\n'
+    layers = [
+        _make_layer(tmp_path, "Vanilla", 0, {"localisation/english/mm_l_english.yml": base}),
+        _make_layer(tmp_path, "Other", 1, {"localisation/english/nn_l_english.yml": base}),
+        _make_layer(tmp_path, "Mod", 2, {relpath: text}),
+    ]
+    index = resolve_world_index(layers)
+    assert build_loca_store(index).raw_map["k"] == expected
+    (conflict,) = [c for c in index.conflicts if c.key == "k"]
+    (winner,) = [e for e in conflict.timeline if e.status == "winner"]
+    line = read_layer_lines(
+        layers[winner.layer_index], winner.relpath, winner.start_line, winner.end_line
+    )
+    assert f'"{expected}"' in line

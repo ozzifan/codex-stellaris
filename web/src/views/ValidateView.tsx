@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type SetStateAction } from "react";
 import {
   Activity,
   AlertCircle,
@@ -36,6 +36,15 @@ import type {
 } from "../api/types";
 
 export type ValidateSubTab = "baseline" | "triage" | "whatif" | "script-impact" | "script-docs";
+
+/** The What-If sandbox queue and its last report, kept by the parent across tab changes. */
+export interface WhatIfState {
+  addMods: Record<string, WhatIfAddMod>;
+  disableIds: string[];
+  result: { playsetKey: string; report: WhatIfReport } | null;
+}
+export const EMPTY_WHAT_IF: WhatIfState = { addMods: {}, disableIds: [], result: null };
+
 type WhatIfResultTab = "new" | "resolved" | "winners" | "audit";
 
 interface ValidateViewProps {
@@ -56,6 +65,10 @@ interface ValidateViewProps {
   onDisableMod?: (registryId: string) => Promise<DisableModResult>;
   subTab?: ValidateSubTab;
   onSubTabChange?: (tab: ValidateSubTab) => void;
+  whatIf?: WhatIfState;
+  onWhatIfChange?: (update: SetStateAction<WhatIfState>) => void;
+  /** Changes after each re-index, which drops the cached script reports. */
+  indexEpoch?: number;
 }
 
 const TIER_OPTIONS: { value: RiskTier | "all"; label: string }[] = [
@@ -147,6 +160,9 @@ export function ValidateView({
   onDisableMod,
   subTab: controlledSubTab,
   onSubTabChange,
+  whatIf: controlledWhatIf,
+  onWhatIfChange,
+  indexEpoch,
 }: ValidateViewProps) {
   const [localSubTab, setLocalSubTab] = useState<ValidateSubTab>("baseline");
   const subTab = controlledSubTab ?? localSubTab;
@@ -172,11 +188,20 @@ export function ValidateView({
   const [triageSearch, setTriageSearch] = useState("");
 
   // What-If Sandbox state
-  const [selectedAddMods, setSelectedAddMods] = useState<Record<string, WhatIfAddMod>>({});
-  const [disableModIds, setDisableModIds] = useState<string[]>([]);
+  const [localWhatIf, setLocalWhatIf] = useState(EMPTY_WHAT_IF);
+  const whatIf = controlledWhatIf ?? localWhatIf;
+  const setWhatIf = onWhatIfChange ?? setLocalWhatIf;
+  const { addMods: selectedAddMods, disableIds: disableModIds } = whatIf;
+  const setSelectedAddMods = (
+    update: (prev: WhatIfState["addMods"]) => WhatIfState["addMods"],
+  ) => setWhatIf((prev) => ({ ...prev, addMods: update(prev.addMods) }));
+  const setDisableModIds = (update: (prev: string[]) => string[]) =>
+    setWhatIf((prev) => ({ ...prev, disableIds: update(prev.disableIds) }));
   const [activeModSearch, setActiveModSearch] = useState("");
   const [manualAddQuery, setManualAddQuery] = useState("");
-  const [whatIfReport, setWhatIfReport] = useState<WhatIfReport | null>(null);
+  // A simulation is only valid for the playset revision it was run against.
+  const playsetKey = activePlayset ? `${activePlayset.slug}@${activePlayset.updated_at}` : "";
+  const whatIfReport = whatIf.result?.playsetKey === playsetKey ? whatIf.result.report : null;
   const [whatIfLoading, setWhatIfLoading] = useState(false);
   const [whatIfError, setWhatIfError] = useState<string | null>(null);
   const [whatIfResultTab, setWhatIfResultTab] = useState<WhatIfResultTab>("new");
@@ -189,13 +214,6 @@ export function ValidateView({
     }
     return map;
   }, [mods]);
-
-  const gameVersionLabel = useMemo(() => {
-    const counts = baselineReport?.summary;
-    void counts;
-    return "Game";
-  }, [baselineReport]);
-  void gameVersionLabel;
 
   const loadCachedCandidates = useCallback(async () => {
     setTriageLoading(true);
@@ -375,7 +393,7 @@ export function ValidateView({
         disable_mods: disableModIds,
         reorder_moves: [],
       });
-      setWhatIfReport(res);
+      setWhatIf((prev) => ({ ...prev, result: { playsetKey, report: res } }));
     } catch (err) {
       setWhatIfError(err instanceof ApiError ? err.detail : "What-If simulation failed.");
     } finally {
@@ -388,9 +406,7 @@ export function ValidateView({
     setApplyingSimulation(true);
     try {
       await onApplySimulatedOrder(whatIfReport.simulated_enabled_order);
-      setSelectedAddMods({});
-      setDisableModIds([]);
-      setWhatIfReport(null);
+      setWhatIf(EMPTY_WHAT_IF);
     } finally {
       setApplyingSimulation(false);
     }
@@ -629,12 +645,13 @@ export function ValidateView({
                   onChange={(e) => setConfirmedOnly(e.target.checked)}
                   className="h-3.5 w-3.5 rounded border-slate-600 bg-slate-900 text-cyan-500 focus:ring-cyan-500"
                 />
-                Confirmed for Game
+                Mentions Game Version
               </label>
 
               <div className="relative">
                 <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
                 <input
+                  aria-label="Search mods"
                   type="text"
                   value={triageSearch}
                   onChange={(e) => setTriageSearch(e.target.value)}
@@ -721,11 +738,11 @@ export function ValidateView({
 
                             {c.confirmed_for_game && (
                               <span
-                                title={c.confirmed_snippet || "Confirmed in Steam description"}
+                                title={c.confirmed_snippet || "Game version mentioned in the Steam description"}
                                 className="inline-flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300"
                               >
                                 <CheckCircle2 className="h-3 w-3" />
-                                Confirmed
+                                Mentions this version
                               </span>
                             )}
 
@@ -809,7 +826,7 @@ export function ValidateView({
                 {selectedAddList.length > 0 && (
                   <button
                     type="button"
-                    onClick={() => setSelectedAddMods({})}
+                    onClick={() => setSelectedAddMods(() => ({}))}
                     className="text-[11px] text-slate-400 hover:text-slate-200"
                   >
                     Clear All
@@ -841,6 +858,7 @@ export function ValidateView({
 
                         <div className="flex items-center gap-1.5">
                           <select
+                            aria-label="Placement"
                             value={item.placement}
                             onChange={(e) =>
                               updateAddModPlacement(
@@ -858,6 +876,7 @@ export function ValidateView({
 
                           {item.placement === "index" && (
                             <input
+                              aria-label="Target position"
                               type="number"
                               min={0}
                               max={activeEnabledMods.length}
@@ -893,6 +912,7 @@ export function ValidateView({
                 <div className="relative">
                   <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
                   <input
+                    aria-label="Workshop ID or installed mod"
                     type="text"
                     value={manualAddQuery}
                     onChange={(e) => setManualAddQuery(e.target.value)}
@@ -934,7 +954,7 @@ export function ValidateView({
                 {disableModIds.length > 0 && (
                   <button
                     type="button"
-                    onClick={() => setDisableModIds([])}
+                    onClick={() => setDisableModIds(() => [])}
                     className="text-[11px] text-slate-400 hover:text-slate-200"
                   >
                     Clear All
@@ -945,6 +965,7 @@ export function ValidateView({
               <div className="relative">
                 <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
                 <input
+                  aria-label="Search active mods"
                   type="text"
                   value={activeModSearch}
                   onChange={(e) => setActiveModSearch(e.target.value)}
@@ -1229,6 +1250,7 @@ export function ValidateView({
       {subTab === "script-impact" && (
         <ScriptImpactPanel
           activePlaysetSlug={activePlayset?.slug ?? null}
+          refreshToken={indexEpoch}
           onInspectMod={onInspectMod}
           onJumpToConflicts={onJumpToConflicts}
         />
@@ -1237,6 +1259,7 @@ export function ValidateView({
       {subTab === "script-docs" && (
         <ScriptDocPanel
           activePlaysetSlug={activePlayset?.slug ?? null}
+          refreshToken={indexEpoch}
           onInspectMod={onInspectMod}
         />
       )}

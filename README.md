@@ -23,11 +23,12 @@
 - **Safe Paradox Launcher Sync:** Import from and apply directly to `dlc_load.json` and `launcher-v2.sqlite` with:
   - Automatic `.codex.orig.bak` (never overwritten) plus rolling timestamped backups before any write (using `sqlite3.Connection.backup()` for WAL safety).
   - A **running-process safety guard** (via `psutil`, failing closed on error) that blocks writes (`409 Conflict`) while `stellaris.exe`, `Paradox Launcher.exe`, `dowser.exe`, or Proton/Wine equivalents are running.
+  - A **remembered launcher playset**: Codex stores the launcher's ID in `playsets/<slug>.json`, so a rename carries over. If a launcher playset only shares the name, **Apply to Paradox** asks before replacing its mod list. **Restore & Launch** never asks and creates a separate launcher playset instead.
   - A `PRAGMA table_info` **schema guard** that verifies expected `launcher-v2.sqlite` tables and columns before touching the database.
   - **Direct Executable vs. Paradox Launcher Registration:** **Apply to Paradox** writes every enabled mod (including newly synced `ugc_<id>.mod` Workshop mods and local `codex_patch_*.mod` patches) directly to `dlc_load.json` for immediate **Launch → Direct Executable** (`stellaris.exe`) play without opening Paradox Launcher. Mods not yet scanned into `launcher-v2.sqlite` are reported in `skipped_unregistered_mods` so users launching via **Paradox Launcher / Launch via Steam** know to open Paradox Launcher once to register them.
 - **Steam Workshop Descriptor Sync, Metadata & Collection Import:** Automatic startup/re-index and on-demand (**Sync Workshop**) `ugc_<id>.mod` descriptor synchronization in `<user_dir>/mod/` (supporting both loose `descriptor.mod` and legacy `.zip`/`.bin` Workshop archives while preserving hand-edits and pruning only ACF-confirmed unsubscriptions), cached Steam Workshop HTTP metadata lookup, Steam Workshop collection import by URL or ID, and `appworkshop_281990.acf` staleness detection (`Stale Download` badges).
 - **Paradox & Irony JSON Import/Export:** Import existing Paradox Launcher playsets or Irony Mod Manager JSON exports, and export playsets for sharing.
-- **Two-Tier Conflict Inspector & Acceptance Triage:** Models both Tier 1 file-path overrides and Tier 2 Clausewitz object-level overrides (`FIOS`, `LIOS`, `MERGE`, `DUPL`, `LOCA_REPLACE`, `LOCA_ORDINARY`, `REPLACE_PATH`, `LOAD_ORDER`) with ordered provenance timelines, on-demand unified/side-by-side diffs, **Winning Mod** / **Overridden Mod** filters, clickable **Category Chips**, multi-token search across mod names and paths, per-playset fingerprint-bound **Conflict Acceptance** (stored beside your playsets in `playsets/.triage/<slug>.json`, and re-surfacing automatically when the winning or overridden mods change) (single, checkbox-selected, and bulk-filtered **Accept** / **Unaccept** with inline **Undo** and **Show Accepted**), guarded **Flip Order…** dry-run impact previews on Tier 1 `LOAD_ORDER` rows (applying requires ticking an override when the move breaks a declared `.mod` dependency or crosses a `replace_path`, and saves an Undo snapshot first), **Hide Patched** filtering, and `Patched` / `Accepted` status badges.
+- **Two-Tier Conflict Inspector & Acceptance Triage:** Models both Tier 1 file-path overrides and Tier 2 Clausewitz object-level overrides (`FIOS`, `LIOS`, `MERGE`, `DUPL`, `LOCA_REPLACE`, `LOCA_ORDINARY`, `REPLACE_PATH`, `LOAD_ORDER`) with ordered provenance timelines, on-demand unified/side-by-side diffs, **Winning Mod** / **Overridden Mod** filters, clickable **Category Chips**, multi-token search across mod names and paths, per-playset fingerprint-bound **Conflict Acceptance** (stored beside your playsets in `playsets/.triage/<slug>.json`, and re-surfacing automatically when the winning or overridden mods change) (single, checkbox-selected, and bulk-filtered **Accept** / **Unaccept** with inline **Undo** and **Show Accepted**), an **Expected** badge and **Expected Only** filter for conflicts whose winning mod declares every mod it overrides as a dependency (a hint that the override is intended, not a check that nothing is lost; bulk-accept them with **Accept All Matching Filter**), guarded **Flip Order…** dry-run impact previews on Tier 1 `LOAD_ORDER` rows (applying requires ticking an override when the move breaks a declared `.mod` dependency or crosses a `replace_path`, and saves an Undo snapshot first), **Hide Patched** filtering, and `Patched` / `Accepted` status badges.
 - **Multi-Patch Mod Builder & Deployer:** Create multiple independent local patch mods (`codex_patches/`) backed by a local Git repository, resolve conflicts in 1 click or via side-by-side manual merge, and deploy safely into your Stellaris `mod/` directory.
 - **Validate & What-If Sandbox:** Audit active playsets for health issues (including `error.log` mod attribution and optional `.mod` dependency hints), triage disabled mods with `.mod` + cached Steam confirmation signals, run on-demand **Script Impact** static breakage analysis across active mod overrides, dismiss known Baseline Health or Script Impact findings with evidence-bound **Ignore** / **Show Ignored** triage (respected read-only by `--validate --strict`), and simulate load-order changes in a strictly read-only What-If sandbox.
 - **English Encyclopedia (Catalog) & Pop-Out Tech Whiteboard:** Browse load-order-resolved game objects across 10 curated categories plus generic folders with resolved English tooltips, on-demand stat/modifier parsing, 1-click **Send to Patch**, and a dedicated pop-out **Tech Whiteboard** (`/?view=tech-whiteboard`) for dragging technologies across Tier columns and rewiring prerequisites into patch mods.
@@ -59,7 +60,7 @@ Codex: Stellaris lets you resolve Tier 1 and Tier 2 conflicts into one or more l
 The **Validate** tab provides diagnostics and simulation before you commit changes to your playset or Paradox Launcher. It never writes game or launcher files; the only things it saves are inline **Disable** changes to your active playset (`playsets/<slug>.json`), your **Ignore** choices in `playsets/.triage/<slug>.json`, and the versioned vanilla script-documentation context cache in `.stellariscodex_cache/`:
 
 - **Baseline Health Audit:** Scores your active playset (`0–100` health score) across dependencies (with version-suffix & token-Jaccard normalization so optional `.mod` `dependencies` hints don't emit false errors), missing/shadowed mods, `replace_path` clobbers, silent `vanilla_wins` `FIOS` overrides, major/minor `supported_version` gaps, unpublished Codex patches, drifted patch sources in Codex patches enabled in the active playset (`patch_source_changed` warnings), unregistered local mods, and cached `user_dir/logs/error.log` mod attribution (filtering benign `game_singleobjectdatabase.h:170` duplicate-key lines), with per-finding **Ignore** / **Un-ignore** and **Show Ignored** triage bound to evidence hashes so findings automatically re-surface when their underlying evidence changes (such as a newly affected `error.log` file path, a new undeployed patch commit, or a changed target version). Eligible cards (and non-vanilla layers in the Conflict Diff and Catalog Entity Inspector drawers) also include an inline **Disable** button that saves the active playset with an **Undo** toast; jumping across tabs via **View Conflicts** or **Patch Builder** keeps a **`← Back to {Tab}`** button (preserving your active **Validate** sub-tab) and automatically returns from **Conflicts & Overrides** once all conflicts for the active filter are cleared, accepted, or patched.
-- **Disabled-Mod Triage:** Scans and caches disabled/unlisted mods on demand into `Blocked`, `Conflict`, `Caution`, and `Clean` risk tiers—separating gameplay collisions (`common/`, `events/`, `interface/`, `localisation/replace/`) from non-gameplay asset overlaps and combining `.mod` version checks with cached Steam Workshop confirmation (`Confirmed`, `Author Warning`, `Delisted`, `Stale`).
+- **Disabled-Mod Triage:** Scans and caches disabled/unlisted mods on demand into `Blocked`, `Conflict`, `Caution`, and `Clean` risk tiers—separating gameplay collisions (`common/`, `events/`, `interface/`, `localisation/replace/`) from non-gameplay asset overlaps and combining `.mod` version checks with signals from the cached Steam Workshop description (`Mentions this version`, `Author Warning`, `Delisted`, `Stale`).
 - **Read-Only What-If Sandbox:** Simulates adding disabled mods (`Bottom`, `Top`, or `Target #`), disabling active mods, or reordering layers using the real `resolve_world_index` engine—reporting new/resolved conflicts, winner changes, and audit deltas without mutating any saved playset or Paradox file until you explicitly click **Apply Simulation to Playset**.
 - **Script Impact Analyzer:** On-demand, epoch-cached static analyzer (`validate/script_impact.py`) that scans active mod overrides for broken script references—missing reachable `inline_script` targets and technology references (`missing_reference`), Tier-1 shadowed definitions still called by surviving scripts (`broken_reference`), dropped `set_country_flag`/`set_variable`/chained-event producers (`dropped_producer`), and overridden dependencies (`overridden_dependency`)—with grouped `affected_mod -> winning_mod` override summaries, expandable `relpath:line` call-site snippets, and evidence-bound **Ignore** / **Show Ignored** triage.
 - **Script Documentation Check:** On-demand, epoch-cached checker (`validate/script_docs.py`, `validate/script_check.py`) that compares active mod scripts against Stellaris's `logs/script_documentation/` (`effects.log`, `triggers.log`, `scopes.log`) plus vanilla and active-mod scripted effects/triggers—learning vanilla effect/trigger block containers, expanding `inline_script` invocations, flagging unknown/misplaced names and UTF-8 BOMs, warning when logs are older than the installed game executable, and clearly noting that it checks names only (not scopes, values, or changed behaviour). Also callable directly as a standalone Python function (`check_mod_script_docs`) without starting the server.
@@ -94,7 +95,7 @@ When two mods use **different filenames** inside the same folder (for example, `
 
 In folders where every block is named after its type (such as `weapon_component_template` in `common/component_templates/`), the object ID is the block's `key` or `name` field.
 
-- **`LIOS` (Last In, Only Served):** Most `common/` folders (buildings, technologies, civics, districts, edicts, defines, etc., plus `common/traits` on Stellaris 4.6+). The **last** filename in ASCII order (`z_` beats `a_`) wins for that object ID. In `common/technology` and `common/governments/authorities`, fields the last file leaves out keep their earlier value.
+- **`LIOS` (Last In, Only Served):** Most `common/` folders (buildings, technologies, civics, districts, edicts, defines, etc., plus `common/traits` on Stellaris 4.6+ or when the game version is unknown). The **last** filename in ASCII order (`z_` beats `a_`) wins for that object ID. In `common/technology` and `common/governments/authorities`, fields the last file leaves out keep their earlier value.
 - **`FIOS` (First In, Only Served):** Folders such as `events/`, `common/component_templates/`, `common/scripted_variables/`, `common/solar_system_initializers/`, and `common/traits/` (before Stellaris 4.6). The **first** filename in ASCII order (`00_` beats `zz_`) wins for that object ID.
 - **`MERGE` (Additive Merge):** Folders where blocks with the same key are merged additively across files rather than one overwriting the other (`common/on_actions`, `common/country_limits/ownership_limits`, and `common/random_names/base`).
 - **`DUPL` (Duplicate Allowed):** Folders where duplicate definitions are permitted or handled independently by the engine (`common/name_lists`, `common/diplo_phrases`, `common/strategic_resources`, `common/terraform`).
@@ -109,7 +110,8 @@ In folders where every block is named after its type (such as `weapon_component_
 
 - **Python:** 3.11 or newer
 - **Runtime dependencies** (declared in `pyproject.toml`): `fastapi>=0.115`, `uvicorn>=0.30`, `httpx>=0.27`, `psutil>=5.9`
-- **Dev dependencies** (`[dev]`): `pytest>=8.0`, `ruff>=0.4`
+- **Dev dependencies** (`[dev]`): `packaging>=23`, `pytest>=8.0`, `ruff>=0.8`
+- **Git:** required for the Patch Builder, which keeps all patches in one local Git repository
 - **Optional (UI development only):** Node.js 20+ and npm (only needed if you modify `web/`)
 
 Install in editable mode from the repository root:
@@ -166,8 +168,19 @@ python -m stellaris_codex
 | `--game-dir` | auto | Override the Stellaris game installation directory |
 | `--user-dir` | auto | Override the Paradox Interactive Stellaris user data directory |
 | `--workshop-dir` | auto | Override the Steam Workshop `281990` content directory |
-| `--data-root` | cwd | Directory where Codex stores `playsets/`, `mod_records.json` (plus `mod_records.json.lock`), `campaign_records.json`, and `.stellariscodex_cache/` |
+| `--data-root` | see below | Directory where Codex stores `playsets/`, `mod_records.json` (plus `mod_records.json.lock`), `campaign_records.json`, and `.stellariscodex_cache/` |
 | `--target-version` | `auto` | Override target Stellaris compatibility version (e.g. `4.6` or `auto`) |
+
+### Where Codex Keeps Its Data
+
+Codex uses the first of these folders for its playsets, patches, records and cache, and prints the choice at every start:
+
+1. `--data-root`
+2. The `STELLARIS_DATA_ROOT` environment variable
+3. The folder you start it from, if that folder holds `pyproject.toml` or `config.json` (so starting from a clone of this repository keeps the data in the clone)
+4. One folder per user: `%LOCALAPPDATA%\StellarisCodex` on Windows, `~/Library/Application Support/StellarisCodex` on macOS, `$XDG_DATA_HOME/stellaris-codex` or `~/.local/share/stellaris-codex` on Linux
+
+Earlier versions always used the folder you started from. Codex never moves data. When rule 3 or 4 picked the folder and the other one of the two also holds Codex data, for example because you just added a `config.json`, it says so at the start and in the web UI. Start it with `--data-root <that folder>`, or move the files, to use that data.
 
 ### Configuration & Path Discovery Precedence
 
@@ -175,7 +188,7 @@ python -m stellaris_codex
 
 1. **CLI flags:** `--game-dir`, `--user-dir`, `--workshop-dir`
 2. **Environment variables:** `STELLARIS_GAME`, `STELLARIS_USER`, `STELLARIS_WORKSHOP`
-3. **`config.json`:** Placed in the current working directory (or repository root). Copy `config.example.json` to `config.json` and edit the paths:
+3. **`config.json`:** Placed in the current working directory, the data folder, or the repository root (searched in that order). Copy `config.example.json` to `config.json` and edit the paths:
    ```json
    {
      "game_dir": "D:\\Steam\\steamapps\\common\\Stellaris",
@@ -183,6 +196,7 @@ python -m stellaris_codex
      "workshop_dir": "D:\\Steam\\steamapps\\workshop\\content\\281990"
    }
    ```
+   A `config.json` that cannot be read is ignored; Codex prints why when it starts and shows it in the web UI.
 4. **Cross-platform OS & Steam auto-discovery:**
    - **Windows:** Reads Steam install paths from the Windows Registry and `libraryfolders.vdf`, checks GOG (`C:\GOG Games\Stellaris`) and Xbox (`C:\XboxGames\Stellaris\Content`) fallbacks, and resolves the Documents folder via `SHGetFolderPathW`.
    - **macOS:** Checks `~/Library/Application Support/Steam` and `~/Documents/Paradox Interactive/Stellaris`.
@@ -201,9 +215,10 @@ run.py / stellaris_codex/__main__.py
   ├── playsets/              # store.py, saves.py, mod_records.py, steam_suggestions.py, triage.py, paradox_sync.py, steam_api.py, diff.py, sorter.py
   ├── index/                 # rules.py, vfs.py, cache.py, resolver.py (Tier 1 & Tier 2 engine)
   ├── catalog/               # loca.py, categories.py, parser.py, tech_tree.py (Encyclopedia & Tech Whiteboard)
-  ├── patch/                 # materializer.py, smart_merge.py, workspace.py, deploy.py (Git-backed Patch Builder & Smart Merge)
+  ├── patch/                 # entry_builder.py, materializer.py, smart_merge.py, workspace.py, deploy.py (Git-backed Patch Builder & Smart Merge)
   ├── validate/              # rules.py, baseline.py, candidates.py, whatif.py, script_impact.py, script_docs.py, script_check.py (Audit, What-If, Script Impact & Script Docs)
-  ├── api/app.py             # FastAPI REST endpoints & SPA static serving
+  ├── api/app.py             # FastAPI app, security middleware & SPA static serving
+  ├── api/routers/           # REST endpoints
   └── static/                # Pre-built Vite/React/Tailwind production bundle
 web/                         # React + TypeScript + Tailwind frontend source
 tests/                       # Pytest unit and FastAPI integration suite

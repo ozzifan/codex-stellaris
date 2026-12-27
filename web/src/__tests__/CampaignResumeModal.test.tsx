@@ -287,6 +287,33 @@ describe("CampaignResumeModal", () => {
     expect(screen.queryByText("Missing / uninstalled (1)")).not.toBeInTheDocument();
   });
 
+  it("moves focus together with the selection on arrow keys (SC-610)", async () => {
+    vi.mocked(api.listCampaignSaves).mockResolvedValueOnce({
+      campaigns: [
+        makeCampaign({ campaign_dir: "a", empire_name: "Aaa" }),
+        makeCampaign({ campaign_dir: "b", empire_name: "Bbb" }),
+      ],
+      warnings: [],
+    });
+    render(
+      <CampaignResumeModal
+        open={true}
+        paradoxStatus={NOT_BLOCKED}
+        onClose={vi.fn()}
+        onChanged={vi.fn().mockResolvedValue(undefined)}
+        onToast={vi.fn()}
+      />,
+    );
+    const first = await screen.findByRole("option", { name: /Aaa/ });
+    const second = screen.getByRole("option", { name: /Bbb/ });
+    first.focus();
+    fireEvent.keyDown(first, { key: "ArrowDown" });
+    expect(second).toHaveAttribute("aria-selected", "true");
+    expect(second).toHaveFocus();
+    fireEvent.keyDown(second, { key: "ArrowDown" });
+    expect(first).toHaveFocus();
+  });
+
   it("Restore Playset success calls API, onChanged, closes modal, and includes link_moves summary in toast", async () => {
     const campaign = makeCampaign();
     const onClose = vi.fn();

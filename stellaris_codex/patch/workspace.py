@@ -12,8 +12,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
 
-from stellaris_codex.patch.materializer import PatchEntry, materialize_patch_tree, validate_patch_entry
-from stellaris_codex.playsets.store import validate_slug
+from stellaris_codex.patch.materializer import (
+    FilenameSelectionError,
+    PatchEntry,
+    materialize_patch_tree,
+    validate_patch_entry,
+)
+from stellaris_codex.playsets.store import find_unreadable, validate_slug
 from stellaris_codex.utils import atomic_write_json as _atomic_write_json
 from stellaris_codex.utils import slugify_name as _base_slugify_name
 
@@ -23,6 +28,10 @@ _SHA_RE = re.compile(r"^[0-9a-f]{7,40}\Z")
 
 class GitUnavailableError(RuntimeError):
     """Raised when the Git CLI is not installed or not available on PATH."""
+
+
+class GitCommandError(RuntimeError):
+    """Raised when a Git command fails; carries Git's own message."""
 
 
 class GitConflictError(RuntimeError):
@@ -104,6 +113,7 @@ class PatchWorkspace:
 
     def __init__(self, root: Path) -> None:
         self.root = Path(root)
+        self._known_good: dict[Path, tuple[int, int]] = {}
 
     @property
     def _deploy_state_path(self) -> Path:
@@ -135,7 +145,7 @@ class PatchWorkspace:
             check=False,
         )
         if check and proc.returncode != 0:
-            raise RuntimeError(
+            raise GitCommandError(
                 f"Git command failed ({' '.join(args)}): {proc.stderr.strip() or proc.stdout.strip()}"
             )
         return proc
@@ -266,7 +276,7 @@ class PatchWorkspace:
             return {}
         if not isinstance(data, dict):
             return {}
-        return data
+        return {slug: value for slug, value in data.items() if isinstance(value, dict)}
 
     def set_deploy_state(
         self,
@@ -302,6 +312,13 @@ class PatchWorkspace:
         sha = proc.stdout.strip()
         return sha or None
 
+    def unreadable_patches(self) -> list[Path]:
+        """`patch.json` files that `list_patches` skips because they cannot be read."""
+        paths = (
+            p for p in sorted(self.root.glob("*/patch.json")) if not p.parent.name.startswith(".")
+        )
+        return find_unreadable(paths, lambda p: self._load_meta(p.parent.name), self._known_good)
+
     def list_patches(self) -> list[dict[str, Any]]:
         if not self.root.is_dir():
             return []
@@ -315,7 +332,7 @@ class PatchWorkspace:
                 continue
             try:
                 meta = self._load_meta(child.name)
-            except (OSError, ValueError, KeyError, TypeError):
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):
                 continue
             entries, corrupt = self._scan_entries(meta.slug)
             latest_sha = self.get_patch_latest_sha(meta.slug)
@@ -466,6 +483,7 @@ class PatchWorkspace:
                 )
         else:
             entry.blob_path = None
+            entry.content = entry.content.replace("\r\n", "\n")
             if blob_file.exists():
                 blob_file.unlink()
 
@@ -482,6 +500,10 @@ class PatchWorkspace:
             else:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(data)
+
+    def has_entry(self, slug: str, entry_id: str) -> bool:
+        validate_entry_id(entry_id)
+        return (self._patch_dir(validate_slug(slug)) / "entries" / f"{entry_id}.json").is_file()
 
     def upsert_entry(
         self,
@@ -565,6 +587,7 @@ class PatchWorkspace:
         If other corrupt entries remain after this deletion, the file is still removed and committed, but
         ``mod_tree`` is left untouched rather than rebuilt without the unreadable entries. Deploys stay blocked
         until every corrupt file is fixed or deleted; deleting the last one triggers a normal strict rebuild.
+        The same holds while the remaining entries still claim the same path.
         Returns the deleted file's entry stem.
         """
         self._ensure_repo()
@@ -589,7 +612,10 @@ class PatchWorkspace:
 
             entries, remaining_corrupt = self._scan_entries(slug)
             if not remaining_corrupt:
-                materialize_patch_tree(patch_dir, slug, entries)
+                try:
+                    materialize_patch_tree(patch_dir, slug, entries)
+                except FilenameSelectionError:
+                    pass  # the next deletion can clear it; until then a deploy reports it
         except Exception:
             self._restore_snapshot(snap)
             raise
@@ -665,6 +691,15 @@ class PatchWorkspace:
             raise FileNotFoundError(f"Commit not found: {sha}")
 
         if mode == "revert":
+            if slug is not None:
+                touched = self._run_git(
+                    ["diff-tree", "--root", "--no-commit-id", "--name-only", "-r", "-z", sha]
+                ).stdout.split("\0")
+                if any(path and not path.startswith(f"{slug}/") for path in touched):
+                    raise ValueError(
+                        f"Commit {sha[:7]} also changes other patches, so it cannot be reverted "
+                        f"for '{slug}' alone."
+                    )
             proc = self._run_git(["revert", "--no-edit", sha], check=False)
             if proc.returncode != 0:
                 self._run_git(["revert", "--abort"], check=False)
@@ -682,17 +717,25 @@ class PatchWorkspace:
         if mode == "restore":
             short_sha = sha[:7]
             if slug is not None:
-                self._run_git(["rm", "-rf", "--ignore-unmatch", "--", f"{slug}/"])
-                tree_check = self._run_git(
-                    ["ls-tree", "-d", "--name-only", sha, "--", slug],
-                    check=False,
-                )
-                if tree_check.returncode == 0 and tree_check.stdout.strip():
-                    self._run_git(["checkout", sha, "--", f"{slug}/"])
-                new_sha = self._commit_if_staged(f"patch({slug}): restore to {short_sha}")
+                try:
+                    self._run_git(["rm", "-rf", "--ignore-unmatch", "--", f"{slug}/"])
+                    tree_check = self._run_git(
+                        ["ls-tree", "-d", "--name-only", sha, "--", slug],
+                        check=False,
+                    )
+                    if tree_check.returncode == 0 and tree_check.stdout.strip():
+                        self._run_git(["checkout", sha, "--", f"{slug}/"])
+                    new_sha = self._commit_if_staged(f"patch({slug}): restore to {short_sha}")
+                except GitCommandError:
+                    self._reset_to_head(f"{slug}/")
+                    raise
             else:
-                self._run_git(["read-tree", "--reset", "-u", sha])
-                new_sha = self._commit_if_staged(f"patch: restore tree to {short_sha}")
+                try:
+                    self._run_git(["read-tree", "--reset", "-u", sha])
+                    new_sha = self._commit_if_staged(f"patch: restore tree to {short_sha}")
+                except GitCommandError:
+                    self._reset_to_head(".")
+                    raise
 
             if new_sha is None:
                 new_sha = self._run_git(["rev-parse", "HEAD"]).stdout.strip()
@@ -705,6 +748,13 @@ class PatchWorkspace:
             }
 
         raise ValueError(f"Unsupported revert_or_restore mode: {mode!r}")
+
+    def _reset_to_head(self, pathspec: str) -> None:
+        """Undo a failed restore. Every write is committed, so HEAD is the state to go back to."""
+        # `git restore` also removes files that only the restored commit has.
+        self._run_git(
+            ["restore", "--source=HEAD", "--staged", "--worktree", "--", pathspec], check=False
+        )
 
     def _prune_empty_dirs(self, target: Path) -> None:
         if not target.is_dir():

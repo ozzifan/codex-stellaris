@@ -29,6 +29,10 @@ export const RULE_OPTIONS: { value: string; label: string }[] = [
   { value: "UNKNOWN_DEFAULT", label: "UNKNOWN_DEFAULT" },
 ];
 
+export const EXPECTED_HINT =
+  "The winning mod lists every mod it overrides here as a dependency, so the override is probably intended. " +
+  "This is a hint, not a check: the winning version can still leave out content from the other mod.";
+
 export const PAGE_SIZE_OPTIONS = [25, 50, 100] as const;
 
 const COMMON_CATEGORIES = [
@@ -76,6 +80,8 @@ interface ConflictFilterBarProps {
   onHideIdenticalChange: (val: boolean) => void;
   hidePatched: boolean;
   onHidePatchedChange: (val: boolean) => void;
+  expectedOnly: boolean;
+  onExpectedOnlyChange: (val: boolean) => void;
   includeAccepted: boolean;
   onIncludeAcceptedChange: (val: boolean) => void;
   acceptedCount: number;
@@ -111,6 +117,8 @@ export function ConflictFilterBar({
   onHideIdenticalChange,
   hidePatched,
   onHidePatchedChange,
+  expectedOnly,
+  onExpectedOnlyChange,
   includeAccepted,
   onIncludeAcceptedChange,
   acceptedCount,
@@ -163,6 +171,19 @@ export function ConflictFilterBar({
             Hide Patched
           </label>
 
+          <label
+            title={EXPECTED_HINT}
+            className="flex cursor-pointer items-center gap-2 text-xs text-slate-300 select-none"
+          >
+            <input
+              type="checkbox"
+              checked={expectedOnly}
+              onChange={(e) => onExpectedOnlyChange(e.target.checked)}
+              className="h-3.5 w-3.5 rounded border-slate-600 bg-slate-950 text-cyan-500 focus:ring-cyan-500"
+            />
+            Expected Only
+          </label>
+
           <button
             type="button"
             aria-pressed={includeAccepted}
@@ -212,6 +233,7 @@ export function ConflictFilterBar({
         <div className="relative lg:col-span-2">
           <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
           <input
+            aria-label="Search conflicts"
             type="text"
             value={searchInput}
             onChange={(e) => onSearchInputChange(e.target.value)}
@@ -309,6 +331,7 @@ export function ConflictFilterBar({
       <div className="mt-2.5 flex flex-wrap items-center gap-2">
         <div className="relative w-full sm:w-72">
           <input
+            aria-label="Category prefix"
             type="text"
             list="stellaris-categories"
             value={categoryInput}

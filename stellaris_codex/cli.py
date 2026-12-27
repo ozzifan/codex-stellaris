@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import socket
 import threading
 import time
@@ -14,7 +15,7 @@ import uvicorn
 
 from stellaris_codex.api.app import CodexState, create_app
 from stellaris_codex.api.state_helpers import normalize_target_game_version
-from stellaris_codex.env import discover_paths
+from stellaris_codex.env import discover_paths, legacy_data_warning, resolve_data_root
 from stellaris_codex.validate.baseline import audit_baseline, overlay_baseline_triage
 from stellaris_codex.validate.candidates import scan_candidates
 
@@ -139,7 +140,13 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--game-dir", type=Path, default=None, help="Override Stellaris game directory")
     parser.add_argument("--user-dir", type=Path, default=None, help="Override Paradox Stellaris user directory")
     parser.add_argument("--workshop-dir", type=Path, default=None, help="Override Steam Workshop 281990 directory")
-    parser.add_argument("--data-root", type=Path, default=None, help="Directory for Codex playsets and cache (default: cwd)")
+    parser.add_argument(
+        "--data-root",
+        type=Path,
+        default=None,
+        help="Directory for Codex playsets and cache (default: STELLARIS_DATA_ROOT, else the current folder when it "
+        "holds pyproject.toml or config.json, else a per-user folder)",
+    )
     parser.add_argument("--target-version", default=None, help="Override target Stellaris version (e.g. 4.6 or auto)")
     return parser
 
@@ -150,11 +157,17 @@ def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
 
+    chosen = args.data_root is not None or bool(os.environ.get("STELLARIS_DATA_ROOT", "").strip())
+    args.data_root = resolve_data_root(args.data_root)
     paths = discover_paths(
         game_dir=args.game_dir,
         user_dir=args.user_dir,
         workshop_dir=args.workshop_dir,
+        data_root=args.data_root,
     )
+    legacy_warning = None if chosen else legacy_data_warning(args.data_root)
+    if legacy_warning:
+        paths.errors.append(legacy_warning)
 
     try:
         normalize_target_game_version(args.target_version)
@@ -162,6 +175,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Error: {exc}", file=sys.stderr)
         return 2
 
+    print(f"Data folder:  {args.data_root}")
     return _run_cli(args, paths)
 
 
@@ -215,6 +229,8 @@ def _run_cli(args: argparse.Namespace, paths) -> int:
                 for err in paths.errors:
                     print(f"Path error: {err}")
             return 1
+        for err in paths.errors:
+            print(f"Path warning: {err}")
 
         state = CodexState(
             paths=paths,
@@ -224,13 +240,9 @@ def _run_cli(args: argparse.Namespace, paths) -> int:
             read_only=True,
         )
         active_ps = state.get_active_playset()
-        steam_items = state.steam_client._load_cache().get("items", {})
+        steam_items = state.steam_client.cached_items()
 
-        game_version = (
-            state.effective_game_version()
-            if hasattr(state, "effective_game_version")
-            else state.paths.game_version
-        )
+        game_version = state.effective_game_version()
         acyclic_links, link_warnings = state.load_acyclic_links_safe()
         for warn in link_warnings:
             print(f"Link warning: {warn}")
@@ -258,23 +270,12 @@ def _run_cli(args: argparse.Namespace, paths) -> int:
             write_cache=False,
         )
 
-        triage_store = getattr(state, "triage_store", None)
         ignored_map = (
-            triage_store.ignored_findings_map(active_ps.slug, source="baseline")
-            if (triage_store is not None and active_ps is not None)
+            state.triage_store.ignored_findings_map(active_ps.slug, source="baseline")
+            if active_ps is not None
             else {}
         )
-        if hasattr(report, "error_log_mtime"):
-            overlaid = overlay_baseline_triage(report, ignored_map, include_ignored=False)
-        else:
-            overlaid = {
-                "summary": dict(report.summary),
-                "ignored_count": 0,
-                "findings": [
-                    f if isinstance(f, dict) else {"severity": f.severity, "code": f.code, "title": f.title}
-                    for f in report.findings
-                ],
-            }
+        overlaid = overlay_baseline_triage(report, ignored_map, include_ignored=False)
 
         s = overlaid["summary"]
         ignored_suffix = f", ignored={overlaid['ignored_count']}" if overlaid["ignored_count"] > 0 else ""
@@ -330,6 +331,14 @@ def _run_cli(args: argparse.Namespace, paths) -> int:
     else:
         extra = [args.host] if args.host not in ("127.0.0.1", "localhost", "::1", "[::1]") else []
         allowed_hosts = [*base_hosts, *extra, *extra_allow] if (extra or extra_allow) else None
+
+    for err in paths.errors:
+        print(f"[codex] WARNING: {err}", file=sys.stderr)
+    try:
+        args.data_root.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        print(f"Error: cannot use the data folder {args.data_root}: {exc}", file=sys.stderr)
+        return 1
 
     app = create_app(
         paths=paths,

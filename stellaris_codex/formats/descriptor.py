@@ -186,6 +186,8 @@ def parse_descriptor_text(
                 tags.extend(items)
             elif key == "dependencies":
                 dependencies.extend(items)
+            elif key == "replace_path":
+                replace_paths.extend(norm for item in items if (norm := _normalize_replace_path(item)))
             continue
 
         idx += 1

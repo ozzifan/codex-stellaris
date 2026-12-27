@@ -28,7 +28,8 @@ _TRAILING_VERSION_RE = re.compile(
     r"(?:\s*[-—:|]+\s*|\s+)v?\d+(?:\.\d+)*(?:\.\*|\+)?(?:\s+(?:playable|wip|hotfix|update|updated|edition|beta))*\s*$",
     re.IGNORECASE,
 )
-_PUNCT_RE = re.compile(r"[^a-z0-9]+")
+_PUNCT_RE = re.compile(r"[\W_]+")
+_BRACKET_RE = re.compile(r"\[([^\]]*)\]|\(([^)]*)\)")
 
 _GENERIC_TOKENS = frozenset(
     {
@@ -243,6 +244,16 @@ def _normalize_mod_name(value: str) -> str:
         text = updated
     cleaned = _PUNCT_RE.sub(" ", text.lower())
     return " ".join(cleaned.split())
+
+
+def same_bracket_words(first: str, second: str) -> bool:
+    """True when two names differ in their brackets by version numbers at most."""
+
+    def words(name: str) -> set[str]:
+        text = " ".join(a or b for a, b in _BRACKET_RE.findall(name.lower()))
+        return set(re.findall(r"[^\W\d_]+", text)) - {"v"}
+
+    return words(first) == words(second)
 
 
 def match_dependency_name(

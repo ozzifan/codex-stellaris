@@ -4,6 +4,8 @@ import type {
   ConflictScope,
   ProvenanceEntryDto,
 } from "../../api/types";
+import { NON_PATCHABLE_RULES } from "../../utils/patchRules";
+import { EXPECTED_HINT } from "./ConflictFilterBar";
 
 function scopeBadge(scope: ConflictScope): { label: string; cls: string } {
   switch (scope) {
@@ -62,8 +64,6 @@ function isEligibleReorderMod(entry: ProvenanceEntryDto | undefined): entry is P
   if (reg.startsWith("mod/codex_patch_") || reg.startsWith("codex_patch_")) return false;
   return true;
 }
-
-const NON_PATCHABLE_RULES = new Set(["MERGE", "DUPL", "REPLACE_PATH"]);
 
 interface ConflictRowProps {
   conflict: ConflictRecordDto;
@@ -133,7 +133,7 @@ export function ConflictRow({
       ? "Inspect / Patch"
       : "Inspect Diff";
 
-  const hasBadges = isAccepted || Boolean(c.patched_by && c.patched_by.length > 0);
+  const hasBadges = isAccepted || c.expected || Boolean(c.patched_by && c.patched_by.length > 0);
 
   return (
     <tr
@@ -167,6 +167,14 @@ export function ConflictRow({
             {isAccepted && (
               <span className="rounded border border-emerald-500/40 bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300">
                 Accepted
+              </span>
+            )}
+            {c.expected && (
+              <span
+                title={EXPECTED_HINT}
+                className="rounded border border-sky-500/40 bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-medium text-sky-300"
+              >
+                Expected
               </span>
             )}
             {c.patched_by?.map((p) => (

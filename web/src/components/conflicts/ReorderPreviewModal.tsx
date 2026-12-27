@@ -49,6 +49,7 @@ export function ReorderPreviewModal({
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [applying, setApplying] = useState(false);
   const [applyError, setApplyError] = useState<string | null>(null);
+  const [applyRefusedByLink, setApplyRefusedByLink] = useState(false);
   // Bumped when Apply is refused (409) so the preview is recomputed against the current playset.
   const [previewNonce, setPreviewNonce] = useState(0);
   const [refreshNotice, setRefreshNotice] = useState<string | null>(null);
@@ -78,6 +79,7 @@ export function ReorderPreviewModal({
     setPreviewLoading(true);
     setPreviewError(null);
     setApplyError(null);
+    setApplyRefusedByLink(false);
 
     api
       .reorderPlaysetRelative(activePlaysetSlug, {
@@ -121,7 +123,7 @@ export function ReorderPreviewModal({
       (preview.new_late_dependencies.length > 0 || preview.replace_path_crossings > 0),
   );
   const undoneByLink = Boolean(preview?.undone_by_link);
-  const linkRefused = undoneByLink || Boolean(applyError);
+  const linkRefused = undoneByLink || applyRefusedByLink;
 
   const handleSelectLoser = (nextReg: string) => {
     setSelectedLoserReg(nextReg);
@@ -140,6 +142,7 @@ export function ReorderPreviewModal({
     if (!preview) return;
     setApplying(true);
     setApplyError(null);
+    setApplyRefusedByLink(false);
     setRefreshNotice(null);
     try {
       const res = await api.reorderPlaysetRelative(activePlaysetSlug, {
@@ -155,6 +158,7 @@ export function ReorderPreviewModal({
       if (err instanceof ApiError && err.status === 409) {
         if (err.preview?.undone_by_link === true) {
           setApplyError(err.detail);
+          setApplyRefusedByLink(true);
         } else {
           // The playset or its warnings changed since the preview: refresh it so the user sees
           // the current impact (and the override checkbox if it is now needed) before retrying.

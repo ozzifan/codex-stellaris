@@ -6,11 +6,66 @@ All notable changes to **Codex: Stellaris** will be documented in this file.
 
 ### Added
 - **Auto-disable active patches when tracked source mods are missing (`patch/staleness.py`, `api/routers/playsets.py`, `api/state.py`, `App.tsx`, `PatchBuilderView.tsx`):** Automatically disables enabled Codex patch mods in the active playset (leaving deployed files on disk and inactive playsets untouched) whenever any tracked non-vanilla source mod is disabled, removed, or uninstalled—both on playset saves (`PUT /api/playsets/{slug}`) and inside `CodexState._reindex_unlocked` (covering Re-index, Sync Workshop, startup, and post-deploy re-index, skipped in `read_only` mode). Surfaces an amber warning toast naming missing mods (resolving uninstalled Workshop titles from the Steam cache), explicitly warning when a combo patch still has remaining active dependencies, truncating lists of 2+ patches after the first 2, deduplicating background/reload alerts via `auto_disable_at`, and preserving Undo (inline toast **Undo** restores both the disabled mod and auto-disabled patch via `explicitly_enabled_patch_ids`, and snapshot **Undo / Toggle Last** restores both via `auto_edit`).
+- **Expected conflicts:** the conflict list marks a conflict **Expected** when the winning mod declares a dependency on every mod it overrides, for example a submod that replaces files of its base mod. Turn on **Expected Only** and use **Accept All Matching Filter** to accept them together, with Undo. This is a hint only: nothing is merged or accepted on its own, and dependency names must match the installed mod's name apart from version numbers and punctuation.
 
 ### Changed
+- **Codex no longer puts its data in whatever folder you start it from:** the data folder is now `--data-root`, else the new `STELLARIS_DATA_ROOT` environment variable, else the current folder when it holds `pyproject.toml` or `config.json` (a clone of the repository, as before), else one folder per user. Codex prints the folder at every start and points out data in the current or the per-user folder that it does not use, also in the web UI; it never moves files. `config.json` is also read from the data folder, and a `config.json` that cannot be read is now reported at the start, by `--validate`, and in the web UI.
+- **Apply to Paradox remembers which launcher playset it wrote:** renaming a playset in Codex now renames it in the launcher instead of leaving the old one behind, and two Codex playsets with the same name no longer overwrite each other. When a launcher playset only shares the name, Apply asks once whether to use it or to create a separate one, and changes nothing until you answer. Resume Campaign never asks: it creates a separate launcher playset and says so.
 - **Patch Builder sidebar grouping, pending count, and stable card positions (`App.tsx`, `PatchBuilderView.tsx`):** Group patches into **Not Deployed**, **Unpublished Changes**, **Deployed, not in playset**, and **Deployed** (omitting empty groups, sorted alphabetically by name within each group, with count headings) and auto-select the top sorted patch. Keep card positions frozen after in-place actions (**Deploy**, **Redeploy**, **Undeploy**, **Save & Commit**, **Revert**, **Restore**) until the user leaves and reopens the tab or switches the active playset, while still updating badges and buttons immediately in place and inserting brand-new patches at the top of their live group. Include undeployed patches (`!p.deployed`) alongside `needs_deploy` patches in the **Patch Builder** tab's `N pending` badge.
 
 ### Fixed
+- Dependency names in Chinese, Cyrillic and other non-Latin scripts are compared in full. Before, only their Latin letters and digits counted, so Validate and Fix Late Deps could take an unrelated mod for the dependency or miss the right one.
+- If the only playset file is damaged, starting Codex no longer replaces it with the launcher's load order; the import gets its own name.
+- The tech whiteboard refuses to change a technology that the patch overrides with a full file, instead of moving that override to a wrong folder.
+- Restoring the whole patch folder from Git history is undone cleanly when Git fails partway.
+- Renaming a separator or moving a mod by position stays with its row when the list changes while the box is open.
+- Opening, saving, activating or restoring a damaged playset or snapshot names the damaged file instead of showing a bare server error.
+- A new playset shows up in the list even when switching to it fails.
+- Reverting a commit from one patch's history no longer reverts other patches that the commit changed; it is refused, and the question under All Patches says that every touched patch is reverted.
+- A patch with two binary files, or a binary and a text file, for one path is refused instead of one silently winning.
+- A patch in which several full-file entries claim the same path can be repaired by deleting them one at a time.
+- Keyboard and screen-reader access: mod rows open with Enter; patch cards, commits, encyclopedia layers and whiteboard cards are real buttons; staged rows in Compare have move up and down buttons; the Launch and target-version menus close with Escape or an outside click; icon buttons and inputs have names.
+- Moving the pointer over the tech whiteboard, or scrolling it, no longer redraws every card.
+- An error message stays until you dismiss it, and an Undo message is no longer replaced by the next plain message.
+- Closing or reloading the page asks first while a patch entry or the tech whiteboard has unsaved changes. Closing the mod drawer asks first while its notes are unsaved.
+- The patch list refreshes when you return to the main tab, so entries saved from the tech whiteboard tab show up.
+- The What-If queue and its result survive leaving the Validate tab.
+- Script Impact and Script Docs reload after a re-index, and no longer show an old report after a failed load or a refused Ignore.
+- The Encyclopedia goes back to the last page when its results shrink, instead of showing an empty one.
+- The New Playset dialog shows the error and keeps the name you typed when creating the playset fails, and cannot be submitted twice.
+- Send to Patch is turned off, with the reason, for content that cannot be patched one object at a time.
+- A failed load-order move can be tried again without closing the preview.
+- **Validate says "Mentions this version" instead of "Confirmed" (`ValidateView.tsx`):** the badge and its filter only ever meant that the Steam description names your game version.
+- **A damaged Steam metadata cache or an unexpected Steam reply no longer breaks pages that use it (`playsets/steam_api.py`).** The cache and the load-order suggestions are also no longer recomputed on every request, and What-If no longer hashes the same textures again each time.
+- **Technology edits stay inside the block (`catalog/tech_tree.py`):** Adding a tier or prerequisites to a one-line technology, or replacing a tier written as `@[ a + b ]`, no longer leaves stray text in the patch. The tech tree also reads the right lines from files with unusual line separators.
+- **The encyclopedia and the conflict list agree on localisation (`index/rules.py`, `catalog/loca.py`):** Both now use one rule for which files are English, which are replace files, and which line wins inside a file. The first re-index after updating rebuilds the layer cache.
+- **`replace_path = { "a" "b" }` in a mod descriptor is read (`formats/descriptor.py`).**
+- **Traits use the 4.6+ rule when the game version is unknown (`index/rules.py`).**
+- **A damaged layer cache file is rebuilt instead of stopping the index (`index/cache.py`).**
+- **Damaged files are named instead of vanishing (`playsets/store.py`, `patch/workspace.py`, `env.py`):** `/api/status` lists every playset, snapshot, `patch.json` and `config.json` that could not be read; the files are left untouched. `--check` prints a bad `config.json`. A `config.json` that is not valid UTF-8 no longer stops Codex from starting.
+- **A failed first backup no longer leaves a partial `.codex.orig.bak` that later counted as the original (`playsets/paradox_sync.py`).**
+- **A failed Apply to Paradox leaves both launcher files as they were (`playsets/paradox_sync.py`):** if either `dlc_load.json` or the launcher database cannot be saved, for example because another program has it locked, the other one is not changed either.
+- **Applying a playset warns when the disabled DLC list in `dlc_load.json` could not be read (`playsets/paradox_sync.py`).**
+- **Workshop sync never prunes the descriptor of a mod whose Workshop folder still exists (`formats/workshop_sync.py`).**
+- **Patch history errors (`patch/workspace.py`):** A failed restore puts the patch back as it was, a revert for one patch refuses a commit that also changes others, Git failures show Git's own message, and a damaged deploy state counts as "not deployed".
+- A What-If simulation can no longer be applied after the active playset was switched or changed; run it again first.
+- Patch Builder asks before reverting a commit, and before Add Custom Entry or New Patch would discard unsaved entry text.
+- Selecting a commit in the Patch Builder history loads only its diff instead of reloading the whole list.
+- An error while drawing the page shows its text and a Reload button instead of a blank page.
+- When two refreshes overlap, the newest one decides what is shown, and an auto-disabled patch notice starts a single refresh.
+- Saving a conflict or catalog object to a patch says "Replaced existing entry" when the patch already had one for it.
+- **Clearing a technology's prerequisites writes `prerequisites = {}` (`catalog/tech_tree.py`):** The line used to be removed, which could leave the earlier definition's prerequisites in force because the game merges technology fields.
+- **A failed background index build logs its traceback to stderr (`api/state.py`).**
+- **Saving a patch entry no longer fails now and then with "Access is denied" on Windows (`patch/materializer.py`):** The last rename waits briefly while another program, such as antivirus, has a file open.
+- **Imports no longer overwrite or break playsets (`api/routers/playsets.py`, `playsets/store.py`):** Importing with the slug of an existing playset is refused (`409`), and a damaged playset file keeps its name. A mod listed twice in a launcher, Steam or JSON source is imported once, so the new playset can be renamed and reordered.
+- **Imports that find no mods are refused:** An unknown or unreachable Steam collection, an empty launcher playset, or JSON without usable `mods` now shows the reason and changes nothing. Before, it created an empty playset and made it active. Malformed JSON entries give a readable message instead of a server error.
+- **The typed Playset Name wins for JSON imports too (`web/`).**
+- **Playset imports, snapshots, snapshot restores and dependency fixes hold the state lock (`api/routers/playsets.py`),** so they cannot interleave with another edit of the same playset.
+- **Full-file overrides are written unchanged (`patch/materializer.py`):** A Tier 1 text override now deploys exactly the content you chose. Before, a file under `common/defines/` was wrapped in a made-up group, an events file lost all but one `namespace`, and a localisation file in any language got an `l_english:` header. Redeploy affected patches to correct them. Two entries that write different content to one path are now refused with a message instead of being joined.
+- **`tier_override: "file"` on an object conflict stores the whole source file (`patch/entry_builder.py`):** It used to replace the whole file with the single object.
+- **Patch filenames no longer grow after each deploy (`patch/entry_builder.py`):** Re-resolving a conflict, or re-saving an entry with the current rule, ignores the patch's own deployed file when it picks a filename, so `~zz_...` no longer becomes `~~zz_...`. All patch entry routes now share one builder.
+- **Patch files use the same line endings on every system (`patch/materializer.py`, `patch/workspace.py`):** Entry content is stored, and text files are written, with LF line endings. A Windows (CRLF) source used to produce doubled carriage returns.
+- **Send to Patch rejects a layer that does not define the object (`api/routers/catalog.py`):** It used to copy unrelated lines from that layer.
 - **Wildcard `supported_version` strings (`env.py`, `validate/rules.py`):** Recognise wildcard version declarations such as `v4.*`, `v4.*.*`, `v4.6*`, and `*` as matching the active game's major/minor component instead of flagging them as **Invalid Version** in Load Order and `version_invalid` in the Baseline Health Audit (`v3.*` and `v5.*` still classify as older/newer).
 
 ## [0.1.0-beta.6] - 2026-12-24

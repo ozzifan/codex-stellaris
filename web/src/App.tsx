@@ -17,6 +17,7 @@ import type {
   BaselineReport,
   ConflictRecordDto,
   DisableModResult,
+  LauncherPlaysetMatch,
   ModRecordDto,
   ModRecordsResponse,
   ModSuggestionsBundleDto,
@@ -37,6 +38,7 @@ import {
 } from "./components/EntityInspectorDrawer";
 import { ImportModal, type ImportMode } from "./components/ImportModal";
 import { IndexingProgressCard } from "./components/IndexingProgressCard";
+import { LauncherPlaysetDialog } from "./components/LauncherPlaysetDialog";
 import { ModInspectorDrawer } from "./components/ModInspectorDrawer";
 import { TopBar } from "./components/TopBar";
 import { CatalogView } from "./views/CatalogView";
@@ -44,9 +46,10 @@ import { ConflictsView } from "./views/ConflictsView";
 import { LoadOrderView } from "./views/LoadOrderView";
 import { PatchBuilderView } from "./views/PatchBuilderView";
 import { TechWhiteboardView } from "./views/TechWhiteboardView";
-import { ValidateView, type ValidateSubTab } from "./views/ValidateView";
+import { EMPTY_WHAT_IF, ValidateView, type ValidateSubTab } from "./views/ValidateView";
 import { appendLinkMovesSummary, formatLinkMovesSummary } from "./utils/modRecords";
 import { formatAutoDisabledPatchesWarning } from "./utils/autoDisable";
+import { conflictCounts } from "./utils/conflictCounts";
 
 type ActiveTab = "load-order" | "conflicts" | "patches" | "validate" | "catalog";
 
@@ -274,6 +277,26 @@ function ReadinessGate({ children }: ReadinessGateProps) {
   return <>{children(handleTriggerReindex, readyEpoch)}</>;
 }
 
+interface Toast {
+  kind: "ok" | "err" | "warn";
+  text: string;
+  action?: ToastAction;
+}
+
+/** Errors stay until dismissed, and an Undo stays until a newer Undo replaces it. */
+function addToast(toasts: Toast[], next: Toast): Toast[] {
+  return [
+    ...toasts.filter(
+      (t) => t.text !== next.text && (t.kind === "err" || (t.action && !next.action)),
+    ),
+    next,
+  ];
+}
+
+type RefreshResult =
+  | { ok: true; baselineOk: boolean; status: StatusResponse }
+  | { ok: false; error: string; baselineOk: false };
+
 interface MainAppProps {
   onTriggerReindex: (full: boolean) => Promise<StatusResponse | null>;
   readyEpoch?: number;
@@ -283,6 +306,7 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
   const [activeTab, setActiveTab] = useState<ActiveTab>("load-order");
   const [returnTab, setReturnTab] = useState<ActiveTab | null>(null);
   const [validateSubTab, setValidateSubTab] = useState<ValidateSubTab>("baseline");
+  const [whatIf, setWhatIf] = useState(EMPTY_WHAT_IF);
   const [conflictModFilter, setConflictModFilter] = useState<string | null>(null);
   const [uiMode, setUiMode] = useState<UiMode | null>(() => readStoredUiMode());
   const uiModeRef = useRef<UiMode | null>(uiMode);
@@ -316,13 +340,11 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
   const [baselineIncludeIgnored, setBaselineIncludeIgnored] = useState(false);
   const baselineIncludeIgnoredRef = useRef(false);
   const baselineReqSeqRef = useRef(0);
+  const refreshSeqRef = useRef(0);
+  const latestRefreshRef = useRef<Promise<RefreshResult> | null>(null);
 
   const [busyAction, setBusyAction] = useState<string | null>(null);
-  const [toast, setToast] = useState<{
-    kind: "ok" | "err" | "warn";
-    text: string;
-    action?: ToastAction;
-  } | null>(null);
+  const [toasts, setToasts] = useState<Toast[]>([]);
   const lastNotifiedWorkshopSyncRef = useRef<string | null>(null);
   const pendingAutoDisabledPatchIdsRef = useRef<Set<string>>(new Set());
   const lastNotifiedAutoDisableAtRef = useRef<string | null>(null);
@@ -331,6 +353,10 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
   const [importOpen, setImportOpen] = useState(false);
   const [importMode, setImportMode] = useState<ImportMode>("paradox");
   const [resumeOpen, setResumeOpen] = useState(false);
+  const [launcherQuestion, setLauncherQuestion] = useState<{
+    slug: string;
+    matches: LauncherPlaysetMatch[];
+  } | null>(null);
   const [inspectedModId, setInspectedModId] = useState<string | null>(null);
   const [inspectedEntity, setInspectedEntity] = useState<InspectedCatalogTarget | null>(null);
   const [selectedConflict, setSelectedConflict] = useState<ConflictRecordDto | null>(null);
@@ -396,10 +422,18 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
 
   const showToast = useCallback(
     (kind: "ok" | "err" | "warn", text: string, action?: ToastAction) => {
-      setToast({ kind, text, action });
+      setToasts((prev) => addToast(prev, { kind, text, action }));
     },
     [],
   );
+
+  // Kind "err" because a warning is replaced by the next message.
+  const pathWarnings = status?.paths.errors.join("\n") ?? "";
+  useEffect(() => {
+    if (pathWarnings) pathWarnings.split("\n").forEach((text) => showToast("err", text));
+  }, [pathWarnings, showToast]);
+
+  const dismissToast = (toast: Toast) => setToasts((prev) => prev.filter((t) => t !== toast));
 
   const surfaceModRecordWarnings = useCallback(
     (warnings: string[]) => {
@@ -484,11 +518,9 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
     }
   }, []);
 
-  const refreshAll = useCallback(
-    async (): Promise<
-      | { ok: true; baselineOk: boolean; status: StatusResponse }
-      | { ok: false; error: string; baselineOk: false }
-    > => {
+  const runRefresh = useCallback(
+    async (): Promise<RefreshResult> => {
+      const refreshSeq = ++refreshSeqRef.current;
       const baselineSeq = ++baselineReqSeqRef.current;
       try {
         const [statusRes, listRes, modsRes, patchesResult, baselineRes, recordsResult] =
@@ -515,6 +547,15 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
               }),
             ),
           ]);
+        const playsetResult = listRes.active_slug
+          ? await api.getPlayset(listRes.active_slug).then(
+              (playset) => ({ ok: true as const, playset }),
+              (error: unknown) => ({ ok: false as const, error }),
+            )
+          : null;
+        const baselineOk = baselineRes !== null;
+        // A newer refresh owns the screen now; callers read the state, so wait for it.
+        if (refreshSeq !== refreshSeqRef.current) return latestRefreshRef.current!;
         setStatus(statusRes);
         setPlaysets(listRes.playsets);
         setMods(modsRes.mods);
@@ -538,13 +579,13 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
             `Mod records unavailable, links not enforced: ${recordsResult.detail}`,
           ]);
         }
-        const baselineOk = baselineRes !== null;
         if (baselineSeq === baselineReqSeqRef.current && baselineRes) {
           setBaselineReport(baselineRes);
         }
 
-        if (listRes.active_slug) {
-          const ps = await api.getPlayset(listRes.active_slug);
+        if (playsetResult) {
+          if (!playsetResult.ok) throw playsetResult.error;
+          const ps = playsetResult.playset;
           const confirmedPatches = new Set<string>();
           for (const item of ps.items) {
             if (
@@ -569,6 +610,7 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
         setConflictRefreshToken((n) => n + 1);
         return { ok: true, baselineOk, status: statusRes };
       } catch (err) {
+        if (refreshSeq !== refreshSeqRef.current) return latestRefreshRef.current!;
         const msg = err instanceof ApiError ? err.detail : "Failed to load Codex state.";
         showToast("err", msg);
         return { ok: false, error: msg, baselineOk: false };
@@ -579,6 +621,11 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
       }
     },
     [applyModRecordsSnapshot, showToast, surfaceModRecordWarnings],
+  );
+
+  const refreshAll = useCallback(
+    () => (latestRefreshRef.current = runRefresh()),
+    [runRefresh],
   );
 
   const refreshAllVoid = useCallback(async () => {
@@ -657,10 +704,10 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
       lastNotifiedAutoDisableAtRef.current = at;
       return;
     }
+    // Claimed before the refresh, whose new status would otherwise start another one.
+    lastNotifiedAutoDisableAtRef.current = at;
     void (async () => {
-      const refreshed = await refreshAll();
-      if (!refreshed.ok) return;
-      lastNotifiedAutoDisableAtRef.current = at;
+      await refreshAll();
       rememberAnnouncedAutoDisableAt(at);
       showToast("warn", formatAutoDisabledPatchesWarning(disabled));
     })();
@@ -671,6 +718,27 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
     setInspectedEntity(null);
     setInspectedModId(null);
   }, [activeTab]);
+
+  useEffect(() => {
+    setWhatIf(EMPTY_WHAT_IF);
+  }, [activePlayset?.slug]);
+
+  // The tech whiteboard saves patch entries from its own browser tab.
+  useEffect(() => {
+    const onVisibility = async () => {
+      if (document.visibilityState !== "visible") return;
+      const refreshSeq = refreshSeqRef.current;
+      try {
+        const res = await api.listPatches();
+        if (refreshSeq === refreshSeqRef.current) setPatches(res.patches);
+      } catch {
+        // The next refresh reports a real failure.
+      }
+    };
+    const listener = () => void onVisibility();
+    document.addEventListener("visibilitychange", listener);
+    return () => document.removeEventListener("visibilitychange", listener);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -714,10 +782,13 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
     }
   };
 
-  const handleCreatePlayset = async (name: string, cloneFrom?: string) => {
+  /** Returns the error when no playset was created; the dialog shows it. */
+  const handleCreatePlayset = async (name: string, cloneFrom?: string): Promise<string | null> => {
     setBusyAction("create");
+    let playsetCreated = false;
     try {
       const created = await api.createPlayset({ name, clone_from: cloneFrom });
+      playsetCreated = true;
       const res = await api.activatePlayset(created.slug);
       await refreshAll();
       const warn = created.triage_warning ? ` (${created.triage_warning})` : "";
@@ -726,10 +797,15 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
         appendLinkMovesSummary(`Created playset "${created.name}".${warn}`, res.link_moves),
       );
     } catch (err) {
-      showToast("err", err instanceof ApiError ? err.detail : "Failed to create playset.");
+      const msg = err instanceof ApiError ? err.detail : "Failed to create playset.";
+      if (!playsetCreated) return msg;
+      showToast("err", msg);
+      // The playset exists, so the list must show it. The error above already says what failed.
+      await refreshAll().catch(() => undefined);
     } finally {
       setBusyAction(null);
     }
+    return null;
   };
 
   const handleDeletePlayset = async (slug: string) => {
@@ -787,10 +863,15 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
     }
   };
 
-  const handleApplyToParadox = async (slug: string) => {
+  const handleApplyToParadox = async (slug: string, launcherChoice?: string) => {
+    setLauncherQuestion(null);
     setBusyAction("apply");
     try {
-      const res = await api.applyPlayset(slug);
+      const res = await api.applyPlayset(slug, launcherChoice);
+      if (res.launcher_matches?.length) {
+        setLauncherQuestion({ slug, matches: res.launcher_matches });
+        return;
+      }
       await refreshAll();
       const skipped = res.skipped_unregistered_mods ?? [];
       const baseMsg = `Applied ${res.enabled_count ?? 0} enabled mod(s) to Paradox Launcher.`;
@@ -798,7 +879,11 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
         skipped.length > 0
           ? ` Ready for Direct Executable launch via dlc_load.json. Unregistered in launcher SQLite (${skipped.join(", ")}): if launching via Paradox Launcher / Steam, open Paradox Launcher once to register, close it, then click Apply again.`
           : "";
-      showToast("ok", appendLinkMovesSummary(`${baseMsg}${skippedNote}`, res.link_moves));
+      const warnings = res.warnings ?? [];
+      showToast(
+        warnings.length > 0 ? "warn" : "ok",
+        appendLinkMovesSummary([`${baseMsg}${skippedNote}`, ...warnings].join(" "), res.link_moves),
+      );
     } catch (err) {
       showToast(
         "err",
@@ -1225,12 +1310,7 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
   const baselineWarnings = baselineReport?.summary.warnings ?? 0;
   const baselineIssueCount = baselineErrors + baselineWarnings;
 
-  const unreviewedConflicts = status
-    ? (status.unreviewed_mod_conflicts ?? status.mod_conflicts)
-    : 0;
-  const conflictsTitle = status
-    ? `${unreviewedConflicts} unreviewed of ${status.non_identical_mod_conflicts ?? status.mod_conflicts} non-identical mod conflicts (${status.accepted_mod_conflicts ?? 0} accepted, ${status.mod_conflicts} total incl. identical)`
-    : undefined;
+  const { unreviewed: unreviewedConflicts, title: conflictsTitle } = conflictCounts(status);
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100">
@@ -1248,16 +1328,17 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
         onDeletePlayset={handleDeletePlayset}
         onExportPlayset={handleExportPlayset}
         onReindex={handleReindex}
-        onApplyToParadox={handleApplyToParadox}
+        onApplyToParadox={(slug) => handleApplyToParadox(slug)}
         onLaunch={handleLaunch}
         onOpenResume={() => setResumeOpen(true)}
         onSetTargetVersion={handleSetTargetVersion}
       />
 
       <main className="mx-auto max-w-[1600px] space-y-4 px-4 py-4">
-        {/* Toast notification */}
-        {toast && (
+        {/* Toast notifications */}
+        {toasts.map((toast) => (
           <div
+            key={toast.text}
             role="status"
             aria-live="polite"
             className={`flex items-center justify-between gap-3 rounded-lg border px-4 py-2.5 text-xs ${
@@ -1283,9 +1364,8 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
                 <button
                   type="button"
                   onClick={() => {
-                    const act = toast.action;
-                    setToast(null);
-                    if (act) void act.onClick();
+                    dismissToast(toast);
+                    void toast.action?.onClick();
                   }}
                   className="rounded border border-current/40 bg-slate-900/60 px-2.5 py-1 text-[11px] font-semibold hover:bg-slate-900"
                 >
@@ -1294,14 +1374,15 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
               )}
               <button
                 type="button"
-                onClick={() => setToast(null)}
+                aria-label="Dismiss notification"
+                onClick={() => dismissToast(toast)}
                 className="rounded p-0.5 hover:bg-slate-800/70"
               >
                 <X className="h-3.5 w-3.5" />
               </button>
             </div>
           </div>
-        )}
+        ))}
 
         {/* Navigation Tabs */}
         {modeChromeReady && (
@@ -1527,6 +1608,9 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
             onDisableMod={handleDisableMod}
             subTab={validateSubTab}
             onSubTabChange={setValidateSubTab}
+            whatIf={whatIf}
+            onWhatIfChange={setWhatIf}
+            indexEpoch={readyEpoch}
           />
         )}
       </main>
@@ -1598,10 +1682,23 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
           await refreshAll();
           showToast("ok", msg);
         }}
+        onPatchesChanged={refreshAllVoid}
         onOpenPatchBuilder={() => jumpToTab("patches")}
         enabledModIds={enabledModIds}
         onDisableMod={handleDisableMod}
       />
+
+      {/* After the drawers: ModalShell gives the keyboard to the last dialog in the page. */}
+      {launcherQuestion && (
+        <LauncherPlaysetDialog
+          playsetName={
+            playsets.find((p) => p.slug === launcherQuestion.slug)?.name ?? launcherQuestion.slug
+          }
+          matches={launcherQuestion.matches}
+          onChoose={(choice) => void handleApplyToParadox(launcherQuestion.slug, choice)}
+          onClose={() => setLauncherQuestion(null)}
+        />
+      )}
     </div>
   );
 }

@@ -22,6 +22,8 @@ import {
 import { api, ApiError } from "../api/client";
 import { appendLinkMovesSummary } from "../utils/modRecords";
 import { formatAutoDisabledPatchesWarning } from "../utils/autoDisable";
+import { NON_PATCHABLE_RULES } from "../utils/patchRules";
+import { useLeavePrompt } from "../utils/useLeavePrompt";
 import type {
   AutoDisabledPatchDto,
   EntryStalenessDto,
@@ -32,8 +34,6 @@ import type {
   PatchSummary,
 } from "../api/types";
 
-const BLOCKED_OBJECT_RULES = new Set(["MERGE", "DUPL", "REPLACE_PATH"]);
-
 function stalenessBadgeMeta(staleness: EntryStalenessDto): {
   label: string;
   className: string;
@@ -43,7 +43,7 @@ function stalenessBadgeMeta(staleness: EntryStalenessDto): {
   switch (staleness.status) {
     case "rule_changed": {
       const isBlockedRule =
-        staleness.live_rule != null && BLOCKED_OBJECT_RULES.has(staleness.live_rule);
+        staleness.live_rule != null && NON_PATCHABLE_RULES.has(staleness.live_rule);
       if (isBlockedRule) {
         return {
           label: "Folder no longer accepts object patches",
@@ -239,6 +239,8 @@ export function PatchBuilderView({
     (showNewPatchForm &&
       Boolean(newPatchName.trim() || newPatchSlug.trim() || newPatchDesc.trim()));
 
+  useLeavePrompt(hasUnsavedWork);
+
   const onDirtyChangeRef = useRef(onDirtyChange);
   onDirtyChangeRef.current = onDirtyChange;
 
@@ -367,11 +369,11 @@ export function PatchBuilderView({
         const detail = await api.getPatch(slug);
         if (reqId !== detailReqIdRef.current) return;
         setPatchDetail(detail);
-        if (detail.entries.length === 0) {
-          setSelectedEntryId(null);
-        } else if (!selectedEntryId || !detail.entries.some((e) => e.entry_id === selectedEntryId)) {
-          setSelectedEntryId(detail.entries[0].entry_id);
-        }
+        setSelectedEntryId((prev) =>
+          detail.entries.some((e) => e.entry_id === prev)
+            ? prev
+            : (detail.entries[0]?.entry_id ?? null),
+        );
       } catch (err) {
         if (reqId !== detailReqIdRef.current) return;
         onToast("err", err instanceof ApiError ? err.detail : "Failed to load patch details.");
@@ -382,7 +384,7 @@ export function PatchBuilderView({
         }
       }
     },
-    [onToast, selectedEntryId],
+    [onToast],
   );
 
   useEffect(() => {
@@ -441,8 +443,10 @@ export function PatchBuilderView({
       if (res.commits.length === 0) {
         setSelectedSha(null);
         setCommitDiff("");
-      } else if (!selectedSha || !res.commits.some((c) => c.sha === selectedSha)) {
-        setSelectedSha(res.commits[0].sha);
+      } else {
+        setSelectedSha((prev) =>
+          res.commits.some((c) => c.sha === prev) ? prev : res.commits[0].sha,
+        );
       }
     } catch (err) {
       onToast("err", err instanceof ApiError ? err.detail : "Failed to load Git history.");
@@ -450,7 +454,7 @@ export function PatchBuilderView({
     } finally {
       setLoadingHistory(false);
     }
-  }, [historyScope, selectedSlug, selectedSha, onToast]);
+  }, [historyScope, selectedSlug, onToast]);
 
   useEffect(() => {
     if (subTab === "history") {
@@ -500,7 +504,7 @@ export function PatchBuilderView({
 
   const handleCreatePatch = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newPatchName.trim()) return;
+    if (!newPatchName.trim() || !confirmDiscardEdits()) return;
     setBusyAction("create-patch");
     try {
       const created = await api.createPatch({
@@ -671,6 +675,7 @@ export function PatchBuilderView({
   const handleAddCustomEntry = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedSlug || !customCategory.trim() || !customKey.trim()) return;
+    if (!confirmDiscardEdits()) return;
     setBusyAction("add-entry");
     try {
       const res = await api.createPatchEntry(selectedSlug, {
@@ -697,7 +702,7 @@ export function PatchBuilderView({
   };
 
   const handleRevertOrRestore = async (sha: string, mode: "revert" | "restore") => {
-    const scopeSlug = mode === "restore" && historyScope === "selected" ? selectedSlug : null;
+    const scopeSlug = historyScope === "selected" ? selectedSlug : null;
     if (mode === "restore" && !scopeSlug) {
       const confirmed = window.confirm(
         `Restore ENTIRE codex_patches/ tree to commit ${sha.slice(0, 7)}?\n\nThis will revert all patches in the workspace to their state at that commit (creating a new restore commit).`,
@@ -708,6 +713,12 @@ export function PatchBuilderView({
         `Restore patch "${scopeSlug}" to commit ${sha.slice(0, 7)}?`,
       );
       if (!confirmed) return;
+    } else if (
+      !window.confirm(
+        `Revert commit ${sha.slice(0, 7)}?\n\nThis will undo that commit's changes${scopeSlug ? ` to "${scopeSlug}"` : " in every patch it touched"} (creating a new revert commit).`,
+      )
+    ) {
+      return;
     }
 
     setBusyAction(`${mode}:${sha}`);
@@ -770,6 +781,7 @@ export function PatchBuilderView({
               className="mb-3 space-y-2 rounded-lg border border-slate-700 bg-slate-950/80 p-3 text-xs"
             >
               <input
+                aria-label="Patch name"
                 type="text"
                 required
                 value={newPatchName}
@@ -778,6 +790,7 @@ export function PatchBuilderView({
                 className="w-full rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-100 placeholder-slate-500 focus:border-cyan-500 focus:outline-none"
               />
               <input
+                aria-label="Patch slug"
                 type="text"
                 value={newPatchSlug}
                 onChange={(e) => setNewPatchSlug(e.target.value)}
@@ -785,6 +798,7 @@ export function PatchBuilderView({
                 className="w-full rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 font-mono text-xs text-slate-100 placeholder-slate-500 focus:border-cyan-500 focus:outline-none"
               />
               <input
+                aria-label="Patch description"
                 type="text"
                 value={newPatchDesc}
                 onChange={(e) => setNewPatchDesc(e.target.value)}
@@ -841,9 +855,14 @@ export function PatchBuilderView({
                       >
                         <div className="flex items-start justify-between gap-2">
                           <div className="min-w-0">
-                            <div className="truncate text-xs font-semibold text-slate-100">
+                            {/* The click bubbles to the card. */}
+                            <button
+                              type="button"
+                              aria-current={isSelected}
+                              className="block w-full truncate text-left text-xs font-semibold text-slate-100"
+                            >
                               {p.name}
-                            </div>
+                            </button>
                             <div className="mt-0.5 truncate font-mono text-[10px] text-slate-400">
                               {p.slug} • {p.entry_count} entr{p.entry_count === 1 ? "y" : "ies"}
                             </div>
@@ -993,6 +1012,7 @@ export function PatchBuilderView({
                   <div className="relative w-full sm:w-80">
                     <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
                     <input
+                      aria-label="Search entries"
                       type="text"
                       value={entrySearch}
                       onChange={(e) => setEntrySearch(e.target.value)}
@@ -1001,6 +1021,7 @@ export function PatchBuilderView({
                     />
                     {entrySearch && (
                       <button
+                        aria-label="Clear search"
                         type="button"
                         onClick={() => setEntrySearch("")}
                         className="absolute top-1/2 right-2 -translate-y-1/2 text-slate-500 hover:text-slate-300"
@@ -1029,6 +1050,7 @@ export function PatchBuilderView({
                     <div className="flex items-center justify-between">
                       <h3 className="font-semibold text-slate-200">New Custom Patch Entry</h3>
                       <button
+                        aria-label="Close form"
                         type="button"
                         onClick={() => setShowAddEntryForm(false)}
                         className="text-slate-400 hover:text-slate-200"
@@ -1038,6 +1060,7 @@ export function PatchBuilderView({
                     </div>
                     <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
                       <select
+                        aria-label="Entry type"
                         value={customTier}
                         onChange={(e) => setCustomTier(e.target.value as "object" | "file")}
                         className="rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-100"
@@ -1046,6 +1069,7 @@ export function PatchBuilderView({
                         <option value="file">File (Tier 1)</option>
                       </select>
                       <input
+                        aria-label="Category"
                         type="text"
                         required
                         value={customCategory}
@@ -1054,6 +1078,7 @@ export function PatchBuilderView({
                         className="rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 font-mono text-xs text-slate-100"
                       />
                       <input
+                        aria-label="Object key or relpath"
                         type="text"
                         required
                         value={customKey}
@@ -1076,6 +1101,7 @@ export function PatchBuilderView({
                         </select>
                       ) : (
                         <input
+                          aria-label="Target relpath"
                           type="text"
                           value={customTargetFilename}
                           onChange={(e) => setCustomTargetFilename(e.target.value)}
@@ -1086,6 +1112,7 @@ export function PatchBuilderView({
                     </div>
                     {customTier === "object" && (
                       <input
+                        aria-label="Target filename"
                         type="text"
                         value={customTargetFilename}
                         onChange={(e) => setCustomTargetFilename(e.target.value)}
@@ -1094,6 +1121,7 @@ export function PatchBuilderView({
                       />
                     )}
                     <textarea
+                      aria-label="Entry content"
                       rows={6}
                       value={customContent}
                       onChange={(e) => setCustomContent(e.target.value)}
@@ -1348,6 +1376,7 @@ export function PatchBuilderView({
                           </div>
                         ) : (
                           <textarea
+                            aria-label="Entry content"
                             value={editorContent}
                             onChange={(e) => {
                               setEditorContent(e.target.value);
@@ -1434,7 +1463,14 @@ export function PatchBuilderView({
                               {new Date(c.author_date).toLocaleString()}
                             </span>
                           </div>
-                          <p className="mt-1 text-xs text-slate-100">{c.message}</p>
+                          {/* The click bubbles to the row. */}
+                          <button
+                            type="button"
+                            aria-current={active}
+                            className="mt-1 block w-full text-left text-xs text-slate-100"
+                          >
+                            {c.message}
+                          </button>
                           <div
                             className="mt-2 flex flex-wrap items-center gap-1.5"
                             onClick={(e) => e.stopPropagation()}

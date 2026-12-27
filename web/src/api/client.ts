@@ -272,10 +272,10 @@ export const api = {
     );
   },
 
-  applyPlayset(slug: string): Promise<ApplyPlaysetResponse> {
+  applyPlayset(slug: string, launcherChoice?: string): Promise<ApplyPlaysetResponse> {
     return requestJson<ApplyPlaysetResponse>(
       `/api/playsets/${encodeURIComponent(slug)}/apply`,
-      { method: "POST" },
+      { method: "POST", body: JSON.stringify({ launcher_choice: launcherChoice }) },
     );
   },
 
@@ -351,6 +351,7 @@ export const api = {
     search?: string;
     hide_identical?: boolean;
     hide_patched?: boolean;
+    expected_only?: boolean;
     include_accepted?: boolean;
     limit?: number;
     offset?: number;
@@ -370,6 +371,7 @@ export const api = {
     if (params.hide_patched !== undefined) {
       qs.set("hide_patched", params.hide_patched ? "true" : "false");
     }
+    if (params.expected_only) qs.set("expected_only", "true");
     if (params.include_accepted !== undefined) {
       qs.set("include_accepted", params.include_accepted ? "true" : "false");
     }
@@ -509,8 +511,8 @@ export const api = {
   resolveConflictToPatch(
     slug: string,
     payload: ResolveConflictRequest,
-  ): Promise<{ entry: PatchEntryDto; patch: PatchDetail }> {
-    return requestJson<{ entry: PatchEntryDto; patch: PatchDetail }>(
+  ): Promise<{ entry: PatchEntryDto; patch: PatchDetail; replaced?: boolean }> {
+    return requestJson<{ entry: PatchEntryDto; patch: PatchDetail; replaced?: boolean }>(
       `/api/patches/${encodeURIComponent(slug)}/resolve-conflict`,
       {
         method: "POST",
@@ -573,10 +575,6 @@ export const api = {
   fetchValidateBaseline(includeIgnored = false): Promise<BaselineReport> {
     const qs = includeIgnored ? "?include_ignored=true" : "";
     return requestJson<BaselineReport>(`/api/validate/baseline${qs}`);
-  },
-
-  getBaselineReport(includeIgnored = false): Promise<BaselineReport> {
-    return this.fetchValidateBaseline(includeIgnored);
   },
 
   fetchValidateCandidates(): Promise<CandidatesReport> {
@@ -669,8 +667,8 @@ export const api = {
 
   sendCatalogEntityToPatch(
     payload: SendCatalogToPatchRequest,
-  ): Promise<{ entry: PatchEntryDto; patch: PatchDetail }> {
-    return requestJson<{ entry: PatchEntryDto; patch: PatchDetail }>("/api/catalog/send-to-patch", {
+  ): Promise<{ entry: PatchEntryDto; patch: PatchDetail; replaced?: boolean }> {
+    return requestJson<{ entry: PatchEntryDto; patch: PatchDetail; replaced?: boolean }>("/api/catalog/send-to-patch", {
       method: "POST",
       body: JSON.stringify(payload),
     });
@@ -736,6 +734,7 @@ export const api = {
     );
   },
 
+  /** Not used by this app; kept, like its route, for external callers. */
   comparePlaysets(
     left: string,
     right: string,
@@ -875,13 +874,3 @@ export const api = {
     });
   },
 };
-
-export const fetchValidateBaseline = (includeIgnored = false) =>
-  api.fetchValidateBaseline(includeIgnored);
-export const fetchValidateCandidates = () => api.fetchValidateCandidates();
-export const scanValidateCandidates = () => api.scanValidateCandidates();
-export const runWhatIfSimulation = (req: WhatIfRequest) => api.runWhatIfSimulation(req);
-export const fetchScriptImpact = (includeIgnored = false) => api.fetchScriptImpact(includeIgnored);
-export const scanScriptImpact = (includeIgnored = false) => api.scanScriptImpact(includeIgnored);
-export const fetchScriptDocs = () => api.fetchScriptDocs();
-export const scanScriptDocs = () => api.scanScriptDocs();

@@ -3,11 +3,11 @@ from __future__ import annotations
 import json
 import re
 import shutil
-from collections.abc import Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, TypeVar
 from uuid import uuid4
 
 from stellaris_codex.model.types import ModDescriptor, Playset, PlaysetItem
@@ -17,6 +17,8 @@ from stellaris_codex.utils import slugify_name as _base_slugify_name
 _SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*\Z")
 _SNAPSHOT_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*\Z")
 _UGC_RE = re.compile(r"ugc_(\d+)\.mod$", re.IGNORECASE)
+
+_T = TypeVar("_T")
 
 MAX_SNAPSHOTS_PER_PLAYSET = 25
 AUTO_EDIT_COALESCE_SECONDS = 10.0
@@ -89,6 +91,7 @@ def _playset_from_dict(raw: dict[str, Any]) -> Playset:
         if isinstance(raw_overrides, list)
         else []
     )
+    launcher_id = raw.get("launcher_playset_id")
     return Playset(
         slug=slug,
         name=str(raw.get("name", slug)),
@@ -96,6 +99,7 @@ def _playset_from_dict(raw: dict[str, Any]) -> Playset:
         updated_at=str(raw.get("updated_at", "")),
         items=items,
         missing_dep_override_patch_ids=overrides,
+        launcher_playset_id=launcher_id if isinstance(launcher_id, str) and launcher_id else None,
     )
 
 
@@ -149,6 +153,20 @@ def find_duplicate_mod_registry_ids(items: Sequence[PlaysetItem]) -> list[str]:
         else:
             seen.add(reg)
     return dups
+
+
+def drop_duplicate_mods(items: Sequence[PlaysetItem]) -> list[PlaysetItem]:
+    """Keep the first mod item for each `registry_id`; imports use this, edits reject duplicates."""
+    seen: set[str] = set()
+    kept: list[PlaysetItem] = []
+    for item in items:
+        reg = str(item.registry_id or "").strip()
+        if item.type == "mod" and reg:
+            if reg in seen:
+                continue
+            seen.add(reg)
+        kept.append(item)
+    return kept
 
 
 def parse_and_validate_playset_items(raw_items: Sequence[Any]) -> list[PlaysetItem]:
@@ -262,11 +280,59 @@ def parse_and_validate_playset_items(raw_items: Sequence[Any]) -> list[PlaysetIt
     return items
 
 
+def _read_json_dir(folder: Path, parse: Callable[[Any], _T]) -> list[_T]:
+    """Parse every `*.json` in `folder`, skipping files that cannot be read."""
+    parsed: list[_T] = []
+    for path in sorted(folder.glob("*.json")):
+        if not path.is_file():
+            continue
+        try:
+            parsed.append(parse(json.loads(path.read_text(encoding="utf-8"))))
+        except FileNotFoundError:
+            continue  # deleted while listing
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            continue  # `unreadable_files` names them
+    return parsed
+
+
+def find_unreadable(
+    paths: Iterable[Path],
+    load: Callable[[Path], object],
+    known_good: dict[Path, tuple[int, int]],
+) -> list[Path]:
+    """The files that `load` cannot read. `known_good` spares unchanged files a second read."""
+    bad: list[Path] = []
+    for path in paths:
+        try:
+            stat = path.stat()
+            signature = (stat.st_mtime_ns, stat.st_size)
+            if known_good.get(path) != signature:
+                load(path)
+                known_good[path] = signature
+        except FileNotFoundError:
+            continue  # deleted while listing
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            bad.append(path)
+    return bad
+
+
+class DamagedPlaysetFileError(ValueError):
+    """A playset or snapshot file exists but cannot be read. The file is never overwritten."""
+
+
+def _load_file(path: Path, parse: Callable[[Any], _T]) -> _T:
+    try:
+        return parse(json.loads(path.read_text(encoding="utf-8")))
+    except (ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise DamagedPlaysetFileError(f"The file is damaged and was left as it is: {path}") from exc
+
+
 class PlaysetStore:
     """JSON-backed storage for Codex playsets."""
 
     def __init__(self, root: Path) -> None:
         self.root = Path(root)
+        self._known_good: dict[Path, tuple[int, int]] = {}
 
     def _snapshots_dir(self, slug: str) -> Path:
         return self.root / ".snapshots" / validate_slug(slug)
@@ -274,24 +340,33 @@ class PlaysetStore:
     def list_playsets(self) -> list[Playset]:
         if not self.root.exists():
             return []
-        playsets: list[Playset] = []
-        for path in sorted(self.root.glob("*.json")):
-            if not path.is_file():
-                continue
-            try:
-                data = json.loads(path.read_text(encoding="utf-8"))
-                playsets.append(_playset_from_dict(data))
-            except (OSError, ValueError, KeyError, TypeError):
-                continue
-        return playsets
+        return _read_json_dir(self.root, _playset_from_dict)
+
+    def claimed_launcher_ids(self, except_slug: str) -> set[str]:
+        """Launcher playset ids that the other readable playsets are linked to."""
+        return {
+            ps.launcher_playset_id
+            for ps in self.list_playsets()
+            if ps.slug != except_slug and ps.launcher_playset_id
+        }
+
+    def unreadable_files(self) -> list[Path]:
+        """Playset and snapshot files that the lists skip because they cannot be read."""
+
+
+        def load(path: Path) -> object:
+            parse = _playset_from_dict if path.parent == self.root else _snapshot_from_dict
+            return parse(json.loads(path.read_text(encoding="utf-8")))
+
+        paths = [*sorted(self.root.glob("*.json")), *sorted(self.root.glob(".snapshots/*/*.json"))]
+        return find_unreadable((p for p in paths if p.is_file()), load, self._known_good)
 
     def get_playset(self, slug: str) -> Playset:
         slug = validate_slug(slug)
         path = self.root / f"{slug}.json"
         if not path.is_file():
             raise FileNotFoundError(f"Playset not found: {slug}")
-        data = json.loads(path.read_text(encoding="utf-8"))
-        return _playset_from_dict(data)
+        return _load_file(path, _playset_from_dict)
 
     def save_playset(self, playset: Playset, create_auto_snapshot: bool = True) -> Path:
         validate_slug(playset.slug)
@@ -311,24 +386,8 @@ class PlaysetStore:
                         age = (now - _parse_utc(snaps[0].created_at)).total_seconds()
                     except ValueError:
                         age = AUTO_EDIT_COALESCE_SECONDS + 1.0
-                    if age <= AUTO_EDIT_COALESCE_SECONDS:
-                        # Keep the original pre-burst name/items so Undo reverts the whole burst.
-                        pre_burst = Playset(
-                            slug=playset.slug,
-                            name=snaps[0].name,
-                            source="snapshot",
-                            updated_at=snaps[0].created_at,
-                            items=list(snaps[0].items),
-                        )
-                        self._write_snapshot(
-                            snapshot_id=snaps[0].snapshot_id,
-                            slug=playset.slug,
-                            playset=pre_burst,
-                            reason="auto_edit",
-                            label=snaps[0].label,
-                            now=_parse_utc(snaps[0].created_at),
-                        )
-                    else:
+                    # Within the window, keep the pre-burst snapshot so Undo reverts the whole burst.
+                    if age > AUTO_EDIT_COALESCE_SECONDS:
                         self.create_snapshot(playset.slug, reason="auto_edit", playset=existing)
                 else:
                     self.create_snapshot(playset.slug, reason="auto_edit", playset=existing)
@@ -387,15 +446,7 @@ class PlaysetStore:
         snap_dir = self._snapshots_dir(slug)
         if not snap_dir.is_dir():
             return []
-        snaps: list[PlaysetSnapshot] = []
-        for path in snap_dir.glob("*.json"):
-            if not path.is_file():
-                continue
-            try:
-                data = json.loads(path.read_text(encoding="utf-8"))
-                snaps.append(_snapshot_from_dict(data))
-            except (OSError, ValueError, KeyError, TypeError):
-                continue
+        snaps = _read_json_dir(snap_dir, _snapshot_from_dict)
 
         def _sort_key(s: PlaysetSnapshot) -> tuple[datetime, str]:
             try:
@@ -413,8 +464,7 @@ class PlaysetStore:
         path = self._snapshots_dir(slug) / f"{snapshot_id}.json"
         if not path.is_file():
             raise FileNotFoundError(f"Snapshot not found: {slug}/{snapshot_id}")
-        data = json.loads(path.read_text(encoding="utf-8"))
-        return _snapshot_from_dict(data)
+        return _load_file(path, _snapshot_from_dict)
 
     def create_snapshot(
         self,
@@ -456,6 +506,7 @@ class PlaysetStore:
             updated_at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             items=[PlaysetItem(**asdict(item)) for item in target.items],
             missing_dep_override_patch_ids=list(current.missing_dep_override_patch_ids),
+            launcher_playset_id=current.launcher_playset_id,
         )
         self.save_playset(restored, create_auto_snapshot=False)
         return restored
@@ -519,11 +570,18 @@ class PlaysetStore:
                 if desc.remote_file_id:
                     steam_to_registry[str(desc.remote_file_id)] = desc.registry_id
 
-        raw_mods = list(data.get("mods") or [])
-        indexed_mods = sorted(
-            enumerate(raw_mods),
-            key=lambda pair: (int(pair[1].get("position", pair[0])), pair[0]),
-        )
+        raw_mods = data.get("mods") or []
+        if not isinstance(raw_mods, list):
+            raise ValueError("The playset's 'mods' must be a list.")
+        positions: list[int] = []
+        for idx, mod_entry in enumerate(raw_mods):
+            if not isinstance(mod_entry, dict):
+                raise ValueError(f"Entry {idx} in 'mods' must be an object.")
+            try:
+                positions.append(int(mod_entry.get("position", idx)))
+            except (TypeError, ValueError, OverflowError) as exc:
+                raise ValueError(f"Entry {idx} in 'mods' has a position that is not a number.") from exc
+        indexed_mods = sorted(enumerate(raw_mods), key=lambda pair: (positions[pair[0]], pair[0]))
 
         items: list[PlaysetItem] = []
         for _, mod_entry in indexed_mods:
@@ -545,5 +603,5 @@ class PlaysetStore:
             name=name,
             source=source,
             updated_at=updated_at,
-            items=items,
+            items=drop_duplicate_mods(items),
         )

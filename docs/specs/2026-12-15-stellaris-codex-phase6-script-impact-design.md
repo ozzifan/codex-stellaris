@@ -23,7 +23,7 @@ Empirical testing against a 114-mod playset and Stellaris's `error.log` directly
 ### Non-Goals
 - **Vanilla-only broken references:** Active files belonging solely to `layer_index == 0` (vanilla) are not flagged for `missing_reference` or `overridden_dependency`.
 - **Dynamic `$PARAM$` / runtime `inline_script` expansion:** Tokens containing `$` or `@var` placeholders are skipped cleanly rather than expanded or emitted as false positives.
-- **Unreached missing reference families (deferred):** Static modifiers, scripted effects/triggers, `@variables`, and script values reported in `error.log` are out of scope for Phase 6 until their call-site forms are validated cleanly.
+- **Unreached missing reference families (not wanted; the maintainer closed these on 2026-12-26):** Static modifiers, scripted effects/triggers, `@variables`, and script values reported in `error.log` are out of scope.
 - **Asset / texture / GUI references:** Missing `.dds`, `.wav`, entity locators, or interface sprites are out of scope.
 - **Corrupted syntax files:** Unbalanced braces or malformed Clausewitz files are reported by `parse_warnings`, not re-parsed as reference breakages.
 - **Static proof of indirect producers:** Because `dropped_producer` compares direct statements in the losing block vs. the winning block, a winner that delegates flag/variable setup indirectly through a helper `scripted_effect` or `inline_script` is noted as *"not set directly in the winning block"*.

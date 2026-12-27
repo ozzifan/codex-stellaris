@@ -15,10 +15,12 @@ from stellaris_codex.api.deps import (
     _validate_slug_or_400,
     _validate_snapshot_id_or_400,
     get_codex_state,
+    remember_launcher_playset,
     resolve_paradox_status_fn,
 )
 from stellaris_codex.api.routers.mod_records import enforce_links_and_save
 from stellaris_codex.api.schemas import (
+    ApplyPlaysetRequest,
     ApplyPlaysetResponse,
     CreatePlaysetRequest,
     CreateSnapshotRequest,
@@ -31,7 +33,6 @@ from stellaris_codex.api.schemas import (
     UpdatePlaysetRequest,
 )
 from stellaris_codex.api.state import CodexState
-from stellaris_codex.formats.workshop_sync import sync_workshop_descriptors
 from stellaris_codex.index.cache import LayerManifest, build_or_load_layer_manifest
 from stellaris_codex.index.resolver import VfsLayerInput, WorldIndex, resolve_world_index
 from stellaris_codex.index.vfs import DigestCache
@@ -46,6 +47,7 @@ from stellaris_codex.playsets.paradox_sync import (
     ParadoxRunningError,
     SchemaMismatchError,
     apply_playset_to_paradox,
+    find_launcher_playset,
     import_from_dlc_load,
     import_from_sqlite,
     list_sqlite_playsets,
@@ -59,6 +61,7 @@ from stellaris_codex.playsets.saves import (
 from stellaris_codex.playsets.sorter import build_whatif_reorders, plan_dependency_fix
 from stellaris_codex.playsets.steam_api import extract_collection_id
 from stellaris_codex.playsets.store import (
+    drop_duplicate_mods,
     find_duplicate_mod_registry_ids,
     parse_and_validate_playset_items,
 )
@@ -100,8 +103,6 @@ def create_playset(
 ) -> dict[str, Any]:
     with state._lock:
         slug = state._unique_slug(req.name, req.slug)
-        if (state.playsets_dir / f"{slug}.json").is_file():
-            raise HTTPException(status_code=409, detail=f"Playset already exists: {slug}")
 
         src_slug: str | None = None
         src_ps: Playset | None = None
@@ -239,31 +240,38 @@ def import_paradox_playset(
 ) -> dict[str, Any]:
     if state.paths.user_dir is None:
         raise HTTPException(status_code=400, detail="Stellaris user_dir is not configured.")
-    source = req.source.strip().lower()
-    try:
-        if source == "sqlite":
-            ps = import_from_sqlite(state.paths.user_dir, playset_id=req.playset_id)
-            if req.name:
-                ps.name = req.name
-            ps.slug = state._unique_slug(ps.name, req.slug)
-        elif source == "dlc_load":
-            name = req.name or "Imported dlc_load"
-            slug = state._unique_slug(name, req.slug)
-            ps = import_from_dlc_load(state.paths.user_dir, name=name, slug=slug)
-        else:
-            raise HTTPException(status_code=400, detail=f"Unsupported import source: {req.source!r}")
-    except FileNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except SchemaMismatchError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    with state._lock:
+        source = req.source.strip().lower()
+        try:
+            if source == "sqlite":
+                ps = import_from_sqlite(state.paths.user_dir, playset_id=req.playset_id)
+                if req.name:
+                    ps.name = req.name
+                ps.slug = state._unique_slug(ps.name, req.slug)
+                if ps.launcher_playset_id in state.store.claimed_launcher_ids(ps.slug):
+                    ps.launcher_playset_id = None  # the first copy keeps the link
+            elif source == "dlc_load":
+                name = req.name or "Imported dlc_load"
+                slug = state._unique_slug(name, req.slug)
+                ps = import_from_dlc_load(state.paths.user_dir, name=name, slug=slug)
+            else:
+                raise HTTPException(status_code=400, detail=f"Unsupported import source: {req.source!r}")
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except SchemaMismatchError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    state.store.save_playset(ps)
-    if req.activate or state.active_slug is None:
-        state._save_active_slug(ps.slug)
-        state.resolve_active()
-    return asdict(ps)
+        if not ps.items:
+            raise HTTPException(
+                status_code=400, detail="The launcher load order has no mods, so nothing was imported."
+            )
+        state.store.save_playset(ps)
+        if req.activate or state.active_slug is None:
+            state._save_active_slug(ps.slug)
+            state.resolve_active()
+        return asdict(ps)
 
 
 @router.post("/api/playsets/import/collection")
@@ -277,38 +285,46 @@ def import_steam_collection(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     child_ids = state.steam_client.fetch_collection_details(cid)
-    steam_to_reg: dict[str, str] = {}
-    for desc in state.descriptors:
-        if desc.remote_file_id:
-            steam_to_reg[str(desc.remote_file_id)] = desc.registry_id
+    warnings = list(state.steam_client.last_warnings)
+    if not child_ids:
+        reason = " ".join(warnings) or "Check that the ID is a public collection."
+        raise HTTPException(
+            status_code=400,
+            detail=f"Steam collection {cid} returned no mods, so nothing was imported. {reason}",
+        )
+    with state._lock:
+        steam_to_reg: dict[str, str] = {}
+        for desc in state.descriptors:
+            if desc.remote_file_id:
+                steam_to_reg[str(desc.remote_file_id)] = desc.registry_id
 
-    items: list[PlaysetItem] = []
-    missing_ids: list[str] = []
-    for wid in child_ids:
-        reg_id = steam_to_reg.get(wid)
-        if reg_id is None:
-            missing_ids.append(wid)
-            reg_id = f"mod/ugc_{wid}.mod"
-        items.append(PlaysetItem(type="mod", registry_id=reg_id, enabled=True))
+        items: list[PlaysetItem] = []
+        missing_ids: list[str] = []
+        for wid in child_ids:
+            reg_id = steam_to_reg.get(wid)
+            if reg_id is None:
+                missing_ids.append(wid)
+                reg_id = f"mod/ugc_{wid}.mod"
+            items.append(PlaysetItem(type="mod", registry_id=reg_id, enabled=True))
 
-    name = req.name or f"Steam Collection {cid}"
-    slug = state._unique_slug(name, req.slug)
-    ps = Playset(
-        slug=slug,
-        name=name,
-        source=f"steam:collection:{cid}",
-        updated_at=_utc_now_iso(),
-        items=items,
-    )
-    state.store.save_playset(ps)
-    if req.activate or state.active_slug is None:
-        state._save_active_slug(ps.slug)
-        state.resolve_active()
-    return {
-        "playset": asdict(ps),
-        "missing_ids": missing_ids,
-        "warnings": list(state.steam_client.last_warnings),
-    }
+        name = req.name or f"Steam Collection {cid}"
+        slug = state._unique_slug(name, req.slug)
+        ps = Playset(
+            slug=slug,
+            name=name,
+            source=f"steam:collection:{cid}",
+            updated_at=_utc_now_iso(),
+            items=drop_duplicate_mods(items),
+        )
+        state.store.save_playset(ps)
+        if req.activate or state.active_slug is None:
+            state._save_active_slug(ps.slug)
+            state.resolve_active()
+        return {
+            "playset": asdict(ps),
+            "missing_ids": missing_ids,
+            "warnings": warnings,
+        }
 
 
 @router.post("/api/playsets/import/json")
@@ -317,12 +333,26 @@ def import_json_playset(
     state: CodexState = Depends(get_codex_state),
 ) -> dict[str, Any]:
     with state._lock:
-        raw_data = payload.get("data") if "data" in payload and isinstance(payload["data"], dict) else payload
+        raw_data = payload.get("data", payload)
+        if not isinstance(raw_data, dict):
+            raise HTTPException(
+                status_code=400, detail="The JSON must be an object with a 'mods' list."
+            )
         req_slug = payload.get("slug")
         activate = bool(payload.get("activate", True))
         name = str(raw_data.get("name") or "Imported Playset")
         slug = state._unique_slug(name, str(req_slug) if req_slug is not None else None)
-        ps = state.store.import_paradox_json(raw_data, slug=slug, descriptors=state.descriptor_map)
+        try:
+            ps = state.store.import_paradox_json(
+                raw_data, slug=slug, descriptors=state.descriptor_map
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if not ps.items:
+            raise HTTPException(
+                status_code=400,
+                detail="The JSON has no entries with a steamId in 'mods', so nothing was imported.",
+            )
         state.store.save_playset(ps)
         raw_triage = (
             raw_data.get("codex_triage")
@@ -378,8 +408,7 @@ def update_playset(
             if valid == state.active_slug:
                 try:
                     try:
-                        raw_items = state.steam_client._load_cache().get("items")
-                        steam_items = raw_items if isinstance(raw_items, dict) else None
+                        steam_items = state.steam_client.cached_items()
                     except Exception:
                         steam_items = None
                     combined_overrides = set(ps.missing_dep_override_patch_ids) | set(
@@ -494,7 +523,11 @@ def export_json_playset(
 
 
 @router.post("/api/playsets/{slug}/apply", response_model=ApplyPlaysetResponse)
-def apply_playset(slug: str, state: CodexState = Depends(get_codex_state)) -> dict[str, Any]:
+def apply_playset(
+    slug: str,
+    req: ApplyPlaysetRequest | None = None,
+    state: CodexState = Depends(get_codex_state),
+) -> dict[str, Any]:
     valid = _validate_slug_or_400(slug)
     user_dir = state.paths.user_dir
     if user_dir is None:
@@ -539,6 +572,19 @@ def apply_playset(slug: str, state: CodexState = Depends(get_codex_state)) -> di
                 detail="Cannot apply playset while Stellaris or Paradox Launcher is running.",
             )
 
+        try:
+            launcher_id, matches = find_launcher_playset(
+                ps, user_dir, state.store.claimed_launcher_ids(ps.slug)
+            )
+        except SchemaMismatchError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        if matches:
+            choice = req.launcher_choice if req is not None else None
+            if choice in {m["id"] for m in matches}:
+                launcher_id = choice
+            elif choice != "new":
+                return {"applied": False, "enabled_count": 0, "launcher_matches": matches}
+
         ps, link_moves, link_warnings = enforce_links_and_save(
             state,
             ps,
@@ -547,13 +593,14 @@ def apply_playset(slug: str, state: CodexState = Depends(get_codex_state)) -> di
         )
 
         try:
-            apply_result = apply_playset_to_paradox(ps, user_dir)
+            apply_result = apply_playset_to_paradox(ps, user_dir, launcher_playset_id=launcher_id)
         except ParadoxRunningError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except SchemaMismatchError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+        remember_launcher_playset(state, ps, apply_result)
 
         try:
             records_data = state.campaign_store.load()
@@ -613,11 +660,12 @@ def create_playset_snapshot(
     state: CodexState = Depends(get_codex_state),
 ) -> dict[str, Any]:
     valid = _validate_slug_or_400(slug)
-    try:
-        snap = state.store.create_snapshot(valid, reason="manual", label=req.label.strip())
-    except FileNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    return asdict(snap)
+    with state._lock:
+        try:
+            snap = state.store.create_snapshot(valid, reason="manual", label=req.label.strip())
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return asdict(snap)
 
 
 @router.post("/api/playsets/{slug}/snapshots/{snapshot_id}/restore")
@@ -628,13 +676,14 @@ def restore_playset_snapshot(
 ) -> dict[str, Any]:
     valid = _validate_slug_or_400(slug)
     valid_snap = _validate_snapshot_id_or_400(snapshot_id)
-    try:
-        restored = state.store.restore_snapshot(valid, valid_snap)
-    except FileNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    if valid == state.active_slug:
-        state.resolve_active()
-    return {"restored_snapshot_id": valid_snap, "playset": asdict(restored)}
+    with state._lock:
+        try:
+            restored = state.store.restore_snapshot(valid, valid_snap)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        if valid == state.active_slug:
+            state.resolve_active()
+        return {"restored_snapshot_id": valid_snap, "playset": asdict(restored)}
 
 
 @router.post("/api/playsets/{slug}/fix-dependencies/preview")
@@ -664,7 +713,7 @@ def preview_fix_dependencies(
             world_index = state.world_index
             descriptors = dict(state.descriptor_map)
             cache_dir = state.cache_dir
-            steam_items = state.steam_client._load_cache().get("items", {})
+            steam_items = state.steam_client.cached_items()
             game_version = state.effective_game_version()
             user_dir = state.paths.user_dir
             workspace = state.workspace
@@ -681,6 +730,7 @@ def preview_fix_dependencies(
             user_dir=user_dir,
             patch_workspace=workspace,
             acyclic_links=acyclic_links,
+            digest_cache=state._digest_cache,
         )
         whatif_summary = dict(report.summary)
         simulated_enabled_order = list(report.simulated_enabled_order)
@@ -700,43 +750,44 @@ def apply_fix_dependencies(
     state: CodexState = Depends(get_codex_state),
 ) -> dict[str, Any]:
     valid = _validate_slug_or_400(slug)
-    try:
-        ps = state.store.get_playset(valid)
-    except FileNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    with state._lock:
+        try:
+            ps = state.store.get_playset(valid)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
 
-    acyclic_links, link_warnings = state.load_acyclic_links_safe()
-    plan = plan_dependency_fix(
-        ps,
-        state.descriptor_map,
-        strategy=req.strategy,
-        acyclic_links=acyclic_links,
-    )
-    if not plan.moves:
+        acyclic_links, link_warnings = state.load_acyclic_links_safe()
+        plan = plan_dependency_fix(
+            ps,
+            state.descriptor_map,
+            strategy=req.strategy,
+            acyclic_links=acyclic_links,
+        )
+        if not plan.moves:
+            return {
+                "applied": False,
+                "plan": asdict(plan),
+                "playset": asdict(ps),
+                "link_warnings": link_warnings,
+            }
+
+        state.store.create_snapshot(
+            valid,
+            reason="pre_fix_deps",
+            label=f"Before fix dependencies ({plan.strategy_used})",
+            playset=ps,
+        )
+        ps.items = plan.reordered_items
+        ps.updated_at = _utc_now_iso()
+        state.store.save_playset(ps, create_auto_snapshot=False)
+        if valid == state.active_slug:
+            state.resolve_active()
         return {
-            "applied": False,
+            "applied": True,
             "plan": asdict(plan),
             "playset": asdict(ps),
             "link_warnings": link_warnings,
         }
-
-    state.store.create_snapshot(
-        valid,
-        reason="pre_fix_deps",
-        label=f"Before fix dependencies ({plan.strategy_used})",
-        playset=ps,
-    )
-    ps.items = plan.reordered_items
-    ps.updated_at = _utc_now_iso()
-    state.store.save_playset(ps, create_auto_snapshot=False)
-    if valid == state.active_slug:
-        state.resolve_active()
-    return {
-        "applied": True,
-        "plan": asdict(plan),
-        "playset": asdict(ps),
-        "link_warnings": link_warnings,
-    }
 
 
 def _is_codex_patch_registry_id(reg_id: str) -> bool:
@@ -779,7 +830,8 @@ def _snapshot_reorder_inputs(state: CodexState) -> _ReorderResolveInputs:
 def _resolve_playset_world_index(inputs: _ReorderResolveInputs, playset: Playset) -> WorldIndex:
     """Resolve `playset` from snapshotted inputs. Newly built manifests stay in `inputs` only."""
     # On-disk layer caches are Codex-owned and safe to write (skipped in read-only mode);
-    # only the in-memory shared state is left untouched.
+    # the shared in-memory manifests are left untouched. The live digest cache is shared and
+    # gains entries here.
     cache_kwargs: dict[str, Any] = {"write_cache": False} if inputs.read_only else {}
     vanilla_manifest = inputs.vanilla_manifest
     if vanilla_manifest is None:
@@ -1253,7 +1305,7 @@ def reorder_playset_relative(
 
 @router.get("/api/mods")
 def list_mods(state: CodexState = Depends(get_codex_state)) -> dict[str, Any]:
-    steam_items = state.steam_client._load_cache().get("items", {})
+    steam_items = state.steam_client.cached_items()
     wins, losses = state._mod_win_loss_counts()
     mods_out = [
         state._serialize_mod(
@@ -1276,7 +1328,7 @@ def get_mod_detail(
     desc = state.descriptor_map.get(registry_id)
     if desc is None:
         raise HTTPException(status_code=404, detail=f"Mod not found: {registry_id}")
-    steam_items = state.steam_client._load_cache().get("items", {})
+    steam_items = state.steam_client.cached_items()
     wins, losses = state._mod_win_loss_counts()
     return state._serialize_mod(
         desc,
@@ -1305,32 +1357,11 @@ def sync_workshop(state: CodexState = Depends(get_codex_state)) -> dict[str, Any
         raise HTTPException(status_code=403, detail="Workshop sync is disabled in read-only mode.")
     if state.is_indexing():
         raise HTTPException(status_code=409, detail="Indexing already in progress")
-    user_dir = state.paths.user_dir
-    if user_dir is None or not user_dir.is_dir():
-        raise HTTPException(status_code=400, detail="Stellaris user_dir is not configured.")
-    workshop_dir = state.paths.workshop_dir
-    if workshop_dir is None or not workshop_dir.is_dir():
-        raise HTTPException(
-            status_code=400,
-            detail="Stellaris workshop_dir is not configured or not found on disk.",
-        )
-    if resolve_paradox_status_fn()().get("blocked_apply"):
-        raise HTTPException(
-            status_code=409,
-            detail="Cannot sync Workshop descriptors while Stellaris or Paradox Launcher is running.",
-        )
 
     with state._lock:
         if state.is_indexing():
             raise HTTPException(status_code=409, detail="Indexing already in progress")
-        sync_res = sync_workshop_descriptors(
-            user_dir,
-            workshop_dir,
-            appworkshop_acf=state.paths.appworkshop_acf,
-            backup_root=state.data_root / "backups" / "workshop_sync",
-        )
-        state.last_workshop_sync = sync_res
-        state.workshop_sync_warnings = list(sync_res.warnings)
+        sync_res = state.sync_workshop()
         changed = bool(sync_res.created or sync_res.updated or sync_res.pruned)
         pre_seq = state._auto_disable_event[0]
         if changed:

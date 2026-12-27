@@ -36,7 +36,7 @@ interface ManualMergeModalProps {
   rightText: string;
   initialSeedSide?: "left" | "right";
   onClose: () => void;
-  onSaved: (result: { entry: PatchEntryDto; patch: PatchDetail }) => void | Promise<void>;
+  onSaved: (result: { entry: PatchEntryDto; patch: PatchDetail; replaced?: boolean }) => void | Promise<void>;
 }
 
 type ModalTab = "smart" | "raw";
@@ -888,6 +888,7 @@ export function ManualMergeModal({
                   </span>
                 </div>
                 <textarea
+                  aria-label="Patch content"
                   value={content}
                   onChange={(e) => {
                     setContent(e.target.value);

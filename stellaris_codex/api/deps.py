@@ -13,10 +13,14 @@ from fastapi import HTTPException, Request
 if TYPE_CHECKING:
     from stellaris_codex.api.state import CodexState
 
-from stellaris_codex.model.types import ConflictRecord
+from stellaris_codex.model.types import ConflictRecord, Playset
 from stellaris_codex.patch.deploy import UnmanagedModError
 from stellaris_codex.patch.materializer import FilenameSelectionError
-from stellaris_codex.patch.workspace import GitConflictError, GitUnavailableError
+from stellaris_codex.patch.workspace import (
+    GitCommandError,
+    GitConflictError,
+    GitUnavailableError,
+)
 from stellaris_codex.playsets.paradox_sync import ParadoxRunningError, get_paradox_process_status
 from stellaris_codex.playsets.store import validate_slug, validate_snapshot_id
 
@@ -30,6 +34,22 @@ def _validate_slug_or_400(slug: str) -> str:
         return validate_slug(slug)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+def remember_launcher_playset(
+    state: CodexState, ps: Playset, apply_result: dict[str, Any]
+) -> None:
+    """Store the launcher playset that `ps` was applied to; a failure is only a warning."""
+    launcher_id = apply_result["playset_id"]
+    if launcher_id is None or launcher_id == ps.launcher_playset_id:
+        return
+    ps.launcher_playset_id = launcher_id
+    try:
+        state.store.save_playset(ps, create_auto_snapshot=False)
+    except OSError as exc:
+        apply_result["warnings"].append(
+            f'Codex could not remember which launcher playset belongs to "{ps.name}" ({exc}).'
+        )
 
 
 def _validate_snapshot_id_or_400(snapshot_id: str) -> str:
@@ -52,6 +72,8 @@ def _patch_http_errors() -> Iterator[None]:
         ) from exc
     except GitUnavailableError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except GitCommandError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
     except (GitConflictError, ParadoxRunningError, UnmanagedModError) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
@@ -67,6 +89,7 @@ def _serialize_conflict(
     resolution_fingerprint: str = "",
     accepted: bool = False,
     accepted_at: str | None = None,
+    expected: bool = False,
 ) -> dict[str, Any]:
     return {
         "conflict_id": c.conflict_id,
@@ -84,6 +107,7 @@ def _serialize_conflict(
         "resolution_fingerprint": resolution_fingerprint,
         "accepted": accepted,
         "accepted_at": accepted_at,
+        "expected": expected,
     }
 
 

@@ -30,7 +30,9 @@ if [[ ${#BODY} -gt 2000 ]]; then
   exit 1
 fi
 
-BODY="${BODY//@/@$'​'}"
+# A zero-width space (U+200B) after each @ stops it from notifying anyone.
+ZWSP=$'\xe2\x80\x8b'
+BODY="${BODY//@/@$ZWSP}"
 
 gh issue comment "$ISSUE" --body "$BODY"
 echo "Commented on issue #$ISSUE"

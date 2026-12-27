@@ -13,6 +13,8 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Literal
 
+from fastapi import HTTPException
+
 from stellaris_codex.api.deps import _utc_now_iso, _validate_slug_or_400, resolve_paradox_status_fn
 from stellaris_codex.api.state_helpers import (
     _COMMON_TARGET_VERSIONS,
@@ -21,10 +23,10 @@ from stellaris_codex.api.state_helpers import (
     parse_acf_workshop_times,
 )
 from stellaris_codex.catalog import LocaStore, TechGraph, build_loca_store, build_tech_graph
-from stellaris_codex.env import classify_supported_version, discover_paths
+from stellaris_codex.env import classify_supported_version, discover_paths, resolve_data_root
 from stellaris_codex.formats.descriptor import discover_descriptors
 from stellaris_codex.formats.workshop_sync import WorkshopSyncResult, sync_workshop_descriptors
-from stellaris_codex.index.cache import LayerManifest, build_or_load_layer_manifest
+from stellaris_codex.index.cache import LayerManifest, build_or_load_layer_manifest, default_cache_dir
 from stellaris_codex.index.resolver import VfsLayerInput, WorldIndex, resolve_world_index
 from stellaris_codex.index.vfs import DigestCache
 from stellaris_codex.model.types import GameVersionInfo, ModDescriptor, Playset, StellarisPaths
@@ -83,10 +85,10 @@ class CodexState:
         read_only: bool = False,
     ) -> None:
         self.paths: StellarisPaths = paths if paths is not None else discover_paths()
-        self.data_root: Path = Path(data_root) if data_root is not None else Path.cwd()
+        self.data_root: Path = resolve_data_root(data_root)
         self.read_only: bool = read_only
         self.playsets_dir: Path = self.data_root / "playsets"
-        self.cache_dir: Path = self.data_root / ".stellariscodex_cache"
+        self.cache_dir: Path = default_cache_dir(self.data_root)
         self.state_file: Path = self.cache_dir / "active_playset.json"
         self._readonly_playset: Playset | None = None
 
@@ -142,12 +144,15 @@ class CodexState:
         self.tech_graph: TechGraph | None = None
         self._catalog_epoch: int = 0
         self.error_log_cache: ErrorLogCache | None = None
+        # Steam items, descriptors and mod records that the suggestion bundles were computed from.
+        self.suggestions_cache: tuple[Any, Any, Any, dict[str, Any]] | None = None
         self._auto_disable_event: tuple[int, str | None, list[dict[str, Any]]] = (0, None, [])
 
         self._maybe_sync_workshop_descriptors()
         self.manifest_warnings = list(self.workshop_sync_warnings)
         self._refresh_descriptors()
         self._load_acf_times()
+        self._unreadable_files: list[Path] = []
         self._init_active_playset()
         if target_game_version is not None:
             self._save_ui_state()
@@ -225,7 +230,7 @@ class CodexState:
             self.reindex(full=full, log_stderr=False, sync_workshop=sync_workshop)
         except Exception:
             # Error state and message are already recorded in self.progress by reindex().
-            pass
+            logger.exception("Background index build failed")
 
     def effective_game_version(self) -> GameVersionInfo | None:
         installed = self.paths.game_version
@@ -285,21 +290,34 @@ class CodexState:
     def _refresh_manifest_warnings(self) -> None:
         self.manifest_warnings = [*self.workshop_sync_warnings, *self._vanilla_manifest_warnings]
 
-    def _maybe_sync_workshop_descriptors(self) -> WorkshopSyncResult | None:
-        if (
-            self.read_only
-            or self.paths.user_dir is None
-            or not self.paths.user_dir.is_dir()
-            or self.paths.workshop_dir is None
-            or not self.paths.workshop_dir.is_dir()
-        ):
-            self.workshop_sync_warnings = []
-            return None
+    def _maybe_sync_workshop_descriptors(self) -> None:
+        try:
+            self.sync_workshop()
+        except HTTPException as exc:
+            self.workshop_sync_warnings = (
+                ["Skipped Steam Workshop descriptor sync because Stellaris or Paradox Launcher is running."]
+                if exc.status_code == 409
+                else []
+            )
+
+    def sync_workshop(self) -> WorkshopSyncResult:
+        """Sync the Workshop descriptors, or raise the HTTP error that says why it cannot run."""
+        if self.read_only:
+            raise HTTPException(
+                status_code=403, detail="Workshop sync is disabled in read-only mode."
+            )
+        if self.paths.user_dir is None or not self.paths.user_dir.is_dir():
+            raise HTTPException(status_code=400, detail="Stellaris user_dir is not configured.")
+        if self.paths.workshop_dir is None or not self.paths.workshop_dir.is_dir():
+            raise HTTPException(
+                status_code=400,
+                detail="Stellaris workshop_dir is not configured or not found on disk.",
+            )
         if resolve_paradox_status_fn()().get("blocked_apply"):
-            self.workshop_sync_warnings = [
-                "Skipped Steam Workshop descriptor sync because Stellaris or Paradox Launcher is running."
-            ]
-            return None
+            raise HTTPException(
+                status_code=409,
+                detail="Cannot sync Workshop descriptors while Stellaris or Paradox Launcher is running.",
+            )
         result = sync_workshop_descriptors(
             self.paths.user_dir,
             self.paths.workshop_dir,
@@ -371,6 +389,7 @@ class CodexState:
                     imported = None
 
             if imported is not None:
+                imported.slug = self._unique_slug(imported.slug)  # a damaged file may hold it
                 if self.read_only:
                     self._readonly_playset = imported
                     self.active_slug = imported.slug
@@ -403,15 +422,21 @@ class CodexState:
 
     def _unique_slug(self, base_name: str, requested_slug: str | None = None) -> str:
         if requested_slug is not None:
-            return _validate_slug_or_400(requested_slug)
+            slug = _validate_slug_or_400(requested_slug)
+            if self._playset_file_exists(slug):
+                raise HTTPException(status_code=409, detail=f"Playset already exists: {slug}")
+            return slug
         base = _slugify_name(base_name)
-        existing = {ps.slug for ps in self.store.list_playsets()}
-        if base not in existing:
+        if not self._playset_file_exists(base):
             return base
         idx = 2
-        while f"{base}-{idx}" in existing:
+        while self._playset_file_exists(f"{base}-{idx}"):
             idx += 1
         return f"{base}-{idx}"
+
+    def _playset_file_exists(self, slug: str) -> bool:
+        # Ask the disk, not `list_playsets`: that skips damaged files, which must not be overwritten.
+        return (self.playsets_dir / f"{slug}.json").exists()
 
     def invalidate_candidates(self) -> None:
         self.candidates_report = None
@@ -470,8 +495,7 @@ class CodexState:
         try:
             ps = self.store.get_playset(self.active_slug)
             try:
-                raw_items = self.steam_client._load_cache().get("items")
-                steam_items = raw_items if isinstance(raw_items, dict) else None
+                steam_items = self.steam_client.cached_items()
             except Exception:
                 steam_items = None
             prev_overrides = list(ps.missing_dep_override_patch_ids)
@@ -763,6 +787,13 @@ class CodexState:
                 if active_ps is not None
                 else {}
             )
+            # Only under the lock: on Windows a save fails while its file is open for reading.
+            if lock_acquired:
+                self._unreadable_files = [
+                    *self.store.unreadable_files(),
+                    *self.workspace.unreadable_patches(),
+                ]
+            unreadable = self._unreadable_files
         finally:
             if lock_acquired:
                 self._lock.release()
@@ -805,6 +836,8 @@ class CodexState:
             *manifest_warnings,
             *world_index.parse_warnings,
             *triage_warnings,
+            *self.paths.errors,
+            *(f"Skipped unreadable file {path}; it was left as it is." for path in unreadable),
         ]:
             if w not in seen_w:
                 seen_w.add(w)

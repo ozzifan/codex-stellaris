@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 import httpx
@@ -122,3 +123,75 @@ def test_steam_persists_result_and_handles_missing_result(tmp_path: Path):
     assert offline_res["400"]["title"] == "Legacy Cached Mod"
     assert offline_res["100"]["result"] == 9
 
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "[]",
+        "null",
+        "{ not json",
+        '{"items": [], "collections": 5}',
+        '{"items": {"100": "text", "200": null}}',
+    ],
+)
+def test_misshapen_cache_file_counts_as_empty(tmp_path: Path, content: str):
+    cache_path = tmp_path / "steam_meta.json"
+    cache_path.write_text(content, encoding="utf-8")
+    offline = httpx.MockTransport(lambda request: httpx.Response(500))
+    client = SteamWorkshopClient(cache_path, transport=offline)
+    assert client.cached_items() == {}
+    assert client.fetch_published_file_details(["100"]) == {}
+    assert client.fetch_collection_details("999") == []
+
+
+def test_non_numeric_update_time_is_dropped_and_good_entries_are_kept(tmp_path: Path):
+    cache_path = tmp_path / "steam_meta.json"
+    items = {"1": {"title": "A", "time_updated": "soon"}, "2": [], "3": {"time_updated": 7}}
+    cache_path.write_text(json.dumps({"items": items}), encoding="utf-8")
+    assert SteamWorkshopClient(cache_path).cached_items() == {
+        "1": {"title": "A", "time_updated": None},
+        "3": {"time_updated": 7},
+    }
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        [],
+        {"response": []},
+        {"response": {"publishedfiledetails": ["x"], "collectiondetails": ["x"]}},
+        {"response": {"publishedfiledetails": None, "collectiondetails": 5}},
+    ],
+)
+def test_misshapen_steam_response_uses_the_cache(tmp_path: Path, body: object):
+    cache_path = tmp_path / "steam_meta.json"
+    cache_path.write_text(
+        json.dumps({"items": {"100": {"title": "Old"}}, "collections": {"999": ["100"]}}),
+        encoding="utf-8",
+    )
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, json=body))
+    client = SteamWorkshopClient(cache_path, transport=transport)
+    assert client.fetch_published_file_details(["100"]) == {"100": {"title": "Old"}}
+    assert client.last_warnings
+    assert client.fetch_collection_details("999") == ["100"]
+    assert client.last_warnings
+
+
+def test_cache_is_parsed_once_until_the_file_changes(tmp_path: Path, monkeypatch):
+    cache_path = tmp_path / "steam_meta.json"
+    cache_path.write_text(json.dumps({"items": {"1": {"title": "A"}}}), encoding="utf-8")
+    entry = {"publishedfileid": "2", "title": "B"}
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(200, json={"response": {"publishedfiledetails": [entry]}})
+    )
+    client = SteamWorkshopClient(cache_path, transport=transport)
+    first = client.cached_items()
+    assert client.cached_items() is first
+
+    client.fetch_published_file_details(["2"])
+    assert client.cached_items().keys() == {"1", "2"}
+    assert first.keys() == {"1"}  # a reader that still holds the old map never sees it change
+
+    cache_path.write_text("{}", encoding="utf-8")
+    assert client.cached_items() == {}

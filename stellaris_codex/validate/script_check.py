@@ -727,17 +727,13 @@ def _walk_top_level_file(
     if start is None:
         return
     file_anchor, file_ctx = start
-    is_scripted_defs = file_anchor in ("<common/scripted_effects>", "<common/scripted_triggers>")
     for node in nodes:
         if node.key is None or node.key.startswith("@"):
             continue
         if node.kids is None:
             continue
-        if is_scripted_defs:
-            # Top-level key is the scripted effect/trigger definition name, not a statement.
-            _walk_nodes(anchors, known, node.kids, file_anchor, file_ctx, callback)
-        else:
-            _walk_nodes(anchors, known, node.kids, file_anchor, file_ctx, callback)
+        # The top-level key is a definition name, not a statement.
+        _walk_nodes(anchors, known, node.kids, file_anchor, file_ctx, callback)
 
 
 def _is_non_learnable_anchor(known: KnownNames, anchor_l: str) -> bool:

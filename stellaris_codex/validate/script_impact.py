@@ -116,6 +116,32 @@ class ScriptImpactReport:
     all_findings: tuple[ScriptImpactFinding, ...] = field(default=(), repr=False)
 
 
+def unscanned_script_impact_report(playset_slug: str | None) -> ScriptImpactReport:
+    """The empty report shown before the first scan."""
+    return ScriptImpactReport(
+        scanned=False,
+        playset_slug=playset_slug,
+        generated_at="",
+        elapsed_ms=0,
+        affected_mod_count=0,
+        scanned_file_count=0,
+        truncated=False,
+        total_findings=0,
+        summary={
+            "total": 0,
+            "errors": 0,
+            "warnings": 0,
+            "infos": 0,
+            "missing_reference": 0,
+            "broken_reference": 0,
+            "dropped_producer": 0,
+            "overridden_dependency": 0,
+        },
+        override_groups=[],
+        findings=[],
+    )
+
+
 def _finding_id(
     kind: str,
     affected_registry_id: str,
