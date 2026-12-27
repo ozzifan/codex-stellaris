@@ -2436,6 +2436,7 @@ describe("Views smoke tests", () => {
     fireEvent.click(applyBtn);
     await waitFor(() => expect(onApplySimulatedOrder).toHaveBeenCalledTimes(1));
     expect(screen.getByRole("button", { name: /Apply Simulation to Playset/i })).toBeInTheDocument();
+    expect(screen.getByRole("checkbox", { name: /Mod A/i })).toBeChecked();
 
     // Editing the queue must invalidate the stale simulation report
     fireEvent.click(screen.getByRole("checkbox", { name: /Mod A/i }));
