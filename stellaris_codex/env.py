@@ -124,7 +124,7 @@ def _load_config(config_path: Path | None, errors: list[str], data_root: Path | 
         for cand in raw_candidates:
             try:
                 resolved = cand.resolve()
-            except RuntimeError:
+            except (RuntimeError, OSError):
                 continue
             if resolved not in seen:
                 seen.add(resolved)

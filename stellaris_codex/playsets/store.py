@@ -371,7 +371,7 @@ class PlaysetStore:
     def save_playset(self, playset: Playset, create_auto_snapshot: bool = True) -> Path:
         validate_slug(playset.slug)
         path = self.root / f"{playset.slug}.json"
-        if create_auto_snapshot and path.is_file():
+        if path.is_file():
             existing = _load_file(path, _playset_from_dict)
             if create_auto_snapshot and (
                 existing.name != playset.name or not _items_equal(existing.items, playset.items)
