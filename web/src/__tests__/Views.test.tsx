@@ -2393,7 +2393,7 @@ describe("Views smoke tests", () => {
       { ...SAMPLE_MODS[0], registry_id: "mod/a.mod", name: "Mod A" },
       { ...SAMPLE_MODS[0], registry_id: "mod/b.mod", name: "Mod B" },
     ];
-    vi.mocked(api.runWhatIfSimulation).mockResolvedValue({
+    const report = {
       summary: {
         baseline_conflicts: 0,
         simulated_conflicts: 0,
@@ -2407,7 +2407,8 @@ describe("Views smoke tests", () => {
       winner_changed: [],
       audit_delta: { new_findings: [], resolved_findings: [] },
       simulated_enabled_order: ["mod/a.mod", "mod/b.mod"],
-    } as never);
+    } as never;
+    vi.mocked(api.runWhatIfSimulation).mockResolvedValue(report);
 
     const onApplySimulatedOrder = vi.fn().mockResolvedValue(false);
     render(
@@ -2440,6 +2441,16 @@ describe("Views smoke tests", () => {
 
     // Editing the queue must invalidate the stale simulation report
     fireEvent.click(screen.getByRole("checkbox", { name: /Mod A/i }));
+    expect(screen.queryByRole("button", { name: /Apply Simulation to Playset/i })).not.toBeInTheDocument();
+
+    // An edit made while a simulation runs must discard its result
+    let finish: (value: never) => void = () => {};
+    vi.mocked(api.runWhatIfSimulation).mockReturnValue(new Promise<never>((resolve) => { finish = resolve; }));
+    fireEvent.click(screen.getByRole("checkbox", { name: /Mod A/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Run Simulation/i }));
+    fireEvent.click(screen.getByRole("checkbox", { name: /Mod A/i }));
+    finish(report);
+    expect(await screen.findByRole("button", { name: /Run Simulation/i })).toBeEnabled();
     expect(screen.queryByRole("button", { name: /Apply Simulation to Playset/i })).not.toBeInTheDocument();
   });
 });

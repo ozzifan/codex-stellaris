@@ -393,7 +393,12 @@ export function ValidateView({
         disable_mods: disableModIds,
         reorder_moves: [],
       });
-      setWhatIf((prev) => ({ ...prev, result: { playsetKey, report: res } }));
+      // Drop the report if the queue was edited while the simulation ran.
+      setWhatIf((prev) =>
+        prev.addMods === selectedAddMods && prev.disableIds === disableModIds
+          ? { ...prev, result: { playsetKey, report: res } }
+          : prev,
+      );
     } catch (err) {
       setWhatIfError(err instanceof ApiError ? err.detail : "What-If simulation failed.");
     } finally {
