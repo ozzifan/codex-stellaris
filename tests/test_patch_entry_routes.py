@@ -217,3 +217,31 @@ def test_git_failure_reaches_the_client_with_its_message(tmp_path: Path, monkeyp
     res = client.post("/api/patches", json={"name": "Q", "slug": "q"})
     assert res.status_code == 500
     assert "index.lock exists" in res.json()["detail"]
+
+
+def test_create_patch_entry_normalizes_category_for_tech_layout(tmp_path: Path, monkeypatch) -> None:
+    client = _client(
+        tmp_path,
+        monkeypatch,
+        {"111": {"common/technology/00_tech.txt": b"tech_x = {\n\tarea = physics\n\ttier = 1\n}\n"}},
+    )
+    created = client.post(
+        "/api/patches/p/entries",
+        json={
+            "tier": "object",
+            "category": "Common/Technology/",
+            "key": "tech_x",
+            "content": "tech_x = {\n\tarea = physics\n\ttier = 1\n}\n",
+        },
+    )
+    assert created.status_code == 200
+    assert created.json()["entry"]["category"] == "common/technology"
+
+    layout = client.post(
+        "/api/patches/p/tech-layout",
+        json={"edits": [{"tech_id": "tech_x", "tier": 2}]},
+    )
+    assert layout.status_code == 200
+    entries = [e for e in layout.json()["patch"]["entries"] if e["key"] == "tech_x"]
+    assert len(entries) == 1
+    assert "tier = 2" in entries[0]["content"]

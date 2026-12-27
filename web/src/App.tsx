@@ -1181,8 +1181,8 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
     [handleUpdateItems, mods, showToast],
   );
 
-  const handleApplySimulatedOrder = async (simulatedEnabledOrder: string[]) => {
-    if (!activePlayset) return;
+  const handleApplySimulatedOrder = async (simulatedEnabledOrder: string[]): Promise<boolean> => {
+    if (!activePlayset) return false;
     const simSet = new Set(simulatedEnabledOrder);
     const existingByRegId = new Map<string, PlaysetItemDto>();
     for (const item of activePlayset.items) {
@@ -1238,6 +1238,7 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
         showToast("ok", baseMsg);
       }
     }
+    return res.ok;
   };
 
   const handleRefreshSteam = async () => {

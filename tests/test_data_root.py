@@ -149,3 +149,36 @@ def test_validate_prints_the_warnings(tmp_path: Path, user_folder, server, capsy
     out = capsys.readouterr().out
     assert "Path warning: Ignored config.json: bad" in out
     assert f"Path warning: {Path.cwd()} holds Codex data" in out
+
+
+def test_legacy_data_warning_treats_equivalent_resolved_paths_as_same(tmp_path: Path, monkeypatch):
+    real_dir = tmp_path / "real"
+    (real_dir / "playsets").mkdir(parents=True)
+    alias = real_dir / "."
+    monkeypatch.chdir(real_dir)
+    monkeypatch.setattr(env, "default_data_root", lambda: alias)
+    assert legacy_data_warning(real_dir) is None
+
+
+def test_state_discovers_config_from_explicit_data_root(tmp_path: Path, monkeypatch):
+    game = tmp_path / "game"
+    user = tmp_path / "user"
+    data = tmp_path / "data"
+    game.mkdir()
+    user.mkdir()
+    data.mkdir()
+    (data / "config.json").write_text(
+        f'{{"game_dir": "{game.as_posix()}", "user_dir": "{user.as_posix()}"}}',
+        encoding="utf-8",
+    )
+    called_with: list[Path | None] = []
+    real_discover = env.discover_paths
+
+    def spy_discover(*args, **kwargs):
+        called_with.append(kwargs.get("data_root"))
+        return real_discover(*args, **kwargs)
+
+    monkeypatch.setattr("stellaris_codex.api.state.discover_paths", spy_discover)
+    state = CodexState(data_root=data, read_only=True, defer_index=True)
+    assert called_with == [data]
+    assert state.data_root == data

@@ -558,3 +558,24 @@ def test_binary_entry_does_not_share_its_path(
         materialize_patch_tree(patch_dir, "p", pair)
     assert exc.value.status_code == 409
     assert materialize_patch_tree(patch_dir, "p", [first, same]) == ["gfx/a.dds"]
+
+
+def test_existing_mod_tree_survives_rename_permission_error(tmp_path: Path, monkeypatch) -> None:
+    patch_dir = tmp_path / "patch"
+    materialize_patch_tree(patch_dir, "p", [_file_entry("common/buildings/a.txt", "old = 1\n")])
+    real_rename = Path.rename
+
+    def fail_staging_rename(self: Path, target: Path) -> Path:
+        if self.name == ".mod_tree.tmp":
+            raise PermissionError("locked")
+        return real_rename(self, target)
+
+    monkeypatch.setattr(Path, "rename", fail_staging_rename)
+    monkeypatch.setattr("stellaris_codex.patch.materializer.time.sleep", lambda _s: None)
+
+    with pytest.raises(PermissionError):
+        materialize_patch_tree(patch_dir, "p", [_file_entry("common/buildings/a.txt", "new = 2\n")])
+
+    existing = patch_dir / "mod_tree" / "common" / "buildings" / "a.txt"
+    assert existing.read_text(encoding="utf-8") == "old = 1\n"
+    assert not list(patch_dir.glob(".mod_tree.old.*"))

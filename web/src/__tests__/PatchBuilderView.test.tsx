@@ -879,4 +879,31 @@ describe("PatchBuilderView Git history", () => {
     );
     expect(confirmSpy.mock.calls[0][0]).toContain("every patch");
   });
+
+  it("ignores stale history responses when scope changes mid-flight", async () => {
+    await openHistory();
+    let resolveSlow!: (v: unknown) => void;
+    let resolveFast!: (v: unknown) => void;
+    vi.mocked(api.getPatchesHistory)
+      .mockImplementationOnce(() => new Promise((r) => { resolveSlow = r; }) as never)
+      .mockImplementationOnce(() => new Promise((r) => { resolveFast = r; }) as never);
+
+    fireEvent.click(screen.getByRole("button", { name: "All Patches" }));
+    fireEvent.click(screen.getByRole("button", { name: "Patch: p" }));
+
+    resolveFast({
+      commits: [
+        { sha: "cccccccc", short_sha: "cccccccc", timestamp: "2026-12-26T00:00:00Z", message: "fresh commit", files_changed: 1 },
+      ],
+    });
+    expect(await screen.findByText("fresh commit")).toBeTruthy();
+
+    resolveSlow({
+      commits: [
+        { sha: "dddddddd", short_sha: "dddddddd", timestamp: "2026-12-26T00:00:00Z", message: "stale commit", files_changed: 1 },
+      ],
+    });
+    await waitFor(() => expect(screen.queryByText("stale commit")).toBeNull());
+    expect(screen.getByText("fresh commit")).toBeTruthy();
+  });
 });

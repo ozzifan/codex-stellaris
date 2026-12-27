@@ -25,6 +25,7 @@ import { CatalogView } from "../views/CatalogView";
 import { ConflictsView } from "../views/ConflictsView";
 import { LoadOrderView } from "../views/LoadOrderView";
 import { TechWhiteboardView } from "../views/TechWhiteboardView";
+import { ValidateView } from "../views/ValidateView";
 
 vi.mock("../api/client", () => {
   class MockApiError extends Error {
@@ -63,6 +64,7 @@ vi.mock("../api/client", () => {
       createPlayset: vi.fn(),
       previewFixDependencies: vi.fn(),
       applyFixDependencies: vi.fn(),
+      runWhatIfSimulation: vi.fn(),
       openSteamWorkshop: vi.fn(),
     },
   };
@@ -2374,5 +2376,69 @@ describe("Views smoke tests", () => {
     );
     fireEvent.click(screen.getByTitle("Open in Steam Workshop"));
     expect(await screen.findByText("No Steam URI handler registered")).toBeInTheDocument();
+  });
+
+  it("ValidateView keeps What-If state when apply fails and invalidates report on queue edits", async () => {
+    const playset: PlaysetDetail = {
+      slug: "default",
+      name: "Default",
+      source: "manual",
+      updated_at: "2026-12-26T00:00:00Z",
+      items: [
+        { type: "mod", registry_id: "mod/a.mod", enabled: true, note: "", id: null, title: null, collapsed: false, color: null },
+        { type: "mod", registry_id: "mod/b.mod", enabled: false, note: "", id: null, title: null, collapsed: false, color: null },
+      ],
+    };
+    const mods: ModSummary[] = [
+      { ...SAMPLE_MODS[0], registry_id: "mod/a.mod", name: "Mod A" },
+      { ...SAMPLE_MODS[0], registry_id: "mod/b.mod", name: "Mod B" },
+    ];
+    vi.mocked(api.runWhatIfSimulation).mockResolvedValue({
+      summary: {
+        baseline_conflicts: 0,
+        simulated_conflicts: 0,
+        new_conflicts: 0,
+        resolved_conflicts: 0,
+        winner_changes: 0,
+        audit_delta: 0,
+      },
+      new_conflicts: [],
+      resolved_conflicts: [],
+      winner_changed: [],
+      audit_delta: { new_findings: [], resolved_findings: [] },
+      simulated_enabled_order: ["mod/a.mod", "mod/b.mod"],
+    } as never);
+
+    const onApplySimulatedOrder = vi.fn().mockResolvedValue(false);
+    render(
+      <ValidateView
+        activePlayset={playset}
+        mods={mods}
+        baselineReport={null}
+        baselineLoading={false}
+        busyAction={null}
+        onRefreshBaseline={vi.fn()}
+        onInspectMod={vi.fn()}
+        onJumpToConflicts={vi.fn()}
+        onJumpToPatchBuilder={vi.fn()}
+        onRefreshSteam={vi.fn().mockResolvedValue(undefined)}
+        onApplySimulatedOrder={onApplySimulatedOrder}
+        subTab="whatif"
+      />,
+    );
+
+    // Queue Mod A for disable, run simulation
+    fireEvent.click(screen.getByRole("checkbox", { name: /Mod A/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Run Simulation/i }));
+    const applyBtn = await screen.findByRole("button", { name: /Apply Simulation to Playset/i });
+
+    // Failed apply must keep the simulation report and queued selection
+    fireEvent.click(applyBtn);
+    await waitFor(() => expect(onApplySimulatedOrder).toHaveBeenCalledTimes(1));
+    expect(screen.getByRole("button", { name: /Apply Simulation to Playset/i })).toBeInTheDocument();
+
+    // Editing the queue must invalidate the stale simulation report
+    fireEvent.click(screen.getByRole("checkbox", { name: /Mod A/i }));
+    expect(screen.queryByRole("button", { name: /Apply Simulation to Playset/i })).not.toBeInTheDocument();
   });
 });
