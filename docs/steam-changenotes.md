@@ -115,5 +115,6 @@ characters, and the release check refuses them.
 [*]Apply to Paradox now remembers which launcher playset belongs to which Codex playset. Renaming a playset carries over, and playsets with the same name no longer overwrite each other. If the launcher already has a playset with that name, Codex asks before replacing its mods.
 [*]Codex now keeps its data in one folder per user, unless you start it from its own folder as before. It shows the folder at every start and tells you if it finds other Codex data it is not using.
 [*]Conflicts where the winning mod lists the other mods as dependencies are now marked [b]Expected[/b]. Filter on them and accept them all at once, with Undo.
+[*]Mods that list their supported game version with a wildcard, such as v4.*, are no longer marked as an invalid version.
 [/list]
 ```
