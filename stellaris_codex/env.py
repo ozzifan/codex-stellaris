@@ -122,7 +122,10 @@ def _load_config(config_path: Path | None, errors: list[str], data_root: Path | 
         raw_candidates.append(Path(__file__).resolve().parent.parent / "config.json")
         seen: set[Path] = set()
         for cand in raw_candidates:
-            resolved = cand.resolve()
+            try:
+                resolved = cand.resolve()
+            except RuntimeError:
+                continue
             if resolved not in seen:
                 seen.add(resolved)
                 candidates.append(cand)
