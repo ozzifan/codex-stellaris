@@ -239,7 +239,7 @@ def create_patch_entry(
 ) -> dict[str, Any]:
     valid = _validate_slug_or_400(slug)
     with _patch_http_errors():
-        category = req.category.replace("\\", "/").strip("/").lower()
+        category = req.category.replace("\\", "/").strip("/")
         entry_id = hashlib.sha256(
             f"{req.tier}:{category}:{req.key}".encode("utf-8")
         ).hexdigest()[:16]
