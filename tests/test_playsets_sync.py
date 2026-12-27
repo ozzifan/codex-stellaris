@@ -226,6 +226,36 @@ def test_c3_sqlite_failure_does_not_modify_dlc_load(tmp_path: Path, monkeypatch)
     assert json.loads((user_dir / "dlc_load.json").read_text(encoding="utf-8")) == orig_dlc
 
 
+@pytest.mark.parametrize("previous", [b'{"disabled_dlcs": [],\r\n "enabled_mods": ["mod/ugc_100.mod"]}', None])
+def test_failed_commit_puts_dlc_load_back(tmp_path: Path, monkeypatch, previous: bytes | None):
+    db_path = tmp_path / "launcher-v2.sqlite"
+    dlc_path = tmp_path / "dlc_load.json"
+    _init_mock_sqlite(db_path)
+    if previous is not None:
+        dlc_path.write_bytes(previous)
+    real_connect = sqlite3.connect
+    monkeypatch.setattr(
+        "stellaris_codex.playsets.paradox_sync.sqlite3.connect",
+        lambda *args, **kwargs: real_connect(*args, **{"timeout": 0.05, **kwargs}),
+    )
+    ps = Playset("new-ps", "New Pack", "manual", "", [PlaysetItem(type="mod", registry_id="mod/ugc_200.mod", enabled=True)])
+
+    # An open read lets every step succeed except the COMMIT.
+    reader = real_connect(db_path, isolation_level=None)
+    try:
+        reader.execute("BEGIN")
+        reader.execute("SELECT * FROM playsets").fetchall()
+        with pytest.raises(sqlite3.OperationalError, match="locked"):
+            apply_playset_to_paradox(ps, tmp_path, force_check_processes=False)
+        assert (dlc_path.read_bytes() if dlc_path.exists() else None) == previous
+        assert reader.execute("SELECT id, name, isActive FROM playsets").fetchall() == [("p1", "Old", 1)]
+    finally:
+        reader.close()
+
+    assert apply_playset_to_paradox(ps, tmp_path, force_check_processes=False)["applied"]
+    assert json.loads(dlc_path.read_text(encoding="utf-8"))["enabled_mods"] == ["mod/ugc_200.mod"]
+
+
 def test_c4_orig_backup_never_overwritten_and_wal_sqlite_backed_up(tmp_path: Path, monkeypatch):
     user_dir = tmp_path / "user"
     user_dir.mkdir()

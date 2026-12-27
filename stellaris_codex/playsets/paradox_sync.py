@@ -16,6 +16,7 @@ import psutil
 
 from stellaris_codex.model.types import Playset, PlaysetItem
 from stellaris_codex.playsets.store import _atomic_write_json, _slugify_name, drop_duplicate_mods, validate_slug
+from stellaris_codex.utils import atomic_write_bytes
 
 
 class ParadoxRunningError(RuntimeError):
@@ -344,6 +345,20 @@ def has_unapplied_changes(playset: Playset, user_dir: Path) -> bool:
     return enabled_mods != current
 
 
+def _put_back(path: Path, previous: bytes | None) -> None:
+    """Undo a write to `path`: restore its previous bytes, or remove it when there was no file."""
+    try:
+        if previous is None:
+            path.unlink(missing_ok=True)
+        else:
+            atomic_write_bytes(path, previous)
+    except OSError as exc:
+        raise RuntimeError(
+            f"The launcher database could not be updated, and {path} could not be put back ({exc}). "
+            "Apply again, or restore its newest .bak file."
+        ) from exc
+
+
 def apply_playset_to_paradox(
     playset: Playset,
     user_dir: Path,
@@ -407,6 +422,8 @@ def apply_playset_to_paradox(
     sqlite_updated = False
     skipped_unregistered_mods: list[str] = []
     if db_path.is_file():
+        previous_dlc = dlc_path.read_bytes() if dlc_path.is_file() else None
+        dlc_written = False
         con = sqlite3.connect(db_path, isolation_level=None)
         try:
             con.execute("BEGIN")
@@ -469,6 +486,7 @@ def apply_playset_to_paradox(
 
             # Before the commit, so that a failed write leaves no launcher playset without a stored id.
             _atomic_write_json(dlc_path, dlc_load)
+            dlc_written = True
             con.execute("COMMIT")
             sqlite_updated = True
         except Exception:
@@ -476,6 +494,8 @@ def apply_playset_to_paradox(
                 con.execute("ROLLBACK")
             except sqlite3.Error:
                 pass
+            if dlc_written:
+                _put_back(dlc_path, previous_dlc)
             raise
         finally:
             con.close()

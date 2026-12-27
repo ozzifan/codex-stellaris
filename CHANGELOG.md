@@ -44,6 +44,7 @@ All notable changes to **Codex: Stellaris** will be documented in this file.
 - **A damaged layer cache file is rebuilt instead of stopping the index (`index/cache.py`).**
 - **Damaged files are named instead of vanishing (`playsets/store.py`, `patch/workspace.py`, `env.py`):** `/api/status` lists every playset, snapshot, `patch.json` and `config.json` that could not be read; the files are left untouched. `--check` prints a bad `config.json`. A `config.json` that is not valid UTF-8 no longer stops Codex from starting.
 - **A failed first backup no longer leaves a partial `.codex.orig.bak` that later counted as the original (`playsets/paradox_sync.py`).**
+- **A failed Apply to Paradox leaves both launcher files as they were (`playsets/paradox_sync.py`):** if either `dlc_load.json` or the launcher database cannot be saved, for example because another program has it locked, the other one is not changed either.
 - **Applying a playset warns when the disabled DLC list in `dlc_load.json` could not be read (`playsets/paradox_sync.py`).**
 - **Workshop sync never prunes the descriptor of a mod whose Workshop folder still exists (`formats/workshop_sync.py`).**
 - **Patch history errors (`patch/workspace.py`):** A failed restore puts the patch back as it was, a revert for one patch refuses a commit that also changes others, Git failures show Git's own message, and a damaged deploy state counts as "not deployed".
