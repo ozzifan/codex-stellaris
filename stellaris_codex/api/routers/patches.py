@@ -204,15 +204,17 @@ def resolve_conflict_to_patch(
 ) -> dict[str, Any]:
     valid = _validate_slug_or_400(slug)
     with _patch_http_errors():
+        with state._lock:
+            world_index = state.world_index
         conflict = next(
-            (c for c in state.world_index.conflicts if c.conflict_id == req.conflict_id),
+            (c for c in world_index.conflicts if c.conflict_id == req.conflict_id),
             None,
         )
         if conflict is None:
             raise HTTPException(status_code=404, detail=f"Conflict not found: {req.conflict_id}")
 
         entry, blob_bytes = build_patch_entry(
-            state.world_index,
+            world_index,
             valid,
             conflict,
             req.source_layer,
@@ -237,8 +239,9 @@ def create_patch_entry(
 ) -> dict[str, Any]:
     valid = _validate_slug_or_400(slug)
     with _patch_http_errors():
+        category = req.category.replace("\\", "/").strip("/").lower()
         entry_id = hashlib.sha256(
-            f"{req.tier}:{req.category}:{req.key}".encode("utf-8")
+            f"{req.tier}:{category}:{req.key}".encode("utf-8")
         ).hexdigest()[:16]
         if req.tier == "file":
             rule = "LOAD_ORDER"
@@ -246,16 +249,16 @@ def create_patch_entry(
             rule = req.rule
         else:
             _, spec = lookup_folder_rule(
-                f"{req.category.rstrip('/')}/x.txt", compat_version=state._compat_version()
+                f"{category}/x.txt", compat_version=state._compat_version()
             )
             rule = spec.rule
         if req.target_filename is not None:
-            reject_blocked_object_rule(rule, req.category)
+            reject_blocked_object_rule(rule, category)
             target_filename = req.target_filename
         else:
             target_filename = choose_target_filename(
                 rule,
-                req.category,
+                category,
                 valid,
                 [],
                 source_relpath=req.source_relpath,
@@ -263,7 +266,7 @@ def create_patch_entry(
         entry = PatchEntry(
             entry_id=entry_id,
             tier=req.tier,
-            category=req.category,
+            category=category,
             key=req.key,
             rule=rule,
             conflict_id=None,

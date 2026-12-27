@@ -99,9 +99,10 @@ def resolve_data_root(data_root: Path | None = None) -> Path:
 def legacy_data_warning(data_root: Path) -> str | None:
     """Point out data in the current or the per-user folder when Codex picked the other one of the two."""
     cwd, user_folder = Path.cwd(), default_data_root()
-    if cwd == user_folder or data_root not in (cwd, user_folder):
+    cwd_res, user_res, root_res = cwd.resolve(), user_folder.resolve(), data_root.resolve()
+    if cwd_res == user_res or root_res not in (cwd_res, user_res):
         return None
-    unused = user_folder if data_root == cwd else cwd
+    unused = user_folder if root_res == cwd_res else cwd
     if not any((unused / name).is_dir() for name in (".stellariscodex_cache", "playsets", "codex_patches")):
         return None
     return (
@@ -115,12 +116,19 @@ def _load_config(config_path: Path | None, errors: list[str], data_root: Path | 
     if config_path is not None:
         candidates.append(config_path)
     else:
-        candidates.append(Path.cwd() / "config.json")
-        if data_root is not None and data_root != Path.cwd():
-            candidates.append(data_root / "config.json")
-        repo_root = Path(__file__).resolve().parent.parent
-        if repo_root != Path.cwd():
-            candidates.append(repo_root / "config.json")
+        raw_candidates = [Path.cwd() / "config.json"]
+        if data_root is not None:
+            raw_candidates.append(data_root / "config.json")
+        raw_candidates.append(Path(__file__).resolve().parent.parent / "config.json")
+        seen: set[Path] = set()
+        for cand in raw_candidates:
+            try:
+                resolved = cand.resolve()
+            except (RuntimeError, OSError):
+                continue
+            if resolved not in seen:
+                seen.add(resolved)
+                candidates.append(cand)
 
     for candidate in candidates:
         if candidate.is_file():

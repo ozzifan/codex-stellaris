@@ -558,3 +558,53 @@ def test_binary_entry_does_not_share_its_path(
         materialize_patch_tree(patch_dir, "p", pair)
     assert exc.value.status_code == 409
     assert materialize_patch_tree(patch_dir, "p", [first, same]) == ["gfx/a.dds"]
+
+
+def test_existing_mod_tree_survives_rename_permission_error(tmp_path: Path, monkeypatch) -> None:
+    patch_dir = tmp_path / "patch"
+    materialize_patch_tree(patch_dir, "p", [_file_entry("common/buildings/a.txt", "old = 1\n")])
+    real_rename = Path.rename
+
+    def fail_staging_rename(self: Path, target: Path) -> Path:
+        if self.name == ".mod_tree.tmp":
+            raise PermissionError("locked")
+        return real_rename(self, target)
+
+    monkeypatch.setattr(Path, "rename", fail_staging_rename)
+    monkeypatch.setattr("stellaris_codex.patch.materializer.time.sleep", lambda _s: None)
+
+    with pytest.raises(PermissionError):
+        materialize_patch_tree(patch_dir, "p", [_file_entry("common/buildings/a.txt", "new = 2\n")])
+
+    existing = patch_dir / "mod_tree" / "common" / "buildings" / "a.txt"
+    assert existing.read_text(encoding="utf-8") == "old = 1\n"
+    assert not list(patch_dir.glob(".mod_tree.old.*"))
+
+
+def test_materialize_cleans_stale_old_backups_and_reports_failed_restore(
+    tmp_path: Path, monkeypatch
+) -> None:
+    patch_dir = tmp_path / "patch"
+    stale = patch_dir / ".mod_tree.old.stale123"
+    stale.mkdir(parents=True)
+    (stale / "leftover.txt").write_text("stale", encoding="utf-8")
+
+    materialize_patch_tree(patch_dir, "p", [_file_entry("common/buildings/a.txt", "old = 1\n")])
+    assert not stale.exists()
+
+    real_rename = Path.rename
+
+    def fail_staging_and_restore(self: Path, target: Path) -> Path:
+        if self.name == ".mod_tree.tmp" or self.name.startswith(".mod_tree.old."):
+            raise PermissionError("locked")
+        return real_rename(self, target)
+
+    monkeypatch.setattr(Path, "rename", fail_staging_and_restore)
+    monkeypatch.setattr("stellaris_codex.patch.materializer.time.sleep", lambda _s: None)
+
+    with pytest.raises(RuntimeError, match=r"\.mod_tree\.old\."):
+        materialize_patch_tree(patch_dir, "p", [_file_entry("common/buildings/a.txt", "new = 2\n")])
+
+    backups = list(patch_dir.glob(".mod_tree.old.*"))
+    assert len(backups) == 1
+    assert (backups[0] / "common" / "buildings" / "a.txt").read_text(encoding="utf-8") == "old = 1\n"

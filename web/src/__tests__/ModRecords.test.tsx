@@ -619,7 +619,7 @@ describe("Mod Records UI (Phase 4)", () => {
         onJumpToConflicts={() => {}}
         onJumpToPatchBuilder={() => {}}
         onRefreshSteam={async () => {}}
-        onApplySimulatedOrder={async () => {}}
+        onApplySimulatedOrder={async () => true}
         subTab="whatif"
       />,
     );
@@ -662,7 +662,7 @@ describe("Mod Records UI (Phase 4)", () => {
         onJumpToConflicts={() => {}}
         onJumpToPatchBuilder={() => {}}
         onRefreshSteam={async () => {}}
-        onApplySimulatedOrder={async () => {}}
+        onApplySimulatedOrder={async () => true}
         subTab="whatif"
       />
     );

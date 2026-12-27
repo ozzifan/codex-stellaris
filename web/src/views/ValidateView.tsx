@@ -60,7 +60,7 @@ interface ValidateViewProps {
   onJumpToConflicts: (registryId?: string) => void;
   onJumpToPatchBuilder: () => void;
   onRefreshSteam: () => Promise<void>;
-  onApplySimulatedOrder: (simulatedEnabledOrder: string[]) => Promise<void>;
+  onApplySimulatedOrder: (simulatedEnabledOrder: string[]) => Promise<boolean>;
   enabledModIds?: Set<string>;
   onDisableMod?: (registryId: string) => Promise<DisableModResult>;
   subTab?: ValidateSubTab;
@@ -194,9 +194,9 @@ export function ValidateView({
   const { addMods: selectedAddMods, disableIds: disableModIds } = whatIf;
   const setSelectedAddMods = (
     update: (prev: WhatIfState["addMods"]) => WhatIfState["addMods"],
-  ) => setWhatIf((prev) => ({ ...prev, addMods: update(prev.addMods) }));
+  ) => setWhatIf((prev) => ({ ...prev, addMods: update(prev.addMods), result: null }));
   const setDisableModIds = (update: (prev: string[]) => string[]) =>
-    setWhatIf((prev) => ({ ...prev, disableIds: update(prev.disableIds) }));
+    setWhatIf((prev) => ({ ...prev, disableIds: update(prev.disableIds), result: null }));
   const [activeModSearch, setActiveModSearch] = useState("");
   const [manualAddQuery, setManualAddQuery] = useState("");
   // A simulation is only valid for the playset revision it was run against.
@@ -393,7 +393,12 @@ export function ValidateView({
         disable_mods: disableModIds,
         reorder_moves: [],
       });
-      setWhatIf((prev) => ({ ...prev, result: { playsetKey, report: res } }));
+      // Drop the report if the queue was edited while the simulation ran.
+      setWhatIf((prev) =>
+        prev.addMods === selectedAddMods && prev.disableIds === disableModIds
+          ? { ...prev, result: { playsetKey, report: res } }
+          : prev,
+      );
     } catch (err) {
       setWhatIfError(err instanceof ApiError ? err.detail : "What-If simulation failed.");
     } finally {
@@ -405,8 +410,10 @@ export function ValidateView({
     if (!whatIfReport) return;
     setApplyingSimulation(true);
     try {
-      await onApplySimulatedOrder(whatIfReport.simulated_enabled_order);
-      setWhatIf(EMPTY_WHAT_IF);
+      const ok = await onApplySimulatedOrder(whatIfReport.simulated_enabled_order);
+      if (ok) {
+        setWhatIf(EMPTY_WHAT_IF);
+      }
     } finally {
       setApplyingSimulation(false);
     }

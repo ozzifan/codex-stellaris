@@ -6,6 +6,7 @@ import ntpath
 import re
 import shutil
 import time
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Literal
@@ -480,6 +481,8 @@ def materialize_patch_tree(
 ) -> list[str]:
     """Deterministically rebuild `patch_dir/mod_tree/` atomically from `entries` and `blobs/`."""
     mod_tree = patch_dir / "mod_tree"
+    for stale_backup in patch_dir.glob(".mod_tree.old.*"):
+        shutil.rmtree(stale_backup, ignore_errors=True)
     staging = patch_dir / ".mod_tree.tmp"
     if staging.exists():
         shutil.rmtree(staging)
@@ -602,9 +605,24 @@ def materialize_patch_tree(
 
             _write_text(relpath, rendered)
 
+        backup: Path | None = None
         if mod_tree.exists():
-            shutil.rmtree(mod_tree)
-        _rename_with_retry(staging, mod_tree)
+            backup = patch_dir / f".mod_tree.old.{uuid.uuid4().hex[:8]}"
+            _rename_with_retry(mod_tree, backup)
+        try:
+            _rename_with_retry(staging, mod_tree)
+        except Exception as exc:
+            if backup is not None and backup.exists() and not mod_tree.exists():
+                try:
+                    _rename_with_retry(backup, mod_tree)
+                except OSError as restore_exc:
+                    raise RuntimeError(
+                        f"Failed to replace {mod_tree} ({exc}), and could not restore the "
+                        f"previous tree from {backup} ({restore_exc})."
+                    ) from exc
+            raise
+        if backup is not None and backup.exists():
+            shutil.rmtree(backup, ignore_errors=True)
     finally:
         if staging.exists():
             shutil.rmtree(staging, ignore_errors=True)

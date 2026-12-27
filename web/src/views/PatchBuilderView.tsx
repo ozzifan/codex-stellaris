@@ -223,6 +223,7 @@ export function PatchBuilderView({
   const [selectedSha, setSelectedSha] = useState<string | null>(null);
   const [commitDiff, setCommitDiff] = useState<string>("");
   const [loadingDiff, setLoadingDiff] = useState(false);
+  const historyReqIdRef = useRef(0);
 
   const blockedApply = paradoxStatus?.blocked_apply ?? false;
 
@@ -435,10 +436,12 @@ export function PatchBuilderView({
   };
 
   const loadHistory = useCallback(async () => {
+    const reqId = ++historyReqIdRef.current;
     setLoadingHistory(true);
     try {
       const slugFilter = historyScope === "selected" && selectedSlug ? selectedSlug : undefined;
       const res = await api.getPatchesHistory({ slug: slugFilter, limit: 100 });
+      if (reqId !== historyReqIdRef.current) return;
       setCommits(res.commits);
       if (res.commits.length === 0) {
         setSelectedSha(null);
@@ -449,10 +452,13 @@ export function PatchBuilderView({
         );
       }
     } catch (err) {
+      if (reqId !== historyReqIdRef.current) return;
       onToast("err", err instanceof ApiError ? err.detail : "Failed to load Git history.");
       setCommits([]);
     } finally {
-      setLoadingHistory(false);
+      if (reqId === historyReqIdRef.current) {
+        setLoadingHistory(false);
+      }
     }
   }, [historyScope, selectedSlug, onToast]);
 

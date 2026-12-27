@@ -185,3 +185,58 @@ def test_check_prints_a_config_error(tmp_path: Path, monkeypatch, capsys) -> Non
     args = ["--check", "--game-dir", str(game), "--user-dir", str(user)]
     assert main([*args, "--data-root", str(tmp_path / "data")]) == 0
     assert str(config) in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("create_auto_snapshot", [True, False])
+@pytest.mark.parametrize("content", [BAD, b"[]", b'{"slug": "good", "items": [1]}'])
+def test_save_playset_refuses_to_overwrite_damaged_file(
+    tmp_path: Path, content: bytes, create_auto_snapshot: bool
+) -> None:
+    from stellaris_codex.model.types import Playset
+    from stellaris_codex.playsets.store import DamagedPlaysetFileError, PlaysetStore
+
+    store = PlaysetStore(tmp_path / "playsets")
+    path = tmp_path / "playsets" / "good.json"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(content)
+
+    with pytest.raises(DamagedPlaysetFileError):
+        store.save_playset(
+            Playset(slug="good", name="Good", source="manual", updated_at="", items=[]),
+            create_auto_snapshot=create_auto_snapshot,
+        )
+    assert path.read_bytes() == content
+
+
+def test_load_config_skips_symlink_loop_candidate(tmp_path: Path, monkeypatch) -> None:
+    cwd, repo = tmp_path / "cwd", tmp_path / "repo"
+    (repo / "pkg").mkdir(parents=True)
+    cwd.mkdir()
+    loop_cfg = cwd / "config.json"
+    (repo / "config.json").write_text(json.dumps({"game_dir": "G"}), encoding="utf-8")
+    monkeypatch.chdir(cwd)
+    monkeypatch.setattr(env, "__file__", str(repo / "pkg" / "env.py"))
+
+    real_resolve = Path.resolve
+
+    def fail_loop(self: Path, *args, **kwargs) -> Path:
+        if self == loop_cfg:
+            raise RuntimeError("Symlink loop")
+        return real_resolve(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", fail_loop)
+    errors: list[str] = []
+    assert _load_config(None, errors) == {"game_dir": "G"}
+    assert errors == []
+
+
+def test_load_config_deduplicates_data_root_and_repo_root(tmp_path: Path, monkeypatch) -> None:
+    cwd, repo = tmp_path / "cwd", tmp_path / "repo"
+    (repo / "pkg").mkdir(parents=True)
+    cwd.mkdir()
+    (repo / "config.json").write_text("[]", encoding="utf-8")
+    monkeypatch.chdir(cwd)
+    monkeypatch.setattr(env, "__file__", str(repo / "pkg" / "env.py"))
+    errors: list[str] = []
+    assert _load_config(None, errors, data_root=repo) == {}
+    assert len(errors) == 1

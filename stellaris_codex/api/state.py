@@ -84,8 +84,10 @@ class CodexState:
         target_game_version: str | None = None,
         read_only: bool = False,
     ) -> None:
-        self.paths: StellarisPaths = paths if paths is not None else discover_paths()
         self.data_root: Path = resolve_data_root(data_root)
+        self.paths: StellarisPaths = (
+            paths if paths is not None else discover_paths(data_root=self.data_root)
+        )
         self.read_only: bool = read_only
         self.playsets_dir: Path = self.data_root / "playsets"
         self.cache_dir: Path = default_cache_dir(self.data_root)
