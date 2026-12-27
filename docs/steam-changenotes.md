@@ -106,9 +106,10 @@ characters, and the release check refuses them.
 [/list]
 ```
 
-## [Unreleased]
+## [0.1.0-beta.7]
 
 ```text
+[b]0.1.0-beta.7[/b]
 [list]
 [*][b]Auto-disable patches when source mods are missing.[/b] When you disable, remove or unsubscribe from a mod that one of your Codex patches tracks, Codex turns that patch off in your active playset without deleting files or affecting other playsets. It warns you if a combo patch still has other active mods, lets you turn the patch back on manually, and Undo brings back both the mod and the patch.
 [*]Patch Builder now groups patches by status (Not Deployed, Unpublished Changes, Deployed not in playset, Deployed), sorts each group alphabetically, counts undeployed patches in the pending badge, and keeps cards in place after Deploy/Undeploy until you reopen the tab or switch playsets.
@@ -116,5 +117,6 @@ characters, and the release check refuses them.
 [*]Codex now keeps its data in one folder per user, unless you start it from its own folder as before. It shows the folder at every start and tells you if it finds other Codex data it is not using.
 [*]Conflicts where the winning mod lists the other mods as dependencies are now marked [b]Expected[/b]. Filter on them and accept them all at once, with Undo.
 [*]Mods that list their supported game version with a wildcard, such as v4.*, are no longer marked as an invalid version.
+[*]Patches that replace a whole file now deploy exactly the content you chose. Earlier versions could write some event, defines and localisation files incorrectly. If you have such patches, deploy them again.
 [/list]
 ```

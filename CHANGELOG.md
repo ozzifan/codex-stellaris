@@ -4,6 +4,10 @@ All notable changes to **Codex: Stellaris** will be documented in this file.
 
 ## [Unreleased]
 
+## [0.1.0-beta.7] - 2026-12-27
+
+Seventh public pre-release, for testing. Python package version `0.1.0b7`.
+
 ### Added
 - **Auto-disable active patches when tracked source mods are missing (`patch/staleness.py`, `api/routers/playsets.py`, `api/state.py`, `App.tsx`, `PatchBuilderView.tsx`):** Automatically disables enabled Codex patch mods in the active playset (leaving deployed files on disk and inactive playsets untouched) whenever any tracked non-vanilla source mod is disabled, removed, or uninstalled—both on playset saves (`PUT /api/playsets/{slug}`) and inside `CodexState._reindex_unlocked` (covering Re-index, Sync Workshop, startup, and post-deploy re-index, skipped in `read_only` mode). Surfaces an amber warning toast naming missing mods (resolving uninstalled Workshop titles from the Steam cache), explicitly warning when a combo patch still has remaining active dependencies, truncating lists of 2+ patches after the first 2, deduplicating background/reload alerts via `auto_disable_at`, and preserving Undo (inline toast **Undo** restores both the disabled mod and auto-disabled patch via `explicitly_enabled_patch_ids`, and snapshot **Undo / Toggle Last** restores both via `auto_edit`).
 - **Expected conflicts:** the conflict list marks a conflict **Expected** when the winning mod declares a dependency on every mod it overrides, for example a submod that replaces files of its base mod. Turn on **Expected Only** and use **Accept All Matching Filter** to accept them together, with Undo. This is a hint only: nothing is merged or accepted on its own, and dependency names must match the installed mod's name apart from version numbers and punctuation.
