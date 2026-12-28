@@ -43,6 +43,7 @@ def test_identity_table_matches_spec() -> None:
         ("common/ship_behaviors", "ship_behavior", "name"),
         ("common/scripted_loc", "defined_text", "name"),
         ("common/ambient_objects", "ambient_object", "name"),
+        ("common/random_names", "defined_text", "key"),
     ]
 
 
