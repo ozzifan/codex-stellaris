@@ -17,7 +17,7 @@ from stellaris_codex.index.rules import english_localisation_rule
 from stellaris_codex.model.types import FileEntry, ObjectDef
 
 # Bump CACHE_VERSION whenever parser output, warning collection, or object hashing changes.
-CACHE_VERSION = 7
+CACHE_VERSION = 8
 
 _CLAUSEWITZ_ROOTS = (
     "common/",

@@ -39,6 +39,7 @@ TEMPLATE_IDENTITY_FIELDS: dict[str, tuple[frozenset[str] | None, str]] = {
     "common/ship_behaviors": (frozenset({"ship_behavior"}), "name"),
     "common/scripted_loc": (None, "name"),
     "common/ambient_objects": (frozenset({"ambient_object"}), "name"),
+    "common/random_names": (None, "key"),
 }
 
 UNIDENTIFIED_BLOCKS_NOTE = "not indexed:"
@@ -309,7 +310,10 @@ def extract_clausewitz_objects(text: str, relpath: str) -> tuple[list[ObjectDef]
 
     is_events = norm_rel.startswith("events/")
     is_scripted_vars = norm_rel.startswith("common/scripted_variables/")
-    template_spec = next(
+    is_name_list = norm_rel.startswith("common/random_names/")
+    # `base` holds plain word lists, identified by their block name.
+    is_name_base = norm_rel.startswith("common/random_names/base/")
+    template_spec = None if is_name_base else next(
         (
             spec
             for folder, spec in TEMPLATE_IDENTITY_FIELDS.items()
@@ -365,7 +369,9 @@ def extract_clausewitz_objects(text: str, relpath: str) -> tuple[list[ObjectDef]
                                 )
                             )
                 elif not key.startswith("@") and key != "inline_script":
-                    if template_spec is not None:
+                    if is_name_list and not is_name_base and key.endswith("_name_format"):
+                        pass  # Weighted alternatives without an identity: all of them load.
+                    elif template_spec is not None:
                         allowed_types, id_field = template_spec
                         if allowed_types is not None and key not in allowed_types:
                             unlisted_type_count += 1
