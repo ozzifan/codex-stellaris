@@ -32,7 +32,7 @@ interface TopBarProps {
   modeChromeReady?: boolean;
   onSetUiMode?: (mode: UiMode) => void;
   onSelectPlayset: (slug: string) => void;
-  /** Resolves to false when no playset was created. */
+  /** Resolves to an error message when no playset was created, else null. */
   onCreatePlayset: (name: string, cloneFrom?: string) => Promise<string | null>;
   onDeletePlayset: (slug: string) => Promise<void>;
   onExportPlayset: (slug: string) => Promise<void>;

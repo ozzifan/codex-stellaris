@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type SetStateAction } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type SetStateAction } from "react";
 import {
   Activity,
   AlertCircle,
@@ -63,6 +63,7 @@ interface ValidateViewProps {
   onApplySimulatedOrder: (simulatedEnabledOrder: string[]) => Promise<boolean>;
   enabledModIds?: Set<string>;
   onDisableMod?: (registryId: string) => Promise<DisableModResult>;
+  onEnableMods?: (registryIds: string[]) => Promise<boolean>;
   subTab?: ValidateSubTab;
   onSubTabChange?: (tab: ValidateSubTab) => void;
   whatIf?: WhatIfState;
@@ -129,6 +130,10 @@ function versionDetailBadge(detail: VersionDetail): { label: string; cls: string
   }
 }
 
+function isMissingOnDisk(c: CandidateScore): boolean {
+  return c.reasons.includes("Mod files missing on disk");
+}
+
 function formatUnixDate(ts: number | null): string {
   if (!ts) return "—";
   try {
@@ -158,6 +163,7 @@ export function ValidateView({
   onApplySimulatedOrder,
   enabledModIds,
   onDisableMod,
+  onEnableMods,
   subTab: controlledSubTab,
   onSubTabChange,
   whatIf: controlledWhatIf,
@@ -206,6 +212,11 @@ export function ValidateView({
   const [whatIfError, setWhatIfError] = useState<string | null>(null);
   const [whatIfResultTab, setWhatIfResultTab] = useState<WhatIfResultTab>("new");
   const [applyingSimulation, setApplyingSimulation] = useState(false);
+  const [enablingTriage, setEnablingTriage] = useState(false);
+  const [enablingIds, setEnablingIds] = useState<Set<string> | null>(null);
+  const candidatesReqSeqRef = useRef(0);
+  const candidatesScannedRef = useRef(false);
+  const prevIndexEpochRef = useRef(indexEpoch);
 
   const modNameMap = useMemo(() => {
     const map = new Map<string, ModSummary>();
@@ -216,15 +227,42 @@ export function ValidateView({
   }, [mods]);
 
   const loadCachedCandidates = useCallback(async () => {
+    const seq = ++candidatesReqSeqRef.current;
     setTriageLoading(true);
+    setTriageScanning(false);
     setTriageError(null);
     try {
       const res = await api.fetchValidateCandidates();
+      if (seq !== candidatesReqSeqRef.current) return;
+      candidatesScannedRef.current = res.scanned;
       setCandidatesReport(res);
     } catch (err) {
+      if (seq !== candidatesReqSeqRef.current) return;
       setTriageError(err instanceof ApiError ? err.detail : "Failed to load candidate triage.");
     } finally {
-      setTriageLoading(false);
+      if (seq === candidatesReqSeqRef.current) {
+        setTriageLoading(false);
+      }
+    }
+  }, []);
+
+  const handleScanCandidates = useCallback(async () => {
+    const seq = ++candidatesReqSeqRef.current;
+    setTriageScanning(true);
+    setTriageLoading(false);
+    setTriageError(null);
+    try {
+      const res = await api.scanValidateCandidates();
+      if (seq !== candidatesReqSeqRef.current) return;
+      candidatesScannedRef.current = res.scanned;
+      setCandidatesReport(res);
+    } catch (err) {
+      if (seq !== candidatesReqSeqRef.current) return;
+      setTriageError(err instanceof ApiError ? err.detail : "Failed to scan disabled mods.");
+    } finally {
+      if (seq === candidatesReqSeqRef.current) {
+        setTriageScanning(false);
+      }
     }
   }, []);
 
@@ -232,22 +270,19 @@ export function ValidateView({
     void loadCachedCandidates();
   }, [loadCachedCandidates, activePlayset?.slug]);
 
-  const handleScanCandidates = async () => {
-    setTriageScanning(true);
-    setTriageError(null);
-    try {
-      const res = await api.scanValidateCandidates();
-      setCandidatesReport(res);
-    } catch (err) {
-      setTriageError(err instanceof ApiError ? err.detail : "Failed to scan disabled mods.");
-    } finally {
-      setTriageScanning(false);
+  useEffect(() => {
+    if (prevIndexEpochRef.current === indexEpoch) return;
+    prevIndexEpochRef.current = indexEpoch;
+    if (candidatesScannedRef.current) {
+      void handleScanCandidates();
+    } else {
+      void loadCachedCandidates();
     }
-  };
+  }, [indexEpoch, handleScanCandidates, loadCachedCandidates]);
 
   const handleRefreshSteamAndTriage = async () => {
     await onRefreshSteam();
-    if (candidatesReport?.scanned) {
+    if (candidatesScannedRef.current || candidatesReport?.scanned) {
       await handleScanCandidates();
     } else {
       await loadCachedCandidates();
@@ -323,6 +358,45 @@ export function ValidateView({
   }, [mods, activeEnabledMods, selectedAddMods, manualAddQuery]);
 
   const selectedAddList = useMemo(() => Object.values(selectedAddMods), [selectedAddMods]);
+
+  const missingOnDiskIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const c of candidatesReport?.items ?? []) {
+      if (isMissingOnDisk(c)) ids.add(c.registry_id);
+    }
+    return ids;
+  }, [candidatesReport]);
+
+  const enableableSelectedIds = useMemo(
+    () => Object.keys(selectedAddMods).filter((id) => !missingOnDiskIds.has(id)),
+    [selectedAddMods, missingOnDiskIds],
+  );
+
+  const handleEnableCandidateIds = async (ids: string[], bulk = false) => {
+    if (ids.length === 0 || !onEnableMods || !activePlayset || enablingTriage) return;
+    setEnablingTriage(true);
+    setEnablingIds(bulk ? null : new Set(ids));
+    let enabledOk: boolean;
+    try {
+      enabledOk = await onEnableMods(ids);
+      if (enabledOk) {
+        const enabledSet = new Set(ids);
+        setSelectedAddMods((prev) => {
+          const next = { ...prev };
+          for (const id of enabledSet) {
+            delete next[id];
+          }
+          return next;
+        });
+      }
+    } finally {
+      setEnablingTriage(false);
+      setEnablingIds(null);
+    }
+    if (enabledOk) {
+      void (candidatesScannedRef.current ? handleScanCandidates() : loadCachedCandidates());
+    }
+  };
 
   const toggleCandidateForWhatIf = (candidate: CandidateScore) => {
     setSelectedAddMods((prev) => {
@@ -593,6 +667,25 @@ export function ValidateView({
                   <ArrowRight className="h-3.5 w-3.5" />
                 </button>
               )}
+
+              {enableableSelectedIds.length > 0 && (
+                <button
+                  type="button"
+                  disabled={enablingTriage || !activePlayset || !onEnableMods}
+                  onClick={() => void handleEnableCandidateIds(enableableSelectedIds, true)}
+                  title={!activePlayset ? "No active playset" : undefined}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-emerald-500/40 bg-emerald-600/20 px-3 py-1.5 text-xs font-semibold text-emerald-200 hover:bg-emerald-600/30 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {enablingTriage && enablingIds === null ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Play className="h-3.5 w-3.5" />
+                  )}
+                  {enablingTriage && enablingIds === null
+                    ? "Enabling…"
+                    : `Enable Selected (${enableableSelectedIds.length})`}
+                </button>
+              )}
             </div>
 
             {candidatesReport && (
@@ -696,25 +789,44 @@ export function ValidateView({
               {filteredCandidates.map((c) => {
                 const checked = Boolean(selectedAddMods[c.registry_id]);
                 const verBadge = versionDetailBadge(c.version_detail);
+                const missingOnDisk = isMissingOnDisk(c);
+                const enableDisabled =
+                  !activePlayset || !onEnableMods || enablingTriage || missingOnDisk;
+                const isEnablingThis = enablingTriage && Boolean(enablingIds?.has(c.registry_id));
+                const enableTitle = missingOnDisk
+                  ? "Mod files are missing on disk"
+                  : !activePlayset
+                    ? "No active playset"
+                    : `Enable ${c.name} in ${activePlayset.name}`;
 
                 return (
                   <div
                     key={c.registry_id}
-                    className={`rounded-lg border p-3 transition ${
+                    tabIndex={0}
+                    onClick={() => onInspectMod(c.registry_id)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && e.target === e.currentTarget) {
+                        e.preventDefault();
+                        onInspectMod(c.registry_id);
+                      }
+                    }}
+                    className={`group cursor-pointer rounded-lg border p-3 transition focus:outline-none focus:ring-1 focus:ring-inset focus:ring-cyan-400/70 ${
                       checked
-                        ? "border-cyan-500/50 bg-cyan-950/20"
-                        : "border-slate-800 bg-slate-900/60 hover:border-slate-700"
+                        ? "border-cyan-500/50 bg-cyan-950/20 hover:bg-cyan-950/35"
+                        : "border-slate-800 bg-slate-900/60 hover:border-slate-600 hover:bg-slate-800/70"
                     }`}
                   >
                     <div className="flex flex-wrap items-start justify-between gap-3">
-                      <div className="flex items-start gap-3">
+                      <div className="flex min-w-0 flex-1 items-start gap-3">
                         <label
+                          onClick={(e) => e.stopPropagation()}
                           className="mt-0.5 flex cursor-pointer items-center gap-1.5 text-[11px] text-slate-400"
                           title="Select for What-If simulation"
                         >
                           <input
                             type="checkbox"
                             checked={checked}
+                            aria-label={`Select ${c.name} for What-If simulation`}
                             onChange={() => toggleCandidateForWhatIf(c)}
                             className="h-4 w-4 rounded border-slate-600 bg-slate-900 text-cyan-500 focus:ring-cyan-500"
                           />
@@ -730,8 +842,11 @@ export function ValidateView({
 
                             <button
                               type="button"
-                              onClick={() => onInspectMod(c.registry_id)}
-                              className="text-left text-sm font-semibold text-slate-100 hover:text-cyan-300"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onInspectMod(c.registry_id);
+                              }}
+                              className="cursor-pointer text-left text-sm font-semibold text-slate-100 group-hover:text-cyan-300 hover:underline"
                             >
                               {c.name}
                             </button>
@@ -811,6 +926,24 @@ export function ValidateView({
                           </div>
                         </div>
                       </div>
+
+                      <button
+                        type="button"
+                        disabled={enableDisabled}
+                        title={enableTitle}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void handleEnableCandidateIds([c.registry_id]);
+                        }}
+                        className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-emerald-500/40 bg-emerald-600/20 px-2.5 py-1 text-xs font-semibold text-emerald-200 hover:bg-emerald-600/30 disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        {isEnablingThis ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Play className="h-3.5 w-3.5" />
+                        )}
+                        {isEnablingThis ? "Enabling…" : "Enable"}
+                      </button>
                     </div>
                   </div>
                 );

@@ -348,6 +348,7 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
   const activePlaysetRef = useRef<PlaysetDetail | null>(activePlayset);
   activePlaysetRef.current = activePlayset;
   const pendingDisabledIdsRef = useRef<Set<string>>(new Set());
+  const pendingEnableRef = useRef(false);
   const [mods, setMods] = useState<ModSummary[]>([]);
   const [modRecords, setModRecords] = useState<Record<string, ModRecordDto>>({});
   const modRecordsRef = useRef<Record<string, ModRecordDto>>({});
@@ -357,6 +358,7 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
   const [modSuggestions, setModSuggestions] = useState<Record<string, ModSuggestionsBundleDto>>({});
   const suggestionsReqSeqRef = useRef(0);
   const lastReadyEpochRef = useRef(readyEpoch);
+  const [syncReindexEpoch, setSyncReindexEpoch] = useState(0);
   const [patches, setPatches] = useState<PatchSummary[]>([]);
   const [baselineReport, setBaselineReport] = useState<BaselineReport | null>(null);
   const [baselineLoading, setBaselineLoading] = useState(false);
@@ -451,11 +453,14 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
   );
 
   // Kind "err" because a warning is replaced by the next message.
+  const shownPathWarningsRef = useRef<Set<string>>(new Set());
   const pathWarnings = status?.paths.errors.join("\n") ?? "";
   const unusedDataNotice = status?.paths.unused_data_notice ?? null;
   useEffect(() => {
-    if (!pathWarnings) return;
-    for (const text of pathWarnings.split("\n")) {
+    const currentErrors = pathWarnings ? pathWarnings.split("\n") : [];
+    const nextShown = new Set<string>(currentErrors);
+    for (const text of currentErrors) {
+      if (shownPathWarningsRef.current.has(text)) continue;
       if (text !== unusedDataNotice) {
         showToast("err", text);
       } else if (!readHiddenDataNotices().includes(text)) {
@@ -463,6 +468,7 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
         setToasts((prev) => addToast(prev, { kind: "warn", text, action, sticky: true }));
       }
     }
+    shownPathWarningsRef.current = nextShown;
   }, [pathWarnings, unusedDataNotice, showToast]);
 
   const dismissToast = (toast: Toast) => setToasts((prev) => prev.filter((t) => t !== toast));
@@ -886,6 +892,7 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
       if (res && res.indexing?.state !== "indexing") {
         await refreshAll();
         void fetchModSuggestions();
+        setSyncReindexEpoch((n) => n + 1);
         showToast("ok", "WorldIndex refreshed.");
       }
     } catch (err) {
@@ -971,6 +978,7 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
         draggedRegistryId?: string;
         explicitlyEnabledPatchIds?: string[];
         deferAutoDisableToast?: boolean;
+        deferLinkMoveToast?: boolean;
       },
     ): Promise<DisableModResult> => {
       const prevPlayset = activePlaysetRef.current;
@@ -1042,7 +1050,7 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
           autoDisabled.length > 0 && !options?.deferAutoDisableToast
             ? formatAutoDisabledPatchesWarning(autoDisabled)
             : "";
-        if (res.link_moves && res.link_moves.length > 0) {
+        if (res.link_moves && res.link_moves.length > 0 && !options?.deferLinkMoveToast) {
           const directMove = options?.draggedRegistryId
             ? res.link_moves.find((m) => m.registry_id === options.draggedRegistryId)
             : undefined;
@@ -1093,7 +1101,11 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
             autoDisabledPatches: autoDisabled,
           };
         }
-        return { ok: true, autoDisabledPatches: autoDisabled };
+        return {
+          ok: true,
+          autoDisabledPatches: autoDisabled,
+          linkMoves: res.link_moves ?? [],
+        };
       } catch (err) {
         const msg = err instanceof ApiError ? err.detail : "Failed to save load order.";
         showToast("err", msg);
@@ -1209,6 +1221,153 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
       });
 
       return { ok: true, autoDisabledPatches: autoDisabled };
+    },
+    [handleUpdateItems, mods, showToast],
+  );
+
+  const handleEnableMods = useCallback(
+    async (registryIds: string[]): Promise<boolean> => {
+      if (pendingEnableRef.current) {
+        return false;
+      }
+      const current = activePlaysetRef.current;
+      if (!current) {
+        showToast("err", "No active playset is loaded.");
+        return false;
+      }
+
+      const existingItemByRegId = new Map<string, PlaysetItemDto>();
+      for (const item of current.items) {
+        if (item.type === "mod" && item.registry_id) {
+          existingItemByRegId.set(item.registry_id, item);
+        }
+      }
+
+      const seen = new Set<string>();
+      const targetIds: string[] = [];
+      const flippedIds = new Set<string>();
+      const appendedIds = new Set<string>();
+      for (const regId of registryIds) {
+        if (!regId || seen.has(regId)) continue;
+        seen.add(regId);
+        const existing = existingItemByRegId.get(regId);
+        if (existing?.enabled) continue;
+        targetIds.push(regId);
+        if (existing) {
+          flippedIds.add(regId);
+        } else {
+          appendedIds.add(regId);
+        }
+      }
+
+      if (targetIds.length === 0) {
+        return false;
+      }
+
+      const nextItems: PlaysetItemDto[] = current.items.map((item) =>
+        item.type === "mod" && item.registry_id && flippedIds.has(item.registry_id)
+          ? { ...item, enabled: true }
+          : item,
+      );
+      for (const regId of targetIds) {
+        if (appendedIds.has(regId)) {
+          nextItems.push({
+            type: "mod",
+            registry_id: regId,
+            enabled: true,
+            note: "",
+            id: null,
+            title: null,
+            collapsed: false,
+            color: null,
+          });
+        }
+      }
+
+      pendingEnableRef.current = true;
+      setBusyAction("enable-triage");
+      let res: DisableModResult;
+      try {
+        res = await handleUpdateItems(nextItems, {
+          optimistic: false,
+          deferAutoDisableToast: true,
+          deferLinkMoveToast: true,
+        });
+      } finally {
+        pendingEnableRef.current = false;
+        setBusyAction(null);
+      }
+
+      if (!res.ok) {
+        showToast("err", res.error);
+        return false;
+      }
+
+      const targetSlug = current.slug;
+      if (activePlaysetRef.current?.slug !== targetSlug) {
+        return true;
+      }
+
+      const enabledNow = new Set(
+        activePlaysetRef.current.items
+          .filter((item) => item.type === "mod" && item.enabled && item.registry_id)
+          .map((item) => item.registry_id as string),
+      );
+      const enabledTargetIds = targetIds.filter((id) => enabledNow.has(id));
+      if (enabledTargetIds.length === 0) {
+        showToast("err", "Selected mod(s) remained disabled due to a concurrent update.");
+        return false;
+      }
+
+      const actualFlippedIds = new Set(enabledTargetIds.filter((id) => flippedIds.has(id)));
+      const actualAppendedIds = new Set(enabledTargetIds.filter((id) => appendedIds.has(id)));
+
+      const autoDisabled = res.autoDisabledPatches ?? [];
+      const autoDisabledIds = autoDisabled.map((p) => p.registry_id);
+      const autoDisabledIdSet = new Set(autoDisabledIds);
+      const prefix =
+        enabledTargetIds.length === 1
+          ? `Enabled "${mods.find((m) => m.registry_id === enabledTargetIds[0])?.name ?? enabledTargetIds[0]}" in "${current.name}".`
+          : `Enabled ${enabledTargetIds.length} mods in "${current.name}".`;
+      const parts = [prefix];
+      const linkSummary = formatLinkMovesSummary(res.linkMoves);
+      if (linkSummary) parts.push(linkSummary);
+      const autoWarn = formatAutoDisabledPatchesWarning(autoDisabled);
+      if (autoWarn) parts.push(autoWarn);
+      const toastKind = autoDisabled.length > 0 ? "warn" : "ok";
+
+      showToast(toastKind, parts.join(" "), {
+        label: "Undo",
+        onClick: async () => {
+          const latest = activePlaysetRef.current;
+          if (!latest || latest.slug !== targetSlug) {
+            showToast("err", "Cannot undo: active playset has changed.");
+            return;
+          }
+          const restoredItems: PlaysetItemDto[] = [];
+          for (const item of latest.items) {
+            if (item.type === "mod" && item.registry_id) {
+              if (actualAppendedIds.has(item.registry_id)) {
+                continue;
+              }
+              if (actualFlippedIds.has(item.registry_id)) {
+                restoredItems.push({ ...item, enabled: false });
+                continue;
+              }
+              if (autoDisabledIdSet.has(item.registry_id)) {
+                restoredItems.push({ ...item, enabled: true });
+                continue;
+              }
+            }
+            restoredItems.push(item);
+          }
+          await handleUpdateItems(restoredItems, {
+            explicitlyEnabledPatchIds: autoDisabledIds,
+          });
+        },
+      });
+
+      return true;
     },
     [handleUpdateItems, mods, showToast],
   );
@@ -1639,11 +1798,12 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
             onApplySimulatedOrder={handleApplySimulatedOrder}
             enabledModIds={enabledModIds}
             onDisableMod={handleDisableMod}
+            onEnableMods={handleEnableMods}
             subTab={validateSubTab}
             onSubTabChange={setValidateSubTab}
             whatIf={whatIf}
             onWhatIfChange={setWhatIf}
-            indexEpoch={readyEpoch}
+            indexEpoch={readyEpoch + syncReindexEpoch}
           />
         )}
       </main>

@@ -627,9 +627,15 @@ export function PatchBuilderView({
     if (!selectedSlug) return;
     setBusyAction("resave-rule");
     try {
+      const trimmed = editorTargetFilename.trim();
+      const targetFilename =
+        trimmed !== "" && trimmed !== (entry.target_filename ?? "").trim()
+          ? trimmed
+          : undefined;
       await api.updatePatchEntry(selectedSlug, entry.entry_id, {
         rule: liveRule,
         content: entry.content_kind === "binary" ? undefined : editorContent,
+        ...(targetFilename !== undefined ? { target_filename: targetFilename } : {}),
       });
       setEditorDirty(false);
       await onRefresh();
