@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from typing import Literal
 
 from stellaris_codex.formats.clausewitz import (
+    BLOCK_TYPE_IDENTITY_FIELDS,
     TEMPLATE_IDENTITY_FIELDS,
     _find_matching_rbrace,
     _hash_tokens,
@@ -493,7 +494,7 @@ def assemble_merged_block(
     )
     if is_events:
         relpath = "events/smart_merge.txt"
-    elif norm_cat in TEMPLATE_IDENTITY_FIELDS:
+    elif norm_cat in TEMPLATE_IDENTITY_FIELDS or norm_cat in BLOCK_TYPE_IDENTITY_FIELDS:
         relpath = f"{norm_cat}/smart_merge.txt"
     else:
         relpath = "common/smart_merge/smart_merge.txt"

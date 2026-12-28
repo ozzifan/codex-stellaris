@@ -42,6 +42,10 @@ TEMPLATE_IDENTITY_FIELDS: dict[str, tuple[frozenset[str] | None, str]] = {
     "common/random_names": (None, "key"),
 }
 
+BLOCK_TYPE_IDENTITY_FIELDS: dict[str, dict[str, str]] = {
+    "common/planet_classes": {"random_list": "name"},
+}
+
 UNIDENTIFIED_BLOCKS_NOTE = "not indexed:"
 
 
@@ -321,6 +325,14 @@ def extract_clausewitz_objects(text: str, relpath: str) -> tuple[list[ObjectDef]
         ),
         None,
     )
+    block_type_identities: dict[str, str] | None = next(
+        (
+            mapping
+            for folder, mapping in BLOCK_TYPE_IDENTITY_FIELDS.items()
+            if norm_rel.startswith(f"{folder}/")
+        ),
+        None,
+    )
     missing_id_count = 0
     unlisted_type_count = 0
     first_unlisted_type: str | None = None
@@ -401,6 +413,28 @@ def extract_clausewitz_objects(text: str, relpath: str) -> tuple[list[ObjectDef]
                                 missing_id_count += 1
                                 if first_skipped_line is None:
                                     first_skipped_line = tok.line
+                    elif block_type_identities is not None and key in block_type_identities:
+                        ident = _extract_direct_child_value(
+                            tokens,
+                            i + 2,
+                            rbrace_idx if closed else n,
+                            block_type_identities[key],
+                            ignore_case=True,
+                        )
+                        if ident:
+                            objects.append(
+                                ObjectDef(
+                                    object_id=ident,
+                                    kind=key,
+                                    start_line=tok.line,
+                                    end_line=end_line,
+                                    normalized_hash=_hash_tokens(tokens, i, stmt_end),
+                                )
+                            )
+                        else:
+                            missing_id_count += 1
+                            if first_skipped_line is None:
+                                first_skipped_line = tok.line
                     else:
                         objects.append(
                             ObjectDef(
