@@ -326,7 +326,7 @@ def test_acf_verified_orphan_pruning_guards(tmp_path: Path):
         f'name="In Installed"\npath="{(ws / "1002").resolve().as_posix()}"\nremote_file_id="1002"\n',
         encoding="utf-8",
     )
-    # 1003: missing from ws BUT present in WorkshopItemDetails -> MUST NOT be pruned
+    # 1003: missing from ws AND present only in WorkshopItemDetails -> MUST be pruned
     (mod_dir / "ugc_1003.mod").write_text(
         f'name="In Details"\npath="{(ws / "1003").resolve().as_posix()}"\nremote_file_id="1003"\n',
         encoding="utf-8",
@@ -390,7 +390,7 @@ def test_acf_verified_orphan_pruning_guards(tmp_path: Path):
     assert res_corrupt_acf.warnings
     assert (mod_dir / "ugc_1001.mod").exists()
 
-    # Valid ACF -> only ugc_1001.mod is pruned
+    # Valid ACF -> ugc_1001.mod and ugc_1003.mod are pruned
     _write_acf(
         acf,
         installed=["1002"],
@@ -401,11 +401,11 @@ def test_acf_verified_orphan_pruning_guards(tmp_path: Path):
     res_valid = sync_workshop_descriptors(
         user, ws, appworkshop_acf=acf, backup_root=tmp_path / "bk"
     )
-    assert res_valid.pruned == ["mod/ugc_1001.mod"]
+    assert res_valid.pruned == ["mod/ugc_1001.mod", "mod/ugc_1003.mod"]
     assert not (mod_dir / "ugc_1001.mod").exists()
+    assert not (mod_dir / "ugc_1003.mod").exists()
     for preserved in (
         "ugc_1002.mod",
-        "ugc_1003.mod",
         "ugc_1004.mod",
         "ugc_1005.mod",
         "my_local.mod",
@@ -613,3 +613,57 @@ def test_present_but_invalid_workshop_folder_is_not_pruned(tmp_path: Path):
     (ws / "1001").rmdir()
     res = sync_workshop_descriptors(user, ws, appworkshop_acf=acf, backup_root=tmp_path / "bak")
     assert res.pruned == ["mod/ugc_1001.mod"]
+
+
+def test_iterdir_oserror_on_mod_dir_fails_safe(tmp_path: Path, monkeypatch):
+    user, ws = tmp_path / "user", tmp_path / "workshop" / "content" / "281990"
+    mod_dir = user / "mod"
+    mod_dir.mkdir(parents=True)
+    ws.mkdir(parents=True)
+    acf = tmp_path / "workshop" / "appworkshop_281990.acf"
+    _write_acf(acf, installed=["2"])
+    descriptor = mod_dir / "ugc_1001.mod"
+    descriptor.write_text(
+        f'name="Kept"\npath="{(ws / "1001").resolve().as_posix()}"\nremote_file_id="1001"\n',
+        encoding="utf-8",
+    )
+
+    orig_iterdir = Path.iterdir
+
+    def _failing_iterdir(self: Path):
+        if self == mod_dir:
+            raise OSError("permission denied")
+        return orig_iterdir(self)
+
+    monkeypatch.setattr(Path, "iterdir", _failing_iterdir)
+    res = sync_workshop_descriptors(user, ws, appworkshop_acf=acf, backup_root=tmp_path / "bak")
+    assert res.pruned == []
+    assert any("Failed to scan" in w for w in res.warnings)
+    assert descriptor.is_file()
+
+
+def test_iterdir_oserror_on_workshop_dir_fails_safe(tmp_path: Path, monkeypatch):
+    user, ws = tmp_path / "user", tmp_path / "workshop" / "content" / "281990"
+    mod_dir = user / "mod"
+    mod_dir.mkdir(parents=True)
+    ws.mkdir(parents=True)
+    acf = tmp_path / "workshop" / "appworkshop_281990.acf"
+    _write_acf(acf, installed=["2"])
+    descriptor = mod_dir / "ugc_1001.mod"
+    descriptor.write_text(
+        f'name="Kept"\npath="{(ws / "1001").resolve().as_posix()}"\nremote_file_id="1001"\n',
+        encoding="utf-8",
+    )
+
+    orig_iterdir = Path.iterdir
+
+    def _failing_iterdir(self: Path):
+        if self == ws:
+            raise OSError("i/o error")
+        return orig_iterdir(self)
+
+    monkeypatch.setattr(Path, "iterdir", _failing_iterdir)
+    res = sync_workshop_descriptors(user, ws, appworkshop_acf=acf, backup_root=tmp_path / "bak")
+    assert res.pruned == []
+    assert any("Failed to scan Workshop directory" in w for w in res.warnings)
+    assert descriptor.is_file()
