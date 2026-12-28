@@ -163,7 +163,7 @@ def test_direct_launch_starts_game_with_system_dll_search(tmp_path: Path, monkey
     (game / ("stellaris.exe" if sys.platform == "win32" else "stellaris")).write_bytes(b"")
     paths = StellarisPaths(game_dir=game, user_dir=None, workshop_dir=None)
     client = TestClient(
-        create_app(paths=paths, data_root=tmp_path / "data", defer_index=True),
+        create_app(paths=paths, data_root=tmp_path / "data", defer_index=False),
         base_url="http://127.0.0.1:8765",
         headers={"X-Codex-Request": "1"},
     )
