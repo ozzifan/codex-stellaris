@@ -3,9 +3,17 @@
 #
 # Start it from the Actions tab: "Draft release" -> "Run workflow", type the
 # version (for example 0.1.0-beta.2) and choose whether it is a pre-release.
-# It first checks that pyproject.toml, web/package.json and CHANGELOG.md all
-# agree on that version, and that docs/steam-changenotes.md has a note for it.
-# It also builds the Steam Workshop update kit and attaches it to the run. No Claude involved; nothing is published automatically.
+# The pipeline runs in three stages:
+#   1. prepare: checks that pyproject.toml, web/package.json and CHANGELOG.md
+#      agree on that version, confirms docs/steam-changenotes.md has a note for
+#      it, ensures the tag/release do not exist, writes release notes, and builds
+#      the Steam Workshop update kit artifact.
+#   2. windows-installer: builds the Windows PyInstaller + MinGit bundle,
+#      compiles the Inno Setup installer, runs the silent install/uninstall
+#      round-trip smoke test, and emits SHA256SUMS.txt.
+#   3. draft: creates the draft GitHub release targeting GITHUB_SHA with
+#      Codex-Stellaris-<ver>-Setup.exe and SHA256SUMS.txt attached.
+# No Claude involved; nothing is published automatically.
 # Details: docs/maintainer-automation.md
 
 name: Draft release
@@ -27,9 +35,11 @@ permissions:
   contents: write
 
 jobs:
-  draft:
+  prepare:
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -41,33 +51,14 @@ jobs:
         with:
           python-version: "3.13"
 
-      - name: Check versions and write release notes
-        env:
-          VERSION: ${{ inputs.version }}
-        run: |
-          pip install --quiet packaging
-          python tools/release/draft_release_notes.py "$VERSION" "$RUNNER_TEMP/notes.md"
-
-      - name: Build the Steam Workshop kit
-        env:
-          VERSION: ${{ inputs.version }}
-        run: python tools/release/build_workshop_kit.py "$VERSION" "$RUNNER_TEMP/workshop-kit"
-
-      - name: Attach the Steam Workshop kit to this run
-        uses: actions/upload-artifact@v7
-        with:
-          name: steam-workshop-kit-${{ inputs.version }}
-          path: ${{ runner.temp }}/workshop-kit/
-          retention-days: 90
-          if-no-files-found: error
-
-      - name: Create the draft release
+      - name: Normalize version and verify release/tag do not exist
+        id: meta
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version }}
-          PRERELEASE: ${{ inputs.prerelease }}
         run: |
-          TAG="v${VERSION#v}"
+          VER="${VERSION#v}"
+          TAG="v$VER"
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "::error::A release for $TAG already exists."
             exit 1
@@ -76,13 +67,114 @@ jobs:
             echo "::error::The tag $TAG already exists."
             exit 1
           fi
-          FLAGS=(--draft --target "$GITHUB_SHA" --title "Codex: Stellaris $TAG" --notes-file "$RUNNER_TEMP/notes.md")
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+
+      - name: Check versions and write release notes
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          pip install --quiet packaging
+          python tools/release/draft_release_notes.py "$VERSION" "$RUNNER_TEMP/notes.md"
+
+      - name: Build the Steam Workshop kit
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: python tools/release/build_workshop_kit.py "$VERSION" "$RUNNER_TEMP/workshop-kit"
+
+      - name: Upload release notes artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-notes-${{ steps.meta.outputs.version }}
+          path: ${{ runner.temp }}/notes.md
+          retention-days: 90
+          if-no-files-found: error
+
+      - name: Attach the Steam Workshop kit to this run
+        uses: actions/upload-artifact@v7
+        with:
+          name: steam-workshop-kit-${{ steps.meta.outputs.version }}
+          path: ${{ runner.temp }}/workshop-kit/
+          retention-days: 90
+          if-no-files-found: error
+
+  windows-installer:
+    runs-on: windows-latest
+    needs: prepare
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Install Windows packaging dependencies
+        run: pip install --quiet ".[windows,windows-build]"
+
+      - name: Install Inno Setup
+        run: choco install innosetup --no-progress -y
+
+      - name: Build and smoke-test Windows installer
+        run: |
+          python tools/packaging/build_windows_installer.py `
+            --version "${{ needs.prepare.outputs.version }}" `
+            --output-dir "$env:RUNNER_TEMP\installer"
+
+      - name: Upload Windows installer artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-installer-${{ needs.prepare.outputs.version }}
+          path: ${{ runner.temp }}/installer/
+          retention-days: 90
+          if-no-files-found: error
+
+  draft:
+    runs-on: ubuntu-latest
+    needs: [prepare, windows-installer]
+    timeout-minutes: 5
+    steps:
+      - name: Download release notes artifact
+        uses: actions/download-artifact@v7
+        with:
+          name: release-notes-${{ needs.prepare.outputs.version }}
+          path: ${{ runner.temp }}/notes
+
+      - name: Download Windows installer artifact
+        uses: actions/download-artifact@v7
+        with:
+          name: windows-installer-${{ needs.prepare.outputs.version }}
+          path: ${{ runner.temp }}/installer
+
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VER: ${{ needs.prepare.outputs.version }}
+          PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          TAG="v$VER"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "::error::A release for $TAG already exists."
+            exit 1
+          fi
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" >/dev/null 2>&1; then
+            echo "::error::The tag $TAG already exists."
+            exit 1
+          fi
+          EXE="$RUNNER_TEMP/installer/Codex-Stellaris-${VER}-Setup.exe"
+          SUMS="$RUNNER_TEMP/installer/SHA256SUMS.txt"
+          FLAGS=(--draft --target "$GITHUB_SHA" --title "Codex: Stellaris $TAG" --notes-file "$RUNNER_TEMP/notes/notes.md")
           if [[ "$PRERELEASE" == "true" ]]; then
             FLAGS+=(--prerelease)
           fi
-          gh release create "$TAG" "${FLAGS[@]}"
+          gh release create "$TAG" "${FLAGS[@]}" "$EXE" "$SUMS"
           {
             echo "Draft created. Open the Releases page, check it, then press Publish."
+            echo ""
+            echo "Attached Windows installer: \`Codex-Stellaris-${VER}-Setup.exe\` and \`SHA256SUMS.txt\`."
             echo ""
             echo "The Steam Workshop update kit is under **Artifacts** below (optional; see UPDATE_STEPS.txt inside)."
           } >> "$GITHUB_STEP_SUMMARY"

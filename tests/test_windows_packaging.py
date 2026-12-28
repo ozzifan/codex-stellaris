@@ -5,8 +5,10 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import re
 import struct
 import subprocess
+import sys
 import zipfile
 from pathlib import Path
 from unittest.mock import patch
@@ -19,6 +21,8 @@ BUILD_SCRIPT = REPO_ROOT / "tools" / "packaging" / "build_windows_installer.py"
 TRAY_ENTRY = REPO_ROOT / "packaging" / "windows" / "tray_entry.py"
 SPEC_FILE = REPO_ROOT / "packaging" / "windows" / "codex-stellaris.spec"
 ICON_FILE = REPO_ROOT / "packaging" / "windows" / "codex.ico"
+ISS_FILE = REPO_ROOT / "packaging" / "windows" / "codex-stellaris.iss"
+RELEASE_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "release-draft.yml"
 
 
 def _load_module(name: str, path: Path):
@@ -302,3 +306,171 @@ def test_build_order_runs_pyinstaller_before_mingit_and_stops_on_failure(build_m
             build_mod.main(["--version", "v0.1.0-beta.7", "--skip-inno"], repo_root=tmp_path)
 
     assert events == ["pyinstaller_fail"]
+
+
+def test_inno_script_has_required_per_user_and_safety_settings(build_mod):
+    assert ISS_FILE.is_file()
+    iss_text = ISS_FILE.read_text(encoding="utf-8")
+
+    expected_app_id = f"AppId={{{build_mod.APP_ID}"
+    assert expected_app_id in iss_text
+    assert build_mod.APP_ID == "{40AA1AD5-B014-47A1-BA35-60CD614A408A}"
+
+    assert "PrivilegesRequired=lowest" in iss_text
+    assert "PrivilegesRequiredOverridesAllowed" not in iss_text
+    assert "DefaultGroupName" not in iss_text
+    assert r"DefaultDirName={localappdata}\Programs\Codex Stellaris" in iss_text
+    assert r"AppMutex=Local\CodexStellarisTrayMutex" in iss_text
+    assert "CloseApplications=yes" in iss_text
+    assert "ChangesEnvironment=yes" in iss_text
+    assert "OutputBaseFilename=Codex-Stellaris-{#MyAppVersion}-Setup" in iss_text
+
+    for macro in ("MyAppVersion", "MyAppSetupVersion", "MySourceDir", "MyOutputDir"):
+        assert f"#ifndef {macro}" in iss_text
+        assert f"{{#{macro}}}" in iss_text
+
+    # Start Menu, Desktop, and [Run] entries must set WorkingDir: "{app}" and shortcuts must not contain ":".
+    icons_section = re.search(r"\[Icons\]\s*(.*?)(?:\n\[|\Z)", iss_text, re.DOTALL)
+    assert icons_section is not None
+    icons_lines = [line.strip() for line in icons_section.group(1).splitlines() if line.strip() and not line.strip().startswith(";")]
+    assert len(icons_lines) == 2
+    for line in icons_lines:
+        assert 'WorkingDir: "{app}"' in line
+        name_match = re.search(r'Name:\s*"([^"]+)"', line)
+        assert name_match is not None
+        assert ":" not in name_match.group(1), f"Shortcut name must not contain ':': {name_match.group(1)!r}"
+
+    run_section = re.search(r"\[Run\]\s*(.*?)(?:\n\[|\Z)", iss_text, re.DOTALL)
+    assert run_section is not None
+    assert 'WorkingDir: "{app}"' in run_section.group(1)
+
+    for section_name in ("UninstallDelete", "Code"):
+        match = re.search(rf"\[{section_name}\]\s*(.*?)(?:\n\[|\Z)", iss_text, re.DOTALL)
+        if match is not None:
+            assert "StellarisCodex" not in match.group(1)
+
+
+def test_release_draft_workflow_stages_and_tag_normalization():
+    assert RELEASE_WORKFLOW.is_file()
+    wf_text = RELEASE_WORKFLOW.read_text(encoding="utf-8")
+
+    # Indentation-anchored job structure: prepare -> windows-installer -> draft.
+    assert re.search(r"^  prepare:\s*$", wf_text, re.MULTILINE)
+    assert re.search(
+        r"^  windows-installer:\s*\n(?:    .*\n)*?    runs-on: windows-latest\s*\n(?:    .*\n)*?    needs: prepare\s*$",
+        wf_text,
+        re.MULTILINE,
+    )
+    assert re.search(
+        r"^  draft:\s*\n(?:    .*\n)*?    runs-on: ubuntu-latest\s*\n(?:    .*\n)*?    needs: \[prepare, windows-installer\]\s*$",
+        wf_text,
+        re.MULTILINE,
+    )
+
+    draft_block_match = re.search(r"^  draft:\s*\n(.*)\Z", wf_text, re.MULTILINE | re.DOTALL)
+    assert draft_block_match is not None
+    draft_block = draft_block_match.group(1)
+
+    assert 'VER="${VERSION#v}"' in wf_text
+    assert 'gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG"' in draft_block
+    assert "git ls-remote" not in draft_block
+    assert '--target "$GITHUB_SHA"' in draft_block
+    assert "--prerelease" in draft_block
+    assert '.[windows,windows-build]' in wf_text
+    assert "choco install innosetup --no-progress -y" in wf_text
+    assert "build_windows_installer.py" in wf_text
+    assert 'gh release create "$TAG" "${FLAGS[@]}" "$EXE" "$SUMS"' in draft_block
+    assert "Codex-Stellaris-${VER}-Setup.exe" in draft_block
+    assert "SHA256SUMS.txt" in draft_block
+
+
+def test_build_script_main_iscc_branch_passes_resolved_paths_and_app_id(build_mod, tmp_path, monkeypatch):
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    (tmp_path / "web").mkdir(parents=True)
+    (tmp_path / "web" / "package.json").write_text('{"version": "0.1.0-beta.7"}', encoding="utf-8")
+    spec = tmp_path / "packaging" / "windows" / "codex-stellaris.spec"
+    spec.parent.mkdir(parents=True)
+    spec.write_text("# dummy spec\n", encoding="utf-8")
+    iss = tmp_path / "packaging" / "windows" / "codex-stellaris.iss"
+    iss.write_text("; dummy iss\n", encoding="utf-8")
+
+    output_dir = tmp_path / "out"
+    fake_iscc = tmp_path / "ISCC.exe"
+    fake_iscc.write_text("", encoding="utf-8")
+    dummy_setup_bytes = b"fake-installer-binary-content"
+
+    recorded: dict[str, object] = {}
+
+    def fake_run(cmd, cwd=None):
+        if "PyInstaller" in cmd:
+            return subprocess.CompletedProcess(cmd, 0)
+        if str(fake_iscc) == cmd[0]:
+            recorded["iscc_cmd"] = cmd
+            exe_path = output_dir / "Codex-Stellaris-0.1.0-beta.7-Setup.exe"
+            exe_path.write_bytes(dummy_setup_bytes)
+            return subprocess.CompletedProcess(cmd, 0)
+        raise AssertionError(f"Unexpected subprocess call: {cmd}")
+
+    def fake_mingit(dest_dir, cache_dir=None):
+        return dest_dir / "cmd" / "git.exe"
+
+    def fake_roundtrip(setup_exe, work_dir, *, app_id=None):
+        recorded["roundtrip_exe"] = setup_exe
+        recorded["roundtrip_app_id"] = app_id
+
+    with (
+        patch.object(build_mod.subprocess, "run", side_effect=fake_run),
+        patch.object(build_mod, "download_and_extract_mingit", side_effect=fake_mingit),
+        patch.object(build_mod, "run_bundle_smoke_tests"),
+        patch.object(build_mod, "find_iscc", return_value=fake_iscc),
+        patch.object(build_mod, "run_installer_roundtrip_test", side_effect=fake_roundtrip),
+    ):
+        rc = build_mod.main(
+            ["--version", "0.1.0-beta.7", "--output-dir", str(output_dir)],
+            repo_root=tmp_path,
+        )
+
+    assert rc == 0
+    iscc_cmd = recorded["iscc_cmd"]
+    assert isinstance(iscc_cmd, list)
+    assert f"/DMySourceDir={(tmp_path / 'dist' / 'codex-stellaris').resolve()}" in iscc_cmd
+    assert f"/DMyOutputDir={output_dir.resolve()}" in iscc_cmd
+    assert recorded["roundtrip_app_id"] == build_mod.APP_ID
+
+    sums_path = output_dir / "SHA256SUMS.txt"
+    expected_digest = hashlib.sha256(dummy_setup_bytes).hexdigest()
+    assert sums_path.read_text(encoding="utf-8") == f"{expected_digest}  Codex-Stellaris-0.1.0-beta.7-Setup.exe\n"
+
+
+def test_wait_for_app_dir_removed_cases(build_mod, tmp_path):
+    missing = tmp_path / "already-gone"
+    build_mod._wait_for_app_dir_removed(missing, timeout=0.1, poll_interval=0.01)
+
+    present = tmp_path / "still-here"
+    present.mkdir()
+    with pytest.raises(RuntimeError, match="still-here|left behind"):
+        build_mod._wait_for_app_dir_removed(present, timeout=0.05, poll_interval=0.01)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows registry")
+def test_check_hkcu_not_installed_aborts_when_key_exists(build_mod, tmp_path):
+    import winreg
+
+    setup_exe = tmp_path / "Codex-Stellaris-Setup.exe"
+    setup_exe.write_bytes(b"dummy")
+
+    class _DummyKey:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+    with (
+        patch.object(winreg, "OpenKey", return_value=_DummyKey()),
+        patch.object(build_mod.subprocess, "run") as mock_run,
+    ):
+        with pytest.raises(RuntimeError, match="existing installation detected"):
+            build_mod.run_installer_roundtrip_test(setup_exe, tmp_path / "work", app_id=build_mod.APP_ID)
+
+    mock_run.assert_not_called()

@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.request
 import zipfile
 from collections.abc import Sequence
@@ -22,6 +23,7 @@ from pathlib import Path
 
 from packaging.version import InvalidVersion, Version
 
+APP_ID = "{40AA1AD5-B014-47A1-BA35-60CD614A408A}"
 MINGIT_VERSION = "2.56.1.2"
 MINGIT_URL = "https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.2/MinGit-2.56.1.2-64-bit.zip"
 MINGIT_SHA256 = "e9a9cad9be796c049d2bf709aadb728d85615011675b8e0c67548bda66f30d28"
@@ -267,6 +269,15 @@ def _check_hkcu_not_installed(app_id: str) -> None:
         return
 
 
+def _wait_for_app_dir_removed(app_dir: Path, timeout: float = 10.0, poll_interval: float = 0.25) -> None:
+    deadline = time.monotonic() + timeout
+    while app_dir.exists():
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise RuntimeError(f"Uninstall left behind application directory after {timeout}s: {app_dir}")
+        time.sleep(min(poll_interval, remaining))
+
+
 def run_installer_roundtrip_test(setup_exe: Path, work_dir: Path, *, app_id: str | None = None) -> None:
     """Silently install, smoke-check, and uninstall ``setup_exe`` while preserving user data."""
     if app_id:
@@ -289,41 +300,57 @@ def run_installer_roundtrip_test(setup_exe: Path, work_dir: Path, *, app_id: str
     if res.returncode != 0:
         raise RuntimeError(f"Silent install failed (exit {res.returncode}): {res.stderr or res.stdout}")
 
-    if not (app_dir / "_internal").is_dir():
-        raise RuntimeError(f"Installed bundle missing _internal directory: {app_dir / '_internal'}")
-    if not (app_dir / "mingit" / "cmd" / "git.exe").is_file():
-        raise RuntimeError(f"Installed bundle missing mingit/cmd/git.exe under {app_dir}")
-
-    check_cmd = [
-        str(app_dir / "codex-stellaris.exe"),
-        "--check",
-        "--data-root",
-        str(data_dir),
-        "--game-dir",
-        str(data_dir / "missing_game"),
-        "--user-dir",
-        str(data_dir / "missing_user"),
-        "--workshop-dir",
-        str(data_dir / "missing_ws"),
-    ]
-    check_res = subprocess.run(check_cmd, capture_output=True, text=True, timeout=SMOKE_TIMEOUT_SECONDS)
-    if check_res.returncode != 0:
-        raise RuntimeError(f"Installed CLI --check failed (exit {check_res.returncode}): {check_res.stderr or check_res.stdout}")
-
+    unins_exe = app_dir / "unins000.exe"
     uninstall_cmd = [
-        str(app_dir / "unins000.exe"),
+        str(unins_exe),
         "/VERYSILENT",
         "/SUPPRESSMSGBOXES",
         "/NORESTART",
     ]
-    unins_res = subprocess.run(uninstall_cmd, capture_output=True, text=True, timeout=SMOKE_TIMEOUT_SECONDS)
-    if unins_res.returncode != 0:
-        raise RuntimeError(f"Silent uninstall failed (exit {unins_res.returncode}): {unins_res.stderr or unins_res.stdout}")
+    failed = False
+    try:
+        if not (app_dir / "_internal").is_dir():
+            raise RuntimeError(f"Installed bundle missing _internal directory: {app_dir / '_internal'}")
+        if not (app_dir / "mingit" / "cmd" / "git.exe").is_file():
+            raise RuntimeError(f"Installed bundle missing mingit/cmd/git.exe under {app_dir}")
+
+        check_cmd = [
+            str(app_dir / "codex-stellaris.exe"),
+            "--check",
+            "--data-root",
+            str(data_dir),
+            "--game-dir",
+            str(data_dir / "missing_game"),
+            "--user-dir",
+            str(data_dir / "missing_user"),
+            "--workshop-dir",
+            str(data_dir / "missing_ws"),
+        ]
+        check_res = subprocess.run(check_cmd, capture_output=True, text=True, timeout=SMOKE_TIMEOUT_SECONDS)
+        if check_res.returncode != 0:
+            raise RuntimeError(
+                f"Installed CLI --check failed (exit {check_res.returncode}): {check_res.stderr or check_res.stdout}"
+            )
+    except BaseException:
+        failed = True
+        raise
+    finally:
+        if unins_exe.is_file():
+            try:
+                unins_res = subprocess.run(uninstall_cmd, capture_output=True, text=True, timeout=SMOKE_TIMEOUT_SECONDS)
+            except Exception:
+                if not failed:
+                    raise
+            else:
+                if not failed and unins_res.returncode != 0:
+                    raise RuntimeError(
+                        f"Silent uninstall failed (exit {unins_res.returncode}): {unins_res.stderr or unins_res.stdout}"
+                    )
+
+    _wait_for_app_dir_removed(app_dir)
 
     if not sentinel.exists():
         raise RuntimeError(f"Uninstall removed user data sentinel: {sentinel}")
-    if (app_dir / "codex-stellaris.exe").exists():
-        raise RuntimeError(f"Uninstall left behind {app_dir / 'codex-stellaris.exe'}")
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -408,7 +435,7 @@ def main(argv: list[str] | None = None, *, repo_root: Path | None = None) -> int
             raise RuntimeError(f"Expected installer executable was not created: {installer_exe}")
         if should_run_installer_roundtrip(skip_inno=args.skip_inno, test_installer=args.test_installer):
             with tempfile.TemporaryDirectory(prefix="codex-roundtrip-") as tmp:
-                run_installer_roundtrip_test(installer_exe, Path(tmp))
+                run_installer_roundtrip_test(installer_exe, Path(tmp), app_id=APP_ID)
 
         write_sha256sums([installer_exe], output_dir / "SHA256SUMS.txt")
 
