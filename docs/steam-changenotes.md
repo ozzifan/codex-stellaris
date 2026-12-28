@@ -121,10 +121,10 @@ characters, and the release check refuses them.
 [/list]
 ```
 
-## [Unreleased]
+## [0.1.0-beta.8]
 
 ```text
-[b]Unreleased[/b]
+[b]0.1.0-beta.8[/b]
 [list]
 [*][b]Codex now has a Windows installer.[/b] Download the Setup file from the GitHub releases page and run it. You no longer need Python, Git or administrator rights. Codex gets a Start menu entry and an icon near the clock, with Open, View Log and Quit.
 [*]Already running Codex with Python? You can keep doing that. The installed app keeps its own data, so your existing playsets don't show up in it by themselves. The README explains how to copy them over.
