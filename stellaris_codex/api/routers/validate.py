@@ -134,6 +134,7 @@ def validate_candidates_scan(state: CodexState = Depends(get_codex_state)) -> di
         acf_latest_times = dict(state.acf_latest_times)
         cache_dir = state.cache_dir
         user_dir = state.paths.user_dir
+        write_cache = not state.read_only
         lookup_maps = build_active_lookup_maps(state.world_index, compat_version=compat_version)
         candidates, _, _ = _get_candidate_descriptors(active_ps, descriptors)
 
@@ -153,6 +154,7 @@ def validate_candidates_scan(state: CodexState = Depends(get_codex_state)) -> di
             layer_key=desc.registry_id,
             root_path=desc.path,
             archive_path=desc.archive,
+            write_cache=write_cache,
         )
         candidate_manifests[desc.registry_id] = manifest
 
@@ -187,6 +189,7 @@ def validate_whatif(
         game_version = state.effective_game_version()
         user_dir = state.paths.user_dir
         workspace = state.workspace
+        write_cache = not state.read_only
         acyclic_links, _ = state.load_acyclic_links_safe()
 
     whatif_req = WhatIfRequest(
@@ -216,6 +219,7 @@ def validate_whatif(
                 layer_key=desc.registry_id,
                 root_path=desc.path,
                 archive_path=desc.archive,
+                write_cache=write_cache,
             )
             extra_manifests[desc.registry_id] = manifest
         elif desc.path is not None and desc.path.is_dir():
@@ -224,6 +228,7 @@ def validate_whatif(
                 layer_key=desc.registry_id,
                 root_path=desc.path,
                 archive_path=None,
+                write_cache=write_cache,
             )
             extra_manifests[desc.registry_id] = manifest
 
@@ -241,6 +246,7 @@ def validate_whatif(
             manifests=extra_manifests,
             acyclic_links=acyclic_links,
             digest_cache=state._digest_cache,
+            write_cache=write_cache,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

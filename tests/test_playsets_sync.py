@@ -558,6 +558,25 @@ def test_find_launcher_playset_without_removal_columns_or_database(tmp_path: Pat
     assert find_launcher_playset(ps, tmp_path, set()) == ("p1", [])
 
 
+def test_find_launcher_playset_uses_single_sqlite_connection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    _launcher_db(tmp_path)
+    real_connect = sqlite3.connect
+    connect_calls = 0
+
+    def spy_connect(*args, **kwargs):
+        nonlocal connect_calls
+        connect_calls += 1
+        return real_connect(*args, **kwargs)
+
+    monkeypatch.setattr("stellaris_codex.playsets.paradox_sync.sqlite3.connect", spy_connect)
+    # Trigger the name-match fallback so details are queried too
+    found_id, matches = find_launcher_playset(_launcher_playset("a", "Old", None), tmp_path, set())
+    assert (found_id, matches) == (None, [OLD])
+    assert connect_calls == 1
+
+
 def test_apply_without_id_leaves_same_name_playset_alone(tmp_path: Path, paradox_idle):
     db = _launcher_db(tmp_path)
     result = apply_playset_to_paradox(_launcher_playset("a", "Old"), tmp_path)

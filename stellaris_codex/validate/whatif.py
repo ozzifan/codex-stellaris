@@ -99,6 +99,7 @@ def simulate_whatif(
     *,
     acyclic_links: Mapping[str, Sequence[str]] | None = None,
     digest_cache: DigestCache | None = None,
+    write_cache: bool = True,
 ) -> WhatIfReport:
     """Simulate playset changes in memory and return conflict and audit deltas without mutating state."""
     compat_version = game_version.mods_compatibility_version if game_version else None
@@ -181,6 +182,7 @@ def simulate_whatif(
                 layer_key=desc.registry_id,
                 root_path=desc.path,
                 archive_path=desc.archive,
+                write_cache=write_cache,
             )
             existing_manifests[reg_id] = manifest
         sim_layers.append(

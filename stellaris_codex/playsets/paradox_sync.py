@@ -188,11 +188,11 @@ def find_launcher_playset(
     try:
         _check_sqlite_schema(con)
         free = [(pid, name) for pid, name in _live_playsets(con) if pid not in claimed_ids]
+        if playset.launcher_playset_id in {pid for pid, _ in free}:
+            return playset.launcher_playset_id, []
+        details = {str(row["id"]): row for row in _query_sqlite_playsets(con)}
     finally:
         con.close()
-    if playset.launcher_playset_id in {pid for pid, _ in free}:
-        return playset.launcher_playset_id, []
-    details = {str(row["id"]): row for row in list_sqlite_playsets(user_dir)}
     return None, [
         {
             "id": pid,
@@ -201,6 +201,29 @@ def find_launcher_playset(
         }
         for pid, name in free
         if name == playset.name
+    ]
+
+
+def _query_sqlite_playsets(con: sqlite3.Connection) -> list[dict[str, Any]]:
+    rows = con.execute(
+        """
+        SELECT p.id, p.name, p.isActive, p.loadOrder, p.createdOn, COUNT(pm.modId)
+        FROM playsets p
+        LEFT JOIN playsets_mods pm ON pm.playsetId = p.id
+        GROUP BY p.id
+        ORDER BY p.isActive DESC, p.createdOn DESC
+        """
+    ).fetchall()
+    return [
+        {
+            "id": row[0],
+            "name": row[1],
+            "is_active": bool(row[2]),
+            "load_order": row[3],
+            "created_on": row[4],
+            "mod_count": int(row[5]),
+        }
+        for row in rows
     ]
 
 
@@ -213,26 +236,7 @@ def list_sqlite_playsets(user_dir: Path) -> list[dict[str, Any]]:
     con = sqlite3.connect(db_path)
     try:
         _check_sqlite_schema(con)
-        rows = con.execute(
-            """
-            SELECT p.id, p.name, p.isActive, p.loadOrder, p.createdOn, COUNT(pm.modId)
-            FROM playsets p
-            LEFT JOIN playsets_mods pm ON pm.playsetId = p.id
-            GROUP BY p.id
-            ORDER BY p.isActive DESC, p.createdOn DESC
-            """
-        ).fetchall()
-        return [
-            {
-                "id": row[0],
-                "name": row[1],
-                "is_active": bool(row[2]),
-                "load_order": row[3],
-                "created_on": row[4],
-                "mod_count": int(row[5]),
-            }
-            for row in rows
-        ]
+        return _query_sqlite_playsets(con)
     finally:
         con.close()
 
