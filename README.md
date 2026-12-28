@@ -108,10 +108,28 @@ In folders where every block is named after its type (such as `weapon_component_
 
 ## Requirements & Installation
 
-- **Python:** 3.11 or newer
+### Windows Installer
+
+Download `Codex-Stellaris-<version>-Setup.exe` and `SHA256SUMS.txt` from the [GitHub Releases](https://github.com/ozzifan/codex-stellaris/releases) page. Optionally verify the checksum before running the installer:
+
+```powershell
+Get-FileHash .\Codex-Stellaris-<version>-Setup.exe -Algorithm SHA256
+```
+
+- **Per-user install:** Installs to `%LOCALAPPDATA%\Programs\Codex Stellaris` with no admin/UAC prompt. Requires no Python, Node.js, or separate Git installation — MinGit (`2.56.1.2`) is bundled for Patch Builder.
+- **SmartScreen:** Because the installer is not yet code-signed, Windows Defender SmartScreen may display a warning. After confirming the SHA-256 hash matches `SHA256SUMS.txt`, click **More info → Run anyway**.
+- **System-tray launcher (`Codex Stellaris.exe`):** Starts the local server in the background and opens your default browser. The tray icon menu provides **Open Codex**, **Open Data Folder**, **View Log**, and **Quit**. Launching a second copy brings up the existing instance's URL instead of starting another server. Logs rotate at `%LOCALAPPDATA%\StellarisCodex\logs\codex.log`.
+- **Optional installer tasks:** Creating a **Desktop shortcut** (`Codex Stellaris`) is on by default; adding `codex-stellaris.exe` to your user `PATH` is off by default.
+- **Upgrades & uninstall:** Uninstalling removes the app folder and shortcuts while leaving your playsets, patches, records, and logs in `%LOCALAPPDATA%\StellarisCodex` intact.
+
+### Source Installation
+
+Source-install requirements:
+
+- **Python:** 3.11 or newer (source install)
 - **Runtime dependencies** (declared in `pyproject.toml`): `fastapi>=0.115`, `uvicorn>=0.30`, `httpx>=0.27`, `psutil>=5.9`
 - **Dev dependencies** (`[dev]`): `packaging>=23`, `pytest>=8.0`, `ruff>=0.8`
-- **Git:** required for the Patch Builder, which keeps all patches in one local Git repository
+- **Git:** required for the Patch Builder from source, which keeps all patches in one local Git repository
 - **Optional (UI development only):** Node.js 20+ and npm (only needed if you modify `web/`)
 
 Install in editable mode from the repository root:
@@ -171,9 +189,11 @@ python -m stellaris_codex
 | `--data-root` | see below | Directory where Codex stores `playsets/`, `mod_records.json` (plus `mod_records.json.lock`), `campaign_records.json`, and `.stellariscodex_cache/` |
 | `--target-version` | `auto` | Override target Stellaris compatibility version (e.g. `4.6` or `auto`) |
 
+The Windows system-tray launcher (`Codex Stellaris.exe`) only accepts `--smoke` for isolated verification and does not expose `--host` or `--allow-host`.
+
 ### Where Codex Keeps Its Data
 
-Codex uses the first of these folders for its playsets, patches, records and cache, and prints the choice at every start:
+Codex uses the first of these folders for its playsets, patches, records, cache, `runtime.json` (active tray server PID/URL), and `logs/` (`logs/codex.log` for the tray launcher), and prints the choice at every start:
 
 1. `--data-root`
 2. The `STELLARIS_DATA_ROOT` environment variable
@@ -181,6 +201,8 @@ Codex uses the first of these folders for its playsets, patches, records and cac
 4. One folder per user: `%LOCALAPPDATA%\StellarisCodex` on Windows, `~/Library/Application Support/StellarisCodex` on macOS, `$XDG_DATA_HOME/stellaris-codex` or `~/.local/share/stellaris-codex` on Linux
 
 Earlier versions always used the folder you started from. Codex never moves data. When rule 3 or 4 picked the folder and the other one of the two also holds Codex data, for example because you just added a `config.json`, it says so at the start and in the web UI. Start it with `--data-root <that folder>`, or move the files, to use that data.
+
+For installed Windows builds, the install folder (`%LOCALAPPDATA%\Programs\Codex Stellaris`) is not a supported config location — keep `config.json` in `%LOCALAPPDATA%\StellarisCodex`.
 
 ### Configuration & Path Discovery Precedence
 
@@ -209,6 +231,8 @@ Earlier versions always used the folder you started from. Codex never moves data
 ```text
 run.py / stellaris_codex/__main__.py
   ├── cli.py                 # CLI argument parser & Uvicorn launcher
+  ├── runtime.py             # Source vs. frozen (PyInstaller) path & MinGit resolution
+  ├── tray.py                # Windows system-tray launcher, mutex & rotating logs
   ├── env.py                 # Cross-platform path & game version discovery
   ├── model/types.py         # Core dataclasses (ModDescriptor, Playset, ConflictRecord, etc.)
   ├── formats/               # Parsers & sync: descriptor.py, workshop_sync.py, clausewitz.py, localisation.py, vdf.py
@@ -220,6 +244,8 @@ run.py / stellaris_codex/__main__.py
   ├── api/app.py             # FastAPI app, security middleware & SPA static serving
   ├── api/routers/           # REST endpoints
   └── static/                # Pre-built Vite/React/Tailwind production bundle
+packaging/                   # Windows PyInstaller spec & Inno Setup installer script
+tools/packaging/             # Reproducible Windows bundle & installer build script
 web/                         # React + TypeScript + Tailwind frontend source
 tests/                       # Pytest unit and FastAPI integration suite
 ```

@@ -15,9 +15,9 @@
   - User data & logs: `%LOCALAPPDATA%\StellarisCodex` (preserved across upgrades and uninstalls), logs at `%LOCALAPPDATA%\StellarisCodex\logs\codex.log`.
   - Shortcut filenames: `Codex Stellaris` (Start Menu + optional Desktop shortcut).
   - Bundled MinGit version: `2.56.1.2` (from `tools/packaging/build_windows_installer.py`).
-  - Config file for installed builds: `<data_root>\config.json` (not read from the application folder).
+  - Config file for installed builds: the install folder is not a supported config location; keep `config.json` in `%LOCALAPPDATA%\StellarisCodex`.
 - Do NOT claim the installer is code-signed; clearly document Windows Defender SmartScreen (*"More info → Run anyway"*) and SHA-256 verification.
-- Derive bundled Python dependency licenses in `THIRD_PARTY_NOTICES.md` from `importlib.metadata` against the actual environment (no drifting hand-written guesses, no unlisted packages like `opentelemetry-api`). Use `HPND` for `Pillow` and `PSF-2.0` for Python.
+- Derive bundled Python dependency licenses in `THIRD_PARTY_NOTICES.md` from `importlib.metadata` against the actual environment (no drifting hand-written guesses, no unlisted packages like `opentelemetry-api`). Use `HPND` for `Pillow` and `PSF-2.0` for Python (and its bundled libraries).
 - Keep `docs/` free of internal workflow-plugin references or review ruling IDs.
 
 ## Files
@@ -46,8 +46,9 @@ Replace the *"There is no installer yet."* paragraph under `## Installing` with:
    - System-tray launcher (`Codex Stellaris.exe`): menu items (*Open Codex*, *Open Data Folder*, *View Log*, *Quit*), single-instance behavior (re-launching opens the existing browser URL), rotating log at `%LOCALAPPDATA%\StellarisCodex\logs\codex.log`.
    - Optional installer tasks: Desktop shortcut (on by default) and adding `codex-stellaris.exe` to user `PATH` (off by default).
    - Uninstall leaves `%LOCALAPPDATA%\StellarisCodex` intact.
-2. Update the `config.json` search-path sentence to state that installed Windows builds keep user configuration in `<data_root>\config.json` and do not read `config.json` from the application folder.
-3. Update the repository/architecture tree in `README.md` to mention `runtime.py`, `tray.py`, and `packaging/`.
+2. Label the existing `Python 3.11+` / `Git` requirements bullets as **source-install requirements** so they do not contradict the Windows installer subsection.
+3. Update **Where Codex Keeps Its Data** to list `runtime.json` and `logs/` (`logs/codex.log`), add a one-line note on the tray launcher flags (`--smoke`, no `--host`/`--allow-host`), and state that the install folder is not a supported config location (keep `config.json` in `%LOCALAPPDATA%\StellarisCodex`).
+4. Update the repository/architecture tree in `README.md` to mention `runtime.py`, `tray.py`, and `packaging/`.
 
 ### Step 3: Update `ARCHITECTURE.md`
 
@@ -63,12 +64,12 @@ Under `## [Unreleased]`, add an entry summarizing the Windows per-user installer
 ### Step 5: Update `docs/maintainer-automation.md`
 
 1. Update the `release-draft.yml` row in the workflow table to describe the 3-stage `prepare` → `windows-installer` → `draft` workflow that builds and attaches `Codex-Stellaris-<version>-Setup.exe` and `SHA256SUMS.txt` alongside creating the draft release.
-2. Update **Making a release** to note that the draft release now automatically includes the Windows installer `.exe` and `SHA256SUMS.txt`, and document the local build command (`python tools/packaging/build_windows_installer.py --version <version>` and `--skip-inno` / `--test-installer`).
+2. Update **Making a release** to note that the draft release now automatically includes the Windows installer `.exe` and `SHA256SUMS.txt`, and document the local build command (`python tools/packaging/build_windows_installer.py --version <version>` and `--skip-inno` / `--test-installer`, noting that `--test-installer` refuses to run on a machine where Codex is already installed).
 
 ### Step 6: Update `THIRD_PARTY_NOTICES.md`
 
 Add a `## Windows Installer Bundle` section covering:
-- **Python runtime** — PSF-2.0 (including bundled standard library components).
+- **Python runtime** — PSF-2.0 (and its bundled libraries).
 - **MinGit (`2.56.1.2`, Git for Windows)** — GPLv2.
 - **pystray** — LGPLv3 (optional `[windows]` extra, bundled only in the Windows installer).
 - **Pillow** — HPND (optional `[windows]` extra, bundled only in the Windows installer).

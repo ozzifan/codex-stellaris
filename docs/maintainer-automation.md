@@ -11,7 +11,7 @@ pass (see [`review-process.md`](review-process.md)); the maintainer merges the r
 | `claude-issue-triage.yml` | Anyone opens an issue | Adds type, priority and area labels; asks for missing details; points out duplicates | No. It can only label and comment on that one issue |
 | `claude-pr-review.yml` | A pull request from someone with write access is opened or updated (not drafts, bot PRs, or commits a bot such as `@claude` pushes) | Posts a review: one HEAD-marked top-level summary comment (listing every blocking finding and ending with `VERDICT: READY`, `NEEDS_FIXES`, or `NEEDS_OWNER`) plus optional inline notes | No. It only comments |
 | `claude.yml` | Someone with write access writes `@claude` in an issue or PR | Answers questions; can make changes on a branch and open a PR | Yes, on a branch. It cannot merge |
-| `release-draft.yml` | The maintainer presses **Run workflow** | Checks the version everywhere and creates a hidden **draft** release | No. It doesn't use Claude, and nothing is published automatically |
+| `release-draft.yml` | The maintainer presses **Run workflow** | Runs a 3-stage pipeline (`prepare` → `windows-installer` → `draft`): checks the version everywhere and writes release notes + Steam Workshop kit, builds and smoke-tests the Windows installer (`Codex-Stellaris-<version>-Setup.exe` + `SHA256SUMS.txt`), and creates a hidden **draft** release with those files attached | No. It doesn't use Claude, and nothing is published automatically |
 | `dependabot.yml` | Once a month (GitHub's Dependabot, not a workflow) | Opens one pull request updating the GitHub Actions the workflows use, when newer versions exist | Only on its own branch. CI runs on it; the maintainer merges. The Claude review skips it, as it skips all bot PRs |
 
 Claude's work is billed to the maintainer's Claude subscription (it shares the
@@ -59,8 +59,10 @@ the prompt in `claude-issue-triage.yml` if you want it used differently.
    (`0.1.0-beta.2`), leave **pre-release** ticked for betas, and press **Run workflow**.
    If anything disagrees, the run fails with a message saying what to fix.
 4. Open **Releases**, check the draft (the notes come from
-   `.github/release-notes-template.md` plus the CHANGELOG section), edit if needed,
-   and press **Publish release**. That also creates the tag.
+   `.github/release-notes-template.md` plus the CHANGELOG section, and
+   `Codex-Stellaris-<version>-Setup.exe` plus `SHA256SUMS.txt` are attached
+   automatically), edit if needed, and press **Publish release**. That also
+   creates the tag.
 5. Whenever you like (not every release needs one), update the Steam Workshop
    item. Open the **Draft release** run (Actions -> Draft release -> the run),
    download **steam-workshop-kit-<version>** under **Artifacts**, unzip it and
@@ -70,7 +72,17 @@ the prompt in `claude-issue-triage.yml` if you want it used differently.
    `python tools/release/build_workshop_kit.py <version> kit-folder`.
 
 You can test the notes locally with
-`python tools/release/draft_release_notes.py 0.1.0-beta.2 notes.md`.
+`python tools/release/draft_release_notes.py 0.1.0-beta.2 notes.md`, and build
+the Windows installer locally with:
+
+```powershell
+python tools/packaging/build_windows_installer.py --version 0.1.0-beta.2
+```
+
+Pass `--skip-inno` to build and smoke-test only the PyInstaller + MinGit bundle,
+or `--test-installer` to run the silent install/check/uninstall round-trip test
+(note that `--test-installer` refuses to run on a machine where Codex: Stellaris
+is already installed).
 
 ## Safety
 

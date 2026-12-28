@@ -7,7 +7,8 @@
 > Close Stellaris and the Paradox launcher before applying changes; the app refuses to write while they are running.
 
 ## Installing
-There is no installer yet. It runs from source and needs Python 3.11 or newer. Download the source code (below), then follow [Requirements & Installation](https://github.com/ozzifan/codex-stellaris/blob/{{TAG}}/README.md#requirements--installation) in the README. Before you change anything, `codex-stellaris --check` does a read-only test run against your game.
+- **Windows:** Download `Codex-Stellaris-{{VERSION}}-Setup.exe` (below) and optionally verify it against `SHA256SUMS.txt`. It installs per-user under `%LOCALAPPDATA%\Programs\Codex Stellaris` (no admin prompt), includes the system-tray launcher, `codex-stellaris.exe` CLI, and bundled MinGit for Patch Builder, and leaves `%LOCALAPPDATA%\StellarisCodex` untouched on upgrade or uninstall. Because the installer is not yet code-signed, Windows Defender SmartScreen may warn — click **More info → Run anyway** after checking the SHA-256 hash.
+- **Linux, macOS, and source installs:** Follow [Requirements & Installation](https://github.com/ozzifan/codex-stellaris/blob/{{TAG}}/README.md#requirements--installation) in the README. Before you change anything, `codex-stellaris --check` does a read-only test run against your game.
 
 ## What's changed in {{VERSION}}
 {{CHANGES}}
