@@ -1400,7 +1400,7 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
                     dismissToast(toast);
                     void toast.action?.onClick();
                   }}
-                  className="rounded border border-current/40 bg-slate-900/60 px-2.5 py-1 text-[11px] font-semibold hover:bg-slate-900"
+                  className="whitespace-nowrap rounded border border-current/40 bg-slate-900/60 px-2.5 py-1 text-[11px] font-semibold hover:bg-slate-900"
                 >
                   {toast.action.label}
                 </button>
