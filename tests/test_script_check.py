@@ -695,3 +695,39 @@ def test_policy_option_holds_settings_but_event_option_holds_effects(tmp_path: P
         ("common/policies/p.txt", "bogus_trigger", "unknown"),
         ("events/e.txt", "is_at_war", "wrong_kind"),
     }
+
+
+def test_count_trigger_settings_are_not_reported(tmp_path: Path) -> None:
+    game, user, mod = tmp_path / "game", tmp_path / "user", tmp_path / "mod"
+    _build_vanilla(game)
+    vanilla = game / "common" / "scripted_triggers" / "01_vanilla_count.txt"
+    vanilla.write_text(
+        "vanilla_counts = {\n"
+        "\tcalc_true_if = { amount = 1 is_ai = yes }\n"
+        "\tcount_starbase_modules = { type = shipyard count > 0 }\n"
+        "}\n"
+        "vanilla_other = { some_block = { include_being_constructed = yes } }\n",
+        encoding="utf-8",
+    )
+    triggers = _TRIGGERS_LOG + (
+        "\ncount_starbase_modules - Checks the number of starbase modules\nSupported Scopes: country\n"
+        "\ncalc_true_if - True if enough triggers are true\nSupported Scopes: all\n"
+    )
+    docs = load_script_docs(_write_docs(user, triggers=triggers).parent.parent)
+    context = learn_vanilla_context(docs, game_dir=game)
+    path = mod / "common" / "scripted_triggers" / "mod_triggers.txt"
+    path.parent.mkdir(parents=True)
+    path.write_text(
+        "mod_counts = {\n"
+        "\tcalc_true_if = { amount = 2 is_ai = yes no_such_trigger = 1 }\n"
+        "\tcount_starbase_modules = {\n"
+        "\t\ttype = shipyard\n"
+        "\t\tinclude_being_constructed = yes\n"
+        "\t\tcount > 1\n"
+        "\t\tlimit = { no_such_trigger_either = 1 }\n"
+        "\t}\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    findings = check_mod_script_docs(mod, docs=docs, context=context)
+    assert [f.name for f in findings] == ["no_such_trigger", "no_such_trigger_either"]
