@@ -11,6 +11,7 @@ import type {
   ModSummary,
   PatchSummary,
   PlaysetDetail,
+  PlaysetItemDto,
   ScriptImpactReportDto,
   StatusResponse,
   TechTreeResponse,
@@ -3714,7 +3715,7 @@ describe("Simple/Advanced UI mode", () => {
           sepItem,
         ],
       };
-      const expectedItems = [
+      const expectedItems: PlaysetItemDto[] = [
         initialPlayset.items[0],
         { ...initialPlayset.items[1], enabled: true },
         sepItem,
@@ -3866,7 +3867,14 @@ describe("Simple/Advanced UI mode", () => {
         .mockResolvedValueOnce({
           ...afterEnablePlayset,
           link_moves: [
-            { registry_id: "mod_3", mod_name: "Gamma Mod", anchor_registry_id: "mod_1", anchor_mod_name: "Alpha Mod" },
+            {
+              registry_id: "mod_3",
+              mod_name: "Gamma Mod",
+              anchor_registry_id: "mod_1",
+              anchor_mod_name: "Alpha Mod",
+              from_pos: 2,
+              to_pos: 1,
+            },
           ],
           auto_disabled_patches: [autoDisabledPatch],
         })
