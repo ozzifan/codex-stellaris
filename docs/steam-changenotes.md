@@ -120,3 +120,15 @@ characters, and the release check refuses them.
 [*]Patches that replace a whole file now deploy exactly the content you chose. Earlier versions could write some event, defines and localisation files incorrectly. If you have such patches, deploy them again.
 [/list]
 ```
+
+## [Unreleased]
+
+```text
+[b]Unreleased[/b]
+[list]
+[*][b]Codex now has a Windows installer.[/b] Download the Setup file from the GitHub releases page and run it. You no longer need Python, Git or administrator rights. Codex gets a Start menu entry and an icon near the clock, with Open, View Log and Quit.
+[*]Already running Codex with Python? You can keep doing that. The installed app keeps its own data, so your existing playsets don't show up in it by themselves. The README explains how to copy them over.
+[*]The notice about Codex data in another folder is no longer red and now has a [b]Don't show again[/b] button.
+[*]Mods that add their own random name lists no longer cause false "Vanilla wins" warnings. The first start after updating takes longer while the index rebuilds.
+[/list]
+```

@@ -1,0 +1,55 @@
+[b]This is an external tool, not an in-game mod.[/b] Subscribing doesn't install the tool and doesn't change your game. Download it from GitHub (link below). If this item shows up in your launcher's mod list, leave it switched off: it only contains a readme.
+
+[h2]What it is[/h2]
+A free, open-source mod manager and conflict inspector for Stellaris. It runs locally on your PC and opens in your web browser.
+
+[h2]How to install (Windows)[/h2]
+[olist]
+[*]Open the [url=https://github.com/ozzifan/codex-stellaris/releases]GitHub releases page[/url]. Under the newest release, open [b]Assets[/b] and download the file ending in [b]Setup.exe[/b].
+[*]Run it. You don't need administrator rights, Python or anything else.
+[*]Windows may show a blue "Windows protected your PC" box because the installer isn't code-signed yet. Click [b]More info[/b], then [b]Run anyway[/b]. Only do this for a file you downloaded from the GitHub page above.
+[*]Codex opens in your web browser. To close it, right-click its icon near the clock and choose [b]Quit[/b].
+[/olist]
+Uninstall it like any other Windows app. Your playsets and patches are kept.
+
+[h2]Simple or Advanced - your choice[/h2]
+Flip between [b]Simple[/b] and [b]Advanced[/b] mode at any time from the top bar. Codex starts in [b]Simple[/b] mode unless you already have patch mods.
+[list]
+[*][b]Simple mode[/b] is a clean, fast mod manager with none of the conflict or patching clutter. Organise big modlists into collapsible sections, import full Steam collections, pin load-order rules, get load-order tips from Workshop descriptions, and jump straight back into any saved campaign.
+[*][b]Advanced mode[/b] unlocks the full Clausewitz toolkit whenever you want to dig deeper: file and game-object conflict inspection, a Patch Builder for fix-up mods, playset validation and error.log analysis, and an in-game Catalog with a visual Tech Whiteboard.
+[/list]
+
+[h2]Mod Manager (Simple & Advanced)[/h2]
+[list]
+[*][b]Resume a campaign:[/b] pick any recent Stellaris save, see how its mods differ from your current playset, and click [b]Restore & Launch[/b] to jump straight back in without overwriting your existing playsets.
+[*][b]Import full Steam collections:[/b] paste a collection URL or ID to turn it into a playset in the collection's order, see which mods you still need to subscribe to, and flag outdated Workshop downloads.
+[*][b]"Always load after" links & Steam tips:[/b] link mods so they stay in order whenever you save, apply, or reorder, keep per-mod notes, and review opt-in load-order link suggestions read from Workshop descriptions (nothing moves until you accept).
+[*][b]Playsets with sections, undo & compare:[/b] organise modlists with collapsible colour-coded sections, automatic snapshots with 1-click undo, a side-by-side playset compare builder, and Paradox launcher or Irony JSON import/export.
+[*][b]Safe launcher sync:[/b] applies your load order to the Paradox launcher with automatic backups and a running-process guard that refuses to write while Stellaris or the launcher is open.
+[/list]
+
+[h2]Conflict & Patching Tools (Advanced)[/h2]
+[list]
+[*][b]Conflict Inspector:[/b] tracks both file overrides and individual game objects (events, techs, buildings, traits, ship components, sections and more), showing which mod wins, the rule that decided it, and side-by-side diffs with conflict acceptance triage.
+[*][b]Patch Builder:[/b] build local fix-up mods for conflicts without touching Workshop mods, with an experimental Smart Merge, Git history/revert, and stale-patch alerts when a source mod or folder rule changes.
+[*][b]Validate & What-If sandbox:[/b] a 0-100 playset health check, error.log attribution to the mods causing errors, Script Impact & Script Documentation checks, inline Disable buttons, and a read-only What-If sandbox.
+[*][b]Catalog & Tech Whiteboard:[/b] browse your load-order-resolved game objects in English, send entries straight to a patch, or open the pop-out Tech Whiteboard to drag tech tiers and rewire prerequisites.
+[/list]
+
+[h2]Beta: please read[/h2]
+[list]
+[*]It can write to your launcher files, so back up [i]launcher-v2.sqlite[/i] and [i]dlc_load.json[/i] before using [b]Apply to Paradox[/b].
+[*]The installer is for 64-bit Windows and is mainly tested on Windows 11.
+[*]On Linux or macOS, run it from source with Python 3.11+ (steps on GitHub). Linux/Proton testers are very welcome.
+[/list]
+
+[h2]Links[/h2]
+[list]
+[*][url=https://github.com/ozzifan/codex-stellaris/releases/latest]Download and install steps (latest GitHub release)[/url]
+[*][url=https://github.com/ozzifan/codex-stellaris/issues]Report a bug or request a feature[/url]
+[*][url=https://github.com/ozzifan/codex-stellaris]Source code[/url]
+[/list]
+
+It was built with AI coding assistants under my direction and review. It's open source (MIT), so anyone can check the code.
+
+[i]Unofficial fan tool, not affiliated with or endorsed by Paradox Interactive.[/i]

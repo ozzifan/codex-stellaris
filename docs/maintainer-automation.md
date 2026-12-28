@@ -67,7 +67,9 @@ the prompt in `claude-issue-triage.yml` if you want it used differently.
    item. Open the **Draft release** run (Actions -> Draft release -> the run),
    download **steam-workshop-kit-<version>** under **Artifacts**, unzip it and
    follow its `UPDATE_STEPS.txt`. Then post the Steam notes you haven't posted
-   yet from `docs/steam-changenotes.md` on the item's **Change Notes**.
+   yet from `docs/steam-changenotes.md` on the item's **Change Notes**. If
+   `workshop/page-description.txt` changed, the steps also cover updating the
+   page text; publish the GitHub release first, because the page links to it.
    Artifacts are kept for 90 days; after that, build the kit locally with
    `python tools/release/build_workshop_kit.py <version> kit-folder`.
 

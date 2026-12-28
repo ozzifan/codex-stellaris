@@ -2,6 +2,14 @@
 
 **Codex: Stellaris** is a local, load-order-aware mod manager and Clausewitz conflict inspector for *Stellaris*. It lets you organize mods into named playsets with Mod Organizer 2–style collapsible section separators, sync your active load order safely to the Paradox Launcher, import Steam Workshop collections, and inspect exact file-level and object-level conflicts across your entire load order.
 
+## Quick Start
+
+**Windows:** Download the file ending in `Setup.exe` from the newest release on the [Releases page](https://github.com/ozzifan/codex-stellaris/releases) (under **Assets**) and run it. You don't need Python, Git or administrator rights. Codex then opens in your web browser. Windows may warn you first, because the installer is not code-signed yet: see [Windows Installer](#windows-installer) for the steps.
+
+**Linux and macOS:** Run it from source with Python 3.11 or newer: see [Source Installation](#source-installation).
+
+This is a beta, so please read the safety notes below before you click **Apply to Paradox**.
+
 > [!IMPORTANT]
 > **Safety Notes Before Writing to Game Files**
 > - **Close Stellaris and Paradox Launcher** before clicking **Apply to Paradox**, **Sync Workshop**, or deploying/undeploying patch mods. The process guard blocks writes (and skips automatic startup/re-index Workshop descriptor sync) when running processes are detected and fails closed if process inspection fails.
@@ -110,31 +118,44 @@ In folders where every block is named after its type (such as `weapon_component_
 
 ### Windows Installer
 
-Download `Codex-Stellaris-<version>-Setup.exe` and `SHA256SUMS.txt` from the [GitHub Releases](https://github.com/ozzifan/codex-stellaris/releases) page. Optionally verify the checksum before running the installer:
+For 64-bit Windows. You don't need Python, Node.js, Git or administrator rights.
 
-```powershell
-Get-FileHash .\Codex-Stellaris-<version>-Setup.exe -Algorithm SHA256
-```
+1. Open the [GitHub Releases](https://github.com/ozzifan/codex-stellaris/releases) page. Under the newest release, open **Assets** and download `Codex-Stellaris-<version>-Setup.exe`. (A release without this file is older than the installer.)
+2. *Optional:* check that the download is intact. Download `SHA256SUMS.txt` too, open PowerShell in your download folder, run the command below, and compare the result with the text in that file (capital and small letters don't matter):
 
-- **Per-user install:** Installs to `%LOCALAPPDATA%\Programs\Codex Stellaris` with no admin/UAC prompt. Requires no Python, Node.js, or separate Git installation — MinGit (`2.56.1.2`) is bundled for Patch Builder.
-- **SmartScreen:** Because the installer is not yet code-signed, Windows Defender SmartScreen may display a warning. After confirming the SHA-256 hash matches `SHA256SUMS.txt`, click **More info → Run anyway**.
-- **System-tray launcher (`Codex Stellaris.exe`):** Starts the local server in the background and opens your default browser. The tray icon menu provides **Open Codex**, **Open Data Folder**, **View Log**, and **Quit** (which lets a change that is still being saved finish first). Launching a second copy brings up the existing instance's URL instead of starting another server. Logs rotate at `%LOCALAPPDATA%\StellarisCodex\logs\codex.log`.
-- **Optional installer tasks:** Creating a **Desktop shortcut** (`Codex Stellaris`) is on by default; adding `codex-stellaris.exe` to your user `PATH` is off by default.
-- **Upgrades & uninstall:** Uninstalling removes the app folder and shortcuts while leaving your playsets, patches, records, and logs in `%LOCALAPPDATA%\StellarisCodex` intact.
+   ```powershell
+   Get-FileHash .\Codex-Stellaris-<version>-Setup.exe -Algorithm SHA256
+   ```
+
+3. Run the Setup file. The installer is not code-signed yet, so Windows may show a "Windows protected your PC" box. If you downloaded the file from the page above, click **More info → Run anyway**.
+4. Choose whether you want a desktop shortcut (on by default) and the `codex-stellaris` command in your user `PATH` (off by default), then finish the setup.
+5. Codex opens in your default browser, and its icon appears near the clock (maybe under the **^** arrow).
+
+If **Smart App Control** is turned on in Windows 11, it can block apps that are not code-signed without offering **Run anyway**. In that case, use the source installation below.
+
+**Good to know**
+
+- **Tray icon:** Right-click it for **Open Codex**, **Open Data Folder**, **View Log**, and **Quit** (which lets a change that is still being saved finish first). Closing the browser tab does not stop Codex. Starting it a second time opens the running copy instead of another server.
+- **Updating:** Quit Codex, then run the newer Setup file. Your data is kept.
+- **Uninstalling:** Use **Settings → Apps → Installed apps**. This removes the app and its shortcuts, but keeps your playsets, patches, records, and logs in `%LOCALAPPDATA%\StellarisCodex`.
+- **Moving from a source copy:** The installed app keeps its own data, so playsets from a source copy don't show up in it by themselves. To bring them over before you make new ones in the installed app, close both, then copy `playsets`, `codex_patches`, `mod_records.json`, and `campaign_records.json` (those that exist) from the source copy's data folder to `%LOCALAPPDATA%\StellarisCodex`. See [Where Codex Keeps Its Data](#where-codex-keeps-its-data).
+- **Where things are:** The app is in `%LOCALAPPDATA%\Programs\Codex Stellaris`, and the log is `%LOCALAPPDATA%\StellarisCodex\logs\codex.log`. MinGit (`2.56.1.2`) is included for Patch Builder.
 
 ### Source Installation
 
-Source-install requirements:
+For Linux, macOS, development, or if you prefer Python on Windows. You need:
 
-- **Python:** 3.11 or newer (source install)
-- **Runtime dependencies** (declared in `pyproject.toml`): `fastapi>=0.115`, `uvicorn>=0.30`, `httpx>=0.27`, `psutil>=5.9`
-- **Dev dependencies** (`[dev]`): `packaging>=23`, `pytest>=8.0`, `ruff>=0.8`
-- **Git:** required for the Patch Builder from source, which keeps all patches in one local Git repository
+- **Python:** 3.11 or newer
+- **Git:** required for the Patch Builder, which keeps all patches in one local Git repository
 - **Optional (UI development only):** Node.js 20+ and npm (only needed if you modify `web/`)
 
-Install in editable mode from the repository root:
+`pip` installs the rest, as declared in `pyproject.toml`: `fastapi>=0.115`, `uvicorn>=0.30`, `httpx>=0.27`, `psutil>=5.9`, plus `packaging>=23`, `pytest>=8.0`, `ruff>=0.8` for development (`[dev]`).
+
+Download the code, then install it in editable mode:
 
 ```bash
+git clone https://github.com/ozzifan/codex-stellaris.git
+cd codex-stellaris
 pip install -e .
 ```
 
@@ -157,7 +178,9 @@ npm run build
 
 ## Usage
 
-Start **Codex: Stellaris** and open the web UI in your default browser:
+**Installed on Windows:** Open **Codex Stellaris** from the Start menu.
+
+**Installed from source:** Start **Codex: Stellaris** and open the web UI in your default browser:
 
 ```bash
 codex-stellaris
