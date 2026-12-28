@@ -20,6 +20,8 @@ class StellarisPaths:
     appworkshop_acf: Path | None = None
     game_version: GameVersionInfo | None = None
     errors: list[str] = field(default_factory=list)
+    # Also in ``errors``. Kept apart because the web UI lets the user hide it for good.
+    unused_data_notice: str | None = None
 
 
 @dataclass

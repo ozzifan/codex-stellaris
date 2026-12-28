@@ -8,6 +8,7 @@ import socket
 import threading
 import time
 import webbrowser
+from dataclasses import replace
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -16,6 +17,7 @@ import uvicorn
 from stellaris_codex.api.app import CodexState, create_app
 from stellaris_codex.api.state_helpers import normalize_target_game_version
 from stellaris_codex.env import discover_paths, legacy_data_warning, resolve_data_root
+from stellaris_codex.model.types import StellarisPaths
 from stellaris_codex.validate.baseline import audit_baseline, overlay_baseline_triage
 from stellaris_codex.validate.candidates import scan_candidates
 
@@ -151,12 +153,8 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: list[str] | None = None) -> int:
-    import sys
-
-    parser = _build_parser()
-    args = parser.parse_args(argv)
-
+def prepare_cli_environment(args: argparse.Namespace) -> StellarisPaths:
+    """Resolve data root, discover Stellaris paths, and validate CLI target version."""
     chosen = args.data_root is not None or bool(os.environ.get("STELLARIS_DATA_ROOT", "").strip())
     args.data_root = resolve_data_root(args.data_root)
     paths = discover_paths(
@@ -167,10 +165,20 @@ def main(argv: list[str] | None = None) -> int:
     )
     legacy_warning = None if chosen else legacy_data_warning(args.data_root)
     if legacy_warning:
-        paths.errors.append(legacy_warning)
+        paths = replace(paths, errors=[*paths.errors, legacy_warning], unused_data_notice=legacy_warning)
+
+    normalize_target_game_version(args.target_version)
+    return paths
+
+
+def main(argv: list[str] | None = None) -> int:
+    import sys
+
+    parser = _build_parser()
+    args = parser.parse_args(argv)
 
     try:
-        normalize_target_game_version(args.target_version)
+        paths = prepare_cli_environment(args)
     except ValueError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 2

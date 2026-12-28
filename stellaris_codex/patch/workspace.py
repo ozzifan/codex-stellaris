@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -19,6 +20,7 @@ from stellaris_codex.patch.materializer import (
     validate_patch_entry,
 )
 from stellaris_codex.playsets.store import find_unreadable, validate_slug
+from stellaris_codex.runtime import bundled_git_path, is_frozen
 from stellaris_codex.utils import atomic_write_json as _atomic_write_json
 from stellaris_codex.utils import slugify_name as _base_slugify_name
 
@@ -120,7 +122,14 @@ class PatchWorkspace:
         return self.root / ".deploy_state.json"
 
     def _require_git(self) -> str:
-        git_exe = shutil.which("git")
+        if is_frozen():
+            bundled = bundled_git_path()
+            git_exe = str(bundled) if bundled is not None else shutil.which("git")
+        else:
+            git_exe = shutil.which("git")
+            if not git_exe:
+                bundled = bundled_git_path()
+                git_exe = str(bundled) if bundled is not None else None
         if not git_exe:
             raise GitUnavailableError(
                 "Git CLI ('git') is not installed or not found on PATH. "
@@ -135,6 +144,9 @@ class PatchWorkspace:
         check: bool = True,
     ) -> subprocess.CompletedProcess[str]:
         git_exe = self._require_git()
+        extra_kwargs: dict[str, Any] = {}
+        if sys.platform == "win32":
+            extra_kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
         proc = subprocess.run(
             [git_exe, "-c", "commit.gpgsign=false", "-c", "core.hooksPath=", *args],
             cwd=self.root,
@@ -143,6 +155,7 @@ class PatchWorkspace:
             encoding="utf-8",
             errors="replace",
             check=False,
+            **extra_kwargs,
         )
         if check and proc.returncode != 0:
             raise GitCommandError(

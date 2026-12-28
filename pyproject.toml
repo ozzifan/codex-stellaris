@@ -22,6 +22,14 @@ dev = [
     "pytest>=8.0",
     "ruff>=0.8",
 ]
+windows = [
+    "pystray>=0.19",
+    "Pillow>=10.0",
+]
+windows-build = [
+    "pyinstaller>=6.0",
+    "packaging>=23",
+]
 
 [project.scripts]
 stellaris-codex = "stellaris_codex.cli:main"

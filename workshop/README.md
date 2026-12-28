@@ -10,6 +10,9 @@ launcher's **Upload Mod** screen.
   existing Workshop item; without it the launcher's upload does not update the
   item. `version` is rewritten by the kit builder.
 - `thumbnail.png`: the Workshop thumbnail.
+- `page-description.txt`: the text of the Workshop page, in Steam's formatting
+  tags. Change it here first, then paste it on Steam (step 8 of the update
+  steps), so the two stay the same.
 - `UPDATE_STEPS.txt`: the steps included in every kit.
 
 The **Draft release** workflow builds a ready-to-copy kit for each release and

@@ -8,6 +8,7 @@ The kit folder gets:
     codex_stellaris_workshop/        descriptor.mod (this version), README.md, thumbnail.png
     codex_stellaris_workshop.mod     the launcher's copy of the descriptor
     STEAM_CHANGE_NOTES.txt           this version's note from docs/steam-changenotes.md
+    STEAM_PAGE_DESCRIPTION.txt       the Workshop page text from workshop/page-description.txt
     UPDATE_STEPS.txt                 how to upload it
 """
 
@@ -23,6 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from draft_release_notes import ROOT, ReleaseError, steam_note  # noqa: E402
 
 MOD_DIR = "codex_stellaris_workshop"
+PAGE_DESCRIPTION_MAX = 8000  # Steam's limit for a Workshop description
 
 
 def _descriptor(version: str, root: Path) -> str:
@@ -37,6 +39,19 @@ def _descriptor(version: str, root: Path) -> str:
     return new
 
 
+def _page_description(root: Path) -> str:
+    path = root / "workshop" / "page-description.txt"
+    text = path.read_text(encoding="utf-8").strip() if path.is_file() else ""
+    if not text:
+        raise ReleaseError("workshop/page-description.txt is missing or empty.")
+    if not text.isascii():
+        raise ReleaseError("workshop/page-description.txt must be plain ASCII (for example ' instead of \u2019).")
+    # Steam counts a line break as two characters, as in the text it returns.
+    if len(text.replace("\n", "\r\n")) > PAGE_DESCRIPTION_MAX:
+        raise ReleaseError(f"workshop/page-description.txt is longer than {PAGE_DESCRIPTION_MAX} characters.")
+    return text
+
+
 def _crlf(text: str) -> bytes:
     return text.replace("\r\n", "\n").replace("\n", "\r\n").encode("ascii")
 
@@ -46,6 +61,7 @@ def build_kit(version: str, out_dir: Path, root: Path = ROOT) -> Path:
         raise ReleaseError(f"{out_dir} is not empty.")
     descriptor = _descriptor(version, root)
     note = steam_note(version, root)
+    page = _page_description(root)
     steps = (root / "workshop" / "UPDATE_STEPS.txt").read_text(encoding="utf-8").replace("{{VERSION}}", version)
 
     mod = out_dir / MOD_DIR
@@ -57,6 +73,7 @@ def build_kit(version: str, out_dir: Path, root: Path = ROOT) -> Path:
         descriptor.rstrip("\n") + f'\npath="mod/{MOD_DIR}"\n', encoding="utf-8", newline="\n"
     )
     (out_dir / "STEAM_CHANGE_NOTES.txt").write_bytes(_crlf(note + "\n"))
+    (out_dir / "STEAM_PAGE_DESCRIPTION.txt").write_bytes(_crlf(page + "\n"))
     (out_dir / "UPDATE_STEPS.txt").write_bytes(_crlf(steps))
     return out_dir
 

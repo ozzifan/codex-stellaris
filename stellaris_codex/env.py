@@ -11,6 +11,7 @@ from typing import Any, Literal
 
 from stellaris_codex.formats.vdf import parse_vdf
 from stellaris_codex.model.types import GameVersionInfo, StellarisPaths
+from stellaris_codex.runtime import is_frozen
 
 STELLARIS_APP_ID = "281990"
 _COMPAT_RE = re.compile(r"^v?(\d+)\.(\d+)")
@@ -119,7 +120,8 @@ def _load_config(config_path: Path | None, errors: list[str], data_root: Path | 
         raw_candidates = [Path.cwd() / "config.json"]
         if data_root is not None:
             raw_candidates.append(data_root / "config.json")
-        raw_candidates.append(Path(__file__).resolve().parent.parent / "config.json")
+        if not is_frozen():
+            raw_candidates.append(Path(__file__).resolve().parent.parent / "config.json")
         seen: set[Path] = set()
         for cand in raw_candidates:
             try:

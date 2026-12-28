@@ -304,6 +304,39 @@ describe("App smoke tests", () => {
     expect(screen.queryByText("Ignored config.json: bad")).not.toBeInTheDocument();
   });
 
+  it("hides the unused data folder notice for good, but not one about another folder", async () => {
+    window.localStorage.clear();
+    const withNotice = (notice: string) =>
+      makeStatus({ paths: { ...makeStatus().paths, errors: ["Ignored config.json: bad", notice], unused_data_notice: notice } });
+    vi.mocked(api.getStatus).mockImplementation(async () => withNotice("C:/old holds Codex data"));
+    const first = render(<App />);
+    expect(await screen.findByText("C:/old holds Codex data")).toBeInTheDocument();
+
+    // It stays when another message appears, and closing it with X does not hide it for good.
+    fireEvent.click(await screen.findByRole("button", { name: /Refresh Steam/i }));
+    expect(await screen.findByText(/Refreshed Steam metadata/i)).toBeInTheDocument();
+    expect(screen.getByText("C:/old holds Codex data")).toBeInTheDocument();
+    for (const button of screen.getAllByRole("button", { name: "Dismiss notification" })) fireEvent.click(button);
+    first.unmount();
+
+    const second = render(<App />);
+    expect(await screen.findByText("C:/old holds Codex data")).toBeInTheDocument();
+    // Real errors do not get the button.
+    fireEvent.click(screen.getByRole("button", { name: "Don't show again" }));
+    expect(screen.queryByText("C:/old holds Codex data")).not.toBeInTheDocument();
+    second.unmount();
+
+    const third = render(<App />);
+    expect(await screen.findByText("Ignored config.json: bad")).toBeInTheDocument();
+    expect(screen.queryByText("C:/old holds Codex data")).not.toBeInTheDocument();
+    third.unmount();
+
+    vi.mocked(api.getStatus).mockImplementation(async () => withNotice("D:/other holds Codex data"));
+    render(<App />);
+    expect(await screen.findByText("D:/other holds Codex data")).toBeInTheDocument();
+    window.localStorage.clear();
+  });
+
   it("keeps an unread error toast when a later action succeeds (SC-508)", async () => {
     vi.mocked(api.getStatus).mockResolvedValue(makeStatus());
     vi.mocked(api.refreshSteam).mockRejectedValueOnce(new ApiError(502, "Steam is down"));

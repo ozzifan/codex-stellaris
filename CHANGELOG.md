@@ -4,6 +4,13 @@ All notable changes to **Codex: Stellaris** will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+- **Windows per-user installer & system-tray launcher (`stellaris_codex/runtime.py`, `stellaris_codex/tray.py`, `packaging/windows/`, `tools/packaging/`, `.github/workflows/release-draft.yml`):** Added a reproducible PyInstaller dual-EXE bundle sharing `_internal/` (`Codex Stellaris.exe` windowed tray launcher and `codex-stellaris.exe` console CLI), SHA-256-verified bundled MinGit (`2.56.1.2`) for Patch Builder, per-user Inno Setup installer (`Codex-Stellaris-<version>-Setup.exe`, leaving `%LOCALAPPDATA%\StellarisCodex` intact on upgrade/uninstall, optional Desktop shortcut and user `PATH` tasks), Windows single-instance mutex handoff via `runtime.json`, UTF-8 rotating file logs at `%LOCALAPPDATA%\StellarisCodex\logs\codex.log`, and a 3-stage `release-draft.yml` workflow (`prepare` → `windows-installer` → `draft`) that automatically builds, smoke-tests, and attaches the installer and `SHA256SUMS.txt` to draft releases.
+
+### Changed
+- **README and Steam Workshop text now lead with the Windows installer (`README.md`, `workshop/`, `tools/release/build_workshop_kit.py`):** The README has a **Quick Start** at the top and step-by-step install instructions, including how to bring data over from a source copy. The Workshop page text is now kept in `workshop/page-description.txt` and included in every Workshop kit.
+- **The "holds Codex data that is not in use" notice can be hidden (`App.tsx`, `cli.py`, `api/state.py`):** It is now amber instead of red and has a **Don't show again** button, for example for players who use both the installed app and a source copy. Closing it with X still hides it only until the page is reloaded, and it comes back if a different folder is involved.
+
 ### Fixed
 - **Random name lists are matched by `key` instead of block type (`formats/clausewitz.py`, `index/cache.py`):** Mods that add their own name lists under `common/random_names` no longer trigger false "Vanilla wins FIOS override" warnings against vanilla `*_name_parts_list` or `*_name_format` blocks. Weighted `*_name_format` blocks are skipped quietly, and `common/random_names/base/` keeps block-name identity. The first re-index after updating rebuilds the layer cache.
 

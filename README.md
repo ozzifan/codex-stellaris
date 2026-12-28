@@ -2,6 +2,14 @@
 
 **Codex: Stellaris** is a local, load-order-aware mod manager and Clausewitz conflict inspector for *Stellaris*. It lets you organize mods into named playsets with Mod Organizer 2–style collapsible section separators, sync your active load order safely to the Paradox Launcher, import Steam Workshop collections, and inspect exact file-level and object-level conflicts across your entire load order.
 
+## Quick Start
+
+**Windows:** Download the file ending in `Setup.exe` from the newest release on the [Releases page](https://github.com/ozzifan/codex-stellaris/releases) (under **Assets**) and run it. You don't need Python, Git or administrator rights. Codex then opens in your web browser. Windows may warn you first, because the installer is not code-signed yet: see [Windows Installer](#windows-installer) for the steps.
+
+**Linux and macOS:** Run it from source with Python 3.11 or newer: see [Source Installation](#source-installation).
+
+This is a beta, so please read the safety notes below before you click **Apply to Paradox**.
+
 > [!IMPORTANT]
 > **Safety Notes Before Writing to Game Files**
 > - **Close Stellaris and Paradox Launcher** before clicking **Apply to Paradox**, **Sync Workshop**, or deploying/undeploying patch mods. The process guard blocks writes (and skips automatic startup/re-index Workshop descriptor sync) when running processes are detected and fails closed if process inspection fails.
@@ -108,15 +116,46 @@ In folders where every block is named after its type (such as `weapon_component_
 
 ## Requirements & Installation
 
+### Windows Installer
+
+For 64-bit Windows. You don't need Python, Node.js, Git or administrator rights.
+
+1. Open the [GitHub Releases](https://github.com/ozzifan/codex-stellaris/releases) page. Under the newest release, open **Assets** and download `Codex-Stellaris-<version>-Setup.exe`. (A release without this file is older than the installer.)
+2. *Optional:* check that the download is intact. Download `SHA256SUMS.txt` too, open PowerShell in your download folder, run the command below, and compare the result with the text in that file (capital and small letters don't matter):
+
+   ```powershell
+   Get-FileHash .\Codex-Stellaris-<version>-Setup.exe -Algorithm SHA256
+   ```
+
+3. Run the Setup file. The installer is not code-signed yet, so Windows may show a "Windows protected your PC" box. If you downloaded the file from the page above, click **More info → Run anyway**.
+4. Choose whether you want a desktop shortcut (on by default) and the `codex-stellaris` command in your user `PATH` (off by default), then finish the setup.
+5. Codex opens in your default browser, and its icon appears near the clock (maybe under the **^** arrow).
+
+If **Smart App Control** is turned on in Windows 11, it can block apps that are not code-signed without offering **Run anyway**. In that case, use the source installation below.
+
+**Good to know**
+
+- **Tray icon:** Right-click it for **Open Codex**, **Open Data Folder**, **View Log**, and **Quit** (which lets a change that is still being saved finish first). Closing the browser tab does not stop Codex. Starting it a second time opens the running copy instead of another server.
+- **Updating:** Quit Codex, then run the newer Setup file. Your data is kept.
+- **Uninstalling:** Use **Settings → Apps → Installed apps**. This removes the app and its shortcuts, but keeps your playsets, patches, records, and logs in `%LOCALAPPDATA%\StellarisCodex`.
+- **Moving from a source copy:** The installed app keeps its own data, so playsets from a source copy don't show up in it by themselves. To bring them over before you make new ones in the installed app, close both, then copy `playsets`, `codex_patches`, `mod_records.json`, and `campaign_records.json` (those that exist) from the source copy's data folder to `%LOCALAPPDATA%\StellarisCodex`. See [Where Codex Keeps Its Data](#where-codex-keeps-its-data).
+- **Where things are:** The app is in `%LOCALAPPDATA%\Programs\Codex Stellaris`, and the log is `%LOCALAPPDATA%\StellarisCodex\logs\codex.log`. MinGit (`2.56.1.2`) is included for Patch Builder.
+
+### Source Installation
+
+For Linux, macOS, development, or if you prefer Python on Windows. You need:
+
 - **Python:** 3.11 or newer
-- **Runtime dependencies** (declared in `pyproject.toml`): `fastapi>=0.115`, `uvicorn>=0.30`, `httpx>=0.27`, `psutil>=5.9`
-- **Dev dependencies** (`[dev]`): `packaging>=23`, `pytest>=8.0`, `ruff>=0.8`
 - **Git:** required for the Patch Builder, which keeps all patches in one local Git repository
 - **Optional (UI development only):** Node.js 20+ and npm (only needed if you modify `web/`)
 
-Install in editable mode from the repository root:
+`pip` installs the rest, as declared in `pyproject.toml`: `fastapi>=0.115`, `uvicorn>=0.30`, `httpx>=0.27`, `psutil>=5.9`, plus `packaging>=23`, `pytest>=8.0`, `ruff>=0.8` for development (`[dev]`).
+
+Download the code, then install it in editable mode:
 
 ```bash
+git clone https://github.com/ozzifan/codex-stellaris.git
+cd codex-stellaris
 pip install -e .
 ```
 
@@ -139,7 +178,9 @@ npm run build
 
 ## Usage
 
-Start **Codex: Stellaris** and open the web UI in your default browser:
+**Installed on Windows:** Open **Codex Stellaris** from the Start menu.
+
+**Installed from source:** Start **Codex: Stellaris** and open the web UI in your default browser:
 
 ```bash
 codex-stellaris
@@ -171,16 +212,20 @@ python -m stellaris_codex
 | `--data-root` | see below | Directory where Codex stores `playsets/`, `mod_records.json` (plus `mod_records.json.lock`), `campaign_records.json`, and `.stellariscodex_cache/` |
 | `--target-version` | `auto` | Override target Stellaris compatibility version (e.g. `4.6` or `auto`) |
 
+The Windows system-tray launcher (`Codex Stellaris.exe`) only accepts `--smoke` for isolated verification and does not expose `--host` or `--allow-host`.
+
 ### Where Codex Keeps Its Data
 
-Codex uses the first of these folders for its playsets, patches, records and cache, and prints the choice at every start:
+Codex uses the first of these folders for its playsets, patches, records, cache, `runtime.json` (active tray server PID/URL), and `logs/` (`logs/codex.log` for the tray launcher), and prints the choice at every start:
 
 1. `--data-root`
 2. The `STELLARIS_DATA_ROOT` environment variable
 3. The folder you start it from, if that folder holds `pyproject.toml` or `config.json` (so starting from a clone of this repository keeps the data in the clone)
 4. One folder per user: `%LOCALAPPDATA%\StellarisCodex` on Windows, `~/Library/Application Support/StellarisCodex` on macOS, `$XDG_DATA_HOME/stellaris-codex` or `~/.local/share/stellaris-codex` on Linux
 
-Earlier versions always used the folder you started from. Codex never moves data. When rule 3 or 4 picked the folder and the other one of the two also holds Codex data, for example because you just added a `config.json`, it says so at the start and in the web UI. Start it with `--data-root <that folder>`, or move the files, to use that data.
+Earlier versions always used the folder you started from. Codex never moves data. When rule 3 or 4 picked the folder and the other one of the two also holds Codex data, for example because you just added a `config.json`, it says so at the start and in the web UI, where **Don't show again** hides the notice in that browser. Start it with `--data-root <that folder>`, or move the files, to use that data.
+
+For installed Windows builds, the install folder (`%LOCALAPPDATA%\Programs\Codex Stellaris`) is not a supported config location — keep `config.json` in `%LOCALAPPDATA%\StellarisCodex`.
 
 ### Configuration & Path Discovery Precedence
 
@@ -209,6 +254,8 @@ Earlier versions always used the folder you started from. Codex never moves data
 ```text
 run.py / stellaris_codex/__main__.py
   ├── cli.py                 # CLI argument parser & Uvicorn launcher
+  ├── runtime.py             # Source vs. frozen (PyInstaller) path & MinGit resolution
+  ├── tray.py                # Windows system-tray launcher, mutex & rotating logs
   ├── env.py                 # Cross-platform path & game version discovery
   ├── model/types.py         # Core dataclasses (ModDescriptor, Playset, ConflictRecord, etc.)
   ├── formats/               # Parsers & sync: descriptor.py, workshop_sync.py, clausewitz.py, localisation.py, vdf.py
@@ -220,6 +267,8 @@ run.py / stellaris_codex/__main__.py
   ├── api/app.py             # FastAPI app, security middleware & SPA static serving
   ├── api/routers/           # REST endpoints
   └── static/                # Pre-built Vite/React/Tailwind production bundle
+packaging/                   # Windows PyInstaller spec & Inno Setup installer script
+tools/packaging/             # Reproducible Windows bundle & installer build script
 web/                         # React + TypeScript + Tailwind frontend source
 tests/                       # Pytest unit and FastAPI integration suite
 ```

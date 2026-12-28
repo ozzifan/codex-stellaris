@@ -852,6 +852,7 @@ class CodexState:
                 "workshop_dir": str(self.paths.workshop_dir) if self.paths.workshop_dir else None,
                 "appworkshop_acf": str(self.paths.appworkshop_acf) if self.paths.appworkshop_acf else None,
                 "errors": list(self.paths.errors),
+                "unused_data_notice": self.paths.unused_data_notice,
             },
             "game_version": asdict(eff_version) if eff_version else None,
             "installed_game_version": asdict(installed_version) if installed_version else None,

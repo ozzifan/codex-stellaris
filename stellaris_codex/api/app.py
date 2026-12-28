@@ -25,6 +25,7 @@ from stellaris_codex.api.state import CodexState, IndexingProgress
 from stellaris_codex.model.types import StellarisPaths
 from stellaris_codex.playsets.paradox_sync import get_paradox_process_status
 from stellaris_codex.playsets.store import DamagedPlaysetFileError
+from stellaris_codex.runtime import bundle_dir, is_frozen
 
 __all__ = [
     "CodexState",
@@ -134,7 +135,11 @@ def create_app(
     _mount_router(app, mod_records.router)
     _mount_router(app, saves.router)
 
-    static_dir = Path(__file__).resolve().parent.parent / "static"
+    static_dir = (
+        bundle_dir() / "stellaris_codex" / "static"
+        if is_frozen()
+        else Path(__file__).resolve().parent.parent / "static"
+    )
     index_html = static_dir / "index.html"
     if index_html.is_file():
         assets_dir = static_dir / "assets"

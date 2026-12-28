@@ -5,6 +5,9 @@ This kit already contains the right descriptor (with remote_file_id, which ties
 the upload to the existing Workshop item 3856599731), the new README and the
 thumbnail. You replace the files and upload. Nothing else needs editing.
 
+BEFORE YOU START: publish the {{VERSION}} release on GitHub first. The Workshop
+page sends people there to download the installer.
+
 1. FIND THE FOLDER THE LAUNCHER REALLY USES.
    Some PCs have two "Paradox Interactive\Stellaris" folders: one in
    C:\Users\<you>\Documents and an old copy in C:\Users\<you>\OneDrive\Documents.
@@ -27,7 +30,7 @@ thumbnail. You replace the files and upload. Nothing else needs editing.
 5. Click UPLOAD MOD and choose the Codex mod. Check that:
      Mod ID     says 3856599731
      Upload to  is Steam Workshop
-   Leave the Description box as it is (it is the current Workshop text).
+   Leave the Description box as it is (step 8 covers the page text).
    Press UPLOAD MOD.
 
 6. On the Workshop item's page, open Change Notes, edit the newest entry and
@@ -37,3 +40,9 @@ thumbnail. You replace the files and upload. Nothing else needs editing.
 
 7. Check the page shows today's "Updated" date. If it does not, the upload did
    not reach Steam: go back to step 1.
+
+8. Compare the page's description with STEAM_PAGE_DESCRIPTION.txt. If they say
+   the same, you are done. If not, open the item's page while signed in to
+   Steam, click "Edit title & description", replace the whole description with
+   the text from the file, and save. Steam may check the item again for a
+   while after this, so skip it when nothing changed.
