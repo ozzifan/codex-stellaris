@@ -717,6 +717,7 @@ def preview_fix_dependencies(
             game_version = state.effective_game_version()
             user_dir = state.paths.user_dir
             workspace = state.workspace
+            write_cache = not state.read_only
 
         reorders = build_whatif_reorders(plan.baseline_enabled_order, plan.plan_enabled_order)
         report = simulate_whatif(
@@ -731,6 +732,7 @@ def preview_fix_dependencies(
             patch_workspace=workspace,
             acyclic_links=acyclic_links,
             digest_cache=state._digest_cache,
+            write_cache=write_cache,
         )
         whatif_summary = dict(report.summary)
         simulated_enabled_order = list(report.simulated_enabled_order)

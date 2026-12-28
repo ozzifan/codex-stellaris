@@ -530,7 +530,8 @@ def materialize_patch_tree(
                 if whole_files.setdefault(relpath, data) != data:
                     raise _shared_path_error(relpath)
             elif entry.tier == "file":
-                if whole_files.setdefault(relpath, entry.content) != entry.content:
+                normalized = entry.content.replace("\r\n", "\n")
+                if whole_files.setdefault(relpath, normalized) != normalized:
                     raise _shared_path_error(relpath)
             else:
                 text_groups.setdefault(relpath, []).append(entry)

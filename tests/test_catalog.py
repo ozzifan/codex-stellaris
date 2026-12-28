@@ -618,8 +618,22 @@ def test_rewrite_inserts_inside_a_block_without_a_free_first_line(block: str):
     from stellaris_codex.catalog.tech_tree import rewrite_tech_block
 
     before = parse_clausewitz_block(block)["tech_x"] or {}
-    after = parse_clausewitz_block(rewrite_tech_block(block, 2, ["tech_y"]))
+    rewritten = rewrite_tech_block(block, 2, ["tech_y"])
+    assert "\n\n" not in rewritten
+    after = parse_clausewitz_block(rewritten)
     assert after == {"tech_x": {**before, "tier": "2", "prerequisites": ["tech_y"]}}
+
+
+def test_rewrite_inserts_tier_and_prerequisites_without_blank_line():
+    from stellaris_codex.catalog.tech_tree import rewrite_tech_block
+
+    rewritten = rewrite_tech_block(
+        "tech_x = { area = physics }\n",
+        new_tier=2,
+        new_prerequisites=["tech_y"],
+    )
+    assert "\n\n" not in rewritten
+    assert rewritten == 'tech_x = {\n\ttier = 2\n\tprerequisites = { "tech_y" }\n area = physics }\n'
 
 
 def test_rewrite_replaces_an_inline_math_tier_whole():

@@ -9,7 +9,6 @@ interface LauncherPlaysetDialogProps {
   onClose: () => void;
 }
 
-const TITLE = "Use the existing launcher playset?";
 const CHOICE_CLASS =
   "block w-full rounded-lg border border-slate-700 bg-slate-950/60 px-3 py-2.5 text-left hover:border-cyan-500/50 hover:bg-slate-800";
 
@@ -27,17 +26,23 @@ export function LauncherPlaysetDialog({
   onChoose,
   onClose,
 }: LauncherPlaysetDialogProps) {
+  const isPlural = matches.length > 1;
+  const title = isPlural
+    ? "Use an existing launcher playset?"
+    : "Use the existing launcher playset?";
+
   return (
     <ModalShell
-      ariaLabel={TITLE}
+      ariaLabel={title}
       onClose={onClose}
       panelClassName="flex max-h-[88vh] w-full max-w-lg flex-col rounded-xl border border-slate-700 bg-slate-900 shadow-2xl"
     >
       <div className="space-y-3 overflow-y-auto p-5 text-xs text-slate-300">
-        <h2 className="text-sm font-semibold text-slate-100">{TITLE}</h2>
+        <h2 className="text-sm font-semibold text-slate-100">{title}</h2>
         <p>
-          The Paradox Launcher already has a playset named "{playsetName}". Codex does not know
-          whether it created it.
+          {isPlural
+            ? `The Paradox Launcher already has ${matches.length} playsets named "${playsetName}". Codex does not know whether it created them.`
+            : `The Paradox Launcher already has a playset named "${playsetName}". Codex does not know whether it created it.`}
         </p>
         {matches.map((match) => (
           <button
@@ -55,7 +60,9 @@ export function LauncherPlaysetDialog({
         <button type="button" onClick={() => onChoose("new")} className={CHOICE_CLASS}>
           <span className="block font-medium text-slate-100">Create a separate playset</span>
           <span className="mt-0.5 block text-[11px] text-slate-400">
-            Leaves the existing one alone. The launcher will list two playsets with this name.
+            {isPlural
+              ? `Leaves the existing ones alone. The launcher will list ${matches.length + 1} playsets with this name.`
+              : "Leaves the existing one alone. The launcher will list two playsets with this name."}
           </span>
         </button>
       </div>

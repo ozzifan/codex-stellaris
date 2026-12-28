@@ -467,6 +467,13 @@ def test_file_tier_path_shared_with_different_content_is_rejected(tmp_path: Path
     assert materialize_patch_tree(tmp_path, "p", same) == [rel]
     assert (tmp_path / "mod_tree" / rel).read_bytes() == b"b_1 = { }\n"
 
+    same_crlf_lf = [
+        _file_entry(rel, "b_1 = {\r\n\tcost = 1\r\n}\r\n", "f1"),
+        _file_entry(rel, "b_1 = {\n\tcost = 1\n}\n", "f2"),
+    ]
+    assert materialize_patch_tree(tmp_path, "p", same_crlf_lf) == [rel]
+    assert (tmp_path / "mod_tree" / rel).read_bytes() == b"b_1 = {\n\tcost = 1\n}\n"
+
     obj = PatchEntry(
         entry_id="o1",
         tier="object",

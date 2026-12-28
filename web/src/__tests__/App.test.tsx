@@ -5,10 +5,13 @@ import { api, ApiError } from "../api/client";
 import type {
   AutoDisabledPatchDto,
   BaselineReport,
+  CandidateScore,
+  CandidatesReport,
   ConflictRecordDto,
   ModSummary,
   PatchSummary,
   PlaysetDetail,
+  PlaysetItemDto,
   ScriptImpactReportDto,
   StatusResponse,
   TechTreeResponse,
@@ -55,6 +58,8 @@ vi.mock("../api/client", () => {
       listPlaysetSnapshots: vi.fn(),
       restorePlaysetSnapshot: vi.fn(),
       fetchValidateBaseline: vi.fn(),
+      fetchValidateCandidates: vi.fn(),
+      scanValidateCandidates: vi.fn(),
       listConflicts: vi.fn(),
       acceptConflicts: vi.fn(),
       unacceptConflicts: vi.fn(),
@@ -242,6 +247,13 @@ describe("App smoke tests", () => {
     vi.mocked(api.getModDetail).mockResolvedValue(SAMPLE_MOD);
     vi.mocked(api.listPatches).mockResolvedValue({ patches: [] });
     vi.mocked(api.fetchValidateBaseline).mockResolvedValue(SAMPLE_BASELINE);
+    vi.mocked(api.fetchValidateCandidates).mockResolvedValue({
+      scanned: false,
+      total_candidates: 0,
+      scanned_count: 0,
+      tier_counts: { Blocked: 0, Conflict: 0, Caution: 0, Clean: 0 },
+      items: [],
+    });
     vi.mocked(api.listConflicts).mockResolvedValue({
       total: 0,
       limit: 50,
@@ -302,6 +314,39 @@ describe("App smoke tests", () => {
     fireEvent.click(await screen.findByRole("button", { name: /Refresh Steam/i }));
     expect(await screen.findByText(/Refreshed Steam metadata/i)).toBeInTheDocument();
     expect(screen.queryByText("Ignored config.json: bad")).not.toBeInTheDocument();
+  });
+
+  it("does not re-show dismissed paths.errors warnings when a new warning appears, but re-shows if cleared and returning", async () => {
+    let errors = ["Warning A"];
+    vi.mocked(api.getStatus).mockImplementation(async () =>
+      makeStatus({ paths: { ...makeStatus().paths, errors: [...errors] } }),
+    );
+    render(<App />);
+    expect(await screen.findByText("Warning A")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss notification" }));
+    expect(screen.queryByText("Warning A")).not.toBeInTheDocument();
+
+    // New warning appears alongside Warning A -> only Warning B is shown
+    errors = ["Warning A", "Warning B"];
+    fireEvent.click(screen.getByRole("button", { name: /Refresh Steam/i }));
+    expect(await screen.findByText("Warning B")).toBeInTheDocument();
+    expect(screen.queryByText("Warning A")).not.toBeInTheDocument();
+
+    for (const button of screen.getAllByRole("button", { name: "Dismiss notification" })) {
+      fireEvent.click(button);
+    }
+
+    // Warning A disappears completely
+    errors = [];
+    fireEvent.click(screen.getByRole("button", { name: /Refresh Steam/i }));
+    expect(await screen.findByText(/Refreshed Steam metadata/i)).toBeInTheDocument();
+    expect(screen.queryByText("Warning A")).not.toBeInTheDocument();
+
+    // Warning A returns later -> re-shown
+    errors = ["Warning A"];
+    fireEvent.click(screen.getByRole("button", { name: /Refresh Steam/i }));
+    expect(await screen.findByText("Warning A")).toBeInTheDocument();
   });
 
   it("hides the unused data folder notice for good, but not one about another folder", async () => {
@@ -735,21 +780,32 @@ describe("App smoke tests", () => {
       ],
     };
 
-    async function applyAndAsk() {
+    async function applyAndAsk(
+      matches = asking.launcher_matches,
+      expectedTitle = "Use an existing launcher playset?",
+    ) {
       vi.mocked(api.getStatus).mockResolvedValue(makeStatus());
       vi.mocked(api.applyPlayset).mockReset();
-      vi.mocked(api.applyPlayset).mockResolvedValueOnce(asking).mockResolvedValueOnce(applied);
+      vi.mocked(api.applyPlayset)
+        .mockResolvedValueOnce({ ...asking, launcher_matches: matches })
+        .mockResolvedValueOnce(applied);
       render(<App />);
       await screen.findByText("Alpha Mod");
       const button = screen.getAllByRole("button", { name: /Apply/i })[0];
       await waitFor(() => expect(button).not.toBeDisabled());
       fireEvent.click(button);
-      return screen.findByRole("dialog", { name: "Use the existing launcher playset?" });
+      return screen.findByRole("dialog", { name: expectedTitle });
     }
 
-    it("offers every match, without a success message or an invalid date", async () => {
+    it("offers every match with plural copy, without a success message or an invalid date", async () => {
       const dialog = await applyAndAsk();
-      expect(dialog).toHaveTextContent(`already has a playset named "${SAMPLE_PLAYSET.name}"`);
+      expect(within(dialog).getByRole("heading", { name: "Use an existing launcher playset?" })).toBeInTheDocument();
+      expect(dialog).toHaveTextContent(
+        `The Paradox Launcher already has 3 playsets named "${SAMPLE_PLAYSET.name}". Codex does not know whether it created them.`,
+      );
+      expect(dialog).toHaveTextContent(
+        "Leaves the existing ones alone. The launcher will list 4 playsets with this name.",
+      );
       const date = new Date(1700000000000).toLocaleDateString(undefined, { dateStyle: "medium" });
       const labels = within(dialog)
         .getAllByRole("button", { name: /^Use existing/ })
@@ -758,6 +814,20 @@ describe("App smoke tests", () => {
       expect(labels[1]).toMatch(/^Use existing: 1 modReplaces/);
       expect(labels[2]).toMatch(/^Use existing: 0 modsReplaces/);
       expect(screen.queryByText(/enabled mod\(s\) to Paradox Launcher/)).not.toBeInTheDocument();
+    });
+
+    it("uses singular title, body, and button copy when matches.length === 1", async () => {
+      const dialog = await applyAndAsk(
+        [{ id: "ps-1", mod_count: 12, created_on: null }],
+        "Use the existing launcher playset?",
+      );
+      expect(within(dialog).getByRole("heading", { name: "Use the existing launcher playset?" })).toBeInTheDocument();
+      expect(dialog).toHaveTextContent(
+        `The Paradox Launcher already has a playset named "${SAMPLE_PLAYSET.name}". Codex does not know whether it created it.`,
+      );
+      expect(dialog).toHaveTextContent(
+        "Leaves the existing one alone. The launcher will list two playsets with this name.",
+      );
     });
 
     it.each([
@@ -1741,6 +1811,13 @@ describe("Return-to-Origin tab navigation & auto-return", () => {
     vi.mocked(api.getModDetail).mockResolvedValue(SAMPLE_MOD);
     vi.mocked(api.listPatches).mockResolvedValue({ patches: [SAMPLE_PATCH] });
     vi.mocked(api.fetchValidateBaseline).mockResolvedValue(SAMPLE_BASELINE);
+    vi.mocked(api.fetchValidateCandidates).mockResolvedValue({
+      scanned: false,
+      total_candidates: 0,
+      scanned_count: 0,
+      tier_counts: { Blocked: 0, Conflict: 0, Caution: 0, Clean: 0 },
+      items: [],
+    });
     vi.mocked(api.fetchScriptImpact).mockResolvedValue(SCRIPT_IMPACT_REPORT);
     vi.mocked(api.getCatalogCategories).mockResolvedValue({ categories: [] });
     vi.mocked(api.getCatalogEntries).mockResolvedValue({
@@ -2384,6 +2461,13 @@ describe("Simple/Advanced UI mode", () => {
     vi.mocked(api.listPatches).mockResolvedValue({ patches: [] });
     vi.mocked(api.getPatch).mockResolvedValue(SIMPLE_PATCH_DETAIL);
     vi.mocked(api.fetchValidateBaseline).mockResolvedValue(SAMPLE_BASELINE);
+    vi.mocked(api.fetchValidateCandidates).mockResolvedValue({
+      scanned: false,
+      total_candidates: 0,
+      scanned_count: 0,
+      tier_counts: { Blocked: 0, Conflict: 0, Caution: 0, Clean: 0 },
+      items: [],
+    });
     vi.mocked(api.listConflicts).mockResolvedValue({
       total: 0,
       limit: 50,
@@ -3549,6 +3633,352 @@ describe("Simple/Advanced UI mode", () => {
       expect(toast).toHaveTextContent(
         'Disabled patch "My Patch" (missing source mod: Alpha Mod).',
       );
+    });
+  });
+
+  describe("Disabled-Mod Triage Enable with Undo", () => {
+    beforeEach(() => {
+      seedAdvancedMode();
+    });
+
+    const BETA_MOD: ModSummary = {
+      ...SAMPLE_MOD,
+      registry_id: "mod_2",
+      name: "Beta Mod",
+      remote_file_id: "22222",
+    };
+    const GAMMA_MOD: ModSummary = {
+      ...SAMPLE_MOD,
+      registry_id: "mod_3",
+      name: "Gamma Mod",
+      remote_file_id: "33333",
+    };
+    const PATCH_ID = "mod/codex_patch_auto.mod";
+    const AUTO_PATCH_MOD: ModSummary = {
+      ...SAMPLE_MOD,
+      registry_id: PATCH_ID,
+      name: "Auto Patch",
+      remote_file_id: null,
+    };
+
+    function makeCandidate(registryId: string, name: string, inPlayset: boolean): CandidateScore {
+      return {
+        registry_id: registryId,
+        name,
+        risk_tier: "Clean",
+        reasons: [],
+        mod_file_conflicts: 0,
+        mod_object_conflicts: 0,
+        asset_conflicts: 0,
+        vanilla_overrides: 0,
+        missing_dependencies: [],
+        disabled_dependencies: [],
+        supported_version: "3.14.*",
+        version_detail: "compatible",
+        confirmed_for_game: false,
+        confirmed_snippet: "",
+        author_warning: false,
+        warning_snippet: "",
+        steam_delisted: false,
+        steam_updated_at: null,
+        is_outdated: false,
+        in_playset: inPlayset,
+      };
+    }
+
+    function makeCandidates(items: CandidateScore[]): CandidatesReport {
+      return {
+        scanned: true,
+        total_candidates: items.length,
+        scanned_count: items.length,
+        tier_counts: { Blocked: 0, Conflict: 0, Caution: 0, Clean: items.length },
+        items,
+      };
+    }
+
+    it("enables disabled in-playset mods in place, appends unlisted mods with color: null, and saves via PUT", async () => {
+      const sepItem = {
+        type: "separator" as const,
+        registry_id: null,
+        enabled: true,
+        note: "",
+        id: "sep_1",
+        title: "Core",
+        collapsed: false,
+        color: null,
+      };
+      const initialPlayset: PlaysetDetail = {
+        ...SAMPLE_PLAYSET,
+        items: [
+          { type: "mod", registry_id: "mod_1", enabled: true, note: "", id: null, title: null, collapsed: false, color: null },
+          { type: "mod", registry_id: "mod_2", enabled: false, note: "keep-note", id: null, title: null, collapsed: false, color: "#123456" },
+          sepItem,
+        ],
+      };
+      const expectedItems: PlaysetItemDto[] = [
+        initialPlayset.items[0],
+        { ...initialPlayset.items[1], enabled: true },
+        sepItem,
+        { type: "mod", registry_id: "mod_3", enabled: true, note: "", id: null, title: null, collapsed: false, color: null },
+      ];
+      const savedPlayset: PlaysetDetail = { ...initialPlayset, items: expectedItems };
+
+      vi.mocked(api.getStatus).mockResolvedValue(makeStatus());
+      vi.mocked(api.listMods).mockResolvedValue({ mods: [SAMPLE_MOD, BETA_MOD, GAMMA_MOD] });
+      vi.mocked(api.getPlayset).mockResolvedValueOnce(initialPlayset).mockResolvedValue(savedPlayset);
+      vi.mocked(api.fetchValidateCandidates).mockResolvedValue(
+        makeCandidates([
+          makeCandidate("mod_2", "Beta Mod", true),
+          makeCandidate("mod_3", "Gamma Mod", false),
+        ]),
+      );
+      vi.mocked(api.scanValidateCandidates).mockResolvedValue(makeCandidates([]));
+      vi.mocked(api.updatePlayset).mockResolvedValue(savedPlayset);
+
+      render(<App />);
+      expect(await screen.findByText("Alpha Mod")).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("tab", { name: /Validate/i }));
+      fireEvent.click(await screen.findByRole("button", { name: /Disabled-Mod Triage/i }));
+      fireEvent.click(await screen.findByRole("checkbox", { name: "Select Beta Mod for What-If simulation" }));
+      fireEvent.click(screen.getByRole("checkbox", { name: "Select Gamma Mod for What-If simulation" }));
+
+      fireEvent.click(screen.getByRole("button", { name: "Enable Selected (2)" }));
+
+      await waitFor(() =>
+        expect(api.updatePlayset).toHaveBeenCalledWith("default", { items: expectedItems }),
+      );
+    });
+
+    it("shows an error toast on concurrent/superseded !res.ok and ignores synchronous double-click", async () => {
+      const initialPlayset: PlaysetDetail = {
+        ...SAMPLE_PLAYSET,
+        items: [
+          { type: "mod", registry_id: "mod_1", enabled: true, note: "", id: null, title: null, collapsed: false, color: null },
+          { type: "mod", registry_id: "mod_2", enabled: false, note: "", id: null, title: null, collapsed: false, color: null },
+        ],
+      };
+      const afterAlphaToggle: PlaysetDetail = {
+        ...initialPlayset,
+        items: [
+          { ...initialPlayset.items[0], enabled: false },
+          initialPlayset.items[1],
+        ],
+      };
+
+      let resolveEnablePut!: (val: PlaysetDetail) => void;
+      vi.mocked(api.getStatus).mockResolvedValue(makeStatus());
+      vi.mocked(api.listMods).mockResolvedValue({ mods: [SAMPLE_MOD, BETA_MOD] });
+      vi.mocked(api.getPlayset).mockResolvedValueOnce(initialPlayset).mockResolvedValue(afterAlphaToggle);
+      vi.mocked(api.fetchValidateCandidates).mockResolvedValue(
+        makeCandidates([makeCandidate("mod_2", "Beta Mod", true)]),
+      );
+      vi.mocked(api.updatePlayset)
+        .mockImplementationOnce(
+          () => new Promise<PlaysetDetail>((resolve) => { resolveEnablePut = resolve; }),
+        )
+        .mockResolvedValue(afterAlphaToggle);
+
+      render(<App />);
+      expect(await screen.findByText("Alpha Mod")).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("tab", { name: /Validate/i }));
+      fireEvent.click(await screen.findByRole("button", { name: /Disabled-Mod Triage/i }));
+      const enableBtn = await screen.findByRole("button", { name: /^Enable$/i });
+
+      // Synchronous double-click sends only one PUT
+      fireEvent.click(enableBtn);
+      fireEvent.click(enableBtn);
+      expect(api.updatePlayset).toHaveBeenCalledTimes(1);
+
+      // Supersede with a newer Load Order update while first PUT is pending
+      fireEvent.click(screen.getByRole("tab", { name: /Load Order/i }));
+      fireEvent.click(await screen.findByLabelText("Enable Alpha Mod"));
+      await waitFor(() => expect(api.updatePlayset).toHaveBeenCalledTimes(2));
+
+      resolveEnablePut({
+        ...initialPlayset,
+        items: [initialPlayset.items[0], { ...initialPlayset.items[1], enabled: true }],
+      });
+
+      const toast = await screen.findByRole("status");
+      expect(toast).toHaveTextContent("Update was superseded by a newer change.");
+      expect(toast.className).toContain("rose");
+    });
+
+    it("shows exactly one role=status toast combining link-move summary, auto-disable warning, and Undo; rejects Undo after playset switch", async () => {
+      const initialPlayset: PlaysetDetail = {
+        ...SAMPLE_PLAYSET,
+        items: [
+          { type: "mod", registry_id: "mod_1", enabled: true, note: "", id: null, title: null, collapsed: false, color: null },
+          { type: "mod", registry_id: "mod_2", enabled: false, note: "", id: null, title: null, collapsed: false, color: null },
+          { type: "mod", registry_id: PATCH_ID, enabled: true, note: "", id: null, title: null, collapsed: false, color: null },
+        ],
+      };
+      const afterEnablePlayset: PlaysetDetail = {
+        ...initialPlayset,
+        items: [
+          initialPlayset.items[0],
+          { ...initialPlayset.items[1], enabled: true },
+          { ...initialPlayset.items[2], enabled: false },
+          { type: "mod", registry_id: "mod_3", enabled: true, note: "", id: null, title: null, collapsed: false, color: null },
+        ],
+      };
+      const autoDisabledPatch: AutoDisabledPatchDto = {
+        slug: "auto",
+        name: "Auto Patch",
+        registry_id: PATCH_ID,
+        missing_source_ids: ["mod_x"],
+        missing_source_names: ["Missing X"],
+        active_source_ids: [],
+        active_source_names: [],
+      };
+      const altPlayset: PlaysetDetail = {
+        slug: "alt-pack",
+        name: "Alt Pack",
+        source: "manual",
+        updated_at: "2026-12-28T00:00:00Z",
+        items: [{ type: "mod", registry_id: "mod_1", enabled: true, note: "", id: null, title: null, collapsed: false, color: null }],
+      };
+
+      vi.mocked(api.getStatus).mockResolvedValue(makeStatus());
+      vi.mocked(api.listMods).mockResolvedValue({ mods: [SAMPLE_MOD, BETA_MOD, GAMMA_MOD, AUTO_PATCH_MOD] });
+      vi.mocked(api.listPlaysets).mockResolvedValue({
+        active_slug: "default",
+        playsets: [
+          { slug: "default", name: "Default Playset", source: "manual", updated_at: "2026-12-15T00:00:00Z", mod_count: 3, enabled_count: 2 },
+          { slug: "alt-pack", name: "Alt Pack", source: "manual", updated_at: "2026-12-28T00:00:00Z", mod_count: 1, enabled_count: 1 },
+        ],
+      });
+      vi.mocked(api.getPlayset)
+        .mockResolvedValueOnce(initialPlayset)
+        .mockResolvedValueOnce(afterEnablePlayset)
+        .mockResolvedValueOnce(initialPlayset)
+        .mockResolvedValue(altPlayset);
+      vi.mocked(api.activatePlayset).mockResolvedValue({ active_slug: "alt-pack", name: "Alt Pack" });
+      vi.mocked(api.fetchValidateCandidates).mockResolvedValue(
+        makeCandidates([
+          makeCandidate("mod_2", "Beta Mod", true),
+          makeCandidate("mod_3", "Gamma Mod", false),
+        ]),
+      );
+      vi.mocked(api.scanValidateCandidates).mockResolvedValue(makeCandidates([]));
+      vi.mocked(api.updatePlayset)
+        .mockResolvedValueOnce({
+          ...afterEnablePlayset,
+          link_moves: [
+            {
+              registry_id: "mod_3",
+              mod_name: "Gamma Mod",
+              anchor_registry_id: "mod_1",
+              anchor_mod_name: "Alpha Mod",
+              from_pos: 2,
+              to_pos: 1,
+            },
+          ],
+          auto_disabled_patches: [autoDisabledPatch],
+        })
+        .mockResolvedValueOnce(initialPlayset);
+
+      render(<App />);
+      expect(await screen.findByText("Alpha Mod")).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("tab", { name: /Validate/i }));
+      fireEvent.click(await screen.findByRole("button", { name: /Disabled-Mod Triage/i }));
+      fireEvent.click(await screen.findByRole("checkbox", { name: "Select Beta Mod for What-If simulation" }));
+      fireEvent.click(screen.getByRole("checkbox", { name: "Select Gamma Mod for What-If simulation" }));
+      fireEvent.click(screen.getByRole("button", { name: "Enable Selected (2)" }));
+
+      const undoBtn = await screen.findByRole("button", { name: "Undo" });
+      const toasts = screen.getAllByRole("status");
+      expect(toasts).toHaveLength(1);
+      expect(toasts[0]).toHaveTextContent('Enabled 2 mods in "Default Playset".');
+      expect(toasts[0]).toHaveTextContent("Moved Gamma Mod below Alpha Mod (linked)");
+      expect(toasts[0]).toHaveTextContent('Disabled patch "Auto Patch" (missing source mod: Missing X).');
+      expect(within(toasts[0]).getByRole("button", { name: "Undo" })).toBeInTheDocument();
+
+      // Clicking Undo disables flipped mod_2, removes appended mod_3, and re-enables auto-disabled patch
+      fireEvent.click(undoBtn);
+      await waitFor(() => expect(api.updatePlayset).toHaveBeenCalledTimes(2));
+      expect(api.updatePlayset).toHaveBeenNthCalledWith(2, "default", {
+        items: initialPlayset.items,
+        explicitly_enabled_patch_ids: [PATCH_ID],
+      });
+    });
+
+    it("rejects Undo with an error toast after the active playset slug changes", async () => {
+      const initialPlayset: PlaysetDetail = {
+        ...SAMPLE_PLAYSET,
+        items: [
+          { type: "mod", registry_id: "mod_1", enabled: true, note: "", id: null, title: null, collapsed: false, color: null },
+          { type: "mod", registry_id: "mod_2", enabled: false, note: "", id: null, title: null, collapsed: false, color: null },
+        ],
+      };
+      const enabledPlayset: PlaysetDetail = {
+        ...initialPlayset,
+        items: [
+          initialPlayset.items[0],
+          { ...initialPlayset.items[1], enabled: true },
+        ],
+      };
+      const altPlayset: PlaysetDetail = {
+        slug: "alt-pack",
+        name: "Alt Pack",
+        source: "manual",
+        updated_at: "2026-12-28T00:00:00Z",
+        items: [
+          { type: "mod", registry_id: "mod_1", enabled: true, note: "", id: null, title: null, collapsed: false, color: null },
+        ],
+      };
+
+      let currentSlug = "default";
+      vi.mocked(api.getStatus).mockImplementation(async () =>
+        makeStatus({
+          active_playset_slug: currentSlug,
+          active_playset_name: currentSlug === "alt-pack" ? "Alt Pack" : "Default Playset",
+        }),
+      );
+      vi.mocked(api.listMods).mockResolvedValue({ mods: [SAMPLE_MOD, BETA_MOD] });
+      vi.mocked(api.listPlaysets).mockImplementation(async () => ({
+        active_slug: currentSlug,
+        playsets: [
+          { slug: "default", name: "Default Playset", source: "manual", updated_at: "2026-12-15T00:00:00Z", mod_count: 2, enabled_count: 1 },
+          { slug: "alt-pack", name: "Alt Pack", source: "manual", updated_at: "2026-12-28T00:00:00Z", mod_count: 1, enabled_count: 1 },
+        ],
+      }));
+      vi.mocked(api.getPlayset).mockImplementation(async (slug) =>
+        slug === "alt-pack" ? altPlayset : enabledPlayset,
+      );
+      vi.mocked(api.getPlayset).mockResolvedValueOnce(initialPlayset);
+      vi.mocked(api.activatePlayset).mockImplementation(async (slug) => {
+        currentSlug = slug;
+        return { active_slug: slug, name: "Alt Pack" };
+      });
+      vi.mocked(api.fetchValidateCandidates).mockResolvedValue(
+        makeCandidates([makeCandidate("mod_2", "Beta Mod", true)]),
+      );
+      vi.mocked(api.scanValidateCandidates).mockResolvedValue(makeCandidates([]));
+      vi.mocked(api.updatePlayset).mockResolvedValueOnce(enabledPlayset);
+
+      render(<App />);
+      expect(await screen.findByText("Alpha Mod")).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("tab", { name: /Validate/i }));
+      fireEvent.click(await screen.findByRole("button", { name: /Disabled-Mod Triage/i }));
+      fireEvent.click(await screen.findByRole("button", { name: /^Enable$/i }));
+
+      const undoBtn = await screen.findByRole("button", { name: "Undo" });
+      expect(api.updatePlayset).toHaveBeenCalledTimes(1);
+
+      fireEvent.change(screen.getByLabelText("Active Playset"), { target: { value: "alt-pack" } });
+      await waitFor(() => expect(api.activatePlayset).toHaveBeenCalledWith("alt-pack"));
+      await waitFor(() => expect(api.getPlayset).toHaveBeenCalledWith("alt-pack"));
+      await waitFor(() => expect(screen.getByLabelText("Active Playset")).toHaveValue("alt-pack"));
+
+      fireEvent.click(undoBtn);
+      const errToast = await screen.findByRole("status");
+      expect(errToast).toHaveTextContent("Cannot undo: active playset has changed.");
+      expect(api.updatePlayset).toHaveBeenCalledTimes(1);
     });
   });
 });

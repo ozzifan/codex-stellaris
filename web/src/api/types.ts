@@ -1127,7 +1127,7 @@ export interface ToastAction {
 }
 
 export type DisableModResult =
-  | { ok: true; autoDisabledPatches?: AutoDisabledPatchDto[] }
+  | { ok: true; autoDisabledPatches?: AutoDisabledPatchDto[]; linkMoves?: LinkMoveDto[] }
   | { ok: false; error: string; autoDisabledPatches?: AutoDisabledPatchDto[] };
 
 export type ScriptDocCtx = "effect" | "trigger";

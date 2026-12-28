@@ -3,6 +3,8 @@ import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, ApiError } from "../api/client";
 import type {
+  CandidateScore,
+  CandidatesReport,
   ConflictRecordDto,
   MergePreviewResponse,
   ModSummary,
@@ -65,6 +67,8 @@ vi.mock("../api/client", () => {
       previewFixDependencies: vi.fn(),
       applyFixDependencies: vi.fn(),
       runWhatIfSimulation: vi.fn(),
+      fetchValidateCandidates: vi.fn(),
+      scanValidateCandidates: vi.fn(),
       openSteamWorkshop: vi.fn(),
     },
   };
@@ -97,6 +101,13 @@ describe("Views smoke tests", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     window.history.replaceState({}, "", "/");
+    vi.mocked(api.fetchValidateCandidates).mockResolvedValue({
+      scanned: false,
+      total_candidates: 0,
+      scanned_count: 0,
+      tier_counts: { Blocked: 0, Conflict: 0, Caution: 0, Clean: 0 },
+      items: [],
+    });
   });
 
   afterEach(() => {
@@ -2452,5 +2463,379 @@ describe("Views smoke tests", () => {
     finish(report);
     expect(await screen.findByRole("button", { name: /Run Simulation/i })).toBeEnabled();
     expect(screen.queryByRole("button", { name: /Apply Simulation to Playset/i })).not.toBeInTheDocument();
+  });
+
+  describe("ValidateView Disabled-Mod Triage UX", () => {
+    const basePlayset: PlaysetDetail = {
+      slug: "default",
+      name: "Default",
+      source: "manual",
+      updated_at: "2026-12-28T00:00:00Z",
+      items: [
+        { type: "mod", registry_id: "mod/enabled.mod", enabled: true, note: "", id: null, title: null, collapsed: false, color: null },
+        { type: "mod", registry_id: "mod/disabled_a.mod", enabled: false, note: "", id: null, title: null, collapsed: false, color: null },
+      ],
+    };
+
+    function makeCandidate(overrides: Partial<CandidateScore> = {}): CandidateScore {
+      return {
+        registry_id: "mod/disabled_a.mod",
+        name: "Disabled Mod A",
+        risk_tier: "Caution",
+        reasons: ["Minor overlap"],
+        mod_file_conflicts: 0,
+        mod_object_conflicts: 1,
+        asset_conflicts: 0,
+        vanilla_overrides: 0,
+        missing_dependencies: [],
+        disabled_dependencies: [],
+        supported_version: "3.14.*",
+        version_detail: "compatible",
+        confirmed_for_game: false,
+        confirmed_snippet: "",
+        author_warning: false,
+        warning_snippet: "",
+        steam_delisted: false,
+        steam_updated_at: null,
+        is_outdated: false,
+        in_playset: true,
+        ...overrides,
+      };
+    }
+
+    function makeReport(
+      items: CandidateScore[],
+      overrides: Partial<CandidatesReport> = {},
+    ): CandidatesReport {
+      const tier_counts = { Blocked: 0, Conflict: 0, Caution: 0, Clean: 0 };
+      for (const item of items) {
+        tier_counts[item.risk_tier] += 1;
+      }
+      return {
+        scanned: true,
+        total_candidates: items.length,
+        scanned_count: items.length,
+        tier_counts,
+        items,
+        ...overrides,
+      };
+    }
+
+    function renderTriage(props: Partial<React.ComponentProps<typeof ValidateView>> = {}) {
+      return render(
+        <ValidateView
+          activePlayset={basePlayset}
+          mods={SAMPLE_MODS}
+          baselineReport={null}
+          baselineLoading={false}
+          busyAction={null}
+          onRefreshBaseline={vi.fn()}
+          onInspectMod={vi.fn()}
+          onJumpToConflicts={vi.fn()}
+          onJumpToPatchBuilder={vi.fn()}
+          onRefreshSteam={vi.fn().mockResolvedValue(undefined)}
+          onApplySimulatedOrder={vi.fn().mockResolvedValue(true)}
+          onEnableMods={vi.fn().mockResolvedValue(true)}
+          subTab="triage"
+          {...props}
+        />,
+      );
+    }
+
+    it("inspects mod on card click or Enter, calls once on title click, and ignores checkbox toggle", async () => {
+      const onInspectMod = vi.fn();
+      vi.mocked(api.fetchValidateCandidates).mockResolvedValue(makeReport([makeCandidate()]));
+
+      renderTriage({ onInspectMod });
+      const titleBtn = await screen.findByRole("button", { name: "Disabled Mod A" });
+      const card = titleBtn.closest<HTMLElement>("[tabindex='0']")!;
+
+      // Clicking body of card inspects
+      fireEvent.click(screen.getByText("Minor overlap"));
+      expect(onInspectMod).toHaveBeenCalledTimes(1);
+      expect(onInspectMod).toHaveBeenLastCalledWith("mod/disabled_a.mod");
+
+      // Pressing Enter on the card itself inspects, while Enter on a child button does not trigger card handler
+      fireEvent.keyDown(titleBtn, { key: "Enter" });
+      expect(onInspectMod).toHaveBeenCalledTimes(1);
+      fireEvent.keyDown(card, { key: "Enter" });
+      expect(onInspectMod).toHaveBeenCalledTimes(2);
+
+      // Clicking the title calls onInspectMod exactly once (stopPropagation prevents double call)
+      fireEvent.click(titleBtn);
+      expect(onInspectMod).toHaveBeenCalledTimes(3);
+
+      // Toggling the What-If checkbox must not inspect the mod
+      const checkbox = screen.getByRole("checkbox", {
+        name: "Select Disabled Mod A for What-If simulation",
+      });
+      fireEvent.click(checkbox);
+      expect(checkbox).toBeChecked();
+      expect(onInspectMod).toHaveBeenCalledTimes(3);
+    });
+
+    it("per-card Enable calls onEnableMods([id]) without inspecting and disables with tooltips when missing on disk or without activePlayset", async () => {
+      const onInspectMod = vi.fn();
+      const onEnableMods = vi.fn().mockResolvedValue(true);
+      const valid = makeCandidate({ registry_id: "mod/disabled_a.mod", name: "Valid Mod" });
+      const missing = makeCandidate({
+        registry_id: "mod/missing.mod",
+        name: "Missing Mod",
+        reasons: ["Mod files missing on disk"],
+      });
+      vi.mocked(api.fetchValidateCandidates).mockResolvedValue(makeReport([valid, missing]));
+
+      const { rerender } = renderTriage({ onInspectMod, onEnableMods });
+      await screen.findByRole("button", { name: "Valid Mod" });
+
+      const enableButtons = screen.getAllByRole("button", { name: /^Enable$/i });
+      expect(enableButtons).toHaveLength(2);
+      expect(enableButtons[0]).toBeEnabled();
+      expect(enableButtons[0]).toHaveAttribute("title", "Enable Valid Mod in Default");
+      expect(enableButtons[1]).toBeDisabled();
+      expect(enableButtons[1]).toHaveAttribute("title", "Mod files are missing on disk");
+
+      fireEvent.click(enableButtons[0]);
+      await waitFor(() => expect(onEnableMods).toHaveBeenCalledTimes(1));
+      expect(onEnableMods).toHaveBeenCalledWith(["mod/disabled_a.mod"]);
+      expect(onInspectMod).not.toHaveBeenCalled();
+
+      // Without an active playset, Enable is disabled with the "No active playset" tooltip
+      rerender(
+        <ValidateView
+          activePlayset={null}
+          mods={SAMPLE_MODS}
+          baselineReport={null}
+          baselineLoading={false}
+          busyAction={null}
+          onRefreshBaseline={vi.fn()}
+          onInspectMod={onInspectMod}
+          onJumpToConflicts={vi.fn()}
+          onJumpToPatchBuilder={vi.fn()}
+          onRefreshSteam={vi.fn().mockResolvedValue(undefined)}
+          onApplySimulatedOrder={vi.fn().mockResolvedValue(true)}
+          onEnableMods={onEnableMods}
+          subTab="triage"
+        />,
+      );
+      const disabledNoPlayset = await screen.findAllByRole("button", { name: /^Enable$/i });
+      expect(disabledNoPlayset[0]).toBeDisabled();
+      expect(disabledNoPlayset[0]).toHaveAttribute("title", "No active playset");
+    });
+
+    it("Enable Selected (N) calls onEnableMods once, shows Enabling…, clears enabled IDs on success, and starts background refresh", async () => {
+      const modA = makeCandidate({ registry_id: "mod/a.mod", name: "Mod A" });
+      const modB = makeCandidate({ registry_id: "mod/b.mod", name: "Mod B" });
+      const missing = makeCandidate({
+        registry_id: "mod/missing.mod",
+        name: "Missing Mod",
+        reasons: ["Mod files missing on disk"],
+      });
+      vi.mocked(api.fetchValidateCandidates).mockResolvedValue(makeReport([modA, modB, missing]));
+
+      let resolveRefresh!: (val: CandidatesReport) => void;
+      vi.mocked(api.scanValidateCandidates).mockImplementation(
+        () => new Promise<CandidatesReport>((resolve) => { resolveRefresh = resolve; }),
+      );
+
+      let resolveEnable!: (ok: boolean) => void;
+      const onEnableMods = vi.fn(
+        () => new Promise<boolean>((resolve) => { resolveEnable = resolve; }),
+      );
+
+      renderTriage({ onEnableMods });
+      const cbA = await screen.findByRole("checkbox", { name: "Select Mod A for What-If simulation" });
+      const cbB = screen.getByRole("checkbox", { name: "Select Mod B for What-If simulation" });
+      const cbMissing = screen.getByRole("checkbox", { name: "Select Missing Mod for What-If simulation" });
+
+      fireEvent.click(cbA);
+      fireEvent.click(cbB);
+      fireEvent.click(cbMissing);
+
+      const bulkBtn = screen.getByRole("button", { name: "Enable Selected (2)" });
+      fireEvent.click(bulkBtn);
+
+      expect(onEnableMods).toHaveBeenCalledTimes(1);
+      expect(onEnableMods).toHaveBeenCalledWith(["mod/a.mod", "mod/b.mod"]);
+      expect(screen.getByRole("button", { name: "Enabling…" })).toBeDisabled();
+      for (const btn of screen.getAllByRole("button", { name: /^Enable$/i })) {
+        expect(btn).toBeDisabled();
+      }
+
+      resolveEnable(true);
+
+      // Enabled IDs are cleared from What-If selection and Enable buttons re-enable BEFORE background refresh finishes
+      await waitFor(() => {
+        expect(cbA).not.toBeChecked();
+        expect(cbB).not.toBeChecked();
+        expect(cbMissing).toBeChecked();
+      });
+      expect(screen.queryByRole("button", { name: /Enable Selected/i })).not.toBeInTheDocument();
+      expect(screen.getAllByRole("button", { name: /^Enable$/i })[0]).toBeEnabled();
+      expect(api.scanValidateCandidates).toHaveBeenCalledTimes(1);
+
+      resolveRefresh(makeReport([missing]));
+      await waitFor(() => expect(screen.queryByRole("button", { name: "Mod A" })).not.toBeInTheDocument());
+    });
+
+    it("keeps What-If selection and re-enables buttons when onEnableMods resolves false", async () => {
+      const modA = makeCandidate({ registry_id: "mod/a.mod", name: "Mod A" });
+      const modB = makeCandidate({ registry_id: "mod/b.mod", name: "Mod B" });
+      vi.mocked(api.fetchValidateCandidates).mockResolvedValue(makeReport([modA, modB]));
+
+      let resolveEnable!: (ok: boolean) => void;
+      const onEnableMods = vi.fn(
+        () => new Promise<boolean>((resolve) => { resolveEnable = resolve; }),
+      );
+
+      renderTriage({ onEnableMods });
+      const cbA = await screen.findByRole("checkbox", { name: "Select Mod A for What-If simulation" });
+      const cbB = screen.getByRole("checkbox", { name: "Select Mod B for What-If simulation" });
+      fireEvent.click(cbA);
+      fireEvent.click(cbB);
+
+      fireEvent.click(screen.getByRole("button", { name: "Enable Selected (2)" }));
+      expect(screen.getByRole("button", { name: "Enabling…" })).toBeDisabled();
+
+      resolveEnable(false);
+
+      const restoredBulkBtn = await screen.findByRole("button", { name: "Enable Selected (2)" });
+      expect(restoredBulkBtn).toBeEnabled();
+      expect(cbA).toBeChecked();
+      expect(cbB).toBeChecked();
+      expect(screen.getAllByRole("button", { name: /^Enable$/i })[0]).toBeEnabled();
+      expect(api.scanValidateCandidates).not.toHaveBeenCalled();
+    });
+
+    it("handles indexEpoch changes (cached vs scanned) with exact request counts and ignores superseded scans", async () => {
+      const unscanned: CandidatesReport = {
+        scanned: false,
+        total_candidates: 1,
+        scanned_count: 0,
+        tier_counts: { Blocked: 0, Conflict: 0, Caution: 0, Clean: 0 },
+        items: [],
+      };
+      const initialScanned = makeReport([makeCandidate({ registry_id: "mod/init.mod", name: "Initial Mod" })]);
+      const staleScanned = makeReport([makeCandidate({ registry_id: "mod/stale.mod", name: "Stale Mod" })]);
+      const freshScanned = makeReport([makeCandidate({ registry_id: "mod/fresh.mod", name: "Fresh Mod" })]);
+
+      // 1. Unscanned mount + indexEpoch change reloads cached (no scan)
+      vi.mocked(api.fetchValidateCandidates).mockResolvedValue(unscanned);
+      const { rerender } = renderTriage({ indexEpoch: 1 });
+      await screen.findByText(/1 disabled or unlisted mod\(s\) ready to scan/i);
+      expect(api.fetchValidateCandidates).toHaveBeenCalledTimes(1);
+      expect(api.scanValidateCandidates).toHaveBeenCalledTimes(0);
+
+      rerender(
+        <ValidateView
+          activePlayset={basePlayset}
+          mods={SAMPLE_MODS}
+          baselineReport={null}
+          baselineLoading={false}
+          busyAction={null}
+          onRefreshBaseline={vi.fn()}
+          onInspectMod={vi.fn()}
+          onJumpToConflicts={vi.fn()}
+          onJumpToPatchBuilder={vi.fn()}
+          onRefreshSteam={vi.fn().mockResolvedValue(undefined)}
+          onApplySimulatedOrder={vi.fn().mockResolvedValue(true)}
+          onEnableMods={vi.fn().mockResolvedValue(true)}
+          subTab="triage"
+          indexEpoch={2}
+        />,
+      );
+      await waitFor(() => expect(api.fetchValidateCandidates).toHaveBeenCalledTimes(2));
+      expect(api.scanValidateCandidates).toHaveBeenCalledTimes(0);
+
+      // 2. Scan once so candidatesScannedRef becomes true, then test superseded late success & late rejection
+      let resolveScan1!: (r: CandidatesReport) => void;
+      let resolveScan2!: (r: CandidatesReport) => void;
+      let rejectScan3!: (err: unknown) => void;
+      let resolveScan4!: (r: CandidatesReport) => void;
+
+      vi.mocked(api.scanValidateCandidates)
+        .mockResolvedValueOnce(initialScanned)
+        .mockImplementationOnce(() => new Promise<CandidatesReport>((r) => { resolveScan1 = r; }))
+        .mockImplementationOnce(() => new Promise<CandidatesReport>((r) => { resolveScan2 = r; }))
+        .mockImplementationOnce(() => new Promise<CandidatesReport>((_, rej) => { rejectScan3 = rej; }))
+        .mockImplementationOnce(() => new Promise<CandidatesReport>((r) => { resolveScan4 = r; }));
+
+      fireEvent.click(screen.getByRole("button", { name: "Scan Disabled Mods" }));
+      await screen.findByRole("button", { name: "Initial Mod" });
+      expect(api.scanValidateCandidates).toHaveBeenCalledTimes(1);
+
+      // Start scan #2 (will be superseded by indexEpoch=3 -> scan #3)
+      fireEvent.click(screen.getByRole("button", { name: "Scan Disabled Mods" }));
+      expect(screen.getByRole("button", { name: "Scanning Disabled Mods..." })).toBeDisabled();
+      expect(api.scanValidateCandidates).toHaveBeenCalledTimes(2);
+
+      rerender(
+        <ValidateView
+          activePlayset={basePlayset}
+          mods={SAMPLE_MODS}
+          baselineReport={null}
+          baselineLoading={false}
+          busyAction={null}
+          onRefreshBaseline={vi.fn()}
+          onInspectMod={vi.fn()}
+          onJumpToConflicts={vi.fn()}
+          onJumpToPatchBuilder={vi.fn()}
+          onRefreshSteam={vi.fn().mockResolvedValue(undefined)}
+          onApplySimulatedOrder={vi.fn().mockResolvedValue(true)}
+          onEnableMods={vi.fn().mockResolvedValue(true)}
+          subTab="triage"
+          indexEpoch={3}
+        />,
+      );
+      await waitFor(() => expect(api.scanValidateCandidates).toHaveBeenCalledTimes(3));
+      expect(api.fetchValidateCandidates).toHaveBeenCalledTimes(2);
+
+      // Late success of superseded scan #2 must be ignored without clearing triageScanning
+      resolveScan1(staleScanned);
+      await new Promise((r) => setTimeout(r, 20));
+      expect(screen.getByRole("button", { name: "Scanning Disabled Mods..." })).toBeDisabled();
+      expect(screen.queryByRole("button", { name: "Stale Mod" })).not.toBeInTheDocument();
+
+      resolveScan2(freshScanned);
+      await screen.findByRole("button", { name: "Fresh Mod" });
+      expect(screen.getByRole("button", { name: "Scan Disabled Mods" })).toBeEnabled();
+
+      // Start scan #4 (will be superseded by indexEpoch=4 -> scan #5), then reject scan #4
+      fireEvent.click(screen.getByRole("button", { name: "Scan Disabled Mods" }));
+      expect(screen.getByRole("button", { name: "Scanning Disabled Mods..." })).toBeDisabled();
+      expect(api.scanValidateCandidates).toHaveBeenCalledTimes(4);
+
+      rerender(
+        <ValidateView
+          activePlayset={basePlayset}
+          mods={SAMPLE_MODS}
+          baselineReport={null}
+          baselineLoading={false}
+          busyAction={null}
+          onRefreshBaseline={vi.fn()}
+          onInspectMod={vi.fn()}
+          onJumpToConflicts={vi.fn()}
+          onJumpToPatchBuilder={vi.fn()}
+          onRefreshSteam={vi.fn().mockResolvedValue(undefined)}
+          onApplySimulatedOrder={vi.fn().mockResolvedValue(true)}
+          onEnableMods={vi.fn().mockResolvedValue(true)}
+          subTab="triage"
+          indexEpoch={4}
+        />,
+      );
+      await waitFor(() => expect(api.scanValidateCandidates).toHaveBeenCalledTimes(5));
+
+      // Late rejection of superseded scan #4 must be ignored without clearing triageScanning or setting triageError
+      rejectScan3(new ApiError(500, "Stale scan failed"));
+      await new Promise((r) => setTimeout(r, 20));
+      expect(screen.getByRole("button", { name: "Scanning Disabled Mods..." })).toBeDisabled();
+      expect(screen.queryByText("Stale scan failed")).not.toBeInTheDocument();
+
+      resolveScan4(freshScanned);
+      await waitFor(() =>
+        expect(screen.getByRole("button", { name: "Scan Disabled Mods" })).toBeEnabled(),
+      );
+      expect(screen.queryByText("Stale scan failed")).not.toBeInTheDocument();
+    });
   });
 });

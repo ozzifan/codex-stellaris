@@ -423,7 +423,14 @@ def apply_tech_layout(
         compat_version = state._compat_version()
 
     # Validate edits & complex prerequisites guard
+    seen_tech_ids: set[str] = set()
     for edit in req.edits:
+        if edit.tech_id in seen_tech_ids:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Duplicate tech_id '{edit.tech_id}' in edits.",
+            )
+        seen_tech_ids.add(edit.tech_id)
         node = graph.nodes.get(edit.tech_id)
         if node is None or ("common/technology", edit.tech_id) not in world_index.winning_objects:
             raise HTTPException(status_code=404, detail=f"Technology not found: {edit.tech_id}")

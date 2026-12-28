@@ -2732,6 +2732,66 @@ def test_simulate_whatif_enforces_links_forwards_to_audit_and_is_pure(
     assert report_dis.link_moves == []
 
 
+def test_simulate_whatif_write_cache_guard(tmp_path: Path) -> None:
+    from stellaris_codex.index.cache import cache_filename
+    from stellaris_codex.index.resolver import VfsLayerInput, resolve_world_index
+    from stellaris_codex.model.types import Playset, PlaysetItem
+    from stellaris_codex.validate.whatif import WhatIfAddMod, WhatIfRequest, simulate_whatif
+
+    mod_base = tmp_path / "base"
+    mod_add = tmp_path / "add"
+    (mod_base / "common" / "buildings").mkdir(parents=True)
+    (mod_add / "common" / "buildings").mkdir(parents=True)
+    (mod_add / "common" / "buildings" / "00_add.txt").write_text("b_add = { cost = 10 }\n", encoding="utf-8")
+
+    m_base = LayerManifest(layer_key="mod/base.mod", source_kind="dir")
+    descriptors = {
+        "mod/base.mod": ModDescriptor(registry_id="mod/base.mod", name="Base", path=mod_base),
+        "mod/add.mod": ModDescriptor(registry_id="mod/add.mod", name="Add", path=mod_add),
+    }
+    playset = Playset(
+        slug="wc",
+        name="WC",
+        source="manual",
+        updated_at="",
+        items=[PlaysetItem(type="mod", registry_id="mod/base.mod", enabled=True)],
+    )
+    wi = resolve_world_index(
+        [VfsLayerInput(1, "mod/base.mod", "Base", mod_base, None, (), m_base)],
+        compat_version="4.5",
+    )
+    req = WhatIfRequest(add_mods=[WhatIfAddMod(registry_id="mod/add.mod", placement="bottom")])
+    expected_name = cache_filename("mod/add.mod")
+
+    ro_cache = tmp_path / "ro_cache"
+    ro_cache.mkdir()
+    report_ro = simulate_whatif(
+        playset=playset,
+        baseline_world_index=wi,
+        descriptors=descriptors,
+        request=req,
+        cache_dir=ro_cache,
+        manifests={"mod/base.mod": m_base},
+        write_cache=False,
+    )
+    assert report_ro.simulated_enabled_order == ["mod/base.mod", "mod/add.mod"]
+    assert not (ro_cache / expected_name).exists()
+
+    rw_cache = tmp_path / "rw_cache"
+    rw_cache.mkdir()
+    report_rw = simulate_whatif(
+        playset=playset,
+        baseline_world_index=wi,
+        descriptors=descriptors,
+        request=req,
+        cache_dir=rw_cache,
+        manifests={"mod/base.mod": m_base},
+        write_cache=True,
+    )
+    assert report_rw.simulated_enabled_order == ["mod/base.mod", "mod/add.mod"]
+    assert (rw_cache / expected_name).is_file()
+
+
 
 
 

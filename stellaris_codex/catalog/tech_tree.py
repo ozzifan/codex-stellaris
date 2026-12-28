@@ -434,6 +434,8 @@ def rewrite_tech_block(
     top_insert_pos = (first_nl + 1) if line_is_free else open_brace_end
     top_insert_prefix = "" if line_is_free else nl
 
+    top_inserts: list[str] = []
+
     if new_tier is not None:
         tier_line = f"tier = {new_tier}"
         if tier_spans:
@@ -442,7 +444,7 @@ def rewrite_tech_block(
                 ds, de = _expand_line_deletion_span(block_text, extra_s, extra_e)
                 edits.append((ds, de, ""))
         else:
-            edits.append((top_insert_pos, top_insert_pos, f"{top_insert_prefix}{indent}{tier_line}{nl}"))
+            top_inserts.append(tier_line)
 
     if new_prerequisites is not None:
         # An empty list is written as `{}`: the game merges technology fields, so leaving the
@@ -455,9 +457,16 @@ def rewrite_tech_block(
                 ds, de = _expand_line_deletion_span(block_text, extra_s, extra_e)
                 edits.append((ds, de, ""))
         else:
-            edits.append(
-                (top_insert_pos, top_insert_pos, f"{top_insert_prefix}{indent}{prereq_line}{nl}")
+            top_inserts.append(prereq_line)
+
+    if top_inserts:
+        edits.append(
+            (
+                top_insert_pos,
+                top_insert_pos,
+                f"{top_insert_prefix}{''.join(f'{indent}{line}{nl}' for line in top_inserts)}",
             )
+        )
 
     result = block_text
     for s, e, rep in sorted(edits, key=lambda item: (item[0], item[1]), reverse=True):

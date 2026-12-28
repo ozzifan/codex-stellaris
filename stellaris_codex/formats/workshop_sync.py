@@ -335,7 +335,7 @@ def _load_acf_known_ids(appworkshop_acf: Path | None, warnings: list[str]) -> se
         return None
 
     known_ids: set[str] = set()
-    for section in ("WorkshopItemsInstalled", "WorkshopItemDetails", "NeedsDownload", "NeedsUpdate"):
+    for section in ("WorkshopItemsInstalled", "NeedsDownload", "NeedsUpdate"):
         block = root.get(section)
         if isinstance(block, dict):
             known_ids.update(str(k) for k in block.keys())

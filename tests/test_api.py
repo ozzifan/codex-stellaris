@@ -940,6 +940,19 @@ def test_tech_layout_reedit_no_tilde_escalation_and_cycle_guard(tmp_path: Path):
     )
     assert cycle_err.status_code == 400
 
+    # 3b. Duplicate tech_id in edits -> 400
+    dup_err = client.post(
+        "/api/patches/tech-layout/tech-layout",
+        json={
+            "edits": [
+                {"tech_id": "tech_lasers_1", "tier": 2},
+                {"tech_id": "tech_lasers_1", "tier": 3},
+            ]
+        },
+    )
+    assert dup_err.status_code == 400
+    assert "Duplicate tech_id 'tech_lasers_1'" in dup_err.json()["detail"]
+
     # 4. Valid batch edit (tier + prereq + complex tech tier-only)
     ok_res = client.post(
         "/api/patches/tech-layout/tech-layout",
@@ -4485,6 +4498,121 @@ def test_custom_entry_with_typed_filename_keeps_the_folder_refusal(tmp_path: Pat
     if status == 400:
         assert "full-file override" in res.json()["detail"]["reason"]
         assert client.get("/api/patches/p").json()["entries"] == []
+
+
+def test_validate_candidates_scan_and_whatif_respect_read_only_cache(tmp_path: Path):
+    import zipfile
+
+    from stellaris_codex.index.cache import cache_filename
+
+    game, user, data = _setup_fixture_env(tmp_path)
+    zip_path = tmp_path / "ws" / "777777777.zip"
+    with zipfile.ZipFile(zip_path, "w") as zf:
+        zf.writestr("common/buildings/zz_zip.txt", "b_1 = { cost = 300 }\n")
+    (user / "mod" / "ugc_777777777.mod").write_text(
+        f'name="ZipMod"\narchive="{zip_path.as_posix()}"\nremote_file_id="777777777"\nsupported_version="v4.5.*"\n',
+        encoding="utf-8",
+    )
+
+    app = create_app(paths=discover_paths(game_dir=game, user_dir=user), data_root=data)
+    client = TestClient(app, base_url="http://127.0.0.1:8765", headers={"X-Codex-Request": "1"})
+
+    dir_id = "mod/ugc_999999999.mod"
+    zip_id = "mod/ugc_777777777.mod"
+    dir_cache_name = cache_filename(dir_id)
+    zip_cache_name = cache_filename(zip_id)
+
+    # 1. validate_candidates_scan with read_only=True writes no cache files; read_only=False creates both
+    ro_scan_cache = tmp_path / "ro_scan_cache"
+    ro_scan_cache.mkdir()
+    app.state.codex.cache_dir = ro_scan_cache
+    app.state.codex.read_only = True
+    assert client.post("/api/validate/candidates/scan").status_code == 200
+    assert not (ro_scan_cache / dir_cache_name).exists()
+    assert not (ro_scan_cache / zip_cache_name).exists()
+
+    rw_scan_cache = tmp_path / "rw_scan_cache"
+    rw_scan_cache.mkdir()
+    app.state.codex.cache_dir = rw_scan_cache
+    app.state.codex.read_only = False
+    assert client.post("/api/validate/candidates/scan").status_code == 200
+    assert (rw_scan_cache / dir_cache_name).is_file()
+    assert (rw_scan_cache / zip_cache_name).is_file()
+
+    # 2. validate_whatif (both dir and archive add_mods) with read_only=True writes no cache files; read_only=False creates both
+    whatif_payload = {
+        "add_mods": [
+            {"registry_id": dir_id, "placement": "bottom"},
+            {"registry_id": zip_id, "placement": "bottom"},
+        ],
+        "disable_mods": [],
+        "reorder_moves": [],
+    }
+    ro_whatif_cache = tmp_path / "ro_whatif_cache"
+    ro_whatif_cache.mkdir()
+    app.state.codex.cache_dir = ro_whatif_cache
+    app.state.codex.read_only = True
+    assert client.post("/api/validate/whatif", json=whatif_payload).status_code == 200
+    assert not (ro_whatif_cache / dir_cache_name).exists()
+    assert not (ro_whatif_cache / zip_cache_name).exists()
+
+    rw_whatif_cache = tmp_path / "rw_whatif_cache"
+    rw_whatif_cache.mkdir()
+    app.state.codex.cache_dir = rw_whatif_cache
+    app.state.codex.read_only = False
+    assert client.post("/api/validate/whatif", json=whatif_payload).status_code == 200
+    assert (rw_whatif_cache / dir_cache_name).is_file()
+    assert (rw_whatif_cache / zip_cache_name).is_file()
+
+
+def test_preview_fix_dependencies_forwards_write_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from stellaris_codex.api.routers import playsets as playsets_router
+
+    game, user, data = _setup_fixture_env(tmp_path)
+    mod2_desc = user / "mod" / "ugc_999999999.mod"
+    mod2_desc.write_text(
+        mod2_desc.read_text(encoding="utf-8") + 'dependencies={\n\t"NSC3"\n}\n',
+        encoding="utf-8",
+    )
+
+    app = create_app(paths=discover_paths(game_dir=game, user_dir=user), data_root=data)
+    client = TestClient(app, base_url="http://127.0.0.1:8765", headers={"X-Codex-Request": "1"})
+
+    assert client.post("/api/playsets", json={"name": "Main Playset", "slug": "main-ps"}).status_code == 200
+    assert (
+        client.put(
+            "/api/playsets/main-ps",
+            json={
+                "items": [
+                    {"type": "mod", "registry_id": "mod/ugc_999999999.mod", "enabled": True},
+                    {"type": "mod", "registry_id": "mod/ugc_683230077.mod", "enabled": True},
+                ]
+            },
+        ).status_code
+        == 200
+    )
+    assert client.post("/api/playsets/main-ps/activate").status_code == 200
+
+    seen_write_cache: list[bool | None] = []
+    orig_simulate = playsets_router.simulate_whatif
+
+    def spy_simulate(*args, **kwargs):
+        seen_write_cache.append(kwargs.get("write_cache"))
+        return orig_simulate(*args, **kwargs)
+
+    monkeypatch.setattr(playsets_router, "simulate_whatif", spy_simulate)
+
+    app.state.codex.read_only = True
+    r_ro = client.post("/api/playsets/main-ps/fix-dependencies/preview", json={"strategy": "minimal"})
+    assert r_ro.status_code == 200
+
+    app.state.codex.read_only = False
+    r_rw = client.post("/api/playsets/main-ps/fix-dependencies/preview", json={"strategy": "minimal"})
+    assert r_rw.status_code == 200
+
+    assert seen_write_cache == [False, True]
 
 
 
