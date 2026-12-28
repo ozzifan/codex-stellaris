@@ -19,6 +19,13 @@ from stellaris_codex.index.resolver import (
 )
 from stellaris_codex.index.rules import lookup_folder_rule
 from stellaris_codex.model.types import ConflictRecord, ProvenanceEntry
+from stellaris_codex.validate.script_check import (
+    ScriptNode,
+    _expand_inline_scripts,
+    _normalize_inline_script_name,
+    _render_node_block,
+    build_script_tree,
+)
 
 _MAX_FINDINGS = 500
 _MAX_SAMPLE_CALL_SITES = 5
@@ -199,6 +206,27 @@ def _extract_child_scalar(
     return None
 
 
+def _code_in_parameters(nodes: list[ScriptNode]) -> list[ScriptNode]:
+    """Parse script passed as quoted text to an `inline_script` (`code = "if = { ... }"`).
+
+    The called script may pick a target whose name is only known in the game, so the
+    code can be out of reach for `_expand_inline_scripts`.
+    """
+    found: list[ScriptNode] = []
+    stack = list(nodes)
+    while stack:
+        node = stack.pop()
+        if (node.key or "").lower() == "inline_script":
+            for kid in node.kids or ():
+                if kid.value is not None and "{" in kid.value:
+                    code = build_script_tree(kid.value.replace('\\"', '"'))
+                    found.extend(code)
+                    stack.extend(code)
+        else:
+            stack.extend(node.kids or ())
+    return found
+
+
 class _ScanCache:
     """Per-scan in-memory cache of decoded file text, lines, and tokens."""
 
@@ -256,6 +284,29 @@ class _ScanCache:
         if start_line is None or end_line is None:
             return tokens
         return [tok for tok in tokens if start_line <= tok.line <= end_line]
+
+    def get_expanded_block_tokens(
+        self,
+        layer_idx: int,
+        relpath: str,
+        start_line: int | None,
+        end_line: int | None,
+        inline_scripts: dict[str, str],
+    ) -> list[_Token]:
+        """Like `get_block_tokens`, with `inline_script` calls replaced by what they hold."""
+        tokens = self.get_block_tokens(layer_idx, relpath, start_line, end_line)
+        if not any(tok.value.lower() == "inline_script" for tok in tokens):
+            return tokens
+        lines = self.get_lines(layer_idx, relpath)
+        if start_line is not None and end_line is not None:
+            lines = lines[start_line - 1 : end_line]
+        try:
+            nodes = build_script_tree("\n".join(lines))
+            nodes = _expand_inline_scripts(nodes + _code_in_parameters(nodes), inline_scripts)
+        except (ValueError, RecursionError):
+            return tokens
+        expanded, _ = _tokenize_clausewitz(_render_node_block(nodes))
+        return expanded
 
     def make_call_site(self, layer_idx: int, relpath: str, line: int) -> ScriptCallSite:
         lines = self.get_lines(layer_idx, relpath)
@@ -610,6 +661,12 @@ def analyze_script_impact(
                     cache.make_call_site(cur_layer_idx, cur_display_path, line_no)
                 )
 
+    inline_scripts = {
+        _normalize_inline_script_name(relpath): cache.get_text(layer_idx, fe.display_path)
+        for relpath, (layer_idx, fe) in world_index.active_files.items()
+        if relpath.startswith("common/inline_scripts/") and relpath.endswith(".txt")
+    }
+
     all_findings: list[ScriptImpactFinding] = []
     broken_tech_keys: set[tuple[str, str, str]] = set()
     seen_finding_ids: set[str] = set()
@@ -708,8 +765,12 @@ def analyze_script_impact(
                     losing_tokens = cache.get_block_tokens(
                         entry.layer_index, entry.relpath, obj.start_line, obj.end_line
                     )
-                    winning_tokens = cache.get_block_tokens(
-                        win_obj.winner_layer, win_obj.relpath, win_obj.start_line, win_obj.end_line
+                    winning_tokens = cache.get_expanded_block_tokens(
+                        win_obj.winner_layer,
+                        win_obj.relpath,
+                        win_obj.start_line,
+                        win_obj.end_line,
+                        inline_scripts,
                     )
                     _emit_dropped_producers(
                         losing_tokens=losing_tokens,
@@ -752,11 +813,12 @@ def analyze_script_impact(
             if e.status == "overridden" and e.layer_index > 0 and e.layer_index != conflict.winner_layer:
                 losing_by_layer[e.layer_index].append(e)
 
-        winning_tokens = cache.get_block_tokens(
+        winning_tokens = cache.get_expanded_block_tokens(
             winner_entry.layer_index,
             winner_entry.relpath,
             winner_entry.start_line,
             winner_entry.end_line,
+            inline_scripts,
         )
 
         for affected_layer_idx, mod_entries in losing_by_layer.items():

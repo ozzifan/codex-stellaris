@@ -369,3 +369,48 @@ def test_overridden_dependency_groups_vanilla_filter_inline_exclusion_zip_and_ca
     assert grp.winning_mod == "ModB"
     assert grp.finding_count == 505
     assert len(grp.symbols) == 20
+
+
+def test_dropped_producer_reads_inline_scripts_of_the_winner(tmp_path: Path):
+    vanilla = _make_layer(tmp_path, "Vanilla", 0, {})
+    mod_a = _make_layer(
+        tmp_path,
+        "ModA",
+        1,
+        {
+            "common/scripted_effects/00_obj.txt": (
+                "fx = { set_country_flag = flag_kept set_country_flag = flag_in_code set_country_flag = flag_lost }\n"
+            ),
+            "common/decisions/00_dec.txt": (
+                "dec = { potential = { has_country_flag = flag_kept has_country_flag = flag_in_code has_country_flag = flag_lost } }\n"
+            ),
+        },
+    )
+    mod_b = _make_layer(
+        tmp_path,
+        "ModB",
+        2,
+        {
+            "common/scripted_effects/zz_obj.txt": (
+                "fx = {\n"
+                "    inline_script = { script = my/outer NAME = kept }\n"
+                "    inline_script = {\n"
+                "        script = my/toggled\n"
+                "        code = \"if = { inline_script = { script = my/inner FLAG = flag_in_code } }\"\n"
+                "    }\n"
+                "}\n"
+            ),
+            "common/inline_scripts/my/outer.txt": (
+                "inline_script = { script = my/inner FLAG = flag_$NAME$ }\n"
+            ),
+            "common/inline_scripts/my/inner.txt": "set_country_flag = $FLAG$\n",
+            "common/inline_scripts/my/toggled.txt": (
+                "inline_script = { script = my/case_@[ 1 * 1 ] code = \"$code$\" }\n"
+            ),
+        },
+    )
+
+    report = analyze_script_impact(resolve_world_index([vanilla, mod_a, mod_b], compat_version="4.5"))
+
+    dropped = [f.symbol for f in report.findings if f.kind == "dropped_producer"]
+    assert dropped == ["flag_lost"]

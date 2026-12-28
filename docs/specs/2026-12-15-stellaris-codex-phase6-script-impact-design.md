@@ -26,7 +26,7 @@ Empirical testing against a 114-mod playset and Stellaris's `error.log` directly
 - **Unreached missing reference families (not wanted; the maintainer closed these on 2026-12-26):** Static modifiers, scripted effects/triggers, `@variables`, and script values reported in `error.log` are out of scope.
 - **Asset / texture / GUI references:** Missing `.dds`, `.wav`, entity locators, or interface sprites are out of scope.
 - **Corrupted syntax files:** Unbalanced braces or malformed Clausewitz files are reported by `parse_warnings`, not re-parsed as reference breakages.
-- **Static proof of indirect producers:** Because `dropped_producer` compares direct statements in the losing block vs. the winning block, a winner that delegates flag/variable setup indirectly through a helper `scripted_effect` or `inline_script` is noted as *"not set directly in the winning block"*.
+- **Static proof of indirect producers:** Because `dropped_producer` compares direct statements in the losing block vs. the winning block (with `inline_script` calls in the winning block expanded), a winner that delegates flag/variable setup indirectly through a helper `scripted_effect` is noted as *"not set directly in the winning block"*.
 
 ---
 
@@ -120,7 +120,7 @@ For every Tier-1 or Tier-2 `(losing_entry, winning_entry)` pair where `affected_
   - `set_*_flag = <flag>` or `set_*_flag = { flag = <flag> ... }`,
   - `set_variable` / `change_variable` `{ which = <var> ... }`,
   - Chained event calls (`key == "event" or key.endswith("_event")` with `{ id = <event_id> ... }`).
-- Emit `dropped_producer` (`warning`) when producer `P` is present in Mod A's losing block, **not set directly in Mod B's winning block**, and Mod A's surviving scripts still consume `P` (or `<event_id>` still exists in `winning_objects`).
+- Emit `dropped_producer` (`warning`) when producer `P` is present in Mod A's losing block, **not set directly in Mod B's winning block** (after expanding `inline_script` calls and quoted `code` parameters in the winning block), and Mod A's surviving scripts still consume `P` (or `<event_id>` still exists in `winning_objects`).
 
 ---
 

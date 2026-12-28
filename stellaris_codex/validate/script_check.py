@@ -51,7 +51,7 @@ KIND_ORDER: dict[ScriptProblem, int] = {
     "elsewhere": 5,
 }
 
-CONTEXT_RULES_VERSION: int = 3
+CONTEXT_RULES_VERSION: int = 4
 MIN_CHILDREN: int = 8
 MATCH_PERCENT: int = 85
 MAX_INLINE_DEPTH: int = 16
@@ -545,8 +545,11 @@ def _child_context(
     if key_l in known.trigger_iters:
         return (anchor, "trigger")
     # 10. Trigger-only wrappers
-    if ctx == "trigger" and key_l in ("calc_true_if", "hidden_trigger"):
+    if ctx == "trigger" and key_l == "hidden_trigger":
         return (anchor, "trigger")
+    # Its own anchor, so that its `amount` setting is learned from the game's files
+    if ctx == "trigger" and key_l == "calc_true_if":
+        return (key_l, "trigger")
     # 11. Known effect/trigger blocks hold parameters, not nested statements
     if ctx is not None and (key_l in known.effects_lower or key_l in known.triggers_lower):
         return (key_l, None)
@@ -572,7 +575,8 @@ def _build_known_names(
     trigger_iters = frozenset(
         name.lower()
         for name in docs.triggers
-        if name.lower().startswith(("any_", "count_"))
+        # `count_` triggers hold settings (`count`, `type`, ...) and a `limit`, not triggers.
+        if name.lower().startswith("any_")
     )
     return KnownNames(
         effects=frozenset(effects),
