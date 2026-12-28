@@ -277,17 +277,40 @@ function ReadinessGate({ children }: ReadinessGateProps) {
   return <>{children(handleTriggerReindex, readyEpoch)}</>;
 }
 
+// The full text is remembered, so the notice returns when a different folder is involved.
+const HIDDEN_DATA_NOTICE_KEY = "codex.hiddenDataNotices";
+
+function readHiddenDataNotices(): string[] {
+  try {
+    const raw: unknown = JSON.parse(window.localStorage.getItem(HIDDEN_DATA_NOTICE_KEY) ?? "[]");
+    return Array.isArray(raw) ? raw.filter((t): t is string => typeof t === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+function hideDataNotice(text: string): void {
+  try {
+    const next = [...readHiddenDataNotices().filter((t) => t !== text), text];
+    window.localStorage.setItem(HIDDEN_DATA_NOTICE_KEY, JSON.stringify(next));
+  } catch {
+    // Storage can be unavailable (private mode); the notice then returns on the next page load.
+  }
+}
+
 interface Toast {
   kind: "ok" | "err" | "warn";
   text: string;
   action?: ToastAction;
+  /** Stays until dismissed, like an error. */
+  sticky?: boolean;
 }
 
 /** Errors stay until dismissed, and an Undo stays until a newer Undo replaces it. */
 function addToast(toasts: Toast[], next: Toast): Toast[] {
   return [
     ...toasts.filter(
-      (t) => t.text !== next.text && (t.kind === "err" || (t.action && !next.action)),
+      (t) => t.text !== next.text && (t.kind === "err" || t.sticky || (t.action && !next.action)),
     ),
     next,
   ];
@@ -429,9 +452,18 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
 
   // Kind "err" because a warning is replaced by the next message.
   const pathWarnings = status?.paths.errors.join("\n") ?? "";
+  const unusedDataNotice = status?.paths.unused_data_notice ?? null;
   useEffect(() => {
-    if (pathWarnings) pathWarnings.split("\n").forEach((text) => showToast("err", text));
-  }, [pathWarnings, showToast]);
+    if (!pathWarnings) return;
+    for (const text of pathWarnings.split("\n")) {
+      if (text !== unusedDataNotice) {
+        showToast("err", text);
+      } else if (!readHiddenDataNotices().includes(text)) {
+        const action = { label: "Don't show again", onClick: () => hideDataNotice(text) };
+        setToasts((prev) => addToast(prev, { kind: "warn", text, action, sticky: true }));
+      }
+    }
+  }, [pathWarnings, unusedDataNotice, showToast]);
 
   const dismissToast = (toast: Toast) => setToasts((prev) => prev.filter((t) => t !== toast));
 

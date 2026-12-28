@@ -3,6 +3,8 @@ export interface PathsInfo {
   user_dir: string | null;
   workshop_dir: string | null;
   appworkshop_acf: string | null;
+  /** Also listed in `errors`. The user can hide it for good. */
+  unused_data_notice?: string | null;
   errors: string[];
 }
 

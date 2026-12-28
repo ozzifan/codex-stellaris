@@ -130,6 +130,12 @@ def test_switch_away_from_the_user_folder_is_pointed_out(user_folder, server):
     assert cli.main(["--no-open"]) == 0
     warning = server[0]["paths"].errors[-1]
     assert f"{user_folder} holds Codex data" in warning and f'--data-root "{user_folder}"' in warning
+    # The web UI needs to tell this notice from real errors to let the user hide it.
+    paths = server[0]["paths"]
+    assert paths.unused_data_notice == warning
+    status = CodexState(paths=paths, data_root=Path.cwd(), read_only=True).status_payload()
+    assert status["paths"]["unused_data_notice"] == warning
+    assert warning in status["paths"]["errors"]
 
 
 def test_no_switch_warning_when_the_folder_was_chosen(user_folder, server, monkeypatch):
@@ -140,6 +146,7 @@ def test_no_switch_warning_when_the_folder_was_chosen(user_folder, server, monke
     monkeypatch.setenv("STELLARIS_DATA_ROOT", str(Path.cwd()))
     assert cli.main(["--no-open"]) == 0
     assert all(call["paths"].errors == ["Ignored config.json: bad"] for call in server)
+    assert all(call["paths"].unused_data_notice is None for call in server)
 
 
 def test_validate_prints_the_warnings(tmp_path: Path, user_folder, server, capsys):

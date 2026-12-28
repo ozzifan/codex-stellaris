@@ -200,7 +200,7 @@ Codex uses the first of these folders for its playsets, patches, records, cache,
 3. The folder you start it from, if that folder holds `pyproject.toml` or `config.json` (so starting from a clone of this repository keeps the data in the clone)
 4. One folder per user: `%LOCALAPPDATA%\StellarisCodex` on Windows, `~/Library/Application Support/StellarisCodex` on macOS, `$XDG_DATA_HOME/stellaris-codex` or `~/.local/share/stellaris-codex` on Linux
 
-Earlier versions always used the folder you started from. Codex never moves data. When rule 3 or 4 picked the folder and the other one of the two also holds Codex data, for example because you just added a `config.json`, it says so at the start and in the web UI. Start it with `--data-root <that folder>`, or move the files, to use that data.
+Earlier versions always used the folder you started from. Codex never moves data. When rule 3 or 4 picked the folder and the other one of the two also holds Codex data, for example because you just added a `config.json`, it says so at the start and in the web UI, where **Don't show again** hides the notice in that browser. Start it with `--data-root <that folder>`, or move the files, to use that data.
 
 For installed Windows builds, the install folder (`%LOCALAPPDATA%\Programs\Codex Stellaris`) is not a supported config location — keep `config.json` in `%LOCALAPPDATA%\StellarisCodex`.
 

@@ -8,6 +8,7 @@ import socket
 import threading
 import time
 import webbrowser
+from dataclasses import replace
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -164,7 +165,7 @@ def prepare_cli_environment(args: argparse.Namespace) -> StellarisPaths:
     )
     legacy_warning = None if chosen else legacy_data_warning(args.data_root)
     if legacy_warning:
-        paths.errors.append(legacy_warning)
+        paths = replace(paths, errors=[*paths.errors, legacy_warning], unused_data_notice=legacy_warning)
 
     normalize_target_game_version(args.target_version)
     return paths
