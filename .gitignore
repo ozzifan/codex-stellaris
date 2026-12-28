@@ -23,3 +23,8 @@ web/tsconfig.tsbuildinfo
 .worktrees/
 /.planning/
 
+/runtime.json
+/logs/
+/dist/
+/build/
+

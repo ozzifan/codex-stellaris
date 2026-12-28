@@ -1,4 +1,8 @@
-# Windows Installer Implementation Plan
+# Windows Installer Implementation Plan (Superseded)
+
+> **Superseded:** This initial umbrella plan is superseded by the per-phase plans generated from the approved spec `docs/specs/2026-12-28-windows-installer-design.md`:
+> - Phase 1: `docs/plans/2026-12-28-windows-installer-phase1-runtime-and-tray.md`
+> - Phases 2–4: written just-in-time from the spec against committed `HEAD` at the end of each preceding phase.
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
