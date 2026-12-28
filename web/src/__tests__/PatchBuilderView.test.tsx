@@ -409,6 +409,45 @@ describe("PatchBuilderView staleness badges and Re-save", () => {
     expect(screen.getByDisplayValue("unsaved text")).toBeTruthy();
   });
 
+  it("handleResaveWithCurrentRule omits target_filename when unedited or cleared, and forwards trimmed value when edited", async () => {
+    vi.mocked(api.getPatchesHistory).mockResolvedValue({ commits: [] } as never);
+    const makeRuleChangedEntry = () =>
+      entry("e1", "body", "t1", {
+        tier: "object",
+        category: "common/event_chains",
+        rule: "FIOS",
+        target_filename: "!00_codex_p.txt",
+        staleness: { status: "rule_changed", detail: "Folder now uses LIOS.", live_rule: "LIOS" },
+      });
+
+    vi.mocked(api.getPatch).mockImplementation(async () => detail("p", [makeRuleChangedEntry()]));
+    vi.mocked(api.updatePatchEntry).mockResolvedValue({} as never);
+
+    renderView();
+    const filenameInput = await screen.findByDisplayValue("!00_codex_p.txt");
+
+    // 1. Unedited target_filename is omitted
+    fireEvent.click(screen.getByRole("button", { name: "Re-save with current rule" }));
+    await waitFor(() => expect(api.updatePatchEntry).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(api.updatePatchEntry).mock.calls[0][2]).not.toHaveProperty("target_filename");
+
+    // 2. Cleared to "" (or whitespace) is omitted
+    fireEvent.change(filenameInput, { target: { value: "   " } });
+    fireEvent.click(screen.getByRole("button", { name: "Re-save with current rule" }));
+    await waitFor(() => expect(api.updatePatchEntry).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(api.updatePatchEntry).mock.calls[1][2]).not.toHaveProperty("target_filename");
+
+    // 3. Explicitly edited to non-empty value forwards trimmed target_filename
+    fireEvent.change(filenameInput, { target: { value: "  !05_custom.txt  " } });
+    fireEvent.click(screen.getByRole("button", { name: "Re-save with current rule" }));
+    await waitFor(() => expect(api.updatePatchEntry).toHaveBeenCalledTimes(3));
+    expect(vi.mocked(api.updatePatchEntry).mock.calls[2][2]).toEqual({
+      rule: "LIOS",
+      content: "body",
+      target_filename: "!05_custom.txt",
+    });
+  });
+
   it("omits rule when Add Custom Entry stays on Auto (folder rule)", async () => {
     vi.mocked(api.getPatchesHistory).mockResolvedValue({ commits: [] } as never);
     vi.mocked(api.getPatch).mockResolvedValue(detail("p", []));
