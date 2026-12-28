@@ -374,10 +374,19 @@ def test_release_draft_workflow_stages_and_tag_normalization():
     assert 'VER="${VERSION#v}"' in wf_text
     assert 'gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG"' in draft_block
     assert "git ls-remote" not in draft_block
+    # No checkout in this job, so gh needs GH_REPO to find the repository.
+    assert "actions/checkout" not in draft_block
+    assert "GH_REPO: ${{ github.repository }}" in draft_block
+    # Third-party build tools must not run with a write token.
+    assert re.search(r"^permissions:\n  contents: read$", wf_text, re.MULTILINE)
+    build_block = wf_text.split("\n  windows-installer:\n")[1].split("\n  draft:\n")[0]
+    assert "contents: write" not in build_block
+    assert "persist-credentials: false" in build_block
+    assert "      contents: write" in draft_block
     assert '--target "$GITHUB_SHA"' in draft_block
     assert "--prerelease" in draft_block
     assert '.[windows,windows-build]' in wf_text
-    assert "choco install innosetup --no-progress -y" in wf_text
+    assert re.search(r"choco install innosetup --version=6\.\d+\.\d+ ", wf_text)
     assert "build_windows_installer.py" in wf_text
     assert 'gh release create "$TAG" "${FLAGS[@]}" "$EXE" "$SUMS"' in draft_block
     assert "Codex-Stellaris-${VER}-Setup.exe" in draft_block

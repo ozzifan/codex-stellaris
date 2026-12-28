@@ -2,8 +2,14 @@
 
 from __future__ import annotations
 
+import ctypes
 import sys
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
+
+_dll_directory_lock = threading.Lock()
 
 
 def is_frozen() -> bool:
@@ -35,3 +41,25 @@ def bundled_git_path() -> Path | None:
         if candidate.is_file():
             return candidate
     return None
+
+
+def _set_dll_directory(path: str | None) -> None:
+    ctypes.windll.kernel32.SetDllDirectoryW(path)
+
+
+@contextmanager
+def system_dll_search() -> Iterator[None]:
+    """Start other programs inside this block so they do not load Codex's bundled DLLs.
+
+    PyInstaller points the Windows DLL search at the bundle folder, and child processes inherit it.
+    Does nothing when running from source or on other systems.
+    """
+    if sys.platform != "win32" or not is_frozen():
+        yield
+        return
+    with _dll_directory_lock:
+        _set_dll_directory(None)
+        try:
+            yield
+        finally:
+            _set_dll_directory(str(bundle_dir()))

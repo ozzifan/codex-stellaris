@@ -120,3 +120,52 @@ def test_workspace_prefers_bundled_git_when_frozen_and_hides_console(tmp_path: P
     monkeypatch.setattr("stellaris_codex.patch.workspace.subprocess.run", fake_run)
     ws._run_git(["status"])
     assert captured["creationflags"] == 0x08000000
+
+
+def test_system_dll_search_resets_and_restores_only_when_frozen_on_windows(monkeypatch):
+    calls: list[str | None] = []
+    monkeypatch.setattr(runtime, "_set_dll_directory", calls.append)
+    monkeypatch.setattr(runtime, "bundle_dir", lambda: Path("bundle"))
+
+    monkeypatch.setattr(runtime.sys, "platform", "win32")
+    monkeypatch.setattr(runtime, "is_frozen", lambda: False)
+    with runtime.system_dll_search():
+        pass
+    assert calls == []
+
+    monkeypatch.setattr(runtime, "is_frozen", lambda: True)
+    try:
+        with runtime.system_dll_search():
+            assert calls == [None]
+            raise OSError("launch failed")
+    except OSError:
+        pass
+    assert calls == [None, "bundle"]
+
+
+def test_direct_launch_starts_game_with_system_dll_search(tmp_path: Path, monkeypatch):
+    from contextlib import contextmanager
+
+    from stellaris_codex.api.routers import system
+
+    events: list[str] = []
+
+    @contextmanager
+    def fake_search():
+        events.append("reset")
+        yield
+        events.append("restore")
+
+    monkeypatch.setattr(system, "system_dll_search", fake_search)
+    monkeypatch.setattr(system.subprocess, "Popen", lambda *_a, **_k: events.append("launch"))
+    game = tmp_path / "game"
+    game.mkdir()
+    (game / ("stellaris.exe" if sys.platform == "win32" else "stellaris")).write_bytes(b"")
+    paths = StellarisPaths(game_dir=game, user_dir=None, workshop_dir=None)
+    client = TestClient(
+        create_app(paths=paths, data_root=tmp_path / "data", defer_index=True),
+        base_url="http://127.0.0.1:8765",
+        headers={"X-Codex-Request": "1"},
+    )
+    assert client.post("/api/launch", json={"mode": "direct"}).status_code == 200
+    assert events == ["reset", "launch", "restore"]

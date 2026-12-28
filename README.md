@@ -118,7 +118,7 @@ Get-FileHash .\Codex-Stellaris-<version>-Setup.exe -Algorithm SHA256
 
 - **Per-user install:** Installs to `%LOCALAPPDATA%\Programs\Codex Stellaris` with no admin/UAC prompt. Requires no Python, Node.js, or separate Git installation — MinGit (`2.56.1.2`) is bundled for Patch Builder.
 - **SmartScreen:** Because the installer is not yet code-signed, Windows Defender SmartScreen may display a warning. After confirming the SHA-256 hash matches `SHA256SUMS.txt`, click **More info → Run anyway**.
-- **System-tray launcher (`Codex Stellaris.exe`):** Starts the local server in the background and opens your default browser. The tray icon menu provides **Open Codex**, **Open Data Folder**, **View Log**, and **Quit**. Launching a second copy brings up the existing instance's URL instead of starting another server. Logs rotate at `%LOCALAPPDATA%\StellarisCodex\logs\codex.log`.
+- **System-tray launcher (`Codex Stellaris.exe`):** Starts the local server in the background and opens your default browser. The tray icon menu provides **Open Codex**, **Open Data Folder**, **View Log**, and **Quit** (which lets a change that is still being saved finish first). Launching a second copy brings up the existing instance's URL instead of starting another server. Logs rotate at `%LOCALAPPDATA%\StellarisCodex\logs\codex.log`.
 - **Optional installer tasks:** Creating a **Desktop shortcut** (`Codex Stellaris`) is on by default; adding `codex-stellaris.exe` to your user `PATH` is off by default.
 - **Upgrades & uninstall:** Uninstalling removes the app folder and shortcuts while leaving your playsets, patches, records, and logs in `%LOCALAPPDATA%\StellarisCodex` intact.
 

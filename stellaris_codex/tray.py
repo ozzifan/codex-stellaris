@@ -190,8 +190,12 @@ def handle_existing_instance(
     *,
     timeout: float = DEFAULT_MUTEX_POLL_TIMEOUT,
     poll_interval: float = DEFAULT_MUTEX_POLL_INTERVAL,
+    try_take_over: Callable[[], bool] | None = None,
 ) -> bool:
-    """Poll ``runtime.json`` until a live Codex server responds on ``/api/status`` and open its URL."""
+    """Poll ``runtime.json`` until a live Codex server responds on ``/api/status`` and open its URL.
+
+    Returns False early once ``try_take_over`` reports that the other instance has exited.
+    """
     deadline = time.monotonic() + timeout
     while True:
         state = read_runtime_state(data_root)
@@ -200,6 +204,8 @@ def handle_existing_instance(
             if _is_codex_status_ready(url):
                 webbrowser.open(url)
                 return True
+        if try_take_over is not None and try_take_over():
+            return False
         if time.monotonic() >= deadline:
             return False
         remaining = deadline - time.monotonic()
@@ -245,7 +251,13 @@ def _wait_for_port(host: str, port: int, timeout: float = 10.0) -> bool:
     return False
 
 
-def _stop_server_thread(server: uvicorn.Server, thread: threading.Thread, timeout: float = 5.0) -> None:
+def _stop_server_thread(
+    server: uvicorn.Server, thread: threading.Thread, timeout: float | None = 5.0
+) -> None:
+    """Ask the server to stop and wait. ``timeout=None`` lets running requests finish first.
+
+    The request threads are daemon threads, so exiting before they finish would cut a write short.
+    """
     server.should_exit = True
     thread.join(timeout=timeout)
 
@@ -320,11 +332,21 @@ def _run_tray_icon(url: str, data_root: Path, log_path: Path, on_quit: Callable[
     def _on_view_log(_icon: Any, _item: Any) -> None:
         _open_path(log_path)
 
-    def _on_quit_click(icon: Any, _item: Any) -> None:
+    quitting = threading.Event()
+
+    def _finish_quit(icon: Any) -> None:
         try:
             on_quit()
         finally:
             icon.stop()
+
+    def _on_quit_click(icon: Any, _item: Any) -> None:
+        if quitting.is_set():
+            return
+        quitting.set()
+        icon.title = "Codex: Stellaris (finishing work, then closing)"
+        # Not on the menu thread: waiting there would freeze the tray icon.
+        threading.Thread(target=_finish_quit, args=(icon,), name="codex-quit", daemon=True).start()
 
     menu = pystray.Menu(
         pystray.MenuItem("Open Codex", _on_open, default=True),
@@ -385,12 +407,29 @@ def main(argv: list[str] | None = None) -> int:
 
         mutex_handle, already_running = acquire_single_instance_mutex()
         if already_running:
-            if not handle_existing_instance(args.data_root):
-                show_message_box(
-                    "Codex: Stellaris",
-                    "Codex: Stellaris is already running (or still starting). Check the system tray.",
-                )
-            return 0
+            # Holding this handle would keep the mutex alive after the other instance exits.
+            release_single_instance_mutex(mutex_handle)
+            mutex_handle = None
+            took_over = False
+
+            def _try_take_over() -> bool:
+                nonlocal mutex_handle, took_over
+                handle, still_running = acquire_single_instance_mutex()
+                if still_running:
+                    release_single_instance_mutex(handle)
+                    return False
+                mutex_handle = handle
+                took_over = True
+                return True
+
+            opened = handle_existing_instance(args.data_root, try_take_over=_try_take_over)
+            if not took_over:
+                if not opened:
+                    show_message_box(
+                        "Codex: Stellaris",
+                        "Codex: Stellaris is already running (or still starting or closing). Check the system tray.",
+                    )
+                return 0
 
         owns_data_root = args.data_root
         args.data_root = original_data_root
@@ -429,8 +468,10 @@ def main(argv: list[str] | None = None) -> int:
             _open_browser_when_ready(host, port, url)
 
         def _on_quit() -> None:
+            # First, so a relaunch waits for this instance to exit instead of opening its URL.
+            remove_runtime_state(args.data_root)
             if server is not None and server_thread is not None:
-                _stop_server_thread(server, server_thread)
+                _stop_server_thread(server, server_thread, timeout=None)
 
         _run_tray_icon(url, args.data_root, log_path, _on_quit)
         return 0
@@ -446,7 +487,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     finally:
         if server is not None and server_thread is not None:
-            _stop_server_thread(server, server_thread)
+            _stop_server_thread(server, server_thread, timeout=None if wrote_runtime else 5.0)
         if wrote_runtime and owns_data_root is not None:
             remove_runtime_state(owns_data_root)
         release_single_instance_mutex(mutex_handle)

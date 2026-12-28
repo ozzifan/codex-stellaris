@@ -190,7 +190,7 @@ def test_single_instance_timeout_returns_false_without_opening(tmp_path: Path, m
 
 def test_main_mutex_held_exits_before_create_app(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(tray, "acquire_single_instance_mutex", lambda: (None, True))
-    monkeypatch.setattr(tray, "handle_existing_instance", lambda _root: False)
+    monkeypatch.setattr(tray, "handle_existing_instance", lambda _root, **_kwargs: False)
     messages: list[tuple[str, str, bool]] = []
     monkeypatch.setattr(
         tray,
@@ -312,3 +312,109 @@ def test_windows_mutex_acquire_and_duplicate():
     finally:
         tray.release_single_instance_mutex(handle2)
         tray.release_single_instance_mutex(handle1)
+
+
+def test_relaunch_while_first_instance_quits_takes_over(tmp_path: Path, monkeypatch):
+    probes: list[int] = []
+    released: list[int | None] = []
+
+    def fake_acquire():
+        probes.append(len(probes) + 1)
+        return probes[-1], len(probes) < 4  # the first instance exits before the 4th try
+
+    monkeypatch.setattr(tray, "acquire_single_instance_mutex", fake_acquire)
+    monkeypatch.setattr(tray, "release_single_instance_mutex", released.append)
+    messages: list[str] = []
+    monkeypatch.setattr(tray, "show_message_box", lambda _title, msg, **_k: messages.append(msg))
+    seen: list[str] = []
+
+    def fake_run_tray(url, _data_root, _log_path, on_quit):
+        # Every handle from a failed try is closed, and the winning one is still held.
+        assert released == [1, 2, 3]
+        seen.append(url)
+        on_quit()
+
+    monkeypatch.setattr(tray, "_run_tray_icon", fake_run_tray)
+    assert tray.main(["--data-root", str(tmp_path), "--no-open", "--port", "18865"]) == 0
+    assert len(seen) == 1
+    assert messages == []
+    assert released == [1, 2, 3, 4]
+
+
+def test_quit_waits_for_running_request(tmp_path: Path, monkeypatch):
+    import time
+
+    import httpx
+    from fastapi import FastAPI
+
+    app = FastAPI()
+    started, release, finished = threading.Event(), threading.Event(), threading.Event()
+
+    @app.post("/slow")
+    def slow():
+        started.set()
+        release.wait(10)
+        finished.set()
+        return {}
+
+    monkeypatch.setattr(tray, "create_app", lambda **_k: app)
+    monkeypatch.setattr(tray, "acquire_single_instance_mutex", lambda: (None, False))
+    # Shorten the bounded wait so that relying on it would fail quickly.
+    monkeypatch.setattr(tray._stop_server_thread, "__defaults__", (0.1,))
+
+    def fake_run_tray(url, data_root, _log_path, on_quit):
+        client = threading.Thread(target=lambda: httpx.post(f"{url}/slow", timeout=20, trust_env=False), daemon=True)
+        client.start()
+        assert started.wait(5)
+        quitter = threading.Thread(target=on_quit, daemon=True)
+        quitter.start()
+        time.sleep(0.5)
+        assert quitter.is_alive()
+        assert not tray.runtime_state_path(data_root).exists()
+        release.set()
+        quitter.join(10)
+        assert not quitter.is_alive()
+
+    monkeypatch.setattr(tray, "_run_tray_icon", fake_run_tray)
+    assert tray.main(["--data-root", str(tmp_path), "--no-open", "--port", "18965"]) == 0
+    assert finished.is_set()
+
+
+def test_quit_click_does_not_block_menu_and_runs_once(tmp_path: Path, monkeypatch):
+    import types
+
+    release, stopped = threading.Event(), threading.Event()
+    quits: list[int] = []
+
+    class _Icon:
+        def __init__(self, _name, _image, title, menu):
+            self.title = title
+            self.menu = menu
+
+        def stop(self):
+            stopped.set()
+
+        def run(self):
+            quit_action = self.menu[-1]
+            quit_action(self, None)
+            quit_action(self, None)
+            assert not stopped.is_set()
+            release.set()
+            assert stopped.wait(5)
+
+    class _Menu(tuple):
+        SEPARATOR = None
+
+        def __new__(cls, *items):
+            return super().__new__(cls, items)
+
+    fake = types.SimpleNamespace(Icon=_Icon, Menu=_Menu, MenuItem=lambda _text, action, **_k: action)
+    monkeypatch.setitem(sys.modules, "pystray", fake)
+    monkeypatch.setattr(tray, "_load_tray_image", lambda: None)
+
+    def on_quit():
+        quits.append(1)
+        release.wait(5)
+
+    tray._run_tray_icon("http://127.0.0.1:1", tmp_path, tmp_path / "codex.log", on_quit)
+    assert quits == [1]

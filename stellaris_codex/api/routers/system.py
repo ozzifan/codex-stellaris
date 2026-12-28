@@ -24,6 +24,7 @@ from stellaris_codex.api.schemas import (
 )
 from stellaris_codex.api.state import CodexState
 from stellaris_codex.env import STELLARIS_APP_ID
+from stellaris_codex.runtime import system_dll_search
 
 router = APIRouter()
 _WORKSHOP_ID_RE = re.compile(r"^[1-9][0-9]{0,19}$")
@@ -37,7 +38,8 @@ def _open_steam_uri(uri: str) -> None:
     while unregistered-scheme errors inside the helper exit after returning.
     """
     if sys.platform == "win32":
-        os.startfile(uri)  # type: ignore[attr-defined]
+        with system_dll_search():
+            os.startfile(uri)  # type: ignore[attr-defined]
     elif sys.platform == "darwin":
         subprocess.Popen(["open", uri], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     else:
@@ -101,7 +103,8 @@ def post_launch(
     if mode == "steam":
         uri = f"steam://rungameid/{STELLARIS_APP_ID}"
         if sys.platform == "win32":
-            os.startfile(uri)  # type: ignore[attr-defined]
+            with system_dll_search():
+                os.startfile(uri)  # type: ignore[attr-defined]
         else:
             webbrowser.open(uri)
         return {"status": "launched", "mode": "steam"}
@@ -112,7 +115,8 @@ def post_launch(
         exe_path = state.paths.game_dir / exe_name
         if not exe_path.is_file():
             raise HTTPException(status_code=404, detail=f"Stellaris executable not found: {exe_path}")
-        subprocess.Popen([str(exe_path)], cwd=str(state.paths.game_dir))
+        with system_dll_search():
+            subprocess.Popen([str(exe_path)], cwd=str(state.paths.game_dir))
         return {"status": "launched", "mode": "direct"}
     raise HTTPException(status_code=400, detail=f"Unsupported launch mode: {req.mode!r}")
 

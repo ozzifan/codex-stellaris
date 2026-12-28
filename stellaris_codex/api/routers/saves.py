@@ -53,6 +53,7 @@ from stellaris_codex.playsets.saves import (
     validate_save_path,
     write_continue_game,
 )
+from stellaris_codex.runtime import system_dll_search
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -594,10 +595,11 @@ def resume_campaign(
             # Step 4: launch Stellaris with -continuelastsave
             current_step = "launching Stellaris"
             try:
-                subprocess.Popen(
-                    [str(exe_path), "-continuelastsave"],
-                    cwd=str(game_dir),
-                )
+                with system_dll_search():
+                    subprocess.Popen(
+                        [str(exe_path), "-continuelastsave"],
+                        cwd=str(game_dir),
+                    )
             except Exception as exc:
                 _restore_continue_game_bytes(cg_path, prev_cg_bytes)
                 continue_written = False
