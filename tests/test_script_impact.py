@@ -414,3 +414,34 @@ def test_dropped_producer_reads_inline_scripts_of_the_winner(tmp_path: Path):
 
     dropped = [f.symbol for f in report.findings if f.kind == "dropped_producer"]
     assert dropped == ["flag_lost"]
+
+
+def test_missing_inline_script_marked_as_placeholder_is_not_reported(tmp_path: Path):
+    vanilla = _make_layer(tmp_path, "Vanilla", 0, {})
+    mod_a = _make_layer(
+        tmp_path,
+        "ModA",
+        1,
+        {
+            "common/scripted_effects/00_obj.txt": (
+                "fx = {\n"
+                "    # Placeholder script for compatibility with other mods\n"
+                "    inline_script = overwrites/optional\n"
+                "    # Script for Compatibility with other mods\n"
+                "    inline_script = \"overwrites/also_optional\"\n"
+                "    # Placeholder script for compatibility with other mods\n"
+                "    inline_script = overwrites/also_called_elsewhere\n"
+                "    # Adds the jobs\n"
+                "    inline_script = jobs/gone\n"
+                "}\n"
+                "fx_2 = {\n"
+                "    inline_script = overwrites/also_called_elsewhere\n"
+                "}\n"
+            ),
+        },
+    )
+
+    report = analyze_script_impact(resolve_world_index([vanilla, mod_a], compat_version="4.5"))
+
+    missing = {f.symbol: f.call_site_count for f in report.findings if f.kind == "missing_reference"}
+    assert missing == {"jobs/gone": 1, "overwrites/also_called_elsewhere": 1}
