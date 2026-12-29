@@ -48,6 +48,8 @@ Create a pure Python module `stellaris_codex/vanilla_snapshots.py` (no FastAPI o
   - Fallback match on `info.raw_version or info.version` when no parenthesized build token is present: `r"v?(\d+(?:\.\d+)+)"` -> `f"{ver}"` (e.g., `"4.6.2"`).
   - Strict validation regex: `_SNAPSHOT_ID_RE = re.compile(r"^[0-9]+(?:\.[0-9]+)+(?:-[a-z0-9][a-z0-9_-]*)?\Z")`.
   - Helper `validate_snapshot_key(snapshot_id: str) -> str` raises `ValueError` on path traversal, empty strings, or unparseable keys.
+  - `derive_snapshot_id(info)` returns `None` when `info` is `None`, neither regex matches, or the derived string fails `_SNAPSHOT_ID_RE`.
+- **Lazy folder creation:** `VanillaSnapshotStore.__init__` must **not** create `<data_root>/vanilla_snapshots/` eagerly (so `--check` and `--validate` leave an empty `data_root` untouched); `mkdir(parents=True, exist_ok=True)` runs only on the first write.
 
 ---
 
@@ -101,7 +103,8 @@ Walk `<game_dir>` with `os.scandir` / iterative traversal, skipping any symlink 
   })
   ```
   - Read raw bytes once, compute `sha256`, write raw bytes to `game/<display_relpath>` in the zip (`ZIP_DEFLATED`), and record `{display_path, size, sha256, objects}` in `index.json`.
-  - **Clausewitz & localisation object reuse:** When an in-memory `vanilla_manifest: LayerManifest | None` (with `vanilla_manifest.cache_version == CACHE_VERSION`) is supplied and `vanilla_manifest.files.get(norm_relpath)` has matching `(size, mtime_ns)`, reuse its parsed `objects` (`object_id`, `kind`, `normalized_hash`) directly without re-parsing. Otherwise call `parse_manifest_file_objects(raw, norm_relpath)` (exported from `stellaris_codex/index/cache.py`, wrapping `_parse_file_objects`).
+  - **Clausewitz & localisation object reuse:** When an in-memory `vanilla_manifest: LayerManifest | None` (with `vanilla_manifest.cache_version == CACHE_VERSION`) is supplied and `vanilla_manifest.files.get(norm_relpath)` has matching `(size, mtime_ns)`, reuse its parsed `objects` (`object_id`, `kind`, `normalized_hash`) directly without re-parsing. Otherwise call a new public wrapper `parse_manifest_file_objects(raw, norm_relpath)` added in `stellaris_codex/index/cache.py` (wrapping `_parse_file_objects` at `cache.py:181`).
+  - **Per-file read error handling:** If reading or hashing an individual file raises `OSError`, skip that file, append a warning string to the capture warnings/log, and continue capturing the remaining files rather than aborting every startup.
 - **Binary VFS files (all other non-skipped files in VFS folders, e.g. `.dds`, `.mesh`, `.anim`, `.wav`, `.ogg`, `.png`, `.tga`, `.fnt`, `.ttf`, `.otf`):**
   - Do **not** read file bytes and do **not** embed in `game/` (`0` bytes read across textures and audio).
   - Record `{"display_path": display_relpath, "size": st.st_size}` under `binary_files[norm_relpath]` in `index.json` using `stat()` / `DirEntry.stat()`.
@@ -130,11 +133,10 @@ Walk `<game_dir>` with `os.scandir` / iterative traversal, skipping any symlink 
      "object_count": 41200,
      "script_docs_included": true,
      "script_docs_written_at": "2026-12-29T18:00:00Z",
-     "script_docs_mods_known": true,
-     "script_docs_enabled_mods": []
+     "script_docs_game_binary_mtime": 1798500000.0
    }
    ```
-   *(Keeping `"game_version"` at the root of `manifest.json` preserves compatibility with `script_check.py:_resolve_installed_version`.)*
+   *(Keeping `"game_version"` at the root of `manifest.json` preserves compatibility with `script_check.py:_resolve_installed_version`. Recording `script_docs_game_binary_mtime` makes staleness decisions diagnosable.)*
 2. **`index.json`:**
    ```json
    {
@@ -167,23 +169,31 @@ Walk `<game_dir>` with `os.scandir` / iterative traversal, skipping any symlink 
    ```
 3. **`game/<display_relpath>`:** Raw bytes of every archived text file (`ZIP_DEFLATED`).
 4. **`script_documentation/{effects.log,triggers.log,scopes.log}`** (never `modifiers.log`):
-   - Included when `<user_dir>/logs/script_documentation/` passes `load_script_docs(user_dir=user_dir, game_dir=game_dir)` with `docs is not None` **and** `min(effects_mtime, triggers_mtime) >= _game_binary_mtime(game_dir)` (stat both `effects.log` and `triggers.log` directly in `vanilla_snapshots.py`, because `script_docs._load_from_dir` currently checks `effects.log`'s mtime only).
-   - `script_docs_enabled_mods`: read from `<user_dir>/dlc_load.json["enabled_mods"]` when `dlc_load.json` exists and `dlc_load.stat().st_mtime <= min_doc_mtime + 0.001` (`script_docs_mods_known = True`); otherwise `script_docs_mods_known = False`, `script_docs_enabled_mods = []`.
+   - Included when `<user_dir>/logs/script_documentation/` passes `load_script_docs(user_dir=user_dir, game_dir=game_dir)` with `docs is not None`, `game_binary_mtime = _game_binary_mtime(game_dir)` (imported from `stellaris_codex/validate/script_docs.py:86`) is **not `None`**, and `min(effects_mtime, triggers_mtime) >= game_binary_mtime` (stat both `effects.log` and `triggers.log` directly in `vanilla_snapshots.py`, because `script_docs._load_from_dir` currently checks `effects.log`'s mtime only).
+   - *Assumption:* Steam stamps the game executable at install/update time; if `game_binary_mtime` is `None`, treat freshness as unknown and omit `script_documentation/` until a binary mtime is available.
 
 #### Fast Listing (No Extra Sidecar File)
-- `list_vanilla_snapshots()` reads only `manifest.json` from each `*.zip` in `vanilla_snapshots/` via `ZipFile.read("manifest.json")` (central directory + ~500 bytes, without decompressing `game/` or `index.json`).
+- `list_vanilla_snapshots()` acquires `_io_lock` briefly and reads only `manifest.json` from each `*.zip` in `vanilla_snapshots/` via `ZipFile.read("manifest.json")` (central directory + ~500 bytes, without decompressing `game/` or `index.json`).
 - Corrupt or unreadable `.zip` files (or non-matching filenames) are logged as warnings and skipped so listing never crashes.
 
-#### Immediate Capture + Automatic `script_documentation` Upgrade
-- If `<snapshot_id>.zip` does **not** exist: build and commit it immediately (even if `script_documentation` is missing or stale, recording `script_docs_included: False`).
-- If `<snapshot_id>.zip` **already** exists with `script_docs_included: True`: O(1) fast return (`status = "up_to_date"`), zero `game_dir` scan.
-- If `<snapshot_id>.zip` **already** exists with `script_docs_included: False`: check `<user_dir>/logs/script_documentation/` first (fast `stat()` + `load_script_docs` check). If still missing or stale, O(1) fast return (`status = "awaiting_script_docs"`), zero `game_dir` scan. Only once fresh non-stale `effects.log` + `triggers.log` exist does Codex rebuild `<snapshot_id>.zip` atomically (preserving original `captured_at`, updating `updated_at` and `script_docs_*` fields, `status = "upgraded_script_docs"`).
+#### Check Order, Immediate Capture & `script_documentation` Upgrade
+Every `ensure_snapshot(...)` call evaluates guards in this exact order:
+1. If `read_only` -> return `status = "skipped_disabled"`.
+2. If `game_dir is None` or not a directory -> return `status = "skipped_no_game_dir"`.
+3. Read `version_before = read_game_version(game_dir)` and `snapshot_id = derive_snapshot_id(version_before)`; if `None` -> return `status = "skipped_unparseable_version"`.
+4. Non-blocking acquire on `_capture_lock`; if already held -> return `status = "already_in_progress"`.
+5. Check `stellaris_running` via `paradox_status_fn`: if *Stellaris* is running -> return `status = "skipped_game_running"` (applies to **both** initial capture and upgrade rebuild).
+6. Read existing `<snapshot_id>.zip`'s `manifest.json` (under `_io_lock`):
+   - If the zip exists and `manifest.json` is readable with `script_docs_included: True` -> O(1) fast return (`status = "up_to_date"`).
+   - If the zip exists and `manifest.json` is readable with `script_docs_included: False`: stat `effects.log`/`triggers.log` vs. `game_binary_mtime`. If still missing, stale, or `game_binary_mtime is None` -> O(1) fast return (`status = "awaiting_script_docs"`). Otherwise proceed to atomic upgrade rebuild (preserving original `captured_at`, updating `updated_at` and `script_docs_*`, `status = "upgraded_script_docs"`).
+   - If the zip does not exist **or** its `manifest.json` is missing/unreadable/corrupt -> treat as missing and rebuild (`status = "created"`).
 
 #### Mid-Update & Atomic Write Safety
 - Sweep stale `*.partial` files older than `3600` seconds in `vanilla_snapshots/` before writing.
-- Check `stellaris_running` via `paradox_status_fn`: if *Stellaris* is running, skip automatic capture (`status = "skipped_game_running"`). (An idle Paradox Launcher does not block reading `<game_dir>`.)
-- Read `version_before = read_game_version(game_dir)` before scanning and `version_after = read_game_version(game_dir)` after writing all entries to `<snapshot_id>.<uuid>.zip.partial`. If `version_after != version_before` (e.g., Steam updated *Stellaris* mid-scan), delete `.partial` and abort (`status = "aborted_version_changed"`).
-- Re-open `.partial` with `ZipFile` to verify `manifest.json` and `index.json` parse and `zf.testzip() is None`, then commit atomically via `os.replace(partial, target_zip)`. Always remove `.partial` in `finally` on any exception.
+- Record `newest_mtime` across all scanned files and read `version_after = read_game_version(game_dir)` after writing entries to `<snapshot_id>.<uuid>.zip.partial`.
+  - If `version_after != version_before`: delete `.partial` and return `status = "aborted_version_changed"`.
+  - If `newest_mtime` is within the last `120` seconds of `time.time()`: delete `.partial` and return `status = "aborted_recent_modification"` (avoids archiving a half-finalized Steam update even if `launcher-settings.json` was written first).
+- Re-open `.partial` with `ZipFile` to verify `manifest.json` and `index.json` parse and `zf.testzip() is None`, then acquire `_io_lock` and commit atomically via `os.replace(partial, target_zip)` with a small bounded retry on `PermissionError` (handles transient Windows sharing locks). Always remove `.partial` in `finally` on any exception.
 
 ---
 
@@ -191,15 +201,19 @@ Walk `<game_dir>` with `os.scandir` / iterative traversal, skipping any symlink 
 
 - **Refresh `game_version` on Re-index:** At the start of `CodexState._reindex_unlocked` (when `self.paths.game_dir is not None and self.paths.game_dir.is_dir()`), refresh `self.paths = replace(self.paths, game_version=read_game_version(self.paths.game_dir))` *before* `_refresh_descriptors()`, so a long-running tray instance detects a *Stellaris* update on **Re-index**.
 - **`VanillaSnapshotStore` on `CodexState`:**
-  - Instantiate `self.vanilla_snapshot_store = VanillaSnapshotStore(self.data_root, read_only=self.read_only)` with an internal `threading.Lock()` and `is_capturing()` state flag so capture and `DELETE` serialize cleanly without ever holding `CodexState._lock`.
-  - Add optional `auto_snapshot_vanilla: bool | None = None` parameter to `CodexState.__init__` (defaulting to `bool(defer_index and not read_only)`) and pass it through from `create_app`:
-    - CLI (`cli.py:390`) and Windows Tray (`tray.py:478`) startups pass `defer_index=True`, `read_only=False` → automatic capture **enabled**.
+  - Instantiate `self.vanilla_snapshot_store = VanillaSnapshotStore(self.data_root, read_only=self.read_only)` using two locks:
+    - `_capture_lock` (non-blocking acquire in `ensure_snapshot`): ensures at most one capture runs at a time and backs `is_capturing()` (a second capture immediately returns `already_in_progress`).
+    - `_io_lock` (short hold only): protects `list_vanilla_snapshots()`, final `os.replace()`, and `delete_snapshot()` `unlink()`, never held during scanning, hashing, or compression.
+  - Record `last_status: str | None` on the store so `GET /api/backups` can explain when capture was skipped (e.g., `skipped_game_running`).
+  - Add optional `auto_snapshot_vanilla: bool | None = None` parameter to `CodexState.__init__` (defaulting to `bool(defer_index and not read_only)`) and pass it through from `create_app` (`app.py:46-63` has no `read_only` parameter; CLI `--check`/`--validate` instantiate `CodexState(read_only=True)` directly at `cli.py:218-225` and `cli.py:268-274`):
+    - CLI (`cli.py:392`), Windows Tray (`tray.py:477`), and tray `--smoke` (`tray.py:425-431`) pass `defer_index=True` (with `read_only=False`) → automatic capture **enabled** (tray `--smoke` exits before/without requiring a live game dir).
     - `--check` / `--validate` (`read_only=True`) → **disabled**.
-    - Synchronous unit tests (`CodexState(..., defer_index=False)`) → **disabled** by default unless `auto_snapshot_vanilla=True` is explicitly passed (preventing stray background threads from racing with `tmp_path` teardown).
-- **Trigger sites:**
-  - End of `CodexState._background_reindex_worker`, after `self.reindex(...)` completes and `self._lock` has been released, when `self.auto_snapshot_vanilla` is `True`: calls `self.run_vanilla_snapshot_capture()`.
-  - End of synchronous `POST /api/reindex` (`background=False` in `system.py:94`) when `state.auto_snapshot_vanilla` is `True`: spawns `state.start_background_vanilla_snapshot()`.
-  - `run_vanilla_snapshot_capture()` briefly reads `(self.paths.game_dir, self.paths.user_dir, self.vanilla_manifest)` under `self._lock`, then calls `self.vanilla_snapshot_store.ensure_snapshot(...)` **completely outside `self._lock`**, logging `INFO` on creation/upgrade and `WARNING` on error (never crashing the server or failing indexing).
+    - Synchronous unit tests (`CodexState(..., defer_index=False)`) → **disabled** by default unless `auto_snapshot_vanilla=True` is explicitly passed.
+- **Single trigger entry point (`state.start_background_vanilla_snapshot() -> bool`):**
+  - Returns `False` immediately if `not self.auto_snapshot_vanilla` or `self.vanilla_snapshot_store.is_capturing()`; otherwise spawns a daemon thread that briefly snapshots `(self.paths.game_dir, self.paths.user_dir, self.vanilla_manifest)` under `self._lock` and calls `self.vanilla_snapshot_store.ensure_snapshot(...)` **completely outside `self._lock`**, logging `INFO` on creation/upgrade and `WARNING` on error.
+  - Called from both:
+    - End of `CodexState._background_reindex_worker` (after `self.reindex(...)` finishes and `self._lock` is released).
+    - End of synchronous `POST /api/reindex` (`background=False` branch in `stellaris_codex/api/routers/system.py:95-96`).
 
 ---
 
@@ -211,6 +225,7 @@ Extend `backups_payload(state)` (and therefore all `BackupsResponse`-returning b
 "vanilla_snapshots_dir": str(state.vanilla_snapshot_store.snapshots_dir),
 "current_vanilla_snapshot_id": current_id,   # from live read_game_version(state.paths.game_dir)
 "vanilla_snapshot_capturing": state.vanilla_snapshot_store.is_capturing(),
+"vanilla_snapshot_status": state.vanilla_snapshot_store.last_status,
 "vanilla_snapshots": snapshots_list,         # sorted newest captured_at / snapshot_id first
 "vanilla_snapshots_size": sum(s["size"] for s in snapshots_list),
 ```
@@ -235,50 +250,52 @@ Each item in `vanilla_snapshots`:
 ```
 
 #### `DELETE /api/backups/vanilla-snapshots/{snapshot_id}`
-Handler `delete_vanilla_snapshot_entry` in `stellaris_codex/api/routers/backups.py` (already exempt from `_readiness_gate` via `path.startswith("/api/backups/")` in `app.py:85`):
+Handler `delete_vanilla_snapshot_entry` in `stellaris_codex/api/routers/backups.py` (already exempt from `_readiness_gate` via `path.startswith("/api/backups/")` in `app.py:89`):
 - `403` if `state.read_only`.
 - `400` if `snapshot_id` fails `validate_snapshot_key`.
-- `409` if `snapshot_id == current_vanilla_snapshot_id(state.paths.game_dir)` (*"The snapshot for the currently installed Stellaris version is kept automatically and cannot be deleted."*), or if a capture for `snapshot_id` is currently in progress.
+- `409` if `snapshot_id == current_vanilla_snapshot_id(state.paths.game_dir)` (*"The snapshot for the currently installed Stellaris version is kept automatically and cannot be deleted."*), or if `state.vanilla_snapshot_store.is_capturing()` is `True` (*"A vanilla snapshot capture is currently in progress. Wait for it to finish and try again."*).
 - `404` if `<snapshot_id>.zip` does not exist.
 - `500` on `OSError`.
-- On success, deletes `<snapshot_id>.zip` under the snapshot store lock and returns `backups_payload(state)`.
+- On success, deletes `<snapshot_id>.zip` under `_io_lock` (with bounded `PermissionError` retry on Windows) and returns `backups_payload(state)`.
 
 #### `BackupsModal.tsx` UI (`web/src/components/BackupsModal.tsx`, `web/src/api/types.ts`, `web/src/api/client.ts`)
 Add a **`Vanilla game snapshots ({data.vanilla_snapshots.length}, {formatBytes(data.vanilla_snapshots_size)})`** section between **Backups** and **Recycle bin**:
+- **Auto-polling while capturing:** When `data.vanilla_snapshot_capturing` is `true`, poll `api.getBackups()` every `2000 ms` (and stop as soon as it becomes `false`, leaving the final refreshed list visible). When `vanilla_snapshot_capturing` is `false` on mount, fetch only once as today.
 - Show a `Capturing current game version…` indicator pill when `data.vanilla_snapshot_capturing` is `true`.
 - Short helper line explaining snapshots are captured automatically in `data.vanilla_snapshots_dir` (~20 MB per game update) for future update comparisons.
-- Empty state when `data.vanilla_snapshots.length === 0`.
+- Empty state when `data.vanilla_snapshots.length === 0` (noting when `data.vanilla_snapshot_status === "skipped_game_running"` that capture waits until *Stellaris* is closed and Codex restarts or re-indexes).
 - Per-snapshot row showing:
   - `s.game_version` (or `s.snapshot_id`),
   - **`Current version`** cyan badge when `s.is_current`,
-  - **`Script docs`** emerald badge when `s.script_docs_included`, or **`Script docs pending`** slate badge (with tooltip explaining they are added automatically once *Stellaris* has written fresh `logs/script_documentation/`),
+  - **`Script docs`** emerald badge when `s.script_docs_included`; otherwise **`Script docs pending`** slate badge when `s.is_current` (tooltip: *"Added automatically on the next start or Re-index once Stellaris has written fresh logs/script_documentation/"*), or **`No script docs`** slate badge when not `s.is_current`,
   - `Captured {formatWhen(s.captured_at)} · {formatBytes(s.size)}`,
-  - **`Delete`** button: disabled when `readOnly || busy !== null || s.is_current` (with `title="The currently installed game version is kept automatically"` when `s.is_current`). Prompts `window.confirm` before calling `api.deleteVanillaSnapshot(s.snapshot_id)`.
+  - **`Delete`** button: disabled when `readOnly || busy !== null || s.is_current || data.vanilla_snapshot_capturing` (with `title="The currently installed game version is kept automatically"` when `s.is_current`). Prompts `window.confirm` before calling `api.deleteVanillaSnapshot(s.snapshot_id)`.
 
 ---
 
 ## 4. Concurrency, Safety & Error Handling
 
-- **Locking discipline:** `CodexState._lock` is never held during directory scanning, file hashing, zip compression, or zip verification. `VanillaSnapshotStore._lock` serializes concurrent capture and delete operations cleanly.
-- **Delete vs. capture race:** `DELETE /api/backups/vanilla-snapshots/{snapshot_id}` uses a non-blocking check or `is_capturing()` check for the target `snapshot_id` and returns `409 Conflict` if a capture of that version is actively writing.
-- **Corrupt / partial files:** Incomplete `.partial` files are deleted immediately on error or swept if older than 3600s; corrupt `.zip` files in `vanilla_snapshots/` are logged and skipped during listing.
+- **Locking discipline:** `CodexState._lock` is never held during directory scanning, file hashing, zip compression, or zip verification. `VanillaSnapshotStore._capture_lock` (non-blocking) ensures at most one capture runs at a time, while `VanillaSnapshotStore._io_lock` (short hold) protects `list_vanilla_snapshots()`, final `os.replace()`, and `delete_snapshot()` `unlink()` from Windows sharing violations.
+- **Delete vs. capture race:** `DELETE /api/backups/vanilla-snapshots/{snapshot_id}` returns `409 Conflict` whenever `is_capturing()` is `True`, and the UI disables Delete while `vanilla_snapshot_capturing` is `True`.
+- **Corrupt / partial files:** Incomplete `.partial` files are deleted immediately on error or swept if older than 3600s; corrupt `.zip` files in `vanilla_snapshots/` are logged and skipped during listing, and an unreadable `manifest.json` on the current version's `.zip` triggers a rebuild.
 - **Platform paths:** Relative paths inside `manifest.json`, `index.json`, and `game/` always use lowercase keys for lookup and original-case POSIX forward-slash `display_path` values for archive members and future display.
 
 ---
 
 ## 5. Testing & Documentation Plan
 
-- **Python unit & API tests (`tests/test_vanilla_snapshots.py`, plus `tests/test_api.py` route count `86` → `87`):**
-  - `derive_snapshot_id` & `validate_snapshot_key`: Steam `"Corona Borealis v4.6.2 (9281)"` → `"4.6.2-9281"`, buildless `"v4.6.2"` → `"4.6.2"`, traversal/invalid rejection.
-  - File filtering: `_NON_VFS_GAME_TOP_DIRS` skipped, root binaries skipped while `game/launcher-settings.json` kept, non-English localisation skipped while `localisation/english/`, `localisation/replace/`, and `localisation/*_l_english.yml` kept, symlinks skipped, binary `.dds`/`.mesh` recorded in `index.json["binary_files"]` by size without embedding in zip, text `.txt`/`.gui`/`.gfx`/`.yml` embedded in `game/` with SHA-256 + Clausewitz/loca `objects` (both reusing `vanilla_manifest` and cold-parsing).
-  - Compatibility round-trip: pass the generated `<snapshot_id>.zip` directly to `load_script_docs(snapshot_zip=...)` and `check_mod_script_docs(..., snapshot_zip=...)` and assert both succeed.
-  - `script_documentation` lifecycle: initial capture when missing/stale (`script_docs_included=False`), O(1) skip while still stale, automatic atomic upgrade when fresh `effects.log` + `triggers.log` appear (`modifiers.log` excluded, original `captured_at` preserved), O(1) skip thereafter.
-  - Safety guards: `read_only=True` no-op, `stellaris_running=True` skip, mid-scan `launcher-settings.json` version change aborts & cleans `.partial`, stale `.partial` cleanup (>3600s), corrupt `.zip` logged & skipped by `list_vanilla_snapshots`.
-  - Live version refresh: `CodexState._reindex_unlocked` refreshes `self.paths.game_version` when `launcher-settings.json` changes, plus `defer_index=True` background capture test.
-  - API & backup isolation: `GET /api/backups` lists snapshots; `DELETE /api/backups/vanilla-snapshots/{snapshot_id}` returns `409` on `is_current` or active capture, `403` on `read_only`, `400` on invalid ID, `404` on missing, `200` on older version delete; verify `backups.make_backup` does **not** copy `vanilla_snapshots/`.
-- **Frontend tests (`web/src/__tests__/BackupsModal.test.tsx`, plus any other test fixture mocking `getBackups`):**
-  - Renders **Vanilla game snapshots** list, `Current version` badge + disabled Delete button on current version, `Script docs` / `Script docs pending` badges, `Capturing current game version…` indicator, and confirmation + `deleteVanillaSnapshot` call on older snapshots.
-- **Documentation & static bundle:**
+- **Python unit & API tests (`tests/test_vanilla_snapshots.py`, plus `tests/test_api.py` ordered `expected_api_routes` list + count `86` → `87`, and `tests/test_backups_api.py` / existing `defer_index=True` tests opting out with `auto_snapshot_vanilla=False` if needed):**
+  - `derive_snapshot_id` & `validate_snapshot_key`: Steam `"Corona Borealis v4.6.2 (9281)"` → `"4.6.2-9281"`, buildless `"v4.6.2"` → `"4.6.2"`, `None` / invalid / traversal rejection.
+  - File filtering: `_NON_VFS_GAME_TOP_DIRS` skipped, root binaries skipped while `game/launcher-settings.json` kept, non-English localisation skipped while `localisation/english/`, `localisation/replace/`, and `localisation/*_l_english.yml` kept, symlinks skipped (with Windows skip guard matching `tests/test_saves.py:240-244`), per-file `OSError` skipped with warning, binary `.dds`/`.mesh` recorded in `index.json["binary_files"]` by size without embedding in zip, text `.txt`/`.gui`/`.gfx`/`.yml` embedded in `game/` with SHA-256 + Clausewitz/loca `objects` (both reusing `vanilla_manifest` and cold-parsing).
+  - Compatibility round-trip: run on an **upgraded** snapshot zip (with `script_documentation/` included), verify `load_script_docs(snapshot_zip=...)` and `check_mod_script_docs(..., snapshot_zip=...)` succeed, and assert `learn_vanilla_context(game_dir=...)` matches `learn_vanilla_context(snapshot_zip=...)` on a fixture with scripted effects and inline scripts.
+  - `script_documentation` lifecycle: initial capture when missing/stale/`game_binary_mtime is None` (`script_docs_included=False`), O(1) skip while still stale, automatic atomic upgrade when fresh `effects.log` + `triggers.log` appear (`modifiers.log` excluded, original `captured_at` preserved, `script_docs_game_binary_mtime` recorded), O(1) skip thereafter.
+  - Safety guards: `read_only=True` no-op (and no lazy `mkdir` on `__init__`), `stellaris_running=True` skip (both initial capture and upgrade rebuild), mid-scan `launcher-settings.json` version change aborts (`aborted_version_changed`) & cleans `.partial`, recent-modification abort (`aborted_recent_modification`), stale `.partial` cleanup (>3600s), corrupt `.zip` logged & skipped by `list_vanilla_snapshots`, unreadable manifest on current zip triggers rebuild.
+  - Live version refresh: `CodexState._reindex_unlocked` refreshes `self.paths.game_version` when `launcher-settings.json` changes, plus `defer_index=True` background capture test via `start_background_vanilla_snapshot()`.
+  - API & backup isolation: `GET /api/backups` lists snapshots and `vanilla_snapshot_status`; `DELETE /api/backups/vanilla-snapshots/{snapshot_id}` returns `409` on `is_current` or active capture, `403` on `read_only`, `400` on invalid ID, `404` on missing, `200` on older version delete; verify `backups.make_backup` does **not** copy `vanilla_snapshots/`.
+- **Frontend tests (`web/src/__tests__/BackupsModal.test.tsx`, plus updating `BackupsResponse` fixture in `web/src/__tests__/App.test.tsx:4082-4097`):**
+  - Renders **Vanilla game snapshots** list, `Current version` badge + disabled Delete button on current version, `Script docs` / `Script docs pending` (current) / `No script docs` (non-current) badges, `Capturing current game version…` indicator + polling until complete, and confirmation + `deleteVanillaSnapshot` call on older snapshots.
+- **Repository hygiene, documentation & static bundle:**
+  - Add `/vanilla_snapshots/` to `.gitignore`.
   - Add entry under `## [Unreleased]` in `CHANGELOG.md`.
-  - Update `README.md` (**Features**, **Where Codex Keeps Its Data**, module tree) and `ARCHITECTURE.md`.
+  - Update `README.md` (**Features**, **Where Codex Keeps Its Data** / `--data-root` row at line 213, **Not backed up** list at line 239, module tree) and `ARCHITECTURE.md`.
   - Run `ruff check stellaris_codex tests`, `python -m pytest -q`, `npm run lint --prefix web`, `npm test --prefix web`, `(cd web && npx tsc --noEmit)`, and `npm run build --prefix web` sequentially, and commit rebuilt `stellaris_codex/static/`.
