@@ -4,6 +4,10 @@ All notable changes to **Codex: Stellaris** will be documented in this file.
 
 ## [Unreleased]
 
+## [0.1.0-beta.9] - 2026-12-29
+
+Ninth public pre-release, for testing. Python package version `0.1.0b9`.
+
 ### Added
 - **Server power menu in the top bar (`TopBar.tsx`, `App.tsx`, `api/routers/system.py`, `cli.py`, `tray.py`):** Added a compact power icon dropdown (**Restart Codex** and **Shut Down Codex**) backed by localhost-only `POST /api/system/restart` and `POST /api/system/shutdown` endpoints. Both work in CLI mode and Windows system-tray mode, draining active requests cleanly, displaying a status overlay (with automatic reload on restart), and preserving `--no-open` / `--port` across restarts.
 - **Disabled-Mod Triage clickable cards and direct Enable (`web/src/views/ValidateView.tsx`, `web/src/App.tsx`):** Clicking anywhere on a disabled mod card (or pressing Enter when focused) now opens its Mod Inspector drawer, matching Load Order rows (checkbox and action buttons stay isolated). Added per-card **Enable** and toolbar **Enable Selected (N)** controls that update the active playset in place (appending unlisted mods at the bottom), keep buttons disabled for mods missing on disk or with no active playset, show `"Enabling…"` while saving, and display one combined toast with link-move summary, auto-disabled patch warning, and an in-context **Undo** action. Triage also refreshes automatically after a TopBar **Re-index** (including fast synchronous completions), re-scanning when the previous report was scanned and guarding against superseded in-flight scans.
