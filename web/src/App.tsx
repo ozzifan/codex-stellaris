@@ -975,6 +975,7 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
   useEffect(() => {
     if (powerState !== "restarting") return;
     let cancelled = false;
+    let sawDown = false;
     const deadline = Date.now() + 30_000;
     let pollTimer: number | undefined;
 
@@ -986,10 +987,14 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
       }
       try {
         await api.getStatus();
-        if (!cancelled) {
+        if (cancelled) return;
+        if (sawDown) {
           window.location.reload();
+          return;
         }
+        pollTimer = window.setTimeout(() => void check(), 500);
       } catch {
+        sawDown = true;
         if (!cancelled) {
           pollTimer = window.setTimeout(() => void check(), 500);
         }

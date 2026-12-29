@@ -421,6 +421,11 @@ def _run_cli(args: argparse.Namespace, paths) -> int:
         try:
             return proc.wait()
         except KeyboardInterrupt:
-            proc.terminate()
-            return proc.wait()
+            if sys.platform != "win32":
+                proc.terminate()
+            while True:
+                try:
+                    return proc.wait()
+                except KeyboardInterrupt:
+                    continue
     return 0

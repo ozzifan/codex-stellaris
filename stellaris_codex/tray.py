@@ -533,7 +533,10 @@ def main(argv: list[str] | None = None) -> int:
             cmd = build_restart_command(raw_argv, port=port, module="stellaris_codex.tray")
             env = os.environ.copy()
             env["CODEX_RESTARTING"] = "1"
-            subprocess.Popen(cmd, cwd=os.getcwd(), env=env)
+            try:
+                subprocess.Popen(cmd, cwd=os.getcwd(), env=env)
+            except OSError:
+                logger.exception("Failed to start replacement Codex process: %s", cmd)
 
 
 if __name__ == "__main__":

@@ -4014,5 +4014,58 @@ describe("Simple/Advanced UI mode", () => {
       await waitFor(() => expect(api.shutdownServer).toHaveBeenCalledTimes(1));
       expect(await screen.findByText("Codex: Stellaris is shutting down")).toBeInTheDocument();
     });
+
+    it("does not reload during restart polling until /api/status has failed at least once", async () => {
+      vi.mocked(api.restartServer).mockResolvedValue({ status: "restarting" });
+      const reloadSpy = vi.fn();
+      const origLocation = window.location;
+      Object.defineProperty(window, "location", {
+        configurable: true,
+        value: { ...origLocation, reload: reloadSpy },
+      });
+
+      try {
+        render(<App />);
+        const powerBtn = await screen.findByRole("button", { name: "Server power menu" });
+
+        // After restart begins: 1st poll succeeds (old process still up), 2nd fails (down), 3rd succeeds (new process)
+        vi.mocked(api.getStatus)
+          .mockResolvedValueOnce(makeStatus())
+          .mockRejectedValueOnce(new Error("connection refused"))
+          .mockResolvedValueOnce(makeStatus());
+
+        vi.useFakeTimers();
+        fireEvent.click(powerBtn);
+        fireEvent.click(screen.getByRole("menuitem", { name: "Restart Codex" }));
+        await act(async () => {
+          await Promise.resolve();
+        });
+        expect(screen.getByText("Restarting Codex: Stellaris…")).toBeInTheDocument();
+
+        // 1st poll at 600ms succeeds -> must NOT reload
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(600);
+        });
+        expect(reloadSpy).not.toHaveBeenCalled();
+
+        // 2nd poll at +500ms fails -> sawDown = true, still no reload
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(500);
+        });
+        expect(reloadSpy).not.toHaveBeenCalled();
+
+        // 3rd poll at +500ms succeeds -> reloads
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(500);
+        });
+        expect(reloadSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+        Object.defineProperty(window, "location", {
+          configurable: true,
+          value: origLocation,
+        });
+      }
+    });
   });
 });

@@ -612,3 +612,49 @@ def test_cli_restart_spawns_after_server_stop_and_waits_for_child(tmp_path: Path
     assert "-m" in cmd and "stellaris_codex" in cmd
     assert "--port" in cmd and "8775" in cmd and "--no-open" in cmd
     assert kwargs["env"]["CODEX_RESTARTING"] == "1"
+
+
+@pytest.mark.parametrize(("platform", "expect_terminate"), [("win32", False), ("linux", True)])
+def test_cli_restart_keyboard_interrupt_waits_without_terminate_on_windows(
+    tmp_path: Path, monkeypatch, platform: str, expect_terminate: bool
+):
+    from types import SimpleNamespace
+
+    paths = _dummy_paths(tmp_path)
+    app = SimpleNamespace(state=SimpleNamespace())
+
+    monkeypatch.setattr(cli, "discover_paths", lambda **kwargs: paths)
+    monkeypatch.setattr(cli, "create_app", lambda **kwargs: app)
+    monkeypatch.setattr(cli, "_find_available_port", lambda host, port, **kw: 8776)
+    monkeypatch.setattr(cli.uvicorn, "Config", lambda a, **kw: SimpleNamespace(app=a, kwargs=kw))
+    monkeypatch.setattr(cli.sys, "platform", platform)
+
+    class FakeServer:
+        def __init__(self, config):
+            self.should_exit = False
+
+        def run(self):
+            app.state.restart_fn()
+
+    terminated = False
+    wait_calls = 0
+
+    class FakeProc:
+        def terminate(self):
+            nonlocal terminated
+            terminated = True
+
+        def wait(self):
+            nonlocal wait_calls
+            wait_calls += 1
+            if wait_calls == 1:
+                raise KeyboardInterrupt()
+            return 0
+
+    monkeypatch.setattr(cli.uvicorn, "Server", FakeServer)
+    monkeypatch.setattr(cli.subprocess, "Popen", lambda cmd, **kwargs: FakeProc())
+
+    rc = cli_main(["--no-open", "--port", "8776"])
+    assert rc == 0
+    assert wait_calls == 2
+    assert terminated is expect_terminate

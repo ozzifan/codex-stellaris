@@ -468,3 +468,30 @@ def test_tray_restart_clears_runtime_and_releases_mutex_before_spawn(tmp_path: P
     assert "-m" in cmd and "stellaris_codex.tray" in cmd
     assert "--port" in cmd and "18777" in cmd and "--no-open" in cmd
     assert kwargs["env"]["CODEX_RESTARTING"] == "1"
+
+
+def test_tray_restart_logs_error_when_spawn_fails(tmp_path: Path, monkeypatch, caplog):
+    from types import SimpleNamespace
+
+    app = SimpleNamespace(state=SimpleNamespace())
+    monkeypatch.setattr(tray, "create_app", lambda **_k: app)
+    monkeypatch.setattr(tray, "acquire_single_instance_mutex", lambda: (None, False))
+    monkeypatch.setattr(tray, "_wait_for_port", lambda *_a, **_k: True)
+    monkeypatch.setattr(tray, "_find_available_port", lambda *_a, **_k: 18778)
+    monkeypatch.setattr(
+        tray,
+        "_start_server_thread",
+        lambda *_a, **_k: (SimpleNamespace(should_exit=False), SimpleNamespace(is_alive=lambda: True, join=lambda timeout=None: None)),
+    )
+
+    def fail_popen(*_a, **_k):
+        raise OSError("spawn failed")
+
+    monkeypatch.setattr(tray.subprocess, "Popen", fail_popen)
+    monkeypatch.setattr(tray, "_run_tray_icon", lambda *_a: app.state.restart_fn())
+
+    with caplog.at_level("ERROR", logger=tray.logger.name):
+        rc = tray.main(["--data-root", str(tmp_path), "--no-open", "--port", "18778"])
+
+    assert rc == 0
+    assert any("Failed to start replacement Codex process" in rec.message for rec in caplog.records)
