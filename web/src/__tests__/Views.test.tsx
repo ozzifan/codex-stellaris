@@ -69,6 +69,9 @@ vi.mock("../api/client", () => {
       runWhatIfSimulation: vi.fn(),
       fetchValidateCandidates: vi.fn(),
       scanValidateCandidates: vi.fn(),
+      getErrorLogReport: vi.fn(),
+      pinErrorLogBaseline: vi.fn(),
+      clearErrorLogPin: vi.fn(),
       openSteamWorkshop: vi.fn(),
     },
   };
@@ -101,6 +104,34 @@ describe("Views smoke tests", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     window.history.replaceState({}, "", "/");
+    vi.mocked(api.getErrorLogReport).mockResolvedValue({
+      log_available: false,
+      playset_slug: null,
+      error_log_mtime: null,
+      error_log_size: 0,
+      session_game_version: null,
+      compare_mode: "all",
+      baselines: { last_run: null, pinned: null },
+      staleness_warnings: [],
+      summary: {
+        active_new_unique: 0,
+        active_new_occurrences: 0,
+        active_unchanged_unique: 0,
+        active_unchanged_occurrences: 0,
+        active_fuzzy_matched_unique: 0,
+        knock_on_new_unique: 0,
+        knock_on_unchanged_unique: 0,
+        overridden_new_unique: 0,
+        overridden_unchanged_unique: 0,
+        affected_mod_count: 0,
+        new_error_mod_count: 0,
+        truncated_signatures: 0,
+      },
+      noise_counts: { duplicate_object: 0, descriptor: 0, empire_designs: 0 },
+      mod_groups: [],
+      knock_on_entries: [],
+      overridden_entries: [],
+    });
     vi.mocked(api.fetchValidateCandidates).mockResolvedValue({
       scanned: false,
       total_candidates: 0,

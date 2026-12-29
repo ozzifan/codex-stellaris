@@ -20,6 +20,8 @@ import type {
   DependencyFixPreviewResponse,
   DependencyFixStrategy,
   DeployPatchResponse,
+  ErrorLogCompareMode,
+  ErrorLogReportResponse,
   ExportPlaysetResponse,
   ImportCollectionResponse,
   LinkMoveDto,
@@ -620,6 +622,23 @@ export const api = {
   fetchValidateBaseline(includeIgnored = false): Promise<BaselineReport> {
     const qs = includeIgnored ? "?include_ignored=true" : "";
     return requestJson<BaselineReport>(`/api/validate/baseline${qs}`);
+  },
+
+  getErrorLogReport(compare: ErrorLogCompareMode = "auto"): Promise<ErrorLogReportResponse> {
+    const qs = new URLSearchParams({ compare });
+    return requestJson<ErrorLogReportResponse>(`/api/validate/error-log?${qs.toString()}`);
+  },
+
+  pinErrorLogBaseline(): Promise<ErrorLogReportResponse> {
+    return requestJson<ErrorLogReportResponse>("/api/validate/error-log/pin", {
+      method: "POST",
+    });
+  },
+
+  clearErrorLogPin(): Promise<ErrorLogReportResponse> {
+    return requestJson<ErrorLogReportResponse>("/api/validate/error-log/pin", {
+      method: "DELETE",
+    });
   },
 
   fetchValidateCandidates(): Promise<CandidatesReport> {

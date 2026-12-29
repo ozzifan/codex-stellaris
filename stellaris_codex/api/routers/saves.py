@@ -20,6 +20,7 @@ from stellaris_codex.api.deps import (
     remember_launcher_playset,
     resolve_paradox_status_fn,
 )
+from stellaris_codex.api.error_log_capture import capture_last_run_error_baseline
 from stellaris_codex.api.routers.mod_records import enforce_links_and_save
 from stellaris_codex.api.schemas import (
     CampaignSavesListResponse,
@@ -513,6 +514,8 @@ def resume_campaign(
             status_code=409,
             detail="Cannot resume campaign while Stellaris or Paradox Launcher is running.",
         )
+
+    capture_last_run_error_baseline(state)
 
     last_applied: LastAppliedRecord | None = None
     try:

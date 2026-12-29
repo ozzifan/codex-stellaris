@@ -3,12 +3,22 @@
 from __future__ import annotations
 
 from dataclasses import asdict
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from stellaris_codex.api.deps import get_codex_state
-from stellaris_codex.api.schemas import ValidateIgnoreRequest, WhatIfRequestPayload
+from stellaris_codex.api.error_log_capture import (
+    _enabled_mod_ids,
+    build_error_log_report_locked,
+    build_slot_from_log_file,
+    resolve_active_baseline,
+)
+from stellaris_codex.api.schemas import (
+    ErrorLogReportResponse,
+    ValidateIgnoreRequest,
+    WhatIfRequestPayload,
+)
 from stellaris_codex.api.state import CodexState
 from stellaris_codex.env import read_game_version
 from stellaris_codex.index.cache import LayerManifest, build_or_load_layer_manifest
@@ -18,6 +28,7 @@ from stellaris_codex.validate.candidates import (
     build_active_lookup_maps,
     score_candidates_from_manifests,
 )
+from stellaris_codex.validate.error_log import ErrorBaselineSchemaError
 from stellaris_codex.validate.script_check import (
     analyze_playset_script_docs,
     make_unscanned_report,
@@ -42,6 +53,9 @@ router = APIRouter()
 def _audit_baseline_locked(state: CodexState, playset: Any) -> Any:
     steam_items = state.steam_client.cached_items()
     acyclic_links, _ = state.load_acyclic_links_safe()
+    baseline_slot, baseline_source = resolve_active_baseline(
+        state.error_baseline_store, playset, state.paths.user_dir
+    )
     report, updated_cache = audit_baseline(
         playset=playset,
         world_index=state.world_index,
@@ -54,6 +68,9 @@ def _audit_baseline_locked(state: CodexState, playset: Any) -> Any:
         error_log_cache=state.error_log_cache,
         index_ready=state.has_ready_index(),
         acyclic_links=acyclic_links,
+        error_baseline=baseline_slot,
+        error_baseline_source=baseline_source,
+        game_dir=state.paths.game_dir,
     )
     state.error_log_cache = updated_cache
     return report
@@ -103,6 +120,85 @@ def validate_baseline(
             ignored_map,
             include_ignored=include_ignored,
         )
+
+
+@router.get("/api/validate/error-log", response_model=ErrorLogReportResponse)
+def validate_error_log(
+    compare: Literal["auto", "last_run", "pinned", "all"] = Query(default="auto"),
+    state: CodexState = Depends(get_codex_state),
+) -> dict[str, Any]:
+    with state._lock:
+        return build_error_log_report_locked(state, compare=compare)
+
+
+@router.post("/api/validate/error-log/pin", response_model=ErrorLogReportResponse)
+def pin_error_log_baseline(
+    state: CodexState = Depends(get_codex_state),
+) -> dict[str, Any]:
+    with state._lock:
+        if state.read_only:
+            raise HTTPException(
+                status_code=403,
+                detail="Cannot pin error.log baseline in read-only mode.",
+            )
+        ps = state.get_active_playset()
+        if ps is None:
+            raise HTTPException(status_code=404, detail="No active playset selected.")
+        user_dir = state.paths.user_dir
+        if user_dir is None:
+            raise HTTPException(status_code=404, detail="Stellaris user_dir is not configured.")
+        error_log_path = user_dir / "logs" / "error.log"
+        if not error_log_path.is_file():
+            raise HTTPException(status_code=404, detail="error.log not found.")
+        effective_gv = state.effective_game_version()
+        fallback_gv = (
+            (effective_gv.raw_version or effective_gv.version or None)
+            if effective_gv is not None
+            else None
+        )
+        slot, new_cache = build_slot_from_log_file(
+            error_log_path,
+            error_log_cache=state.error_log_cache,
+            descriptors=state.descriptor_map,
+            game_dir=state.paths.game_dir,
+            user_dir=user_dir,
+            enabled_mod_ids=_enabled_mod_ids(ps),
+            fallback_game_version=fallback_gv,
+        )
+        state.error_log_cache = new_cache
+        try:
+            state.error_baseline_store.save_pinned(ps.slug, slot)
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except ErrorBaselineSchemaError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except OSError as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+        return build_error_log_report_locked(state, compare="pinned")
+
+
+@router.delete("/api/validate/error-log/pin", response_model=ErrorLogReportResponse)
+def clear_error_log_pin(
+    state: CodexState = Depends(get_codex_state),
+) -> dict[str, Any]:
+    with state._lock:
+        if state.read_only:
+            raise HTTPException(
+                status_code=403,
+                detail="Cannot clear pinned error.log baseline in read-only mode.",
+            )
+        ps = state.get_active_playset()
+        if ps is None:
+            raise HTTPException(status_code=404, detail="No active playset selected.")
+        try:
+            state.error_baseline_store.clear_pinned(ps.slug)
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except ErrorBaselineSchemaError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except OSError as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+        return build_error_log_report_locked(state, compare="auto")
 
 
 @router.get("/api/validate/candidates")

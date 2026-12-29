@@ -4,6 +4,7 @@ import {
   Ban,
   Eye,
   EyeOff,
+  FileWarning,
   Info,
   Loader2,
   RefreshCw,
@@ -82,6 +83,7 @@ interface BaselineAuditPanelProps {
   onInspectMod: (registryId: string) => void;
   onJumpToConflicts: (registryId?: string) => void;
   onJumpToPatchBuilder: () => void;
+  onJumpToErrorLog?: (registryId: string) => void;
   showIgnored?: boolean;
   onToggleShowIgnored?: (next: boolean) => void;
   enabledModIds?: Set<string>;
@@ -104,6 +106,7 @@ export function BaselineAuditPanel({
   onInspectMod,
   onJumpToConflicts,
   onJumpToPatchBuilder,
+  onJumpToErrorLog,
   showIgnored = false,
   onToggleShowIgnored,
   enabledModIds,
@@ -309,6 +312,10 @@ export function BaselineAuditPanel({
             const showConflictsLink =
               finding.category === "conflicts" || finding.category === "files";
             const showPatchLink = finding.category === "patches";
+            const showErrorLogLink =
+              finding.code === "engine_log_errors" &&
+              finding.registry_ids.length > 0 &&
+              Boolean(onJumpToErrorLog);
 
             return (
               <div
@@ -354,6 +361,16 @@ export function BaselineAuditPanel({
                       >
                         <Wrench className="h-3 w-3" />
                         Open Patch Builder
+                      </button>
+                    )}
+                    {showErrorLogLink && (
+                      <button
+                        type="button"
+                        onClick={() => onJumpToErrorLog?.(finding.registry_ids[0])}
+                        className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-800 px-2 py-0.5 text-[11px] text-cyan-300 hover:bg-slate-700"
+                      >
+                        <FileWarning className="h-3 w-3" />
+                        View in Error Log
                       </button>
                     )}
                     <button

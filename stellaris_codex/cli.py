@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 import uvicorn
 
 from stellaris_codex.api.app import CodexState, create_app
+from stellaris_codex.api.error_log_capture import resolve_active_baseline
 from stellaris_codex.api.routers.system import build_restart_command
 from stellaris_codex.api.state_helpers import normalize_target_game_version
 from stellaris_codex.backups import run_first_run_backup
@@ -278,6 +279,9 @@ def _run_cli(args: argparse.Namespace, paths) -> int:
         acyclic_links, link_warnings = state.load_acyclic_links_safe()
         for warn in link_warnings:
             print(f"Link warning: {warn}")
+        baseline_slot, baseline_source = resolve_active_baseline(
+            state.error_baseline_store, active_ps, state.paths.user_dir
+        )
         report, _ = audit_baseline(
             playset=active_ps,
             world_index=state.world_index,
@@ -288,6 +292,9 @@ def _run_cli(args: argparse.Namespace, paths) -> int:
             patch_workspace=state.workspace,
             include_error_log=True,
             acyclic_links=acyclic_links,
+            error_baseline=baseline_slot,
+            error_baseline_source=baseline_source,
+            game_dir=state.paths.game_dir,
         )
         candidates_report = scan_candidates(
             playset=active_ps,

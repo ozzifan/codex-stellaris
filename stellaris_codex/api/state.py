@@ -54,6 +54,7 @@ from stellaris_codex.playsets.triage import (
 )
 from stellaris_codex.validate.baseline import ErrorLogCache
 from stellaris_codex.validate.candidates import CandidatesReport
+from stellaris_codex.validate.error_log import ErrorBaselineStore
 from stellaris_codex.validate.script_check import ScriptDocReport
 from stellaris_codex.validate.script_impact import ScriptImpactReport
 
@@ -102,6 +103,7 @@ class CodexState:
 
         self.store = PlaysetStore(self.playsets_dir)
         self.triage_store = PlaysetTriageStore(self.playsets_dir, read_only=self.read_only)
+        self.error_baseline_store = ErrorBaselineStore(self.playsets_dir, read_only=self.read_only)
         self.record_store = ModRecordStore(self.data_root, read_only=self.read_only)
         self.campaign_store = CampaignRecordStore(self.data_root)
         self._digest_cache: DigestCache = {}

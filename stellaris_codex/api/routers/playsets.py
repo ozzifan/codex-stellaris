@@ -20,6 +20,7 @@ from stellaris_codex.api.deps import (
     remember_launcher_playset,
     resolve_paradox_status_fn,
 )
+from stellaris_codex.api.error_log_capture import capture_last_run_error_baseline
 from stellaris_codex.api.routers.mod_records import enforce_links_and_save
 from stellaris_codex.api.schemas import (
     ApplyPlaysetRequest,
@@ -500,19 +501,34 @@ def delete_playset(slug: str, state: CodexState = Depends(get_codex_state)) -> d
         if not (state.playsets_dir / f"{valid}.json").is_file():
             raise HTTPException(status_code=404, detail=f"Playset not found: {valid}")
         recycled = _recycle_before_delete(state, valid, recycle_dir) if recycle_dir is not None else None
-        # Remove the triage sidecar first: if that fails, nothing has been deleted yet and the
-        # request can simply be retried. Deleting the playset first would leave it gone, the
-        # active slug stale and an orphaned sidecar that a new playset with this slug would inherit.
+        # Remove sidecars before deleting the playset JSON: if a sidecar removal fails, the
+        # playset itself is still intact. Remove the error baseline first, then triage.
+        baseline_deleted = False
+        try:
+            baseline_deleted = bool(state.error_baseline_store.delete_baseline(valid))
+        except (OSError, PermissionError) as exc:
+            if recycled is not None:  # nothing was deleted, so the recycle-bin copy isn't needed
+                shutil.rmtree(recycled, ignore_errors=True)
+            status = 403 if state.error_baseline_store.read_only else 500
+            raise HTTPException(
+                status_code=status,
+                detail=(
+                    f"Could not remove the error baseline for playset '{valid}', "
+                    f"so it was not deleted: {exc}"
+                ),
+            ) from exc
         try:
             state.triage_store.delete_triage(valid)
         except OSError as exc:
-            if recycled is not None:  # nothing was deleted, so the recycle-bin copy isn't needed
+            if recycled is not None and not baseline_deleted:
                 shutil.rmtree(recycled, ignore_errors=True)
             status = 403 if state.triage_store.read_only else 500
-            raise HTTPException(
-                status_code=status,
-                detail=f"Could not remove the triage data for playset '{valid}', so it was not deleted: {exc}",
-            ) from exc
+            detail = (
+                f"Could not remove the triage data for playset '{valid}', so it was not deleted: {exc}"
+            )
+            if baseline_deleted and recycled is not None:
+                detail += f" The error baseline was saved in the recycle bin ({recycled})."
+            raise HTTPException(status_code=status, detail=detail) from exc
         # From here on, keep the recycle-bin copy even if a step fails: it may be all that is left.
         if not state.store.delete_playset(valid):
             raise HTTPException(status_code=404, detail=f"Playset not found: {valid}")
@@ -586,6 +602,8 @@ def apply_playset(
             status_code=409,
             detail="Cannot apply playset while Stellaris or Paradox Launcher is running.",
         )
+
+    capture_last_run_error_baseline(state)
 
     last_applied: LastAppliedRecord | None = None
     try:

@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   CloudDownload,
   Code2,
+  FileWarning,
   FlaskConical,
   Loader2,
   Play,
@@ -19,6 +20,7 @@ import {
 import { api, ApiError } from "../api/client";
 import { ScriptImpactPanel } from "../components/ScriptImpactPanel";
 import { BaselineAuditPanel } from "../components/validate/BaselineAuditPanel";
+import { ErrorLogPanel } from "../components/validate/ErrorLogPanel";
 import { ScriptDocPanel } from "../components/validate/ScriptDocPanel";
 import type {
   AuditFinding,
@@ -26,6 +28,8 @@ import type {
   CandidateScore,
   CandidatesReport,
   DisableModResult,
+  ErrorLogCompareMode,
+  ErrorLogReportResponse,
   ModSummary,
   PlaysetDetail,
   RiskTier,
@@ -35,7 +39,13 @@ import type {
   WhatIfReport,
 } from "../api/types";
 
-export type ValidateSubTab = "baseline" | "triage" | "whatif" | "script-impact" | "script-docs";
+export type ValidateSubTab =
+  | "baseline"
+  | "error-log"
+  | "triage"
+  | "whatif"
+  | "script-impact"
+  | "script-docs";
 
 /** The What-If sandbox queue and its last report, kept by the parent across tab changes. */
 export interface WhatIfState {
@@ -172,7 +182,24 @@ export function ValidateView({
 }: ValidateViewProps) {
   const [localSubTab, setLocalSubTab] = useState<ValidateSubTab>("baseline");
   const subTab = controlledSubTab ?? localSubTab;
+
+  // Error Log state
+  const [errorLogReport, setErrorLogReport] = useState<ErrorLogReportResponse | null>(null);
+  const [errorLogLoading, setErrorLogLoading] = useState(false);
+  const [errorLogError, setErrorLogError] = useState<string | null>(null);
+  const [errorLogCompareMode, setErrorLogCompareMode] = useState<ErrorLogCompareMode>("auto");
+  const [errorLogPinning, setErrorLogPinning] = useState(false);
+  const [errorLogShowUnchanged, setErrorLogShowUnchanged] = useState(false);
+  const [focusedErrorModId, setFocusedErrorModId] = useState<string | null>(null);
+  const [cameFromBaseline, setCameFromBaseline] = useState(false);
+  const errorLogReqSeqRef = useRef(0);
+  const skipNextErrorLogFetchRef = useRef(false);
+
   const setSubTab = (tab: ValidateSubTab) => {
+    if (tab !== "error-log") {
+      setCameFromBaseline(false);
+      setFocusedErrorModId(null);
+    }
     if (controlledSubTab === undefined) {
       setLocalSubTab(tab);
     }
@@ -269,6 +296,158 @@ export function ValidateView({
   useEffect(() => {
     void loadCachedCandidates();
   }, [loadCachedCandidates, activePlayset?.slug]);
+
+  const fetchErrorLog = useCallback(async (mode: ErrorLogCompareMode) => {
+    const seq = ++errorLogReqSeqRef.current;
+    setErrorLogLoading(true);
+    setErrorLogError(null);
+    try {
+      const res = await api.getErrorLogReport(mode);
+      if (seq !== errorLogReqSeqRef.current) return;
+      setErrorLogReport(res);
+    } catch (err) {
+      if (seq !== errorLogReqSeqRef.current) return;
+      if (
+        err instanceof ApiError &&
+        err.status === 404 &&
+        (mode === "last_run" || mode === "pinned")
+      ) {
+        skipNextErrorLogFetchRef.current = true;
+        setErrorLogCompareMode("auto");
+        void fetchErrorLog("auto");
+        return;
+      }
+      setErrorLogError(err instanceof ApiError ? err.detail : "Failed to load error log report.");
+    } finally {
+      if (seq === errorLogReqSeqRef.current) {
+        setErrorLogLoading(false);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    if (skipNextErrorLogFetchRef.current) {
+      skipNextErrorLogFetchRef.current = false;
+      return;
+    }
+    void fetchErrorLog(errorLogCompareMode);
+  }, [fetchErrorLog, errorLogCompareMode, activePlayset?.slug, indexEpoch]);
+
+  const handlePinCurrentLog = useCallback(async () => {
+    const seq = ++errorLogReqSeqRef.current;
+    setErrorLogPinning(true);
+    setErrorLogError(null);
+    try {
+      const res = await api.pinErrorLogBaseline();
+      if (seq !== errorLogReqSeqRef.current) return;
+      setErrorLogReport(res);
+      if (errorLogCompareMode !== "pinned") {
+        skipNextErrorLogFetchRef.current = true;
+        setErrorLogCompareMode("pinned");
+      }
+      onRefreshBaseline();
+    } catch (err) {
+      if (seq !== errorLogReqSeqRef.current) return;
+      setErrorLogError(err instanceof ApiError ? err.detail : "Failed to pin baseline.");
+    } finally {
+      if (seq === errorLogReqSeqRef.current) {
+        setErrorLogPinning(false);
+      }
+    }
+  }, [errorLogCompareMode, onRefreshBaseline]);
+
+  const handleClearPin = useCallback(async () => {
+    const seq = ++errorLogReqSeqRef.current;
+    setErrorLogPinning(true);
+    setErrorLogError(null);
+    try {
+      const res = await api.clearErrorLogPin();
+      if (seq !== errorLogReqSeqRef.current) return;
+      setErrorLogReport(res);
+      if (errorLogCompareMode !== "auto") {
+        skipNextErrorLogFetchRef.current = true;
+        setErrorLogCompareMode("auto");
+      }
+      onRefreshBaseline();
+    } catch (err) {
+      if (seq !== errorLogReqSeqRef.current) return;
+      setErrorLogError(err instanceof ApiError ? err.detail : "Failed to clear pinned baseline.");
+    } finally {
+      if (seq === errorLogReqSeqRef.current) {
+        setErrorLogPinning(false);
+      }
+    }
+  }, [errorLogCompareMode, onRefreshBaseline]);
+
+  const handleRefreshErrorLog = useCallback(() => {
+    void fetchErrorLog(errorLogCompareMode);
+    onRefreshBaseline();
+  }, [fetchErrorLog, errorLogCompareMode, onRefreshBaseline]);
+
+  const handleErrorLogDisableMod = useCallback(
+    async (registryId: string): Promise<DisableModResult> => {
+      if (!onDisableMod) return { ok: false, error: "Disable not available." };
+      const res = await onDisableMod(registryId);
+      if (res.ok) {
+        void fetchErrorLog(errorLogCompareMode);
+      }
+      return res;
+    },
+    [onDisableMod, fetchErrorLog, errorLogCompareMode],
+  );
+
+  const handleJumpToErrorLog = (registryId: string) => {
+    setCameFromBaseline(true);
+    setFocusedErrorModId(registryId);
+    const matchingGroup = errorLogReport?.mod_groups.find((g) => g.registry_id === registryId);
+    if (matchingGroup && matchingGroup.new_unique === 0) {
+      setErrorLogShowUnchanged(true);
+    }
+    setSubTab("error-log");
+  };
+
+  const errorLogTabBadge = useMemo(() => {
+    const meta = baselineReport?.error_log_summary;
+    if (meta) {
+      if (!meta.log_available) return null;
+      if (meta.has_baseline) {
+        return meta.active_new_unique > 0
+          ? {
+              label: `${meta.active_new_unique} new`,
+              cls: "bg-amber-500/20 text-amber-200 ring-1 ring-amber-500/35",
+            }
+          : {
+              label: "0 new",
+              cls: "bg-emerald-500/20 text-emerald-200 ring-1 ring-emerald-500/35",
+            };
+      }
+      return {
+        label: `${meta.active_total_unique}`,
+        cls: "bg-slate-800 text-slate-300",
+      };
+    }
+    if (!errorLogReport?.log_available) return null;
+    const autoMode = errorLogReport.baselines.pinned
+      ? "pinned"
+      : errorLogReport.baselines.last_run
+        ? "last_run"
+        : "all";
+    if (errorLogReport.compare_mode !== autoMode) return null;
+    const total =
+      errorLogReport.summary.active_new_unique + errorLogReport.summary.active_unchanged_unique;
+    if (autoMode !== "all") {
+      return errorLogReport.summary.active_new_unique > 0
+        ? {
+            label: `${errorLogReport.summary.active_new_unique} new`,
+            cls: "bg-amber-500/20 text-amber-200 ring-1 ring-amber-500/35",
+          }
+        : {
+            label: "0 new",
+            cls: "bg-emerald-500/20 text-emerald-200 ring-1 ring-emerald-500/35",
+          };
+    }
+    return { label: `${total}`, cls: "bg-slate-800 text-slate-300" };
+  }, [baselineReport?.error_log_summary, errorLogReport]);
 
   useEffect(() => {
     if (prevIndexEpochRef.current === indexEpoch) return;
@@ -526,6 +705,26 @@ export function ValidateView({
 
           <button
             type="button"
+            onClick={() => setSubTab("error-log")}
+            className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition ${
+              subTab === "error-log"
+                ? "bg-cyan-500/20 text-cyan-200 ring-1 ring-cyan-500/40"
+                : "text-slate-400 hover:bg-slate-800 hover:text-slate-200"
+            }`}
+          >
+            <FileWarning className="h-3.5 w-3.5" />
+            Error Log
+            {errorLogTabBadge && (
+              <span
+                className={`rounded-full px-1.5 py-0.5 font-mono text-[10px] ${errorLogTabBadge.cls}`}
+              >
+                {errorLogTabBadge.label}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
             onClick={() => setSubTab("triage")}
             className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition ${
               subTab === "triage"
@@ -617,10 +816,36 @@ export function ValidateView({
           onInspectMod={onInspectMod}
           onJumpToConflicts={onJumpToConflicts}
           onJumpToPatchBuilder={onJumpToPatchBuilder}
+          onJumpToErrorLog={handleJumpToErrorLog}
           showIgnored={baselineShowIgnored}
           onToggleShowIgnored={onToggleBaselineShowIgnored}
           enabledModIds={enabledModIds}
           onDisableMod={onDisableMod}
+        />
+      )}
+
+      {/* 1b. ERROR LOG SUB-TAB */}
+      {subTab === "error-log" && (
+        <ErrorLogPanel
+          report={errorLogReport}
+          loading={errorLogLoading}
+          error={errorLogError}
+          compareMode={errorLogCompareMode}
+          onCompareModeChange={setErrorLogCompareMode}
+          pinning={errorLogPinning}
+          onPinCurrentLog={() => void handlePinCurrentLog()}
+          onClearPin={() => void handleClearPin()}
+          onRefresh={handleRefreshErrorLog}
+          modNameMap={modNameMap}
+          enabledModIds={enabledModIds}
+          onInspectMod={onInspectMod}
+          onDisableMod={onDisableMod ? handleErrorLogDisableMod : undefined}
+          showUnchanged={errorLogShowUnchanged}
+          onToggleShowUnchanged={setErrorLogShowUnchanged}
+          focusedModId={focusedErrorModId}
+          onClearFocusedMod={() => setFocusedErrorModId(null)}
+          cameFromBaseline={cameFromBaseline}
+          onBackToBaseline={() => setSubTab("baseline")}
         />
       )}
 

@@ -224,6 +224,9 @@ def test_cli_check_and_validate_stay_synchronous(tmp_path: Path, monkeypatch, ca
             self.acf_latest_times = {}
             self.steam_client = SimpleNamespace(cached_items=dict)
             self.triage_store = SimpleNamespace(ignored_findings_map=lambda slug, source: {})
+            self.error_baseline_store = SimpleNamespace(
+                load=lambda slug: SimpleNamespace(last_run=None, pinned=None)
+            )
 
         def effective_game_version(self):
             return None
