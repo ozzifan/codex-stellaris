@@ -31,6 +31,9 @@ _MAX_FINDINGS = 500
 _MAX_SAMPLE_CALL_SITES = 5
 _MAX_GROUP_SYMBOLS = 20
 
+# Comment above a call to a script that is only there for other mods to supply
+_PLACEHOLDER_COMMENT = "compatibility with other mods"
+
 _SKIP_LITERALS = frozenset({
     "yes",
     "no",
@@ -307,6 +310,12 @@ class _ScanCache:
             return tokens
         expanded, _ = _tokenize_clausewitz(_render_node_block(nodes))
         return expanded
+
+    def is_placeholder_call(self, layer_idx: int, relpath: str, line: int) -> bool:
+        """Whether the comment directly above ``line`` calls the script a placeholder."""
+        lines = self.get_lines(layer_idx, relpath)
+        above = lines[line - 2].strip() if 2 <= line <= len(lines) + 1 else ""
+        return above.startswith("#") and _PLACEHOLDER_COMMENT in above.lower()
 
     def make_call_site(self, layer_idx: int, relpath: str, line: int) -> ScriptCallSite:
         lines = self.get_lines(layer_idx, relpath)
@@ -656,7 +665,7 @@ def analyze_script_impact(
                     visited_files.add(target_rel)
                     t_layer_idx, t_fe = active_target
                     bfs_queue.append((t_layer_idx, t_fe.display_path))
-            elif cur_layer_idx > 0:
+            elif cur_layer_idx > 0 and not cache.is_placeholder_call(cur_layer_idx, cur_display_path, line_no):
                 missing_inline_sites[(cur_layer_idx, norm_inline)].append(
                     cache.make_call_site(cur_layer_idx, cur_display_path, line_no)
                 )
