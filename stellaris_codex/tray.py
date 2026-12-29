@@ -310,6 +310,16 @@ def _open_path(path: Path) -> None:
         webbrowser.open(path.as_uri())
 
 
+def open_backup_folder(data_root: Path) -> None:
+    """Open the backup folder, creating it first (no backup may exist yet). Logs instead of raising."""
+    try:
+        backup_dir, _notice = resolve_backup_dir(data_root, load_settings(data_root), None)
+        backup_dir.mkdir(parents=True, exist_ok=True)
+        _open_path(backup_dir)
+    except OSError:
+        logger.exception("Could not open the backup folder")
+
+
 def _load_tray_image():
     from PIL import Image, ImageDraw
 
@@ -336,8 +346,7 @@ def _run_tray_icon(url: str, data_root: Path, log_path: Path, on_quit: Callable[
         _open_path(data_root)
 
     def _on_open_backups(_icon: Any, _item: Any) -> None:
-        backup_dir, _notice = resolve_backup_dir(data_root, load_settings(data_root), None)
-        _open_path(backup_dir)
+        open_backup_folder(data_root)
 
     def _on_view_log(_icon: Any, _item: Any) -> None:
         _open_path(log_path)

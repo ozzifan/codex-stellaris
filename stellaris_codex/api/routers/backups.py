@@ -13,12 +13,11 @@ from pydantic import BaseModel
 
 from stellaris_codex import backups
 from stellaris_codex.api.deps import get_codex_state
+from stellaris_codex.api.routers.system import _LOOPBACK_CLIENTS
 from stellaris_codex.api.state import CodexState
 from stellaris_codex.runtime import system_dll_search
 
 router = APIRouter()
-
-_LOOPBACK_CLIENTS = frozenset({"127.0.0.1", "::1", "::ffff:127.0.0.1", "localhost"})
 
 
 class BackupLocationRequest(BaseModel):
@@ -49,7 +48,9 @@ def backups_payload(state: CodexState) -> dict[str, Any]:
         "is_default": backup_dir == default,
         "location_notice": notice,
         "first_run_backup": record if isinstance(record, dict) else None,
-        "first_backup_missing": backups.first_backup_missing(settings, listed),
+        # While the saved folder is unavailable its backups can't be seen, so don't call them missing.
+        "first_backup_missing": notice is None and backups.first_backup_missing(settings, listed),
+        "first_run_outcome": backups.first_run_outcome(state.data_root),
         "workshop_sync_dir": str(backups.workshop_store_dir(state.data_root)),
         "read_only": bool(state.read_only),
         "backups": listed,
@@ -72,7 +73,8 @@ def get_backups(state: CodexState = Depends(get_codex_state)) -> dict[str, Any]:
 @router.post("/api/backups")
 def create_backup(state: CodexState = Depends(get_codex_state)) -> dict[str, Any]:
     _require_writable(state)
-    settings, backup_dir, _notice = _current(state)
+    _settings, backup_dir, _notice = _current(state)
+    backups.cleanup_partials(backup_dir)
     try:
         info = backups.make_backup(
             data_root=state.data_root,
@@ -83,10 +85,9 @@ def create_backup(state: CodexState = Depends(get_codex_state)) -> dict[str, Any
         )
     except (OSError, backups.BackupError) as exc:
         raise HTTPException(status_code=500, detail=f"The backup could not be made: {exc}") from exc
-    settings = backups.load_settings(state.data_root)
-    settings["last_manual_backup"] = {"created_at": info["created_at"], "path": info["path"]}
+    entry = {"created_at": info["created_at"], "path": info["path"]}
     try:
-        backups.save_settings(state.data_root, settings)
+        backups.update_settings(state.data_root, lambda st: st.__setitem__("last_manual_backup", entry))
     except OSError as exc:
         info["warnings"] = [*info["warnings"], f"Could not update {backups.SETTINGS_FILENAME}: {exc}"]
     return {"backup": info, **backups_payload(state)}
@@ -98,20 +99,23 @@ def set_backup_location(
 ) -> dict[str, Any]:
     _require_writable(state)
     previous = _current(state)[1]
-    settings = backups.load_settings(state.data_root)
-    if req.path is None or not req.path.strip():
-        settings.pop("backup_dir", None)
-    else:
+    chosen: str | None = None
+    if req.path is not None and req.path.strip():
         try:
             path = backups.validate_location(req.path, data_root=state.data_root, user_dir=_user_dir(state))
         except backups.BackupLocationError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        if path == backups.default_backup_dir(state.data_root):
+        if path != backups.default_backup_dir(state.data_root):
+            chosen = str(path)
+
+    def _apply(settings: dict[str, Any]) -> None:
+        if chosen is None:
             settings.pop("backup_dir", None)
         else:
-            settings["backup_dir"] = str(path)
+            settings["backup_dir"] = chosen
+
     try:
-        backups.save_settings(state.data_root, settings)
+        backups.update_settings(state.data_root, _apply)
     except OSError as exc:
         raise HTTPException(status_code=500, detail=f"Could not save the backup folder: {exc}") from exc
     payload = backups_payload(state)

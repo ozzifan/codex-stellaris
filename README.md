@@ -137,8 +137,8 @@ If **Smart App Control** is turned on in Windows 11, it can block apps that are 
 
 - **Tray icon & web power menu:** Right-click the tray icon for **Open Codex**, **Open Data Folder**, **Open Backup Folder**, **View Log**, and **Quit** (which lets a change that is still being saved finish first). You can also open **Backups…**, **Restart Codex** or **Shut Down Codex** from the power icon menu in the top bar (restart and shut down are localhost only and blocked while indexing). Closing the browser tab does not stop Codex. Starting it a second time opens the running copy instead of another server.
 - **Updating:** Quit Codex, then run the newer Setup file. Your data is kept.
-- **Uninstalling:** Use **Settings → Apps → Installed apps**. This removes the app and its shortcuts, but keeps your playsets, patches, records, and logs in `%LOCALAPPDATA%\StellarisCodex`.
-- **Moving from a source copy:** The installed app keeps its own data, so playsets from a source copy don't show up in it by themselves. To bring them over before you make new ones in the installed app, close both, then copy `playsets`, `codex_patches`, `mod_records.json`, and `campaign_records.json` (those that exist) from the source copy's data folder to `%LOCALAPPDATA%\StellarisCodex`. See [Where Codex Keeps Its Data](#where-codex-keeps-its-data).
+- **Uninstalling:** Use **Settings → Apps → Installed apps**. This removes the app and its shortcuts, but keeps your playsets, patches, records, backups (`backups/`, `backup_settings.json`), and logs in `%LOCALAPPDATA%\StellarisCodex`.
+- **Moving from a source copy:** The installed app keeps its own data, so playsets from a source copy don't show up in it by themselves. To bring them over before you make new ones in the installed app, close both, then copy `playsets`, `codex_patches`, `mod_records.json`, and `campaign_records.json` (those that exist) from the source copy's data folder to `%LOCALAPPDATA%\StellarisCodex`. To keep your backups too, also copy `backups` (but not `backup_settings.json`, which records paths in the old folder); the installed app then finds the existing first backup instead of making another. See [Where Codex Keeps Its Data](#where-codex-keeps-its-data).
 - **Where things are:** The app is in `%LOCALAPPDATA%\Programs\Codex Stellaris`, and the log is `%LOCALAPPDATA%\StellarisCodex\logs\codex.log`. MinGit (`2.56.1.2`) is included for Patch Builder.
 
 ### Source Installation
@@ -209,7 +209,7 @@ python -m stellaris_codex
 | `--game-dir` | auto | Override the Stellaris game installation directory |
 | `--user-dir` | auto | Override the Paradox Interactive Stellaris user data directory |
 | `--workshop-dir` | auto | Override the Steam Workshop `281990` content directory |
-| `--data-root` | see below | Directory where Codex stores `playsets/`, `mod_records.json` (plus `mod_records.json.lock`), `campaign_records.json`, and `.stellariscodex_cache/` |
+| `--data-root` | see below | Directory where Codex stores `playsets/`, `mod_records.json` (plus `mod_records.json.lock`), `campaign_records.json`, `backups/`, `backup_settings.json`, and `.stellariscodex_cache/` |
 | `--target-version` | `auto` | Override target Stellaris compatibility version (e.g. `4.6` or `auto`) |
 
 The Windows system-tray launcher (`Codex Stellaris.exe`) only accepts `--smoke` for isolated verification and does not expose `--host` or `--allow-host`.
@@ -241,7 +241,7 @@ To restore, close Codex, the Paradox Launcher and Stellaris first. Every backup 
 
 1. **Launcher files:** delete `launcher-v2.sqlite-wal` and `launcher-v2.sqlite-shm` in your Stellaris user folder if they are there (a leftover `-wal` file can damage a restored database), then copy `stellaris-user/launcher-v2.sqlite` and `stellaris-user/dlc_load.json` back.
 2. **Mod descriptors:** copy the `.mod` files you want from `stellaris-user/mod/` back into your `mod` folder.
-3. **A playset:** copy `playsets/<name>.json` back into the data folder's `playsets` folder under the same file name, only if no playset with that name exists. Don't rename it: the name is also stored inside the file. Copy `.snapshots/<name>/` and `.triage/<name>.json` with it if you want its history and conflict decisions.
+3. **A playset:** copy `<name>.json` back into the data folder's `playsets` folder under the same file name (in a dated backup it is in `codex/playsets/`; in a recycle-bin entry it is in `playsets/`), only if no playset with that name exists. Don't rename it: the name is also stored inside the file. Copy `.snapshots/<name>/` and `.triage/<name>.json` from the same folder with it if you want its history and conflict decisions.
 
 ### Configuration & Path Discovery Precedence
 

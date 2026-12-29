@@ -168,7 +168,16 @@ export function BackupsModal({ onClose }: BackupsModalProps) {
                 <span>{data.location_notice}</span>
               </div>
             )}
-            {data.first_backup_missing ? (
+            {data.first_run_outcome?.status === "failed" ? (
+              <div role="alert" className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-2.5 text-amber-200">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+                <span>
+                  The automatic first backup failed when Codex started
+                  {data.first_run_outcome.error ? `: ${data.first_run_outcome.error}` : ""}. Codex tries again at the
+                  next start, or press Back up now.
+                </span>
+              </div>
+            ) : data.first_backup_missing ? (
               <div className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-2.5 text-amber-200">
                 <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
                 <span>Your first backup is missing. Press Back up now to make a new one.</span>
@@ -273,6 +282,9 @@ export function BackupsModal({ onClose }: BackupsModalProps) {
                         </div>
                         {b.warnings.length > 0 && (
                           <p className="text-[11px] text-amber-300">{b.warnings.join(" ")}</p>
+                        )}
+                        {b.missing.length > 0 && (
+                          <p className="text-[11px] text-slate-400">Not found, so not copied: {b.missing.join(", ")}</p>
                         )}
                       </div>
                       <span className="font-mono text-[11px] text-slate-400">{formatBytes(b.size)}</span>

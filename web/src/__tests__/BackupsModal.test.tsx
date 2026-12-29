@@ -36,6 +36,7 @@ function payload(overrides: Partial<BackupsResponse> = {}): BackupsResponse {
     location_notice: null,
     first_run_backup: { created_at: "2026-12-29T01:00:00.000000Z", path: "C:\\Data\\backups\\x_first-run" },
     first_backup_missing: false,
+    first_run_outcome: null,
     workshop_sync_dir: "C:\\Data\\backups\\workshop_sync",
     read_only: false,
     backups: [
@@ -130,6 +131,19 @@ describe("BackupsModal", () => {
     mocked.deleteRecycleBinEntry.mockResolvedValue(payload({ recycle_bin: [], recycle_bin_size: 0 }));
     fireEvent.click(screen.getByRole("button", { name: "Delete Old Pack forever" }));
     await waitFor(() => expect(mocked.deleteRecycleBinEntry).toHaveBeenCalledWith("20261229T020000000000Z_old-pack"));
+  });
+
+  it("shows a failed first backup and missing files", async () => {
+    mocked.getBackups.mockResolvedValue(
+      payload({
+        first_run_backup: null,
+        first_run_outcome: { status: "failed", path: null, error: "Could not copy launcher-v2.sqlite: file is not a database" },
+        backups: [{ ...payload().backups[0], reason: "manual", missing: ["stellaris-user/dlc_load.json"] }],
+      }),
+    );
+    render(<BackupsModal onClose={() => {}} />);
+    expect(await screen.findByText(/automatic first backup failed/)).toHaveTextContent("file is not a database");
+    expect(screen.getByText(/Not found, so not copied: stellaris-user\/dlc_load.json/)).toBeInTheDocument();
   });
 
   it("shows the missing first backup notice", async () => {

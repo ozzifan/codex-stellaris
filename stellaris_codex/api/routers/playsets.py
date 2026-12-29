@@ -455,7 +455,15 @@ def update_playset(
         }
 
 
-def _recycle_before_delete(state: CodexState, slug: str) -> str | None:
+def _recycle_backup_dir(state: CodexState) -> Path:
+    """The backup folder for the recycle bin. Resolved before taking the state lock, because a saved
+    folder on an unreachable network share can take many seconds to answer."""
+    settings = backups.load_settings(state.data_root)
+    user_dir = state.paths.user_dir if state.paths is not None else None
+    return backups.resolve_backup_dir(state.data_root, settings, user_dir)[0]
+
+
+def _recycle_before_delete(state: CodexState, slug: str, backup_dir: Path) -> str | None:
     """Copy a playset into the recycle bin before it is deleted. Returns the entry's folder.
 
     Raises 500, before anything is deleted, if the copy fails. Read-only mode refuses the delete
@@ -468,9 +476,6 @@ def _recycle_before_delete(state: CodexState, slug: str) -> str | None:
         name, mod_count = ps.name, sum(1 for item in ps.items if item.type == "mod")
     except Exception:  # a damaged file is still worth keeping
         name, mod_count = slug, 0
-    settings = backups.load_settings(state.data_root)
-    user_dir = state.paths.user_dir if state.paths is not None else None
-    backup_dir, _notice = backups.resolve_backup_dir(state.data_root, settings, user_dir)
     try:
         entry = backups.recycle_playset(
             playsets_dir=state.playsets_dir,
@@ -489,11 +494,12 @@ def _recycle_before_delete(state: CodexState, slug: str) -> str | None:
 
 @router.delete("/api/playsets/{slug}")
 def delete_playset(slug: str, state: CodexState = Depends(get_codex_state)) -> dict[str, Any]:
+    recycle_dir = None if state.read_only else _recycle_backup_dir(state)
     with state._lock:
         valid = _validate_slug_or_400(slug)
         if not (state.playsets_dir / f"{valid}.json").is_file():
             raise HTTPException(status_code=404, detail=f"Playset not found: {valid}")
-        recycled = _recycle_before_delete(state, valid)
+        recycled = _recycle_before_delete(state, valid, recycle_dir) if recycle_dir is not None else None
         # Remove the triage sidecar first: if that fails, nothing has been deleted yet and the
         # request can simply be retried. Deleting the playset first would leave it gone, the
         # active slug stale and an orphaned sidecar that a new playset with this slug would inherit.

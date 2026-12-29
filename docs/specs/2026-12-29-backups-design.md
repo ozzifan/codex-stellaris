@@ -3,7 +3,7 @@
 **Date:** 2026-12-29 (revised the same day after the design review)
 **Feature Slug:** `backups`
 **Project:** Codex: Stellaris (`stellaris_codex`, repository `ozzifan/codex-stellaris`)
-**Status:** revised after review; building
+**Status:** revised after the design review and again after the build review (see the review notes)
 **Target:** the version after 0.1.0-beta.9
 **Review notes:** [`docs/plans/2026-12-29-backups-review.md`](../plans/2026-12-29-backups-review.md)
 
@@ -66,8 +66,8 @@ Why a default instead of asking on first run: the installed app can start in the
 
 - The Backups window has a **Backup folder** field for a typed or pasted path, with **Save**, **Use default** and **Open Backup Folder**. A web page can't open the system folder picker and hand back a path, so there is no Browse button.
 - The path is normalised before use: surrounding quotes are stripped (Windows "Copy as path" adds them), `~` and environment variables (`%VAR%`, `$VAR`) are expanded, and the result must be absolute. A relative path is refused rather than resolved against the process's working folder.
-- It is refused when it is inside the Stellaris user folder (which includes its `mod` folder) or is the Workshop sync store. It is checked for writability by creating the folder if needed and writing then deleting a probe file. A refused path is reported with the reason.
-- The choice is saved as `backup_dir` in a new `<data folder>/backup_settings.json` (written with `atomic_write_json`), not in `active_playset.json`, which lives in the cache folder and can be cleared. It takes effect immediately.
+- It is refused when it is inside the Stellaris user folder (which includes its `mod` folder), Codex's `playsets` folder (which every backup copies), its cache folder (which can be cleared), or the Workshop sync store. It is checked for writability by creating the folder if needed and writing then deleting a probe file. A refused path is reported with the reason.
+- The choice is saved as `backup_dir` in a new `<data folder>/backup_settings.json` (written with `atomic_write_json`), not in `active_playset.json`, which lives in the cache folder and can be cleared. It takes effect immediately. Every change to this file is a load-change-save under one lock, so two browser tabs can't lose each other's keys.
 - Existing backups are not moved. The response, and the window, say where the old ones are.
 - If a saved folder is later missing and can't be created, or isn't writable, that run falls back to the default folder and shows a notice. The saved choice is kept.
 
@@ -100,7 +100,7 @@ Every backup, first-run or manual, has the same layout. Folder names use UTC wit
 
 What is copied, and how:
 
-- **`launcher-v2.sqlite`** is copied with SQLite's online backup API (`sqlite3.Connection.backup`), which makes a consistent copy even while the launcher has the database open ([SQLite backup API](https://sqlite.org/backup.html)). The source is opened with a read-only URI (`file:...?mode=ro`, `uri=True`), as `validate/baseline.py` already does. It is not opened with `immutable=1`, which would be unsafe while the launcher writes. If the database is busy, Codex retries three times, one second apart, then records a warning. (Apply opens the database read-write. This backup does not.)
+- **`launcher-v2.sqlite`** is copied with SQLite's online backup API (`sqlite3.Connection.backup`), which makes a consistent copy even while the launcher has the database open ([SQLite backup API](https://sqlite.org/backup.html)). The source is opened with a read-only URI (`file:...?mode=ro`, `uri=True`), as `validate/baseline.py` already does. It is not opened with `immutable=1`, which would be unsafe while the launcher writes. If the database is busy, Codex retries three times, one second apart. If the file exists but still can't be copied, the whole backup fails (nothing is kept or recorded), so the first run is retried at the next start and **Back up now** reports the reason. A file that simply doesn't exist is only listed as missing. (Apply opens the database read-write. This backup does not.)
 - **`dlc_load.json`**, the top-level `mod/*.mod` descriptors, and Codex's own files are copied with `shutil.copy2`. Files that don't exist are listed as missing in the manifest. The descriptors are included because Workshop sync rewrites them at startup and they can carry hand-edits.
 - Left out: the cache, logs, `backups/` itself, and `codex_patches/`. Patches can be large (56 MB in one real data folder). Backing up only their recipes (`patch.json` and `extract.json`) is a possible later addition, once it is confirmed that the recipes alone can rebuild a patch.
 - **Typical size**, measured on one real setup with 351 mods and 12 launcher playsets: about 8.6 MB. `playsets/.snapshots` is 4.2 MB, `playsets/.triage` 3.1 MB, `launcher-v2.sqlite` 0.63 MB, the record files 0.27 MB, and descriptors 64 KB. Codex's own files are most of the size.
@@ -119,13 +119,13 @@ Where it is triggered: from the two server entry points, after paths are resolve
 
 Steps:
 
-1. Read `first_run_backup` (time and folder) from `backup_settings.json`. If it is there, skip.
+1. Read `first_run_backup` (time and folder) from `backup_settings.json`. If it is there, return at once without touching the backup folder: a saved folder on a network host that is switched off can take about 20 seconds to answer, which must not delay every start.
 2. If it is missing, look in the backup folder for an existing `*_first-run` folder (lost settings file). If one is found, record it and skip. When the settings file is lost, `backup_dir` is lost with it, so this only finds backups in the default folder. A user with a custom folder then gets a second first-run backup in the default one. That is harmless.
 3. If no Stellaris user folder was found, skip without recording, so a later start with a working setup still makes one.
 4. Otherwise make the backup and record it. If it fails, nothing is recorded and it is tried on the next start.
-5. If the recorded folder no longer exists, don't remake it. Log a warning and show a notice in the Backups window: "Your first backup is missing. Press Back up now to make a new one." A successful manual backup clears the notice by recording `last_manual_backup`. The notice shows only when the first-run folder is missing and no manual backup exists in the current folder.
+5. If the recorded folder no longer exists, don't remake it. `GET /api/backups` (not startup) notices this, and the Backups window shows: "Your first backup is missing. Press Back up now to make a new one." A successful manual backup clears the notice by recording `last_manual_backup`. The notice shows only when the first-run folder is missing, no backup exists in the current folder, and the saved folder isn't temporarily unavailable (during a fallback its backups simply can't be seen).
 
-The backup runs synchronously before the server starts. That takes about one second for the measured 8.6 MB. A failure is logged, and the warning appears in the Backups window. It never stops Codex from starting.
+Each start's outcome (made, already recorded, skipped, or failed with the reason) is kept in memory for that process, and the Backups window shows a failure: "The automatic first backup failed when Codex started: <reason>." The backup runs synchronously before the server starts. That takes about one second for the measured 8.6 MB. A failure is logged, and the warning appears in the Backups window. It never stops Codex from starting.
 
 ## Back up now
 
@@ -140,7 +140,7 @@ The backup runs synchronously before the server starts. That takes about one sec
 Deleting a playset from the UI moves it into `<backup folder>/recycle-bin/<UTC time>_<slug>/` instead of erasing it. The recycle bin sits beside the dated backups, not inside them.
 
 - **Entry contents:** the playset's `.json`, its `.snapshots/<slug>/` folder and its `.triage/<slug>.json`, under the same relative paths. `entry.json` records the name, slug, mod count, deletion time and Codex version.
-- **Order in `DELETE /api/playsets/{slug}`**, all under `state._lock` as today: copy into a `.partial` entry, rename it into place, then run today's steps (triage first, then the playset). If the copy fails, nothing is deleted and the request returns 500 with the reason. The copy is small (about 22 KB plus snapshots), so holding the lock is acceptable, even on a network folder.
+- **Order in `DELETE /api/playsets/{slug}`:** the backup folder is resolved before taking `state._lock` (an unreachable saved folder could otherwise hold the lock for seconds, and falls back to the default instead); then, under the lock as today, copy into a `.partial` entry, rename it into place, then run today's steps (triage first, then the playset). If the copy fails, nothing is deleted and the request returns 500 with the reason. The copy is small (about 22 KB plus snapshots), so holding the lock is acceptable, even on a network folder.
 - **Not recycled:** the internal rollbacks that call `delete_playset` directly when creating or importing a playset fails (`routers/playsets.py`, `routers/saves.py`). Those remove a playset that was just created and never seen.
 - **Managing it:** the Backups window lists entries (name, deleted time, size), with **Delete forever** per entry and **Empty recycle bin**, each behind a confirmation. Codex never empties the bin by itself.
 - **Read-only mode:** deleting is already refused (through the triage store's read-only flag), so nothing changes.

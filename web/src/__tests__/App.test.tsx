@@ -4000,6 +4000,7 @@ describe("Simple/Advanced UI mode", () => {
         location_notice: null,
         first_run_backup: null,
         first_backup_missing: false,
+        first_run_outcome: null,
         workshop_sync_dir: "/data/backups/workshop_sync",
         read_only: false,
         backups: [],

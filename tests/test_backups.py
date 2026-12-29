@@ -332,3 +332,47 @@ def test_recycle_playset_and_delete_entries(tmp_path: Path) -> None:
     (bdir / "recycle-bin" / "keep-me").mkdir()
     assert backups.empty_recycle_bin(bdir) == 2
     assert [p.name for p in (bdir / "recycle-bin").iterdir()] == ["keep-me"]
+
+
+def test_unreadable_launcher_database_fails_and_is_retried(tmp_path: Path) -> None:
+    user, data = _make_user_dir(tmp_path), _make_data_root(tmp_path)
+    good = (user / "launcher-v2.sqlite").read_bytes()
+    (user / "launcher-v2.sqlite").write_bytes(b"this is not a database at all" * 10)
+
+    result = backups.run_first_run_backup(data_root=data, user_dir=user)
+    assert result["status"] == "failed"
+    assert "launcher-v2.sqlite" in result["error"]
+    assert backups.first_run_outcome(data)["status"] == "failed"
+    assert "first_run_backup" not in backups.load_settings(data)
+    assert backups.list_backups(data / "backups") == []
+    assert [p.name for p in (data / "backups").iterdir()] == []  # no partial folder left
+
+    (user / "launcher-v2.sqlite").write_bytes(good)
+    assert backups.run_first_run_backup(data_root=data, user_dir=user)["status"] == "made"
+    assert backups.first_run_outcome(data)["status"] == "made"
+
+
+def test_recorded_first_run_does_not_touch_the_backup_folder(tmp_path: Path, monkeypatch) -> None:
+    user, data = _make_user_dir(tmp_path), _make_data_root(tmp_path)
+    backups.run_first_run_backup(data_root=data, user_dir=user)
+
+    def slow_share(*_a, **_k):
+        raise AssertionError("the backup folder was touched")
+
+    monkeypatch.setattr(backups, "resolve_backup_dir", slow_share)
+    monkeypatch.setattr(backups, "list_backups", slow_share)
+    monkeypatch.setattr(backups, "cleanup_partials", slow_share)
+    assert backups.run_first_run_backup(data_root=data, user_dir=user)["status"] == "already-recorded"
+
+
+def test_cache_folder_is_refused(tmp_path: Path) -> None:
+    data = _make_data_root(tmp_path)
+    with pytest.raises(backups.BackupLocationError, match="cache"):
+        backups.validate_location(str(data / ".stellariscodex_cache" / "b"), data_root=data, user_dir=None)
+
+
+def test_update_settings_keeps_other_keys(tmp_path: Path) -> None:
+    data = _make_data_root(tmp_path)
+    backups.save_settings(data, {"backup_dir": "/x", "first_run_backup": {"path": "/y"}})
+    backups.update_settings(data, lambda st: st.__setitem__("last_manual_backup", {"path": "/z"}))
+    assert set(backups.load_settings(data)) == {"backup_dir", "first_run_backup", "last_manual_backup"}

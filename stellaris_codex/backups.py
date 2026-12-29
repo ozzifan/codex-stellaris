@@ -16,9 +16,10 @@ import os
 import re
 import shutil
 import sqlite3
+import threading
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, closing
 from datetime import datetime, timezone
 from pathlib import Path
@@ -104,6 +105,26 @@ def save_settings(data_root: Path, settings: dict[str, Any]) -> None:
     atomic_write_json(settings_path(data_root), settings)
 
 
+_SETTINGS_LOCK = threading.Lock()
+
+
+def update_settings(data_root: Path, change: Callable[[dict[str, Any]], None]) -> dict[str, Any]:
+    """Load, change and save the settings file under one lock, so concurrent requests don't lose a key."""
+    with _SETTINGS_LOCK:
+        settings = load_settings(data_root)
+        change(settings)
+        save_settings(data_root, settings)
+        return settings
+
+
+_FIRST_RUN_OUTCOMES: dict[str, dict[str, Any]] = {}
+
+
+def first_run_outcome(data_root: Path) -> dict[str, Any] | None:
+    """What the first-run check did when this process started, for the Backups window."""
+    return _FIRST_RUN_OUTCOMES.get(_norm(Path(data_root)))
+
+
 def _expand_percent_vars(text: str) -> str:
     return re.sub(r"%([^%]+)%", lambda m: os.environ.get(m.group(1), m.group(0)), text)
 
@@ -144,6 +165,11 @@ def check_location_rules(path: Path, *, data_root: Path, user_dir: Path | None) 
         raise BackupLocationError(
             f"{path} is inside the Stellaris user folder ({user_dir}). Backups there could be lost "
             "with the originals, so choose a folder outside it."
+        )
+    cache = Path(data_root) / ".stellariscodex_cache"
+    if _is_within(path, cache):
+        raise BackupLocationError(
+            f"{path} is inside Codex's cache folder ({cache}), which can be cleared. Choose a different folder."
         )
     playsets = Path(data_root) / "playsets"
     if _is_within(path, playsets):
@@ -423,10 +449,9 @@ def make_backup(
             user_dir = Path(user_dir)
             db = user_dir / "launcher-v2.sqlite"
             if db.is_file():
-                try:
-                    copy_sqlite_readonly(db, user_dst / db.name)
-                except BackupError as exc:
-                    warnings.append(str(exc))
+                # The one file this backup exists to protect: if it is there but can't be copied, fail
+                # the whole backup so the first run is retried and Back up now reports why.
+                copy_sqlite_readonly(db, user_dst / db.name)
             else:
                 missing.append("stellaris-user/launcher-v2.sqlite")
             dlc = user_dir / "dlc_load.json"
@@ -527,35 +552,40 @@ def first_backup_missing(settings: dict[str, Any], backups: list[dict[str, Any]]
 
 
 def run_first_run_backup(*, data_root: Path, user_dir: Path | None) -> dict[str, Any]:
-    """Make the one automatic backup if none has ever been recorded. Never raises."""
+    """Make the one automatic backup if none has ever been recorded. Never raises.
+
+    Once a first-run backup is recorded this returns without touching the backup folder, so a saved
+    folder on an unreachable network share can't slow every start. The outcome is kept for the
+    Backups window (`first_run_outcome`).
+    """
     data_root = Path(data_root)
+    outcome = _first_run(data_root, user_dir)
+    _FIRST_RUN_OUTCOMES[_norm(data_root)] = outcome
+    return outcome
+
+
+def _first_run(data_root: Path, user_dir: Path | None) -> dict[str, Any]:
     try:
+        record = load_settings(data_root).get("first_run_backup")
+        if isinstance(record, dict) and record.get("path"):
+            return {"status": "already-recorded", "path": record.get("path")}
         settings = load_settings(data_root)
         backup_dir, notice = resolve_backup_dir(data_root, settings, user_dir)
         if notice:
             logger.warning(notice)
         cleanup_partials(backup_dir)
         cleanup_partials(backup_dir / RECYCLE_DIRNAME, recycle=True)
-        record = settings.get("first_run_backup")
-        backups = list_backups(backup_dir)
-        if isinstance(record, dict) and record.get("path"):
-            if first_backup_missing(settings, backups):
-                logger.warning(
-                    "Your first backup is missing (%s). Press Back up now in the Backups window to make a new one.",
-                    record.get("path"),
-                )
-            return {"status": "already-recorded", "path": record.get("path")}
-        existing = [b for b in backups if b["reason"] == "first-run"]
+        existing = [b for b in list_backups(backup_dir) if b["reason"] == "first-run"]
         if existing:
             oldest = existing[-1]
-            settings["first_run_backup"] = {"created_at": oldest["created_at"], "path": oldest["path"]}
-            save_settings(data_root, settings)
+            entry = {"created_at": oldest["created_at"], "path": oldest["path"]}
+            update_settings(data_root, lambda st: st.__setitem__("first_run_backup", entry))
             return {"status": "found-existing", "path": oldest["path"]}
         if user_dir is None or not Path(user_dir).is_dir():
             return {"status": "skipped-no-user-dir", "path": None}
         info = make_backup(data_root=data_root, user_dir=user_dir, backup_dir=backup_dir, reason="first-run")
-        settings["first_run_backup"] = {"created_at": info["created_at"], "path": info["path"]}
-        save_settings(data_root, settings)
+        entry = {"created_at": info["created_at"], "path": info["path"]}
+        update_settings(data_root, lambda st: st.__setitem__("first_run_backup", entry))
         logger.info("Made the first-run backup in %s", info["path"])
         for warning in info["warnings"]:
             logger.warning("First-run backup: %s", warning)

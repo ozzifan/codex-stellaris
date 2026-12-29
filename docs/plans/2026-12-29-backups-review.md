@@ -29,3 +29,25 @@ The reviewer found the design sound, with no data loss as written, but asked for
 Open questions, as the reviewer suggested and the spec now records: no cap on manual backups; show the recycle-bin count and size without a warning; no `codex_patches/` backup in this version.
 
 Not verified by the reviewer: a truly hot journal after a launcher crash; whether patch recipes alone rebuild a patch; macOS and Linux behaviour.
+
+## Build review (PR 57, at `92dae38`)
+
+The reviewer checked the build against this spec on Windows, with real-size copies of the maintainer's data (first run 1.45 s, 8.8 MB, database intact). They found nothing blocking. Each finding and what was done:
+
+| # | Finding | Outcome |
+| --- | --- | --- |
+| 1 | A first-run backup was recorded even when `launcher-v2.sqlite` couldn't be copied, so it was never retried | Fixed. A copy failure of an existing database now fails the whole backup |
+| 2 | Every start resolved and walked the backup folder before checking the record (21 s per start on an unreachable share); the delete route resolved it under the lock | Fixed. A recorded first run returns before touching any folder; the missing check moved to `GET /api/backups`; the delete route resolves the folder before taking the lock |
+| 3 | A failed first run never reached the Backups window (plan step 3 not built) | Fixed. The outcome is kept per data folder and returned as `first_run_outcome`; the window shows the failure. Plan step 3 updated to match |
+| 4 | Tray Open Backup Folder raised when the folder didn't exist yet | Fixed. It creates the folder and logs instead of raising; new test |
+| 5 | The `--check` test couldn't fail under the autouse stub | Fixed. It installs a spy and asserts it was never called, for `--check` and `--validate` |
+| Minor | README lists missing `backups/` and `backup_settings.json` | Fixed (uninstall note, moving from a source copy, `--data-root` row) |
+| Minor | README restore step had the wrong path inside a dated backup | Fixed |
+| Minor | Loopback constant duplicated | Fixed. Imported from the system router |
+| Minor | Missing files not shown in the window | Fixed |
+| Minor | "First backup missing" shown during a fallback | Fixed. Not flagged while the saved folder is unavailable |
+| Minor | Settings read-modify-write race | Fixed. `update_settings()` under one lock |
+| Minor | Cache folder accepted as a backup folder | Fixed. Refused |
+| Minor | Per-start folder walk | Removed by #2 |
+
+Found while fixing #3, outside this PR's scope: Codex fails to start when `launcher-v2.sqlite` is damaged, because the first-playset import doesn't catch `sqlite3.DatabaseError` (`playsets/paradox_sync.py`, called from `api/state.py`). It's reported separately.

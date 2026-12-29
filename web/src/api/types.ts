@@ -1275,6 +1275,7 @@ export interface BackupsResponse {
   location_notice: string | null;
   first_run_backup: { created_at: string; path: string } | null;
   first_backup_missing: boolean;
+  first_run_outcome: { status: string; path: string | null; error?: string; warnings?: string[] } | null;
   workshop_sync_dir: string;
   read_only: boolean;
   backups: BackupDto[];

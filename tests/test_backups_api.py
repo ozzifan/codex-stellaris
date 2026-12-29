@@ -164,10 +164,18 @@ def test_triage_failure_removes_the_unused_recycle_copy(tmp_path: Path, monkeypa
     assert client.get("/api/backups").json()["recycle_bin"] == []
 
 
-def test_check_mode_makes_no_backup(tmp_path: Path, capsys) -> None:
+def test_check_mode_makes_no_backup(tmp_path: Path, monkeypatch) -> None:
+    import stellaris_codex.cli as cli
+
+    calls: list[dict] = []
+    # Replace the autouse stub with a spy, so this test fails if --check ever reaches the backup.
+    monkeypatch.setattr(cli, "run_first_run_backup", lambda **kw: calls.append(kw) or {"status": "made", "path": ""})
     game, user, data = _env(tmp_path)
     rc = cli_main(["--check", "--game-dir", str(game), "--user-dir", str(user), "--data-root", str(data)])
     assert rc in (0, 1)
+    assert calls == []
+    rc = cli_main(["--validate", "--game-dir", str(game), "--user-dir", str(user), "--data-root", str(data)])
+    assert calls == []
     assert not (data / "backups").exists() or backups.list_backups(data / "backups") == []
     assert "first_run_backup" not in backups.load_settings(data)
 
@@ -209,3 +217,52 @@ def test_read_only_state_refuses_changes(tmp_path: Path) -> None:
     assert client.post("/api/backups").status_code == 403
     assert client.put("/api/backups/location", json={"path": str(tmp_path / "x")}).status_code == 403
     assert isinstance(app.state.codex, CodexState)
+
+
+def test_unavailable_folder_does_not_report_first_backup_missing(tmp_path: Path) -> None:
+    app, client, _user, data = _client(tmp_path)
+    blocker = tmp_path / "a-file"
+    blocker.write_text("x", encoding="utf-8")
+    backups.save_settings(
+        data,
+        {"backup_dir": str(blocker / "share"), "first_run_backup": {"path": str(blocker / "share" / "x_first-run")}},
+    )
+    payload = client.get("/api/backups").json()
+    assert payload["location_notice"]
+    assert payload["first_backup_missing"] is False
+
+
+def test_first_run_outcome_is_reported(tmp_path: Path) -> None:
+    game, user, data = _env(tmp_path)
+    db = user / "launcher-v2.sqlite"
+    good = db.read_bytes()
+    db.write_bytes(b"not a database" * 20)
+    backups.run_first_run_backup(data_root=data, user_dir=user)
+    db.write_bytes(good)  # Codex itself can't start with a damaged database, so the app gets a good one
+    app = create_app(paths=discover_paths(game_dir=game, user_dir=user), data_root=data)
+    client = TestClient(app, base_url="http://127.0.0.1:8765", headers={"X-Codex-Request": "1"})
+    outcome = client.get("/api/backups").json()["first_run_outcome"]
+    assert outcome["status"] == "failed"
+    assert "launcher-v2.sqlite" in outcome["error"]
+
+    db.write_bytes(b"not a database" * 20)
+    res = client.post("/api/backups")
+    assert res.status_code == 500
+    assert "launcher-v2.sqlite" in res.json()["detail"]
+
+
+def test_tray_open_backup_folder_creates_it_and_never_raises(tmp_path: Path, monkeypatch) -> None:
+    from stellaris_codex import tray
+
+    opened: list[Path] = []
+    monkeypatch.setattr(tray, "_open_path", opened.append)
+    data = tmp_path / "data"
+    tray.open_backup_folder(data)
+    assert opened == [data / "backups"]
+    assert (data / "backups").is_dir()
+
+    def broken(_path: Path) -> None:
+        raise FileNotFoundError("gone")
+
+    monkeypatch.setattr(tray, "_open_path", broken)
+    tray.open_backup_folder(data)  # logged, not raised
