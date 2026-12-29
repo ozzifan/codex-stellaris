@@ -3986,7 +3986,7 @@ describe("Simple/Advanced UI mode", () => {
 
   describe("Server power menu", () => {
     it("opens the TopBar power dropdown, closes on Escape, and triggers Restart and Shut Down overlays", async () => {
-      vi.mocked(api.restartServer).mockResolvedValue({ status: "restarting" });
+      vi.mocked(api.restartServer).mockResolvedValue({ status: "restarting", instance_id: "inst-old" });
       vi.mocked(api.shutdownServer).mockResolvedValue({ status: "shutting_down" });
       vi.spyOn(window, "confirm").mockReturnValue(true);
 
@@ -4015,8 +4015,51 @@ describe("Simple/Advanced UI mode", () => {
       expect(await screen.findByText("Codex: Stellaris is shutting down")).toBeInTheDocument();
     });
 
-    it("does not reload during restart polling until /api/status has failed at least once", async () => {
-      vi.mocked(api.restartServer).mockResolvedValue({ status: "restarting" });
+    it("never reloads when /api/status keeps returning the same instance_id and hits timeout after 30s", async () => {
+      vi.mocked(api.restartServer).mockResolvedValue({ status: "restarting", instance_id: "inst-old" });
+      const reloadSpy = vi.fn();
+      const origLocation = window.location;
+      Object.defineProperty(window, "location", {
+        configurable: true,
+        value: { ...origLocation, reload: reloadSpy },
+      });
+
+      try {
+        vi.mocked(api.getStatus).mockResolvedValue({ ...makeStatus(), instance_id: "inst-old" });
+        render(<App />);
+        const powerBtn = await screen.findByRole("button", { name: "Server power menu" });
+
+        vi.useFakeTimers();
+        fireEvent.click(powerBtn);
+        fireEvent.click(screen.getByRole("menuitem", { name: "Restart Codex" }));
+        await act(async () => {
+          await Promise.resolve();
+        });
+        expect(screen.getByText("Restarting Codex: Stellaris…")).toBeInTheDocument();
+
+        // Several polls returning the same instance_id must NOT reload
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(2_000);
+        });
+        expect(reloadSpy).not.toHaveBeenCalled();
+
+        // After 30s total, transitions to timeout without reloading
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(29_000);
+        });
+        expect(reloadSpy).not.toHaveBeenCalled();
+        expect(screen.getByText("Restart is taking longer than expected")).toBeInTheDocument();
+      } finally {
+        vi.useRealTimers();
+        Object.defineProperty(window, "location", {
+          configurable: true,
+          value: origLocation,
+        });
+      }
+    });
+
+    it("reloads as soon as /api/status returns a new instance_id even when no poll failed", async () => {
+      vi.mocked(api.restartServer).mockResolvedValue({ status: "restarting", instance_id: "inst-old" });
       const reloadSpy = vi.fn();
       const origLocation = window.location;
       Object.defineProperty(window, "location", {
@@ -4028,11 +4071,8 @@ describe("Simple/Advanced UI mode", () => {
         render(<App />);
         const powerBtn = await screen.findByRole("button", { name: "Server power menu" });
 
-        // After restart begins: 1st poll succeeds (old process still up), 2nd fails (down), 3rd succeeds (new process)
-        vi.mocked(api.getStatus)
-          .mockResolvedValueOnce(makeStatus())
-          .mockRejectedValueOnce(new Error("connection refused"))
-          .mockResolvedValueOnce(makeStatus());
+        // First poll immediately returns a new instance_id without any failed poll
+        vi.mocked(api.getStatus).mockResolvedValueOnce({ ...makeStatus(), instance_id: "inst-new" });
 
         vi.useFakeTimers();
         fireEvent.click(powerBtn);
@@ -4042,21 +4082,8 @@ describe("Simple/Advanced UI mode", () => {
         });
         expect(screen.getByText("Restarting Codex: Stellaris…")).toBeInTheDocument();
 
-        // 1st poll at 600ms succeeds -> must NOT reload
         await act(async () => {
           await vi.advanceTimersByTimeAsync(600);
-        });
-        expect(reloadSpy).not.toHaveBeenCalled();
-
-        // 2nd poll at +500ms fails -> sawDown = true, still no reload
-        await act(async () => {
-          await vi.advanceTimersByTimeAsync(500);
-        });
-        expect(reloadSpy).not.toHaveBeenCalled();
-
-        // 3rd poll at +500ms succeeds -> reloads
-        await act(async () => {
-          await vi.advanceTimersByTimeAsync(500);
         });
         expect(reloadSpy).toHaveBeenCalledTimes(1);
       } finally {

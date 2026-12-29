@@ -23,7 +23,7 @@ from stellaris_codex.api.schemas import (
     StatusResponse,
     TargetGameVersionRequest,
 )
-from stellaris_codex.api.state import CodexState
+from stellaris_codex.api.state import SERVER_INSTANCE_ID, CodexState
 from stellaris_codex.env import STELLARIS_APP_ID
 from stellaris_codex.runtime import system_dll_search
 
@@ -246,4 +246,7 @@ def post_system_restart(
             detail="Restart is not supported in this server mode.",
         )
     _schedule_lifecycle_action(fn)
-    return JSONResponse(status_code=202, content={"status": "restarting"})
+    return JSONResponse(
+        status_code=202,
+        content={"status": "restarting", "instance_id": SERVER_INSTANCE_ID},
+    )

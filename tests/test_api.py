@@ -4661,7 +4661,12 @@ def test_system_shutdown_and_restart_endpoints(tmp_path: Path, monkeypatch: pyte
     assert not restart_called.is_set()
     monkeypatch.setattr(app.state.codex, "is_indexing", lambda: False)
 
-    # 202 and invokes callback when registered and idle
+    # 202 and invokes callback when registered and idle, returning the same instance_id as /api/status
+    r_status = client.get("/api/status")
+    assert r_status.status_code == 200
+    status_instance_id = r_status.json().get("instance_id")
+    assert isinstance(status_instance_id, str) and len(status_instance_id) >= 16
+
     r_shut = client.post("/api/system/shutdown")
     assert r_shut.status_code == 202
     assert r_shut.json() == {"status": "shutting_down"}
@@ -4669,7 +4674,7 @@ def test_system_shutdown_and_restart_endpoints(tmp_path: Path, monkeypatch: pyte
 
     r_rest = client.post("/api/system/restart")
     assert r_rest.status_code == 202
-    assert r_rest.json() == {"status": "restarting"}
+    assert r_rest.json() == {"status": "restarting", "instance_id": status_instance_id}
     assert restart_called.is_set()
 
     # 403 for missing client or non-loopback client or testclient name

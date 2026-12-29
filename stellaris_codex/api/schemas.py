@@ -369,6 +369,7 @@ class StatusResponse(BaseModel):
     duplicate_ok: int = 0
     parse_warnings: list[str] = Field(default_factory=list)
     indexing: dict[str, Any] = Field(default_factory=dict)
+    instance_id: str | None = None
     last_workshop_sync: WorkshopSyncSummary | None = None
     auto_disabled_patches: list[AutoDisabledPatchDto] = Field(default_factory=list)
     auto_disable_seq: int = 0

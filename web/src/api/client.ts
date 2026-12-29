@@ -188,8 +188,8 @@ export const api = {
     });
   },
 
-  restartServer(): Promise<{ status: string }> {
-    return requestJson<{ status: string }>("/api/system/restart", {
+  restartServer(): Promise<{ status: string; instance_id: string }> {
+    return requestJson<{ status: string; instance_id: string }>("/api/system/restart", {
       method: "POST",
     });
   },

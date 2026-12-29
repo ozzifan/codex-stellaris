@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import secrets
 import sys
 import threading
 import time
@@ -57,6 +58,7 @@ from stellaris_codex.validate.script_impact import ScriptImpactReport
 
 
 logger = logging.getLogger(__name__)
+SERVER_INSTANCE_ID: str = secrets.token_hex(16)
 
 
 @dataclass
@@ -881,6 +883,7 @@ class CodexState:
             "auto_disabled_patches": list(auto_disabled_patches),
             "auto_disable_seq": auto_disable_seq,
             "auto_disable_at": auto_disable_at,
+            "instance_id": SERVER_INSTANCE_ID,
         }
 
     def _mod_win_loss_counts(self) -> tuple[dict[str, int], dict[str, int]]:

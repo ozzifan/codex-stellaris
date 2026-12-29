@@ -387,6 +387,7 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
   const [powerState, setPowerState] = useState<
     "idle" | "restarting" | "shutting_down" | "restart_timeout"
   >("idle");
+  const restartingFromInstanceIdRef = useRef<string | null>(null);
   const [inspectedModId, setInspectedModId] = useState<string | null>(null);
   const [inspectedEntity, setInspectedEntity] = useState<InspectedCatalogTarget | null>(null);
   const [selectedConflict, setSelectedConflict] = useState<ConflictRecordDto | null>(null);
@@ -975,7 +976,6 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
   useEffect(() => {
     if (powerState !== "restarting") return;
     let cancelled = false;
-    let sawDown = false;
     const deadline = Date.now() + 30_000;
     let pollTimer: number | undefined;
 
@@ -986,15 +986,15 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
         return;
       }
       try {
-        await api.getStatus();
+        const nextStatus = await api.getStatus();
         if (cancelled) return;
-        if (sawDown) {
+        const previousId = restartingFromInstanceIdRef.current;
+        if (nextStatus.instance_id && nextStatus.instance_id !== previousId) {
           window.location.reload();
           return;
         }
         pollTimer = window.setTimeout(() => void check(), 500);
       } catch {
-        sawDown = true;
         if (!cancelled) {
           pollTimer = window.setTimeout(() => void check(), 500);
         }
@@ -1013,7 +1013,8 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
     if (!confirmLeaveActiveTab()) return;
     setBusyAction("restart");
     try {
-      await api.restartServer();
+      const res = await api.restartServer();
+      restartingFromInstanceIdRef.current = res.instance_id ?? null;
       setPowerState("restarting");
     } catch (err) {
       showToast("err", err instanceof ApiError ? err.detail : "Failed to restart Codex: Stellaris.");
