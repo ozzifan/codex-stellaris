@@ -154,6 +154,11 @@ def _norm(path: Path) -> str:
     return os.path.normcase(str(resolved)).rstrip("\\/")
 
 
+def same_folder(a: Path, b: Path) -> bool:
+    """True when both paths name one folder, whatever the letter case, relative form or symlinks."""
+    return _norm(a) == _norm(b)
+
+
 def _is_within(child: Path, parent: Path) -> bool:
     c, p = _norm(child), _norm(parent)
     return c == p or c.startswith(p + os.sep) or c.startswith(p + "/")
@@ -544,11 +549,21 @@ def list_backups(backup_dir: Path) -> list[dict[str, Any]]:
 
 
 def first_backup_missing(settings: dict[str, Any], backups: list[dict[str, Any]]) -> bool:
-    """True when the recorded first-run backup is gone and the current folder holds no backup at all."""
+    """True when the first-run backup is gone and no other backup is known.
+
+    The last manual backup counts even when it sits in another folder: earlier backups stay where
+    they were when the backup folder is changed.
+    """
+    if backups:
+        return False
     record = settings.get("first_run_backup")
     if not isinstance(record, dict) or not isinstance(record.get("path"), str):
         return False
-    return not Path(record["path"]).is_dir() and not backups
+    manual = settings.get("last_manual_backup")
+    known = [record["path"]]
+    if isinstance(manual, dict) and isinstance(manual.get("path"), str) and manual["path"]:
+        known.append(manual["path"])
+    return not any(Path(path).is_dir() for path in known)
 
 
 def run_first_run_backup(*, data_root: Path, user_dir: Path | None) -> dict[str, Any]:

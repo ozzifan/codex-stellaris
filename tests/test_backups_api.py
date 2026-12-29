@@ -232,6 +232,24 @@ def test_unavailable_folder_does_not_report_first_backup_missing(tmp_path: Path)
     assert payload["first_backup_missing"] is False
 
 
+def test_manual_backup_in_an_earlier_folder_keeps_the_missing_notice_away(tmp_path: Path) -> None:
+    import shutil
+
+    _app, client, user, data = _client(tmp_path)
+    first = backups.run_first_run_backup(data_root=data, user_dir=user)
+    shutil.rmtree(first["path"])
+    assert client.get("/api/backups").json()["first_backup_missing"] is True
+
+    manual = client.post("/api/backups").json()["backup"]["path"]
+    moved = client.put("/api/backups/location", json={"path": str(tmp_path / "new folder")}).json()
+    assert moved["backups"] == []
+    assert moved["first_backup_missing"] is False
+
+    # With that backup gone too, there is no known backup left, so the notice is right again.
+    shutil.rmtree(manual)
+    assert client.get("/api/backups").json()["first_backup_missing"] is True
+
+
 def test_first_run_outcome_is_reported(tmp_path: Path) -> None:
     game, user, data = _env(tmp_path)
     db = user / "launcher-v2.sqlite"

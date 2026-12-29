@@ -45,7 +45,7 @@ def backups_payload(state: CodexState) -> dict[str, Any]:
         "backup_dir": str(backup_dir),
         "default_backup_dir": str(default),
         "chosen_backup_dir": chosen if isinstance(chosen, str) and chosen else None,
-        "is_default": backup_dir == default,
+        "is_default": backups.same_folder(backup_dir, default),
         "location_notice": notice,
         "first_run_backup": record if isinstance(record, dict) else None,
         # While the saved folder is unavailable its backups can't be seen, so don't call them missing.
@@ -105,7 +105,7 @@ def set_backup_location(
             path = backups.validate_location(req.path, data_root=state.data_root, user_dir=_user_dir(state))
         except backups.BackupLocationError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        if path != backups.default_backup_dir(state.data_root):
+        if not backups.same_folder(path, backups.default_backup_dir(state.data_root)):
             chosen = str(path)
 
     def _apply(settings: dict[str, Any]) -> None:

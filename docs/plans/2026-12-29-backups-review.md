@@ -51,3 +51,14 @@ The reviewer checked the build against this spec on Windows, with real-size copi
 | Minor | Per-start folder walk | Removed by #2 |
 
 Found while fixing #3, outside this PR's scope: Codex fails to start when `launcher-v2.sqlite` is damaged, because the first-playset import doesn't catch `sqlite3.DatabaseError` (`playsets/paradox_sync.py`, called from `api/state.py`). It's reported separately.
+
+## Second build review (PR 57, at `3356074`)
+
+Verdict: ready to merge, nothing blocking.
+
+| # | Finding | Outcome |
+| --- | --- | --- |
+| 1 | The "first backup is missing" notice ignored `last_manual_backup`, so it came back after a manual backup followed by a change of backup folder | Fixed. The last manual backup counts while its folder exists. If it is gone too, the notice shows, because no known backup is left |
+| Minor 1 | `os.access` doesn't see Windows folder permissions, so a saved folder that later loses write permission doesn't trigger the fallback | Not taken. A real check would write a test file every time the folder is looked up. The backup or playset delete stops with a clear error instead, and nothing is lost |
+| Minor 2 | The default folder was compared without normalizing the paths | Fixed. `same_folder()` is used in both places |
+| Minor 3 | The tray opens the folder with `user_dir=None` | Not taken. It only opens a folder; saving a location and making backups both enforce the rule |

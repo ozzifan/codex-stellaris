@@ -157,6 +157,12 @@ def test_missing_first_backup_is_flagged_and_cleared_by_manual_backup(tmp_path: 
     assert not backups.first_backup_missing(settings, backups.list_backups(data / "backups"))
 
 
+def test_same_folder_sees_through_relative_paths(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    assert backups.same_folder(Path("data") / "backups", tmp_path / "data" / "backups")
+    assert not backups.same_folder(Path("data") / "backups", tmp_path / "data" / "other")
+
+
 # ---------------------------------------------------------------- copying details
 
 
