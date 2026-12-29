@@ -114,6 +114,7 @@ class CodexState:
         self.record_store = ModRecordStore(self.data_root, read_only=self.read_only)
         self.campaign_store = CampaignRecordStore(self.data_root)
         self.vanilla_snapshot_store = VanillaSnapshotStore(self.data_root, read_only=self.read_only)
+        self._vanilla_snapshot_thread: threading.Thread | None = None
         self._digest_cache: DigestCache = {}
         self.workspace = PatchWorkspace(self.data_root / "codex_patches")
         self.steam_client = SteamWorkshopClient(self.cache_dir / "steam_meta.json")
@@ -244,11 +245,15 @@ class CodexState:
     def start_background_vanilla_snapshot(self) -> bool:
         if not self.auto_snapshot_vanilla or self.vanilla_snapshot_store.is_capturing():
             return False
+        existing = self._vanilla_snapshot_thread
+        if existing is not None and existing.is_alive():
+            return False
         worker = threading.Thread(
             target=self._run_vanilla_snapshot_capture,
             daemon=True,
             name="codex-vanilla-snapshot",
         )
+        self._vanilla_snapshot_thread = worker
         worker.start()
         return True
 
@@ -271,7 +276,7 @@ class CodexState:
                     result.status,
                 )
         except Exception as exc:
-            logger.warning("Background vanilla snapshot capture failed: %s", exc)
+            logger.warning("Background vanilla snapshot capture failed: %s", exc, exc_info=True)
 
     def _background_reindex_worker(self, full: bool, sync_workshop: bool = True) -> None:
         try:

@@ -218,7 +218,10 @@ describe("BackupsModal", () => {
     render(<BackupsModal onClose={() => {}} />);
     expect(await screen.findByText(/Vanilla game snapshots \(3, 38 MB\)/)).toBeInTheDocument();
     expect(screen.getByText("Current version")).toBeInTheDocument();
-    expect(screen.getByText("Script docs pending")).toBeInTheDocument();
+    expect(screen.getByText("Script docs pending")).toHaveAttribute(
+      "title",
+      "Launch Stellaris once after an update so it writes fresh logs/script_documentation/; Codex adds them automatically on its next start or Re-index.",
+    );
     expect(screen.getByText("Script docs")).toBeInTheDocument();
     expect(screen.getByText("No script docs")).toBeInTheDocument();
 
@@ -262,6 +265,124 @@ describe("BackupsModal", () => {
     expect(
       await screen.findByText(/Capture waits until Stellaris is closed and Codex restarts or re-indexes/),
     ).toBeInTheDocument();
+  });
+
+  it("explains aborted_recent_modification, skipped_unparseable_version, and failed empty states", async () => {
+    mocked.getBackups
+      .mockResolvedValueOnce(
+        payload({
+          vanilla_snapshot_status: "aborted_recent_modification",
+          vanilla_snapshots: [],
+          vanilla_snapshots_size: 0,
+        }),
+      )
+      .mockResolvedValueOnce(
+        payload({
+          vanilla_snapshot_status: "skipped_unparseable_version",
+          vanilla_snapshots: [],
+          vanilla_snapshots_size: 0,
+        }),
+      )
+      .mockResolvedValueOnce(
+        payload({
+          vanilla_snapshot_status: "failed",
+          vanilla_snapshots: [],
+          vanilla_snapshots_size: 0,
+        }),
+      );
+
+    const { unmount: u1 } = render(<BackupsModal onClose={() => {}} />);
+    expect(
+      await screen.findByText(/Stellaris was updated moments ago; press Re-index in a couple of minutes/),
+    ).toBeInTheDocument();
+    u1();
+
+    const { unmount: u2 } = render(<BackupsModal onClose={() => {}} />);
+    expect(
+      await screen.findByText(/could not read the installed Stellaris version from launcher-settings\.json/),
+    ).toBeInTheDocument();
+    u2();
+
+    render(<BackupsModal onClose={() => {}} />);
+    expect(
+      await screen.findByText(/last snapshot capture failed; press Re-index to try again/),
+    ).toBeInTheDocument();
+  });
+
+  it("polls from indexing through capture completion and stops once complete", async () => {
+    vi.useFakeTimers();
+    try {
+      const indexingPayload = payload({
+        indexing_in_progress: true,
+        vanilla_snapshot_capturing: false,
+        vanilla_snapshots: [],
+        vanilla_snapshots_size: 0,
+      });
+      const capturingPayload = payload({
+        indexing_in_progress: false,
+        vanilla_snapshot_capturing: true,
+        vanilla_snapshots: [],
+        vanilla_snapshots_size: 0,
+      });
+      const donePayload = payload({
+        indexing_in_progress: false,
+        vanilla_snapshot_capturing: false,
+        vanilla_snapshot_status: "created",
+        vanilla_snapshots_size: 20 * 1024 * 1024,
+        vanilla_snapshots: [
+          {
+            snapshot_id: "4.6.2-9281",
+            filename: "4.6.2-9281.zip",
+            game_version: "Corona Borealis v4.6.2 (9281)",
+            raw_version: "v4.6.2",
+            build_id: "9281",
+            mods_compatibility_version: "4.6",
+            captured_at: "2026-12-30T03:00:00Z",
+            updated_at: "2026-12-30T03:00:00Z",
+            size: 20 * 1024 * 1024,
+            text_file_count: 5000,
+            binary_file_count: 30000,
+            object_count: 40000,
+            script_docs_included: true,
+            is_current: true,
+          },
+        ],
+      });
+
+      mocked.getBackups
+        .mockResolvedValueOnce(indexingPayload)
+        .mockResolvedValueOnce(capturingPayload)
+        .mockResolvedValueOnce(donePayload);
+
+      render(<BackupsModal onClose={() => {}} />);
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(mocked.getBackups).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        vi.advanceTimersByTime(2000);
+        await Promise.resolve();
+      });
+      expect(mocked.getBackups).toHaveBeenCalledTimes(2);
+      expect(screen.getByText("Capturing current game version…")).toBeInTheDocument();
+
+      await act(async () => {
+        vi.advanceTimersByTime(2000);
+        await Promise.resolve();
+      });
+      expect(mocked.getBackups).toHaveBeenCalledTimes(3);
+      expect(screen.queryByText("Capturing current game version…")).not.toBeInTheDocument();
+      expect(screen.getByText("Corona Borealis v4.6.2 (9281)")).toBeInTheDocument();
+
+      await act(async () => {
+        vi.advanceTimersByTime(6000);
+        await Promise.resolve();
+      });
+      expect(mocked.getBackups).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("polls every 2 seconds while capturing and stops once complete", async () => {

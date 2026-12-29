@@ -267,7 +267,7 @@ Add a **`Vanilla game snapshots ({data.vanilla_snapshots.length}, {formatBytes(d
 - Per-snapshot row showing:
   - `s.game_version` (or `s.snapshot_id`),
   - **`Current version`** cyan badge when `s.is_current`,
-  - **`Script docs`** emerald badge when `s.script_docs_included`; otherwise **`Script docs pending`** slate badge when `s.is_current` (tooltip: *"Added automatically on the next start or Re-index once Stellaris has written fresh logs/script_documentation/"*), or **`No script docs`** slate badge when not `s.is_current`,
+  - **`Script docs`** emerald badge when `s.script_docs_included`; otherwise **`Script docs pending`** slate badge when `s.is_current` (tooltip: *"Launch Stellaris once after an update so it writes fresh logs/script_documentation/; Codex adds them automatically on its next start or Re-index."*), or **`No script docs`** slate badge when not `s.is_current`,
   - `Captured {formatWhen(s.captured_at)} · {formatBytes(s.size)}`,
   - **`Delete`** button: disabled when `readOnly || busy !== null || s.is_current || data.vanilla_snapshot_capturing` (with `title="The currently installed game version is kept automatically"` when `s.is_current`). Prompts `window.confirm` before calling `api.deleteVanillaSnapshot(s.snapshot_id)`.
 

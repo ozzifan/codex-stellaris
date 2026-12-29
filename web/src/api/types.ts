@@ -1422,6 +1422,7 @@ export interface BackupsResponse {
   vanilla_snapshot_status: string | null;
   vanilla_snapshots: VanillaSnapshotSummary[];
   vanilla_snapshots_size: number;
+  indexing_in_progress?: boolean;
   previous_backup_dir?: string;
 }
 

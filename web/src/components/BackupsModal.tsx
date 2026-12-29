@@ -6,6 +6,25 @@ import { ModalShell } from "./ModalShell";
 
 interface BackupsModalProps {
   onClose: () => void;
+  indexing?: boolean;
+}
+
+function emptyVanillaSnapshotsMessage(status: string | null): string {
+  switch (status) {
+    case "skipped_game_running":
+      return "No vanilla snapshots yet. Capture waits until Stellaris is closed and Codex restarts or re-indexes.";
+    case "aborted_recent_modification":
+    case "aborted_version_changed":
+      return "No vanilla snapshots yet. Stellaris was updated moments ago; press Re-index in a couple of minutes.";
+    case "skipped_unparseable_version":
+      return "No vanilla snapshots yet. Codex could not read the installed Stellaris version from launcher-settings.json.";
+    case "skipped_no_game_dir":
+      return "No vanilla snapshots yet. Set your Stellaris game folder and press Re-index.";
+    case "failed":
+      return "No vanilla snapshots yet. The last snapshot capture failed; press Re-index to try again.";
+    default:
+      return "No vanilla snapshots captured yet.";
+  }
 }
 
 export function formatBytes(bytes: number): string {
@@ -36,7 +55,7 @@ function errorText(err: unknown, fallback: string): string {
   return err instanceof ApiError ? err.detail : fallback;
 }
 
-export function BackupsModal({ onClose }: BackupsModalProps) {
+export function BackupsModal({ onClose, indexing = false }: BackupsModalProps) {
   const [data, setData] = useState<BackupsResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
@@ -74,9 +93,23 @@ export function BackupsModal({ onClose }: BackupsModalProps) {
   }, [load]);
 
   const isCapturing = data?.vanilla_snapshot_capturing ?? false;
+  const isIndexing = Boolean(indexing || data?.indexing_in_progress);
+  const [postIndexGrace, setPostIndexGrace] = useState(false);
+  const wasIndexingRef = useRef(false);
+  const indexingRef = useRef(Boolean(indexing));
+  indexingRef.current = Boolean(indexing);
 
   useEffect(() => {
-    if (!isCapturing) return;
+    if (isIndexing) {
+      wasIndexingRef.current = true;
+      setPostIndexGrace(true);
+    }
+  }, [isIndexing]);
+
+  const shouldPoll = isCapturing || isIndexing || postIndexGrace;
+
+  useEffect(() => {
+    if (!shouldPoll) return;
     let cancelled = false;
     const timer = window.setInterval(() => {
       const seq = ++reqSeqRef.current;
@@ -86,6 +119,20 @@ export function BackupsModal({ onClose }: BackupsModalProps) {
           if (cancelled || seq < appliedSeqRef.current) return;
           appliedSeqRef.current = seq;
           setData(res);
+          const stillIndexing = Boolean(indexingRef.current || res.indexing_in_progress);
+          if (stillIndexing) {
+            wasIndexingRef.current = true;
+            setPostIndexGrace(true);
+          } else if (res.vanilla_snapshot_capturing) {
+            // Capture has taken over polling; no post-index grace needed after capture ends.
+            wasIndexingRef.current = false;
+            setPostIndexGrace(false);
+          } else if (wasIndexingRef.current) {
+            // Indexing just finished on this poll; allow one final 2s check in case capture starts right after reindex.
+            wasIndexingRef.current = false;
+          } else {
+            setPostIndexGrace(false);
+          }
         })
         .catch(() => {
           // Ignore transient poll errors silently while capturing.
@@ -95,7 +142,7 @@ export function BackupsModal({ onClose }: BackupsModalProps) {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [isCapturing]);
+  }, [shouldPoll]);
 
   const run = async <T extends BackupsResponse>(action: string, fn: () => Promise<T>, done: (res: T) => string) => {
     const seq = ++reqSeqRef.current;
@@ -359,9 +406,7 @@ export function BackupsModal({ onClose }: BackupsModalProps) {
               </p>
               {data.vanilla_snapshots.length === 0 ? (
                 <div className="rounded-lg border border-dashed border-slate-800 px-3 py-6 text-center text-slate-400">
-                  {data.vanilla_snapshot_status === "skipped_game_running"
-                    ? "No vanilla snapshots yet. Capture waits until Stellaris is closed and Codex restarts or re-indexes."
-                    : "No vanilla snapshots captured yet."}
+                  {emptyVanillaSnapshotsMessage(data.vanilla_snapshot_status)}
                 </div>
               ) : (
                 <ul className="space-y-1.5">
@@ -386,7 +431,7 @@ export function BackupsModal({ onClose }: BackupsModalProps) {
                               </span>
                             ) : s.is_current ? (
                               <span
-                                title="Added automatically on the next start or Re-index once Stellaris has written fresh logs/script_documentation/"
+                                title="Launch Stellaris once after an update so it writes fresh logs/script_documentation/; Codex adds them automatically on its next start or Re-index."
                                 className="rounded border border-slate-600/60 bg-slate-800/80 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-slate-300"
                               >
                                 Script docs pending

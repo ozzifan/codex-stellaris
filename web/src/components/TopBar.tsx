@@ -664,7 +664,14 @@ export function TopBar({
         </ModalShell>
       )}
       {/* Portalled: the header's backdrop blur would otherwise pin a fixed overlay to the header. */}
-      {backupsOpen && createPortal(<BackupsModal onClose={() => setBackupsOpen(false)} />, document.body)}
+      {backupsOpen &&
+        createPortal(
+          <BackupsModal
+            onClose={() => setBackupsOpen(false)}
+            indexing={status?.indexing?.state === "indexing"}
+          />,
+          document.body,
+        )}
     </header>
   );
 }

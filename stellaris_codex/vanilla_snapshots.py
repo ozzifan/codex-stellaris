@@ -763,8 +763,13 @@ class VanillaSnapshotStore:
         key = validate_snapshot_key(snapshot_id)
         if self.is_capturing():
             raise RuntimeError("already_capturing")
-        target = self.snapshots_dir / f"{key}.zip"
-        with self._io_lock:
-            if not target.is_file():
-                raise FileNotFoundError(f"Vanilla snapshot not found: {key}")
-            _unlink_with_retry(target)
+        if not self._capture_lock.acquire(blocking=False):
+            raise RuntimeError("already_capturing")
+        try:
+            target = self.snapshots_dir / f"{key}.zip"
+            with self._io_lock:
+                if not target.is_file():
+                    raise FileNotFoundError(f"Vanilla snapshot not found: {key}")
+                _unlink_with_retry(target)
+        finally:
+            self._capture_lock.release()

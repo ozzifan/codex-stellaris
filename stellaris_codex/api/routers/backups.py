@@ -36,6 +36,13 @@ def _current(state: CodexState) -> tuple[dict[str, Any], Path, str | None]:
     return settings, backup_dir, notice
 
 
+def _is_vanilla_snapshot_capturing(state: CodexState) -> bool:
+    thread = getattr(state, "_vanilla_snapshot_thread", None)
+    return state.vanilla_snapshot_store.is_capturing() or bool(
+        thread is not None and thread.is_alive()
+    )
+
+
 def _current_vanilla_snapshot_id(state: CodexState) -> str | None:
     if state.paths is None or state.paths.game_dir is None or not state.paths.game_dir.is_dir():
         return None
@@ -69,10 +76,11 @@ def backups_payload(state: CodexState) -> dict[str, Any]:
         "recycle_bin_size": sum(e["size"] for e in recycle),
         "vanilla_snapshots_dir": str(state.vanilla_snapshot_store.snapshots_dir),
         "current_vanilla_snapshot_id": current_id,
-        "vanilla_snapshot_capturing": state.vanilla_snapshot_store.is_capturing(),
+        "vanilla_snapshot_capturing": _is_vanilla_snapshot_capturing(state),
         "vanilla_snapshot_status": state.vanilla_snapshot_store.last_status,
         "vanilla_snapshots": snapshots,
         "vanilla_snapshots_size": sum(int(s["size"]) for s in snapshots),
+        "indexing_in_progress": state.is_indexing(),
     }
 
 
@@ -204,7 +212,7 @@ def delete_vanilla_snapshot_entry(
             status_code=409,
             detail="The snapshot for the currently installed Stellaris version is kept automatically and cannot be deleted.",
         )
-    if state.vanilla_snapshot_store.is_capturing():
+    if _is_vanilla_snapshot_capturing(state):
         raise HTTPException(
             status_code=409,
             detail="A vanilla snapshot capture is currently in progress. Wait for it to finish and try again.",
@@ -212,10 +220,12 @@ def delete_vanilla_snapshot_entry(
     try:
         state.vanilla_snapshot_store.delete_snapshot(valid_id)
     except RuntimeError as exc:
-        raise HTTPException(
-            status_code=409,
-            detail="A vanilla snapshot capture is currently in progress. Wait for it to finish and try again.",
-        ) from exc
+        if str(exc) == "already_capturing":
+            raise HTTPException(
+                status_code=409,
+                detail="A vanilla snapshot capture is currently in progress. Wait for it to finish and try again.",
+            ) from exc
+        raise
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=f"Vanilla snapshot not found: {valid_id}") from exc
     except OSError as exc:

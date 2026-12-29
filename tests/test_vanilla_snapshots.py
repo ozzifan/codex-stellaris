@@ -10,6 +10,7 @@ import threading
 import time
 import zipfile
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -697,22 +698,25 @@ def test_backups_make_backup_excludes_vanilla_snapshots(tmp_path: Path):
 # --- Phase 2: _iter_game_files OSErrors, CodexState wiring, and Backup API ---
 
 
-def _join_snapshot_thread(timeout: float = 10.0) -> bool:
-    """Join any running ``codex-vanilla-snapshot`` daemon thread by name."""
+def _wait_for_snapshot_thread(
+    state: Any,
+    *,
+    previous: threading.Thread | None = None,
+    timeout: float = 10.0,
+) -> threading.Thread:
+    """Wait for CodexState to record a (new) snapshot worker thread and join it."""
     deadline = time.monotonic() + timeout
-    found = False
+    thread: threading.Thread | None = None
     while time.monotonic() < deadline:
-        threads = [t for t in threading.enumerate() if t.name == "codex-vanilla-snapshot"]
-        if not threads:
-            if found:
-                return True
-            time.sleep(0.02)
-            continue
-        found = True
-        for t in threads:
-            t.join(timeout=max(0.1, deadline - time.monotonic()))
-        return True
-    return found
+        candidate = state._vanilla_snapshot_thread
+        if candidate is not None and candidate is not previous:
+            thread = candidate
+            break
+        time.sleep(0.01)
+    assert thread is not None, "codex-vanilla-snapshot thread was never started"
+    thread.join(timeout=max(0.1, deadline - time.monotonic()))
+    assert not thread.is_alive(), "codex-vanilla-snapshot thread did not finish before timeout"
+    return thread
 
 
 def test_iter_game_files_records_stat_and_scandir_oserrors(tmp_path: Path, monkeypatch):
@@ -829,11 +833,8 @@ def test_codex_state_background_snapshot_triggers(tmp_path: Path, monkeypatch):
         auto_snapshot_vanilla=None,
     )
     assert state_a.auto_snapshot_vanilla is True
-    assert _join_snapshot_thread(timeout=10.0)
+    first_thread = _wait_for_snapshot_thread(state_a, timeout=10.0)
     zip_a = data_a / "vanilla_snapshots" / "4.6.2-9281.zip"
-    deadline = time.monotonic() + 5.0
-    while not zip_a.is_file() and time.monotonic() < deadline:
-        time.sleep(0.05)
     assert zip_a.is_file()
 
     # Verify ensure_snapshot was not called while CodexState._lock is held.
@@ -850,7 +851,7 @@ def test_codex_state_background_snapshot_triggers(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(state_a.vanilla_snapshot_store, "ensure_snapshot", _check_lock)
     # Use a second thread check via start_background_vanilla_snapshot().
     assert state_a.start_background_vanilla_snapshot() is True
-    _join_snapshot_thread(timeout=5.0)
+    _wait_for_snapshot_thread(state_a, previous=first_thread, timeout=5.0)
     assert lock_held_during_capture == [False]
 
     # (b) Synchronous POST /api/reindex also triggers background capture.
@@ -867,11 +868,8 @@ def test_codex_state_background_snapshot_triggers(tmp_path: Path, monkeypatch):
     client_b = TestClient(app_b, base_url="http://127.0.0.1:8765", headers={"X-Codex-Request": "1"})
     resp = client_b.post("/api/reindex")
     assert resp.status_code == 200
-    assert _join_snapshot_thread(timeout=10.0)
+    _wait_for_snapshot_thread(app_b.state.codex, timeout=10.0)
     zip_b = data_b / "vanilla_snapshots" / "4.6.2-9281.zip"
-    deadline = time.monotonic() + 5.0
-    while not zip_b.is_file() and time.monotonic() < deadline:
-        time.sleep(0.05)
     assert zip_b.is_file()
 
     # (c) read_only=True and defer_index=False never auto-start the thread.
@@ -887,6 +885,7 @@ def test_codex_state_background_snapshot_triggers(tmp_path: Path, monkeypatch):
     )
     assert state_ro.auto_snapshot_vanilla is False
     assert state_ro.start_background_vanilla_snapshot() is False
+    assert state_ro._vanilla_snapshot_thread is None
     assert not (data_c / "vanilla_snapshots").exists()
 
     state_sync = CodexState(
@@ -896,6 +895,7 @@ def test_codex_state_background_snapshot_triggers(tmp_path: Path, monkeypatch):
     )
     assert state_sync.auto_snapshot_vanilla is False
     assert state_sync.start_background_vanilla_snapshot() is False
+    assert state_sync._vanilla_snapshot_thread is None
     assert not (tmp_path / "d" / "data" / "vanilla_snapshots").exists()
 
 
@@ -988,3 +988,80 @@ def test_backups_api_vanilla_snapshots_list_and_delete(tmp_path: Path, monkeypat
     assert [s["snapshot_id"] for s in remaining] == ["4.6.2-9281"]
     assert not (data_root / "vanilla_snapshots" / "4.6.1-1000.zip").exists()
     assert (data_root / "vanilla_snapshots" / "4.6.2-9281.zip").is_file()
+
+
+def test_delete_snapshot_acquires_capture_lock_nonblocking(tmp_path: Path):
+    from fastapi.testclient import TestClient
+
+    from stellaris_codex.api.app import create_app
+    from stellaris_codex.model.types import StellarisPaths
+
+    game_old = _make_game_dir(
+        tmp_path / "old_src",
+        version="Corona Borealis v4.6.1 (1000)",
+        raw_version="v4.6.1",
+        compat="4.6",
+    )
+    game_cur = _make_game_dir(
+        tmp_path / "cur_src",
+        version="Corona Borealis v4.6.2 (9281)",
+        raw_version="v4.6.2",
+        compat="4.6",
+    )
+    user_dir = tmp_path / "user"
+    user_dir.mkdir()
+    data_root = tmp_path / "data"
+
+    seed_store = VanillaSnapshotStore(data_root)
+    assert seed_store.ensure_snapshot(game_old).status == "created"
+    assert seed_store.ensure_snapshot(game_cur).status == "created"
+
+    app = create_app(
+        paths=StellarisPaths(game_dir=game_cur, user_dir=user_dir, workshop_dir=tmp_path / "ws"),
+        data_root=data_root,
+        defer_index=False,
+        auto_snapshot_vanilla=False,
+    )
+    client = TestClient(app, base_url="http://127.0.0.1:8765", headers={"X-Codex-Request": "1"})
+    store = app.state.codex.vanilla_snapshot_store
+
+    assert store._capture_lock.acquire(blocking=False)
+    try:
+        assert store.is_capturing() is False
+        with pytest.raises(RuntimeError, match="already_capturing"):
+            store.delete_snapshot("4.6.1-1000")
+        resp = client.delete("/api/backups/vanilla-snapshots/4.6.1-1000")
+        assert resp.status_code == 409
+    finally:
+        store._capture_lock.release()
+
+
+def test_background_snapshot_failure_logs_traceback(
+    tmp_path: Path, monkeypatch, caplog: pytest.LogCaptureFixture
+):
+    from stellaris_codex.api.state import CodexState
+    from stellaris_codex.model.types import StellarisPaths
+
+    game_dir = _make_game_dir(tmp_path)
+    user_dir = tmp_path / "user"
+    user_dir.mkdir()
+    data_root = tmp_path / "data"
+
+    state = CodexState(
+        paths=StellarisPaths(game_dir=game_dir, user_dir=user_dir, workshop_dir=tmp_path / "ws"),
+        data_root=data_root,
+        defer_index=False,
+        auto_snapshot_vanilla=False,
+    )
+
+    def _boom(*_args, **_kwargs):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(state.vanilla_snapshot_store, "ensure_snapshot", _boom)
+
+    with caplog.at_level(logging.WARNING, logger="stellaris_codex.api.state"):
+        state._run_vanilla_snapshot_capture()
+
+    matching = [r for r in caplog.records if "Background vanilla snapshot capture failed: boom" in r.getMessage()]
+    assert len(matching) == 1
+    assert matching[0].exc_info is not None
