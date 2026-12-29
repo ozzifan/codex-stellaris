@@ -93,6 +93,7 @@ def post_reindex(
             raise HTTPException(status_code=409, detail="Indexing already in progress")
         return JSONResponse(status_code=202, content=state.status_payload())
     state.reindex(full=full)
+    state.start_background_vanilla_snapshot()
     return state.status_payload()
 
 

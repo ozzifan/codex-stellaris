@@ -336,19 +336,27 @@ def _read_zip_manifest(zip_path: Path, expected_id: str) -> dict[str, Any] | Non
     return data
 
 
-def _iter_game_files(game_dir: Path) -> list[tuple[str, str, Path, os.stat_result]]:
+def _iter_game_files(
+    game_dir: Path,
+) -> tuple[list[tuple[str, str, Path, os.stat_result]], int, list[str]]:
     """Iteratively walk ``game_dir`` skipping symlinks and non-VFS entries.
 
-    Returns sorted ``(norm_relpath, display_relpath, full_path, stat_result)`` tuples.
+    Returns ``(entries, skipped_count, warnings)`` where ``entries`` are sorted
+    ``(norm_relpath, display_relpath, full_path, stat_result)`` tuples.
     """
     results: list[tuple[str, str, Path, os.stat_result]] = []
+    skipped_count = 0
+    scan_warnings: list[str] = []
     stack: list[tuple[Path, str]] = [(game_dir, "")]
     while stack:
         current_dir, rel_prefix = stack.pop()
         try:
             with os.scandir(current_dir) as it:
                 entries = list(it)
-        except OSError:
+        except OSError as exc:
+            skipped_count += 1
+            label = rel_prefix or "."
+            scan_warnings.append(f"Could not list {label}: {exc}")
             continue
         for entry in entries:
             try:
@@ -373,11 +381,13 @@ def _iter_game_files(game_dir: Path) -> list[tuple[str, str, Path, os.stat_resul
                 continue
             try:
                 st = entry.stat(follow_symlinks=False)
-            except OSError:
+            except OSError as exc:
+                skipped_count += 1
+                scan_warnings.append(f"Skipped unreadable file {display_rel}: {exc}")
                 continue
             results.append((norm_rel, display_rel, Path(entry.path), st))
     results.sort(key=lambda item: item[0])
-    return results
+    return results, skipped_count, scan_warnings
 
 
 def _serialize_objects(objects: tuple[Any, ...]) -> list[dict[str, Any]]:
@@ -560,7 +570,9 @@ class VanillaSnapshotStore:
                 and vanilla_manifest.cache_version == CACHE_VERSION
             )
 
-            game_entries = _iter_game_files(game_path)
+            game_entries, scan_skipped, scan_warnings = _iter_game_files(game_path)
+            skipped_file_count += scan_skipped
+            warnings.extend(scan_warnings)
             with zipfile.ZipFile(
                 partial_path, "w", compression=zipfile.ZIP_DEFLATED
             ) as zf:

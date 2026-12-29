@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AlertCircle, AlertTriangle, Archive, FolderOpen, Save, Trash2, X } from "lucide-react";
 import { api, ApiError } from "../api/client";
 import type { BackupsResponse } from "../api/types";
@@ -44,17 +44,28 @@ export function BackupsModal({ onClose }: BackupsModalProps) {
   const [message, setMessage] = useState<string | null>(null);
   const [pathInput, setPathInput] = useState("");
 
+  const reqSeqRef = useRef(0);
+  const appliedSeqRef = useRef(0);
+
   const load = useCallback(async () => {
+    const seq = ++reqSeqRef.current;
     setLoading(true);
     setError(null);
     try {
       const res = await api.getBackups();
-      setData(res);
-      setPathInput(res.chosen_backup_dir ?? res.backup_dir);
+      if (seq >= appliedSeqRef.current) {
+        appliedSeqRef.current = seq;
+        setData(res);
+        setPathInput(res.chosen_backup_dir ?? res.backup_dir);
+      }
     } catch (err) {
-      setError(errorText(err, "Could not load the backups."));
+      if (seq >= appliedSeqRef.current) {
+        setError(errorText(err, "Could not load the backups."));
+      }
     } finally {
-      setLoading(false);
+      if (seq >= appliedSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, []);
 
@@ -62,14 +73,42 @@ export function BackupsModal({ onClose }: BackupsModalProps) {
     void load();
   }, [load]);
 
+  const isCapturing = data?.vanilla_snapshot_capturing ?? false;
+
+  useEffect(() => {
+    if (!isCapturing) return;
+    let cancelled = false;
+    const timer = window.setInterval(() => {
+      const seq = ++reqSeqRef.current;
+      api
+        .getBackups()
+        .then((res) => {
+          if (cancelled || seq < appliedSeqRef.current) return;
+          appliedSeqRef.current = seq;
+          setData(res);
+        })
+        .catch(() => {
+          // Ignore transient poll errors silently while capturing.
+        });
+    }, 2000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [isCapturing]);
+
   const run = async <T extends BackupsResponse>(action: string, fn: () => Promise<T>, done: (res: T) => string) => {
+    const seq = ++reqSeqRef.current;
     setBusy(action);
     setError(null);
     setMessage(null);
     try {
       const res = await fn();
-      setData(res);
-      setPathInput(res.chosen_backup_dir ?? res.backup_dir);
+      if (seq >= appliedSeqRef.current) {
+        appliedSeqRef.current = seq;
+        setData(res);
+        setPathInput(res.chosen_backup_dir ?? res.backup_dir);
+      }
       setMessage(done(res));
     } catch (err) {
       setError(errorText(err, "Something went wrong."));
@@ -112,6 +151,15 @@ export function BackupsModal({ onClose }: BackupsModalProps) {
       return;
     }
     void run("recycle", () => api.emptyRecycleBin(), () => "Recycle bin emptied.");
+  };
+
+  const deleteVanillaSnapshot = (snapshotId: string, label: string) => {
+    if (!window.confirm(`Delete the vanilla snapshot "${label}"? This can't be undone.`)) return;
+    void run(
+      "snapshot",
+      () => api.deleteVanillaSnapshot(snapshotId),
+      () => `Deleted vanilla snapshot "${label}".`,
+    );
   };
 
   const readOnly = data?.read_only ?? false;
@@ -290,6 +338,87 @@ export function BackupsModal({ onClose }: BackupsModalProps) {
                       <span className="font-mono text-[11px] text-slate-400">{formatBytes(b.size)}</span>
                     </li>
                   ))}
+                </ul>
+              )}
+            </section>
+
+            <section className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+                  Vanilla game snapshots ({data.vanilla_snapshots.length}, {formatBytes(data.vanilla_snapshots_size)})
+                </h3>
+                {data.vanilla_snapshot_capturing && (
+                  <span className="rounded border border-cyan-500/40 bg-cyan-500/15 px-2 py-0.5 text-[10px] font-semibold text-cyan-200">
+                    Capturing current game version…
+                  </span>
+                )}
+              </div>
+              <p className="text-[11px] text-slate-400">
+                Captured automatically in <span className="font-mono">{data.vanilla_snapshots_dir}</span> (~20 MB per
+                game update) for future update comparisons.
+              </p>
+              {data.vanilla_snapshots.length === 0 ? (
+                <div className="rounded-lg border border-dashed border-slate-800 px-3 py-6 text-center text-slate-400">
+                  {data.vanilla_snapshot_status === "skipped_game_running"
+                    ? "No vanilla snapshots yet. Capture waits until Stellaris is closed and Codex restarts or re-indexes."
+                    : "No vanilla snapshots captured yet."}
+                </div>
+              ) : (
+                <ul className="space-y-1.5">
+                  {data.vanilla_snapshots.map((s) => {
+                    const label = s.game_version || s.snapshot_id;
+                    return (
+                      <li
+                        key={s.snapshot_id}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2"
+                      >
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="truncate text-slate-100">{label}</span>
+                            {s.is_current && (
+                              <span className="rounded border border-cyan-500/40 bg-cyan-500/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-cyan-300">
+                                Current version
+                              </span>
+                            )}
+                            {s.script_docs_included ? (
+                              <span className="rounded border border-emerald-500/40 bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-emerald-300">
+                                Script docs
+                              </span>
+                            ) : s.is_current ? (
+                              <span
+                                title="Added automatically on the next start or Re-index once Stellaris has written fresh logs/script_documentation/"
+                                className="rounded border border-slate-600/60 bg-slate-800/80 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-slate-300"
+                              >
+                                Script docs pending
+                              </span>
+                            ) : (
+                              <span className="rounded border border-slate-600/60 bg-slate-800/80 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-slate-300">
+                                No script docs
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[11px] text-slate-400">
+                            Captured {formatWhen(s.captured_at)} · {formatBytes(s.size)}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => deleteVanillaSnapshot(s.snapshot_id, label)}
+                          disabled={readOnly || busy !== null || s.is_current || data.vanilla_snapshot_capturing}
+                          title={
+                            s.is_current
+                              ? "The currently installed game version is kept automatically"
+                              : undefined
+                          }
+                          aria-label={`Delete vanilla snapshot ${label}`}
+                          className="inline-flex h-7 items-center gap-1 rounded border border-slate-700 bg-slate-800 px-2.5 text-[11px] font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-50"
+                        >
+                          <Trash2 className="h-3 w-3 text-rose-400" />
+                          Delete
+                        </button>
+                      </li>
+                    );
+                  })}
                 </ul>
               )}
             </section>

@@ -10,7 +10,7 @@ import sys
 import threading
 import time
 from collections.abc import Iterable
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -24,7 +24,7 @@ from stellaris_codex.api.state_helpers import (
     parse_acf_workshop_times,
 )
 from stellaris_codex.catalog import LocaStore, TechGraph, build_loca_store, build_tech_graph
-from stellaris_codex.env import classify_supported_version, discover_paths, resolve_data_root
+from stellaris_codex.env import classify_supported_version, discover_paths, read_game_version, resolve_data_root
 from stellaris_codex.formats.descriptor import discover_descriptors
 from stellaris_codex.formats.workshop_sync import WorkshopSyncResult, sync_workshop_descriptors
 from stellaris_codex.index.cache import LayerManifest, build_or_load_layer_manifest, default_cache_dir
@@ -57,6 +57,7 @@ from stellaris_codex.validate.candidates import CandidatesReport
 from stellaris_codex.validate.error_log import ErrorBaselineStore
 from stellaris_codex.validate.script_check import ScriptDocReport
 from stellaris_codex.validate.script_impact import ScriptImpactReport
+from stellaris_codex.vanilla_snapshots import VanillaSnapshotStore
 
 
 logger = logging.getLogger(__name__)
@@ -87,12 +88,18 @@ class CodexState:
         index_pause_event: threading.Event | None = None,
         target_game_version: str | None = None,
         read_only: bool = False,
+        auto_snapshot_vanilla: bool | None = None,
     ) -> None:
         self.data_root: Path = resolve_data_root(data_root)
         self.paths: StellarisPaths = (
             paths if paths is not None else discover_paths(data_root=self.data_root)
         )
         self.read_only: bool = read_only
+        self.auto_snapshot_vanilla: bool = (
+            bool(defer_index and not read_only)
+            if auto_snapshot_vanilla is None
+            else bool(auto_snapshot_vanilla and not read_only)
+        )
         self.playsets_dir: Path = self.data_root / "playsets"
         self.cache_dir: Path = default_cache_dir(self.data_root)
         self.state_file: Path = self.cache_dir / "active_playset.json"
@@ -106,6 +113,7 @@ class CodexState:
         self.error_baseline_store = ErrorBaselineStore(self.playsets_dir, read_only=self.read_only)
         self.record_store = ModRecordStore(self.data_root, read_only=self.read_only)
         self.campaign_store = CampaignRecordStore(self.data_root)
+        self.vanilla_snapshot_store = VanillaSnapshotStore(self.data_root, read_only=self.read_only)
         self._digest_cache: DigestCache = {}
         self.workspace = PatchWorkspace(self.data_root / "codex_patches")
         self.steam_client = SteamWorkshopClient(self.cache_dir / "steam_meta.json")
@@ -233,12 +241,46 @@ class CodexState:
         worker.start()
         return True
 
+    def start_background_vanilla_snapshot(self) -> bool:
+        if not self.auto_snapshot_vanilla or self.vanilla_snapshot_store.is_capturing():
+            return False
+        worker = threading.Thread(
+            target=self._run_vanilla_snapshot_capture,
+            daemon=True,
+            name="codex-vanilla-snapshot",
+        )
+        worker.start()
+        return True
+
+    def _run_vanilla_snapshot_capture(self) -> None:
+        try:
+            with self._lock:
+                game_dir = self.paths.game_dir
+                user_dir = self.paths.user_dir
+                vanilla_manifest = self.vanilla_manifest
+            result = self.vanilla_snapshot_store.ensure_snapshot(
+                game_dir,
+                user_dir,
+                vanilla_manifest=vanilla_manifest,
+                paradox_status_fn=resolve_paradox_status_fn(),
+            )
+            if result.status in ("created", "upgraded_script_docs"):
+                logger.info(
+                    "Vanilla snapshot %s: %s",
+                    result.snapshot_id or "unknown",
+                    result.status,
+                )
+        except Exception as exc:
+            logger.warning("Background vanilla snapshot capture failed: %s", exc)
+
     def _background_reindex_worker(self, full: bool, sync_workshop: bool = True) -> None:
         try:
             self.reindex(full=full, log_stderr=False, sync_workshop=sync_workshop)
         except Exception:
             # Error state and message are already recorded in self.progress by reindex().
             logger.exception("Background index build failed")
+            return
+        self.start_background_vanilla_snapshot()
 
     def effective_game_version(self) -> GameVersionInfo | None:
         installed = self.paths.game_version
@@ -578,6 +620,10 @@ class CodexState:
         try:
             if sync_workshop:
                 self._maybe_sync_workshop_descriptors()
+            if self.paths.game_dir is not None and self.paths.game_dir.is_dir():
+                detected_version = read_game_version(self.paths.game_dir)
+                if detected_version is not None:
+                    self.paths = replace(self.paths, game_version=detected_version)
             self._refresh_descriptors()
             self._maybe_auto_disable_missing_dep_patches()
             self._load_acf_times()

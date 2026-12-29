@@ -229,6 +229,13 @@ export const api = {
     });
   },
 
+  deleteVanillaSnapshot(snapshotId: string): Promise<BackupsResponse> {
+    return requestJson<BackupsResponse>(
+      `/api/backups/vanilla-snapshots/${encodeURIComponent(snapshotId)}`,
+      { method: "DELETE" },
+    );
+  },
+
   openSteamWorkshop(
     workshopId: string,
   ): Promise<{ status: string; workshop_id: string; uri: string }> {

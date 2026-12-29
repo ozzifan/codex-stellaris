@@ -692,3 +692,299 @@ def test_backups_make_backup_excludes_vanilla_snapshots(tmp_path: Path):
     backup_folder = backup_root / info["name"]
     assert (backup_folder / "codex" / "playsets" / "test.json").is_file()
     assert not (backup_folder / "codex" / "vanilla_snapshots").exists()
+
+
+# --- Phase 2: _iter_game_files OSErrors, CodexState wiring, and Backup API ---
+
+
+def _join_snapshot_thread(timeout: float = 10.0) -> bool:
+    """Join any running ``codex-vanilla-snapshot`` daemon thread by name."""
+    deadline = time.monotonic() + timeout
+    found = False
+    while time.monotonic() < deadline:
+        threads = [t for t in threading.enumerate() if t.name == "codex-vanilla-snapshot"]
+        if not threads:
+            if found:
+                return True
+            time.sleep(0.02)
+            continue
+        found = True
+        for t in threads:
+            t.join(timeout=max(0.1, deadline - time.monotonic()))
+        return True
+    return found
+
+
+def test_iter_game_files_records_stat_and_scandir_oserrors(tmp_path: Path, monkeypatch):
+    game_dir = _make_game_dir(tmp_path)
+    bad_subdir = game_dir / "common" / "unreadable_dir"
+    bad_subdir.mkdir(parents=True)
+    _write_backdated(bad_subdir / "hidden.txt", "x = 1\n")
+    bad_file = game_dir / "common" / "buildings" / "99_bad_stat.txt"
+    _write_backdated(bad_file, "bad = {}\n")
+
+    orig_scandir = os.scandir
+
+    class _WrappingEntry:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+        def stat(self, *, follow_symlinks=True):
+            if self._inner.name == "99_bad_stat.txt":
+                raise OSError("stat denied")
+            return self._inner.stat(follow_symlinks=follow_symlinks)
+
+    class _WrappingScandir:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def __enter__(self):
+            self._it = self._inner.__enter__()
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return self._inner.__exit__(exc_type, exc, tb)
+
+        def __iter__(self):
+            it = getattr(self, "_it", self._inner)
+            for entry in it:
+                yield _WrappingEntry(entry)
+
+    def _patched_scandir(path):
+        if Path(path) == bad_subdir:
+            raise OSError("scandir denied")
+        return _WrappingScandir(orig_scandir(path))
+
+    monkeypatch.setattr("stellaris_codex.vanilla_snapshots.os.scandir", _patched_scandir)
+
+    store = VanillaSnapshotStore(tmp_path / "data")
+    res = store.ensure_snapshot(game_dir)
+    assert res.status == "created"
+    assert any("Could not list common/unreadable_dir" in w for w in res.warnings)
+    assert any("99_bad_stat.txt" in w for w in res.warnings)
+
+    manifest = _read_zip_json(store.snapshots_dir / "4.6.2-9281.zip", MANIFEST_MEMBER)
+    assert manifest["skipped_file_count"] == 2
+    assert len(manifest["warnings"]) == 2
+
+
+def test_codex_state_reindex_refreshes_and_preserves_game_version(tmp_path: Path, monkeypatch):
+    from stellaris_codex.api.state import CodexState
+    from stellaris_codex.model.types import StellarisPaths
+
+    game_dir = _make_game_dir(tmp_path, version="Corona Borealis v4.6.2 (9281)", raw_version="v4.6.2", compat="4.6")
+    user_dir = tmp_path / "user"
+    user_dir.mkdir()
+    data_root = tmp_path / "data"
+    paths = StellarisPaths(game_dir=game_dir, user_dir=user_dir, workshop_dir=tmp_path / "ws")
+
+    state = CodexState(paths=paths, data_root=data_root, defer_index=False)
+    assert state.paths.game_version is not None
+    assert state.paths.game_version.version == "Corona Borealis v4.6.2 (9281)"
+
+    # Steam updates launcher-settings.json -> reindex picks up new version.
+    _write_backdated(
+        game_dir / "launcher-settings.json",
+        json.dumps(
+            {
+                "version": "Corona Borealis v4.6.3 (1234)",
+                "rawVersion": "v4.6.3",
+                "modsCompatibilityVersion": "4.6",
+            }
+        ),
+    )
+    state.reindex(full=False, log_stderr=False, sync_workshop=False)
+    assert state.paths.game_version is not None
+    assert state.paths.game_version.version == "Corona Borealis v4.6.3 (1234)"
+
+    # Transient None from read_game_version must not null the installed version.
+    monkeypatch.setattr("stellaris_codex.api.state.read_game_version", lambda _p: None)
+    state.reindex(full=False, log_stderr=False, sync_workshop=False)
+    assert state.paths.game_version is not None
+    assert state.paths.game_version.version == "Corona Borealis v4.6.3 (1234)"
+
+
+def test_codex_state_background_snapshot_triggers(tmp_path: Path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from stellaris_codex.api.app import create_app
+    from stellaris_codex.api.state import CodexState
+    from stellaris_codex.model.types import StellarisPaths
+
+    idle = lambda: {"stellaris_running": False, "launcher_running": False, "blocked_apply": False}  # noqa: E731
+    monkeypatch.setattr("stellaris_codex.api.deps.resolve_paradox_status_fn", lambda: idle)
+
+    # (a) defer_index=True, auto_snapshot_vanilla=None captures after indexing turns ready without holding _lock.
+    game_a = _make_game_dir(tmp_path / "a")
+    user_a = tmp_path / "a" / "user"
+    user_a.mkdir()
+    data_a = tmp_path / "a" / "data"
+    state_a = CodexState(
+        paths=StellarisPaths(game_dir=game_a, user_dir=user_a, workshop_dir=tmp_path / "a" / "ws"),
+        data_root=data_a,
+        defer_index=True,
+        auto_snapshot_vanilla=None,
+    )
+    assert state_a.auto_snapshot_vanilla is True
+    assert _join_snapshot_thread(timeout=10.0)
+    zip_a = data_a / "vanilla_snapshots" / "4.6.2-9281.zip"
+    deadline = time.monotonic() + 5.0
+    while not zip_a.is_file() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert zip_a.is_file()
+
+    # Verify ensure_snapshot was not called while CodexState._lock is held.
+    lock_held_during_capture: list[bool] = []
+    orig_ensure = state_a.vanilla_snapshot_store.ensure_snapshot
+
+    def _check_lock(*args, **kwargs):
+        acquired = state_a._lock.acquire(blocking=False)
+        if acquired:
+            state_a._lock.release()
+        lock_held_during_capture.append(not acquired)
+        return orig_ensure(*args, **kwargs)
+
+    monkeypatch.setattr(state_a.vanilla_snapshot_store, "ensure_snapshot", _check_lock)
+    # Use a second thread check via start_background_vanilla_snapshot().
+    assert state_a.start_background_vanilla_snapshot() is True
+    _join_snapshot_thread(timeout=5.0)
+    assert lock_held_during_capture == [False]
+
+    # (b) Synchronous POST /api/reindex also triggers background capture.
+    game_b = _make_game_dir(tmp_path / "b")
+    user_b = tmp_path / "b" / "user"
+    user_b.mkdir()
+    data_b = tmp_path / "b" / "data"
+    app_b = create_app(
+        paths=StellarisPaths(game_dir=game_b, user_dir=user_b, workshop_dir=tmp_path / "b" / "ws"),
+        data_root=data_b,
+        defer_index=False,
+        auto_snapshot_vanilla=True,
+    )
+    client_b = TestClient(app_b, base_url="http://127.0.0.1:8765", headers={"X-Codex-Request": "1"})
+    resp = client_b.post("/api/reindex")
+    assert resp.status_code == 200
+    assert _join_snapshot_thread(timeout=10.0)
+    zip_b = data_b / "vanilla_snapshots" / "4.6.2-9281.zip"
+    deadline = time.monotonic() + 5.0
+    while not zip_b.is_file() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert zip_b.is_file()
+
+    # (c) read_only=True and defer_index=False never auto-start the thread.
+    game_c = _make_game_dir(tmp_path / "c")
+    user_c = tmp_path / "c" / "user"
+    user_c.mkdir()
+    data_c = tmp_path / "c" / "data"
+    state_ro = CodexState(
+        paths=StellarisPaths(game_dir=game_c, user_dir=user_c, workshop_dir=tmp_path / "c" / "ws"),
+        data_root=data_c,
+        defer_index=True,
+        read_only=True,
+    )
+    assert state_ro.auto_snapshot_vanilla is False
+    assert state_ro.start_background_vanilla_snapshot() is False
+    assert not (data_c / "vanilla_snapshots").exists()
+
+    state_sync = CodexState(
+        paths=StellarisPaths(game_dir=game_c, user_dir=user_c, workshop_dir=tmp_path / "c" / "ws"),
+        data_root=tmp_path / "d" / "data",
+        defer_index=False,
+    )
+    assert state_sync.auto_snapshot_vanilla is False
+    assert state_sync.start_background_vanilla_snapshot() is False
+    assert not (tmp_path / "d" / "data" / "vanilla_snapshots").exists()
+
+
+def test_backups_api_vanilla_snapshots_list_and_delete(tmp_path: Path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from stellaris_codex.api.app import create_app
+    from stellaris_codex.model.types import StellarisPaths
+
+    game_old = _make_game_dir(
+        tmp_path / "old_src",
+        version="Corona Borealis v4.6.1 (1000)",
+        raw_version="v4.6.1",
+        compat="4.6",
+    )
+    game_cur = _make_game_dir(
+        tmp_path / "cur_src",
+        version="Corona Borealis v4.6.2 (9281)",
+        raw_version="v4.6.2",
+        compat="4.6",
+    )
+    user_dir = tmp_path / "user"
+    user_dir.mkdir()
+    data_root = tmp_path / "data"
+
+    # Seed both old and current snapshots in data_root/vanilla_snapshots.
+    seed_store = VanillaSnapshotStore(data_root)
+    assert seed_store.ensure_snapshot(game_old).status == "created"
+    assert seed_store.ensure_snapshot(game_cur).status == "created"
+
+    app = create_app(
+        paths=StellarisPaths(game_dir=game_cur, user_dir=user_dir, workshop_dir=tmp_path / "ws"),
+        data_root=data_root,
+        defer_index=False,
+        auto_snapshot_vanilla=False,
+    )
+    client = TestClient(app, base_url="http://127.0.0.1:8765", headers={"X-Codex-Request": "1"})
+
+    listed = client.get("/api/backups")
+    assert listed.status_code == 200
+    body = listed.json()
+    assert body["vanilla_snapshots_dir"] == str(data_root / "vanilla_snapshots")
+    assert body["current_vanilla_snapshot_id"] == "4.6.2-9281"
+    assert body["vanilla_snapshot_capturing"] is False
+    assert body["vanilla_snapshot_status"] is None
+    assert len(body["vanilla_snapshots"]) == 2
+    assert body["vanilla_snapshots_size"] == sum(s["size"] for s in body["vanilla_snapshots"])
+    by_id = {s["snapshot_id"]: s for s in body["vanilla_snapshots"]}
+    assert by_id["4.6.2-9281"]["is_current"] is True
+    assert by_id["4.6.1-1000"]["is_current"] is False
+
+    # 409 on current version
+    r_cur = client.delete("/api/backups/vanilla-snapshots/4.6.2-9281")
+    assert r_cur.status_code == 409
+
+    # 409 while capturing
+    monkeypatch.setattr(app.state.codex.vanilla_snapshot_store, "is_capturing", lambda: True)
+    r_busy = client.delete("/api/backups/vanilla-snapshots/4.6.1-1000")
+    assert r_busy.status_code == 409
+    monkeypatch.undo()
+
+    # 403 on read_only
+    app.state.codex.read_only = True
+    r_ro = client.delete("/api/backups/vanilla-snapshots/4.6.1-1000")
+    assert r_ro.status_code == 403
+    app.state.codex.read_only = False
+
+    # 400 on invalid key
+    r_bad = client.delete("/api/backups/vanilla-snapshots/not-a-version")
+    assert r_bad.status_code == 400
+
+    # 404 on missing snapshot
+    r_missing = client.delete("/api/backups/vanilla-snapshots/4.0.0-0000")
+    assert r_missing.status_code == 404
+
+    # 500 on PermissionError / OSError from delete_snapshot
+    def _locked(_snapshot_id: str) -> None:
+        raise PermissionError("file in use")
+
+    monkeypatch.setattr(app.state.codex.vanilla_snapshot_store, "delete_snapshot", _locked)
+    r_err = client.delete("/api/backups/vanilla-snapshots/4.6.1-1000")
+    assert r_err.status_code == 500
+    assert "file in use" in r_err.json()["detail"]
+    monkeypatch.undo()
+
+    # 200 deleting older version
+    r_ok = client.delete("/api/backups/vanilla-snapshots/4.6.1-1000")
+    assert r_ok.status_code == 200
+    remaining = r_ok.json()["vanilla_snapshots"]
+    assert [s["snapshot_id"] for s in remaining] == ["4.6.2-9281"]
+    assert not (data_root / "vanilla_snapshots" / "4.6.1-1000.zip").exists()
+    assert (data_root / "vanilla_snapshots" / "4.6.2-9281.zip").is_file()

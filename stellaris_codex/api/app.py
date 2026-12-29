@@ -51,6 +51,7 @@ def create_app(
     index_pause_event: threading.Event | None = None,
     target_game_version: str | None = None,
     allowed_hosts: list[str] | None = None,
+    auto_snapshot_vanilla: bool | None = None,
 ) -> FastAPI:
     """Create and configure the Codex: Stellaris FastAPI application."""
     state = CodexState(
@@ -60,6 +61,7 @@ def create_app(
         defer_index=defer_index,
         index_pause_event=index_pause_event,
         target_game_version=target_game_version,
+        auto_snapshot_vanilla=auto_snapshot_vanilla,
     )
     app = FastAPI(title="Codex: Stellaris", version=__version__)
     effective_hosts = list(allowed_hosts) if allowed_hosts is not None else ["127.0.0.1", "localhost", "[::1]"]
