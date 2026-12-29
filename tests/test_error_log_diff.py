@@ -1357,3 +1357,272 @@ def test_cli_validate_uses_error_baseline_read_only(tmp_path: Path, capsys) -> N
     assert "[WARNING] engine_log_errors: New engine log errors in" in out
     assert sidecar.read_text(encoding="utf-8") == before
 
+
+def _write_minimal_sav(
+    user_dir: Path,
+    campaign_dir: str,
+    save_filename: str,
+    *,
+    empire_name: str = "United Nations of Earth",
+    mod_names: tuple[str, ...] = ("Mod A", "Mod B"),
+) -> Path:
+    import zipfile
+
+    sav_path = user_dir / "save games" / campaign_dir / save_filename
+    sav_path.parent.mkdir(parents=True, exist_ok=True)
+    mods_block = "\n".join(f'\t"{name}"' for name in mod_names)
+    meta = (
+        'version="Phoenix v4.6.2"\n'
+        'date="2205.01.01"\n'
+        f'name="{empire_name}"\n'
+        f"mods={{\n{mods_block}\n}}\n"
+    )
+    with zipfile.ZipFile(sav_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("meta", meta)
+        zf.writestr("gamestate", "dummy = yes\n")
+    return sav_path
+
+
+def test_resume_captures_fresh_error_log_before_dlc_load_rewrite(tmp_path: Path, monkeypatch) -> None:
+    app, client, _game, user, _data, _mod_a, _mod_b = _setup_api_env(tmp_path)
+    state = app.state.codex
+    slug = state.active_slug
+    assert slug is not None
+
+    monkeypatch.setattr(
+        "stellaris_codex.api.app.get_paradox_process_status",
+        lambda: {"stellaris_running": False, "launcher_running": False, "blocked_apply": False},
+    )
+    monkeypatch.setattr(
+        "stellaris_codex.playsets.paradox_sync.get_paradox_process_status",
+        lambda: {"stellaris_running": False, "launcher_running": False, "blocked_apply": False},
+    )
+    monkeypatch.setattr(
+        "stellaris_codex.api.routers.saves.subprocess.Popen",
+        lambda *a, **kw: None,
+    )
+
+    _write_minimal_sav(user, "une_12345", "autosave_2205.01.01.sav")
+
+    # Seed an older last_run slot with 1 signature.
+    old_slot = build_baseline_slot(
+        [AggregatedLogEntry("0" * 16, "0" * 16, "common/old.txt", 1, "old err", 1)],
+        log_mtime_ns=1,
+        log_size=1,
+        log_mtime_sec=1.0,
+        game_version="v4.6.2",
+        enabled_mod_ids=["mod/ugc_111.mod", "mod/ugc_222.mod"],
+    )
+    state.error_baseline_store.save_last_run(slug, old_slot)
+
+    # Write a fresh error.log with 3 distinct signatures newer than dlc_load.json.
+    err_path = user / "logs" / "error.log"
+    err_path.write_text(
+        '[12:00:00][a.cpp:1]: Err one in file: "common/buildings/a_b.txt" line: 1\n'
+        '[12:00:01][b.cpp:2]: Err two in file: "common/buildings/b_b.txt" line: 1\n'
+        '[12:00:02][c.cpp:3]: Err three in file: "common/buildings/a_b.txt" line: 2\n',
+        encoding="utf-8",
+    )
+    dlc_path = user / "dlc_load.json"
+    now = time.time()
+    os.utime(dlc_path, (now - 10, now - 10))
+    os.utime(err_path, (now, now))
+    expected_mtime_ns = err_path.stat().st_mtime_ns
+
+    r_resume = client.post(
+        "/api/saves/resume",
+        json={"campaign_dir": "une_12345", "save_filename": "autosave_2205.01.01.sav"},
+    )
+    assert r_resume.status_code == 200
+    assert r_resume.json()["launched"] is True
+
+    updated = state.error_baseline_store.load(slug).last_run
+    assert updated is not None
+    assert updated.log_mtime_ns == expected_mtime_ns
+    assert updated.unique_signatures == 3
+
+
+def test_save_last_run_errors_never_abort_apply_or_resume(tmp_path: Path, monkeypatch) -> None:
+    app, client, _game, user, _data, _mod_a, _mod_b = _setup_api_env(tmp_path)
+    state = app.state.codex
+    slug = state.active_slug
+    assert slug is not None
+
+    monkeypatch.setattr(
+        "stellaris_codex.api.app.get_paradox_process_status",
+        lambda: {"stellaris_running": False, "launcher_running": False, "blocked_apply": False},
+    )
+    monkeypatch.setattr(
+        "stellaris_codex.playsets.paradox_sync.get_paradox_process_status",
+        lambda: {"stellaris_running": False, "launcher_running": False, "blocked_apply": False},
+    )
+    monkeypatch.setattr(
+        "stellaris_codex.api.routers.saves.subprocess.Popen",
+        lambda *a, **kw: None,
+    )
+    _write_minimal_sav(user, "une_99999", "autosave_2205.01.01.sav")
+
+    for exc_factory in (
+        lambda: OSError("disk full"),
+        lambda: ErrorBaselineSchemaError("newer schema"),
+    ):
+        # Ensure error.log is newer than dlc_load.json so capture actually invokes save_last_run.
+        now = time.time()
+        os.utime(user / "dlc_load.json", (now - 10, now - 10))
+        os.utime(user / "logs" / "error.log", (now, now))
+        monkeypatch.setattr(
+            state.error_baseline_store,
+            "save_last_run",
+            lambda *_a, _f=exc_factory, **_kw: (_ for _ in ()).throw(_f()),
+        )
+        assert client.post(f"/api/playsets/{slug}/apply").status_code == 200
+
+        now2 = time.time()
+        os.utime(user / "dlc_load.json", (now2 - 10, now2 - 10))
+        os.utime(user / "logs" / "error.log", (now2, now2))
+        r_res = client.post(
+            "/api/saves/resume",
+            json={"campaign_dir": "une_99999", "save_filename": "autosave_2205.01.01.sav"},
+        )
+        assert r_res.status_code == 200
+
+
+def test_diff_error_log_report_equal_count_tiebreakers() -> None:
+    world = _make_world(
+        [
+            _make_layer(1, "mod/z.mod", "Mod Z"),
+            _make_layer(2, "mod/a.mod", "Mod A"),
+        ],
+        {},
+    )
+    active = [
+        {
+            "signature_hash": "sig_b",
+            "loose_signature_hash": "ls_b",
+            "relpath": "common/same.txt",
+            "first_line": 1,
+            "message": "err b",
+            "occurrences": 3,
+            "registry_id": "mod/z.mod",
+            "mod_name": "Mod Z",
+            "load_order": 1,
+        },
+        {
+            "signature_hash": "sig_a",
+            "loose_signature_hash": "ls_a",
+            "relpath": "common/same.txt",
+            "first_line": 1,
+            "message": "err a",
+            "occurrences": 3,
+            "registry_id": "mod/z.mod",
+            "mod_name": "Mod Z",
+            "load_order": 1,
+        },
+        {
+            "signature_hash": "sig_zmod_tie",
+            "loose_signature_hash": "ls_zmt",
+            "relpath": "common/t.txt",
+            "first_line": 1,
+            "message": "err z2",
+            "occurrences": 2,
+            "registry_id": "mod/a.mod",
+            "mod_name": "Mod A",
+            "load_order": 2,
+        },
+        {
+            "signature_hash": "sig_c",
+            "loose_signature_hash": "ls_c",
+            "relpath": "common/t.txt",
+            "first_line": 1,
+            "message": "err c",
+            "occurrences": 2,
+            "registry_id": "mod/b.mod",
+            "mod_name": "Mod B",
+            "load_order": 2,
+        },
+    ]
+    knock_on = [
+        {
+            "signature_hash": "ko_b",
+            "loose_signature_hash": "lko_b",
+            "relpath": "common/k.txt",
+            "first_line": 1,
+            "message": "ko b",
+            "occurrences": 2,
+            "is_vanilla_file": True,
+        },
+        {
+            "signature_hash": "ko_a",
+            "loose_signature_hash": "lko_a",
+            "relpath": "common/k.txt",
+            "first_line": 1,
+            "message": "ko a",
+            "occurrences": 2,
+            "is_vanilla_file": True,
+        },
+    ]
+    overridden = [
+        {
+            "signature_hash": "ov_b",
+            "loose_signature_hash": "lov_b",
+            "relpath": "common/o.txt",
+            "first_line": 1,
+            "message": "ov b",
+            "occurrences": 2,
+            "source_registry_id": "mod/a.mod",
+            "source_mod_name": "Mod A",
+            "overridden_by_registry_id": "mod/z.mod",
+            "overridden_by_mod_name": "Mod Z",
+            "overridden_object_id": None,
+            "override_reason": "tier1_file",
+        },
+        {
+            "signature_hash": "ov_a",
+            "loose_signature_hash": "lov_a",
+            "relpath": "common/o.txt",
+            "first_line": 1,
+            "message": "ov a",
+            "occurrences": 2,
+            "source_registry_id": "mod/a.mod",
+            "source_mod_name": "Mod A",
+            "overridden_by_registry_id": "mod/z.mod",
+            "overridden_by_mod_name": "Mod Z",
+            "overridden_object_id": None,
+            "override_reason": "tier1_file",
+        },
+    ]
+
+    report = diff_error_log_report(
+        log_available=True,
+        playset_slug="p",
+        error_log_mtime=1.0,
+        error_log_size=10,
+        session_game_version="v4.6.2",
+        compare_mode="all",
+        baseline_record=None,
+        baseline_slot=None,
+        staleness_warnings=[],
+        noise_counts={},
+        active_items=active,
+        knock_on_items=knock_on,
+        overridden_items=overridden,
+        world_index=world,
+        descriptors={},
+    )
+    # mod_groups tiebreaker: (-new_unique, -new_occurrences, load_order, registry_id)
+    assert [g["registry_id"] for g in report["mod_groups"]] == [
+        "mod/z.mod",
+        "mod/a.mod",
+        "mod/b.mod",
+    ]
+    # entries tiebreaker: (not is_new, -occurrences, relpath, first_line, signature_hash)
+    assert [e["signature_hash"] for e in report["mod_groups"][0]["entries"]] == [
+        "sig_a",
+        "sig_b",
+    ]
+    # knock_on_entries tiebreaker: (not is_new, -occurrences, relpath, signature_hash)
+    assert [e["signature_hash"] for e in report["knock_on_entries"]] == ["ko_a", "ko_b"]
+    # overridden_entries tiebreaker: (not is_new, -occurrences, relpath, signature_hash)
+    assert [e["signature_hash"] for e in report["overridden_entries"]] == ["ov_a", "ov_b"]
+
+

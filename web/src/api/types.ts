@@ -580,6 +580,122 @@ export interface AuditFinding {
   ignored_at?: string | null;
 }
 
+export type ErrorLogCompareMode = "auto" | "last_run" | "pinned" | "all";
+
+export interface ErrorLogSummaryMeta {
+  log_available: boolean;
+  compare_mode: "last_run" | "pinned" | "all";
+  has_baseline: boolean;
+  active_new_unique: number;
+  active_total_unique: number;
+}
+
+export interface ErrorLogBaselineMeta {
+  captured_at: string;
+  log_mtime_sec: number | null;
+  game_version: string | null;
+  unique_signatures: number;
+  total_occurrences: number;
+}
+
+export interface ErrorLogBaselines {
+  last_run: ErrorLogBaselineMeta | null;
+  pinned: ErrorLogBaselineMeta | null;
+}
+
+export interface ErrorLogWarningItem {
+  code: string;
+  message: string;
+}
+
+export interface ErrorLogSummary {
+  active_new_unique: number;
+  active_new_occurrences: number;
+  active_unchanged_unique: number;
+  active_unchanged_occurrences: number;
+  active_fuzzy_matched_unique: number;
+  knock_on_new_unique: number;
+  knock_on_unchanged_unique: number;
+  overridden_new_unique: number;
+  overridden_unchanged_unique: number;
+  affected_mod_count: number;
+  new_error_mod_count: number;
+  truncated_signatures: number;
+}
+
+export interface ErrorLogNoiseCounts {
+  duplicate_object: number;
+  descriptor: number;
+  empire_designs: number;
+}
+
+export interface ErrorLogEntryItem {
+  signature_hash: string;
+  relpath: string | null;
+  first_line: number | null;
+  message: string;
+  occurrences: number;
+  is_new: boolean;
+  matched_via_fuzzy: boolean;
+  baseline_occurrences: number | null;
+}
+
+export interface ErrorLogModGroup {
+  registry_id: string;
+  mod_name: string;
+  load_order: number;
+  new_unique: number;
+  new_occurrences: number;
+  unchanged_unique: number;
+  unchanged_occurrences: number;
+  entries: ErrorLogEntryItem[];
+}
+
+export interface ErrorLogKnockOnItem {
+  signature_hash: string;
+  relpath: string | null;
+  first_line: number | null;
+  message: string;
+  occurrences: number;
+  is_new: boolean;
+  matched_via_fuzzy: boolean;
+  baseline_occurrences: number | null;
+  is_vanilla_file: boolean;
+}
+
+export interface ErrorLogOverriddenItem {
+  signature_hash: string;
+  relpath: string | null;
+  first_line: number | null;
+  message: string;
+  occurrences: number;
+  is_new: boolean;
+  matched_via_fuzzy: boolean;
+  baseline_occurrences: number | null;
+  source_registry_id: string;
+  source_mod_name: string;
+  overridden_by_registry_id: string;
+  overridden_by_mod_name: string;
+  overridden_object_id: string | null;
+  override_reason: "tier1_file" | "tier2_object";
+}
+
+export interface ErrorLogReportResponse {
+  log_available: boolean;
+  playset_slug: string | null;
+  error_log_mtime: number | null;
+  error_log_size: number;
+  session_game_version: string | null;
+  compare_mode: "last_run" | "pinned" | "all";
+  baselines: ErrorLogBaselines;
+  staleness_warnings: ErrorLogWarningItem[];
+  summary: ErrorLogSummary;
+  noise_counts: ErrorLogNoiseCounts;
+  mod_groups: ErrorLogModGroup[];
+  knock_on_entries: ErrorLogKnockOnItem[];
+  overridden_entries: ErrorLogOverriddenItem[];
+}
+
 export interface BaselineReport {
   summary: {
     errors: number;
@@ -592,6 +708,7 @@ export interface BaselineReport {
   findings: AuditFinding[];
   error_log_mtime: number | null;
   ignored_count?: number;
+  error_log_summary?: ErrorLogSummaryMeta | null;
 }
 
 export interface CandidateScore {
