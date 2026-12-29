@@ -27,7 +27,7 @@ This feature turns `error.log` into an actionable **"What broke"** diagnostic fo
 - **Library Compatibility Guardrails (Do Not Break):**
   - Keep `stellaris_codex/validate/baseline.py`'s `_ERROR_LOG_FILE_RE` (exact regex pattern `r'\bfile:\s*(?:"([^"]+)"|([^\s,;]+))'` with `re.IGNORECASE`, capture groups 1 and 2) and `_is_benign_error_log_line(line: str) -> bool` intact for downstream Python callers.
   - Keep `parse_error_log_cached(error_log_path, cache)` returning `(relpath_counts, mtime_sec, new_cache)` with single-read `(size, mtime_ns)` cache-hit identity (`cache2 is cache1`), and keep existing default `ErrorLogCache(size, mtime_ns, relpath_counts, mtime_sec)` positional construction valid.
-  - Keep `audit_baseline(...)` backward-compatible when called without the new optional `error_baseline` parameter so standalone callers, CLI tests, and What-If simulations behave identically when no baseline is supplied.
+  - Keep `audit_baseline(...)` backward-compatible when called without the new optional `error_baseline` parameter. *Intentional default-path improvements (even without a baseline):* `audit_baseline` gains multi-line grouping, `descriptor`/`empire_designs` noise filtering, and Tier-2 overridden-block exclusion when `fe.objects` are present. When `error_baseline` is provided and a mod has new active errors, its card promotes from `info` to `warning` (lowering `health_score` by 2 per mod, capped at 40, and updating `--validate` output accordingly).
 
 ---
 
@@ -35,7 +35,7 @@ This feature turns `error.log` into an actionable **"What broke"** diagnostic fo
 
 | Approach | Summary | Trade-offs |
 |---|---|---|
-| **1. Deduplicated Fingerprint Sidecars (`playsets/.error_baselines/<slug>.json`) + Shared Cached Parser (Selected)** | Parse `error.log` once per `(size, mtime_ns)` into `CodexState.error_log_cache`; persist per-playset `last_run` and `pinned` JSON slots holding deduplicated line-shift-proof signatures (`signature_hash`, `relpath`, `message`, `occurrences`) plus session metadata (`captured_at`, `log_mtime_ns`, `log_size`, `game_version`). Both `Baseline Health` and `Error Log` consume the same cached parse. | Immune to runaway 100+ MB *Stellaris* tick-loop spam logs (compresses to tens of KB of JSON in milliseconds during Apply/Launch); isolates baselines per playset so clean-room test playsets never overwrite a campaign playset's baseline; keeps `Baseline Health` `"N new"` computation instant. |
+| **1. Deduplicated Fingerprint Sidecars (`playsets/.error_baselines/<slug>.json`) + Shared Cached Parser (Selected)** | Parse `error.log` once per `(size, mtime_ns)` into `CodexState.error_log_cache`; persist per-playset `last_run` and `pinned` JSON slots holding bounded, deduplicated line-shift-proof signatures (`signature_hash`, `loose_signature_hash`, `relpath`, truncated `message`, `occurrences`) plus session metadata (`captured_at`, `log_mtime_ns`, `log_size`, `game_version`). Both `Baseline Health` and `Error Log` consume the same cached parse. | Avoids storing multi-hundred-MB raw logs and compresses runaway identical-line spam logs to tens of KB; isolates baselines per playset so clean-room test playsets never overwrite a campaign playset's baseline; keeps `Baseline Health` `"N new"` computation instant. |
 | **2. Compressed Raw Log Copies (`{last_run,pinned}.log.gz`)** | Gzip-copy raw `error.log` files on Apply/Launch and re-parse both raw logs on every Validate request. | Preserves verbatim timestamps from previous sessions, but stalls Apply/Launch on large spam logs and doubles parsing work whenever `Baseline Health` loads. Rejected. |
 | **3. Single Global Baseline (`<data_root>/error_baseline.json`)** | Store one app-wide `last_run` / `pinned` baseline instead of keying by playset slug. | Simpler file lifecycle, but switching between a main campaign playset and a single-mod test playset clobbers or mismatches the campaign baseline. Rejected. |
 
@@ -50,9 +50,8 @@ Create a pure Python module `stellaris_codex/validate/error_log.py` (no FastAPI 
 #### 3.1.1 Logical Entry Grouping
 *Stellaris* prefixes each top-level C++ log entry with bracketed tags (such as `[12:34:56][effect_impl.cpp:88]: ...` or `[trigger.cpp:10]: ...`), while multi-line error details continue on subsequent un-bracketed lines:
 
-- **Header detection:** `_LOG_HEADER_RE = re.compile(r"^\[(?:\d{2}:\d{2}:\d{2}\b|[^\]\r\n]+:\d+\])")` (also matching synthetic single-bracket test prefixes such as `^\[[^\]\r\n]+\]\[[^\]\r\n]+\]:`).
-  - More concretely: a line starts a new entry when it begins with `[` (`raw.startswith("[")`), whereas non-empty lines not starting with `[` append (`"\n"`-joined) to the active entry. If a file has leading non-empty lines before any `[`-prefixed line, each leading line becomes its own entry.
-  - Leading wall-clock timestamp `[HH:MM:SS]` (`_WALL_CLOCK_RE = re.compile(r"^\[\d{2}:\d{2}:\d{2}\]")`) is stripped from the stored `message` text while retaining any `[file.cpp:line]:` engine tag for diagnostic context.
+- **Header detection (single rule):** `_LOG_HEADER_RE = re.compile(r"^\[[^\]\r\n]+\](?:\[[^\]\r\n]+\])*:")` matches real *Stellaris* lines (`[12:34:56][effect_impl.cpp:88]: ...`, `[trigger.cpp:10]: ...`) as well as test fixtures (`[t][x.cpp:1]: ...`). Non-empty lines that do not match `_LOG_HEADER_RE` append (`"\n"`-joined) to the active entry. If a file has leading non-empty lines before the first matching header, each leading line becomes its own entry.
+  - Leading wall-clock timestamp `[HH:MM:SS]` (`_WALL_CLOCK_RE = re.compile(r"^\[\d{2}:\d{2}:\d{2}\]")`) is stripped from the stored `message` text while retaining any `[file.cpp:line]:` engine tag for diagnostic context (with the C++ line number normalized in signatures, see §3.1.4).
 
 #### 3.1.2 Noise Classification & Missing-Mod Detection
 Before path attribution, evaluate each logical entry (with internal newlines collapsed to spaces as `joined`):
@@ -80,27 +79,48 @@ Within one `error.log`, repeated occurrences of the same logical error collapse 
 
 - **Normalized message template (`normalize_message_for_signature`):**
   1. Start from `message` (wall-clock `[HH:MM:SS]` already stripped and any matched disk root already replaced by `relpath`).
-  2. Replace `\bline:?\s*\d+\b` (case-insensitive) with `line:#`.
-  3. Replace `(<bare_path_or_relpath>):\d+\b` with `\1:#`.
-  4. Collapse horizontal whitespace runs (`[ \t]+` -> `" "`) and strip lines.
-- **Signature hash:**
+  2. Normalize C++ engine tag line numbers: replace `(\.(?:cpp|hpp|c|h)):\d+\]` (case-insensitive) with `\1:#]`.
+  3. Replace `\bline:?\s*\d+\b` (case-insensitive) with `line:#`.
+  4. Replace `(<bare_path_or_relpath>):\d+\b` with `\1:#`.
+  5. Collapse horizontal whitespace runs (`[ \t]+` -> `" "`) and strip lines.
+- **Exact & loose signature hashes:**
   ```python
   signature_hash = hashlib.sha256(
       f"{relpath or ''}||{normalized_template}".encode("utf-8")
   ).hexdigest()[:16]
+  loose_template = re.sub(r"\b\d+\b", "#", normalized_template)
+  loose_signature_hash = hashlib.sha256(
+      f"{relpath or ''}||{loose_template}".encode("utf-8")
+  ).hexdigest()[:16]
   ```
-- **`AggregatedLogEntry` dataclass (frozen):**
+  - Exact matching checks `signature_hash` first. If absent from the baseline, a fallback check matches `loose_signature_hash` (collapsing variable entity/instance IDs) and flags those entries as `matched_via_fuzzy = True` so they are counted separately in the UI rather than silently hidden.
+- **Bounded parse-time deduplication (`RawLogGroup` & `ErrorLogCache`):**
   ```python
+  MAX_MESSAGE_CHARS = 500
+  MAX_SIGNATURES_PER_SIDE = 20_000
+  MAX_LINE_BUCKETS_PER_GROUP = 500
+
+  @dataclass(frozen=True)
+  class RawLogGroup:
+      raw_norm_path: str | None
+      normalized_template: str
+      sample_message: str               # truncated to MAX_MESSAGE_CHARS
+      occurrences: int
+      line_counts: tuple[tuple[int | None, int], ...]  # per-line counts (capped at MAX_LINE_BUCKETS_PER_GROUP; excess folded into None)
+
   @dataclass(frozen=True)
   class AggregatedLogEntry:
       signature_hash: str
+      loose_signature_hash: str
       relpath: str | None
       first_line: int | None
-      message: str
+      message: str                      # truncated to MAX_MESSAGE_CHARS
       occurrences: int
+      line_counts: tuple[tuple[int | None, int], ...] = ()
       explicit_source_registry_id: str | None = None
   ```
-  *(Note: When `parse_error_log_cached` parses raw `error.log` without `descriptors`/`game_dir`, `raw_entries: tuple[RawLogGroup, ...]` are cached on `ErrorLogCache`; disk-prefix stripping and final `signature_hash` aggregation run fast in memory from `ErrorLogCache.raw_entries` against the current `descriptors` / `game_dir`, so `parse_error_log_cached(error_log_path, cache)` never needs extra mandatory parameters and never re-reads disk when `descriptors` or playsets change.)*
+  - `parse_error_log_cached` deduplicates **at parse time** on the descriptor-independent key `(raw_norm_path, normalized_template)` and stores only `raw_groups: tuple[RawLogGroup, ...]` (plus `noise_counts`, `missing_mod_paths`, `truncated_groups`) on `ErrorLogCache`. Even a 100 MB identical-line spam log retains only one `RawLogGroup` per unique template in memory.
+  - `ErrorLogCache.relpath_counts` retains legacy (unstripped) keys so `parse_error_log_cached(path, cache)` preserves exact backward compatibility and `cache2 is cache1` identity on unchanged `(size, mtime_ns)`. `audit_baseline` derives its filtered counts from `AggregatedLogEntry` after disk-root stripping.
 
 ---
 
@@ -113,7 +133,7 @@ Build fast lookups from `world_index`:
 - `layer_by_reg = {layer.registry_id: layer for layer in world_index.layers if layer.layer_index > 0}`
 - `loca_winners: dict[str, tuple[int, str]]` from `world_index.conflicts` where `c.category.startswith("localisation")` (mapping `c.key` -> `(c.winner_layer, winner_relpath_lower)`), supplementing `world_index.winning_objects` (which intentionally omits `localisation*`).
 
-Classify each `AggregatedLogEntry` into one of three buckets:
+Classify each `(line_number, count)` occurrence inside an `AggregatedLogEntry` independently **before** aggregating into bucketed output entries keyed by `(signature_hash, bucket, override_reason, overridden_by_registry_id, overridden_object_id)`. This ensures a signature occurring on both an overridden block line and an active block line in the same file splits its `×N` counts accurately across buckets, while baseline signatures stay line-agnostic (`signature_hash` / `loose_signature_hash`):
 
 1. **Tier-1 Shadowed Explicit Mod File -> `overridden`:**
    - If `explicit_source_registry_id` is an enabled mod in `layer_by_reg` (`source_layer = layer_by_reg[explicit_source_registry_id]`) and `relpath` is present:
@@ -122,40 +142,43 @@ Classify each `AggregatedLogEntry` into one of three buckets:
        - Classify as **`overridden`** (`source_registry_id = source_layer.registry_id`, `overridden_by_registry_id = winner_registry_id_or_replace_path_owner`, `override_reason = "tier1_file"`).
 2. **Active VFS File Lookup (`hit = world_index.active_files.get(relpath)` when `relpath` is present):**
    - If `hit is None`:
-     - If `explicit_source_registry_id` is an installed but *disabled* mod, or `"vanilla"`, or `None`: classify as **`knock_on`** (`attributed_registry_id = "vanilla"` if `explicit_source_registry_id == "vanilla"` else `None`).
+     - If `explicit_source_registry_id` is an installed but *disabled* mod, `"vanilla"`, `"__user_dir__"`, or `None`: classify as **`knock_on`** (`attributed_registry_id = "vanilla"` if `explicit_source_registry_id == "vanilla"` else `None`, `is_vanilla_file = explicit_source_registry_id == "vanilla"`).
    - If `hit` has `layer_idx == 0` (`__vanilla__`):
-     - Classify as **`knock_on`** (`attributed_registry_id = "vanilla"`).
+     - Classify as **`knock_on`** (`attributed_registry_id = "vanilla"`, `is_vanilla_file = True`).
    - If `hit` has `layer_idx > 0` (`layer = layer_by_idx[layer_idx]`, `fe = hit[1]`):
-     - **Tier-2 Overridden Object Block Check:** When `entry.first_line is not None` and `fe.objects` is non-empty:
-       - Find any `obj` in `fe.objects` where `obj.start_line <= entry.first_line <= obj.end_line`.
+     - **Tier-2 Overridden Object Block Check:** For each `(occ_line, occ_count)` in `entry.line_counts` (or `(None, entry.occurrences)` if empty), when `occ_line is not None` and `fe.objects` is non-empty:
+       - Find any `obj` in `fe.objects` where `obj.start_line <= occ_line <= obj.end_line`.
        - Look up `(category, rule_spec) = lookup_folder_rule(relpath, compat_version=compat_version)`.
        - Only single-winner rules can override an object block (`rule_spec.rule in {"LIOS", "FIOS", "UNKNOWN_DEFAULT", "LOCA_REPLACE", "LOCA_ORDINARY"}`; `MERGE` and `DUPL` execute all blocks and are **never** marked overridden).
        - Look up the winner:
          - For localisation rules: `loca_winners.get(obj.object_id)` (if absent, there was no conflict, so `layer_idx` won).
          - For Clausewitz object rules: `win_obj = world_index.winning_objects.get((category, obj.object_id))` -> `(win_obj.winner_layer, win_obj.relpath.lower())`.
        - If a winner exists and `(winner_layer_idx != layer_idx or winner_relpath_lower != relpath)`:
-         - Classify as **`overridden`** (`source_registry_id = layer.registry_id`, `overridden_by_registry_id = "vanilla" if winner_layer_idx == 0 else layer_by_idx[winner_layer_idx].registry_id`, `overridden_object_id = obj.object_id`, `override_reason = "tier2_object"`).
-     - Otherwise: classify as **`active_mod`** (`attributed_registry_id = layer.registry_id`).
+         - Classify this occurrence count as **`overridden`** (`source_registry_id = layer.registry_id`, `overridden_by_registry_id = "vanilla" if winner_layer_idx == 0 else layer_by_idx[winner_layer_idx].registry_id`, `overridden_object_id = obj.object_id`, `override_reason = "tier2_object"`).
+     - Otherwise: classify this occurrence count as **`active_mod`** (`attributed_registry_id = layer.registry_id`).
 3. **No `relpath` (`entry.relpath is None`):**
-   - Classify as **`knock_on`** (`attributed_registry_id = None`).
+   - Classify as **`knock_on`** (`attributed_registry_id = None`, `is_vanilla_file = False`).
 
-*(Note on `Baseline Health` consistency: `audit_baseline` will use the same disk-root stripping and Tier-2 overridden-block exclusion when `world_index` has parsed object spans, so parse-time errors inside blocks already overridden by a winning patch no longer penalize or clutter the losing mod's active `engine_log_errors` count, while files without object spans behave identically to existing tests.)*
+*(Note on `Baseline Health` consistency: `audit_baseline` uses the same disk-root stripping, noise filtering, and per-occurrence Tier-2 overridden-block exclusion when `world_index` has parsed object spans, so parse-time errors inside blocks already overridden by a winning patch no longer penalize or clutter the losing mod's active `engine_log_errors` count.)*
 
 ---
 
 ### 3.3 Stale-Log & Unloaded-Mod Warnings
 
-Compute `staleness_warnings: list[ErrorLogWarning]` (`code: Literal["dlc_load_newer", "patch_undeployed", "patch_deployed_after_log", "mod_files_not_loaded"]`, `message: str`) whenever `error.log` exists:
+Compute `staleness_warnings: list[ErrorLogWarning]` (`code: Literal["dlc_load_newer", "load_order_mismatch", "patch_undeployed", "patch_deployed_after_log", "mod_files_not_loaded"]`, `message: str`) whenever `error.log` exists:
 
 1. **`dlc_load_newer`:** `<user_dir>/dlc_load.json` exists and `dlc_load.stat().st_mtime > error_log_mtime + 0.001`:
    - *"Load order was applied to Paradox after this error.log was written. Launch Stellaris to record a fresh log."*
-2. **`patch_undeployed` / `patch_deployed_after_log`:** For each enabled Codex patch (`mod/codex_patch_<slug>.mod`) in the active playset (when `patch_workspace` is available):
-   - Check `deploy_state.get(slug)` and `patch_workspace.get_patch_latest_sha(slug)` (catching `GitUnavailableError` gracefully):
-   - If the patch has entries and (`last_deployed_sha is None` or `last_deployed_sha != latest_sha`):
+2. **`load_order_mismatch`:** `error.log` is **newer** than `dlc_load.json` (or `dlc_load.json` is absent) **and** `has_unapplied_changes(active_playset, user_dir)` is `True`:
+   - *"The active playset differs from dlc_load.json; this error.log may come from another load order. Apply to Paradox and launch to refresh."*
+   - When `load_order_mismatch` is true, `Baseline Health` passes `error_baseline = None` so diffs are not computed against the wrong playset's log.
+3. **`patch_undeployed` / `patch_deployed_after_log`:** For each enabled Codex patch (`mod/codex_patch_<slug>.mod`) in the active playset (when `patch_workspace` is available):
+   - Reuse the single `patch_workspace.list_patches()` result shared with `Baseline Health` (do **not** invoke `get_patch_latest_sha()` per patch per GET):
+   - If `patch.get("needs_deploy")` (i.e. has entries and `last_deployed_sha is None` or `last_deployed_sha != latest_sha`):
      - `patch_undeployed`: *"Enabled patch '<Patch Name>' has undeployed edits that were not active during this game run."*
    - Else if `<user_dir>/mod/codex_patch_<slug>` exists and any file inside it has `st_mtime > error_log_mtime + 0.001`:
      - `patch_deployed_after_log`: *"Enabled patch '<Patch Name>' was deployed after this error.log was written."*
-3. **`mod_files_not_loaded`:** Any path captured by `_MISSING_MOD_RE` in `error.log` matches the normalized folder path or final directory name of an enabled mod in `descriptors`:
+4. **`mod_files_not_loaded`:** Any path captured by `_MISSING_MOD_RE` in `error.log` matches the normalized folder path or final directory name of an enabled mod in `descriptors`:
    - *"Stellaris logged 'Could not find files for mod' for '<Mod Name>' during this session. Verify deployment, Apply to Paradox, and relaunch."*
 
 ---
@@ -167,8 +190,8 @@ Add `ErrorBaselineStore` in `stellaris_codex/validate/error_log.py` (instantiate
 
 - **Path:** `<playsets_dir>/.error_baselines/<slug>.json` (`slug` validated via `validate_slug`).
 - **Thread safety & atomicity:** Protected by an internal `threading.RLock()` and written via `stellaris_codex.utils.atomic_write_json`. When `read_only=True`, mutating methods raise `PermissionError("ErrorBaselineStore is in read-only mode.")`, while `load(slug)` remains strictly read-only.
-- **Corrupt / newer schema handling:** If `schema_version > 1`, refuse to overwrite (`ErrorBaselineSchemaError`) and treat as empty on read with a logged warning; if JSON is corrupt, log a warning and treat as empty without crashing startup or Apply/Launch.
-- **JSON Schema (`schema_version = 1`):**
+- **Corrupt / newer schema handling:** If `schema_version > 1`, refuse to overwrite (`ErrorBaselineSchemaError`) and treat as empty on read with a logged warning. If JSON is corrupt, **quarantine** the file to `<slug>.json.corrupt.<ts>` when writable (mirroring `PlaysetTriageStore._quarantine_corrupt_unlocked`), log a warning, and treat as empty without crashing startup or Apply/Launch (in read-only mode, log the warning without modifying the file).
+- **JSON Schema (`schema_version = 1`, capped at `MAX_SIGNATURES_PER_SIDE = 20_000` highest-occurrence entries):**
   ```json
   {
     "schema_version": 1,
@@ -182,9 +205,11 @@ Add `ErrorBaselineStore` in `stellaris_codex/validate/error_log.py` (instantiate
       "enabled_mod_ids": ["mod/ugc_1121692237.mod"],
       "total_occurrences": 148,
       "unique_signatures": 31,
+      "truncated_signatures": 0,
       "entries": [
         {
           "signature_hash": "a1b2c3d4e5f60718",
+          "loose_signature_hash": "98f7e6d5c4b3a210",
           "relpath": "common/buildings/giga_buildings.txt",
           "message": "[effect_impl.cpp:88]: Invalid modifier ...",
           "occurrences": 3
@@ -197,40 +222,38 @@ Add `ErrorBaselineStore` in `stellaris_codex/validate/error_log.py` (instantiate
 - **`game.log` version helper (`read_session_game_version(user_dir, fallback)`):** Reads the first 4 KB of `<user_dir>/logs/game.log` looking for `Game Version:(?:.*\s)?(v?\d+\.\d+(?:\.\d+)?)`; falls back to `effective_game_version.raw_version` if absent.
 
 #### 3.4.2 Automatic `last_run` Capture Lifecycle
-Add helper `capture_last_run_error_baseline(state: CodexState) -> str | None` called under `state._lock` (returning the `owner_slug` updated, or `None` if skipped):
+Add helper `capture_last_run_error_baseline(state: CodexState) -> str | None` wrapped end-to-end in `try / except Exception as exc: logger.warning(...)` so any stat, JSON, schema, or disk error **never** aborts **Apply to Paradox**, **Launch**, or **Resume** (returning the `owner_slug` updated, or `None` if skipped):
 
-1. **Preconditions (silent no-op if any fail):**
-   - `not state.read_only`
-   - `state.paths.user_dir is not None`
-   - `error_log_path = state.paths.user_dir / "logs" / "error.log"` exists and is a regular file (`st = error_log_path.stat()`).
-2. **Determine whether Stellaris actually ran since the previous `dlc_load.json` write, and which playset owns `error.log`:**
-   - Check `dlc_load_path = state.paths.user_dir / "dlc_load.json"`:
-     - If `dlc_load_path.is_file()` and `st.st_mtime < dlc_load_path.stat().st_mtime`: **skip capture** (`return None`). *Why:* `dlc_load.json` was written more recently than `error.log`, meaning *Stellaris* was never launched after the last Apply—preventing double-Apply from overwriting `last_run` or misattributing an older log to a newly applied playset.
-   - Resolve `owner_slug`:
-     - Load `last_applied = state.campaign_store.load().last_applied`.
-     - If `last_applied is not None` and `(state.playsets_dir / f"{last_applied.playset_slug}.json").is_file()`:
-       - `owner_slug = last_applied.playset_slug`
-       - `owner_enabled_ids = list(last_applied.enabled_mod_ids)`
-     - Else if `state.active_slug is not None` and `dlc_load_path.is_file()`:
-       - Read `dlc_load.json`'s `enabled_mods`; only if they match the active playset's enabled `registry_id` list in order, use `owner_slug = state.active_slug` (covering users who launched previously before `last_applied` was ever recorded). Otherwise `return None`.
-     - Else: `return None`.
-3. **Same-file deduplication guard:**
-   - Load `existing = state.error_baseline_store.load(owner_slug)`.
-   - If `existing.last_run is not None` and `existing.last_run.log_mtime_ns == st.st_mtime_ns` and `existing.last_run.log_size == st.st_size`:
-     - **Skip capture** (`return None`) — this exact `error.log` file has already been archived.
-4. **Parse & atomic save (best-effort):**
-   - Parse `error.log` using `state.error_log_cache` + `state.descriptor_map` + `state.paths.game_dir` + `state.paths.user_dir`, build the `ErrorBaselineSlot`, and call `state.error_baseline_store.save_last_run(owner_slug, slot)`.
-   - Wrap in `try / except Exception as exc: logger.warning(...)` so a disk/schema error in error-baseline archiving **never** aborts **Apply to Paradox**, **Launch**, or **Restore & Launch**.
+1. **Snapshot inputs & check guards (brief lock):**
+   - Acquire `state._lock` briefly to read `read_only`, `user_dir`, `game_dir`, `descriptor_map`, `active_slug`, `last_applied = state.campaign_store.load().last_applied`, `effective_game_version`, and `state.error_log_cache`.
+   - Silent no-op (`return None`) if `read_only`, `user_dir is None`, or `resolve_paradox_status_fn()().get("blocked_apply")` is `True` (Stellaris or Paradox Launcher running — never read/write while the game may be writing `error.log`).
+2. **Outside `state._lock` — stat, verify launcher load-order ownership, and parse:**
+   - Stat `error_log_path = user_dir / "logs" / "error.log"` and `dlc_load_path = user_dir / "dlc_load.json"`. If `error.log` is missing, return `None`.
+   - If `dlc_load_path.is_file()` and `err_st.st_mtime < dlc_st.st_mtime`: **skip capture** (`return None`). *Why:* `dlc_load.json` was written more recently than `error.log`, meaning *Stellaris* was never launched after the last Apply—preventing double-Apply from overwriting `last_run`.
+   - Read `dlc_load.json`'s `enabled_mods` list defensively (on `OSError` / `JSONDecodeError` / `TypeError`, return `None`, matching `has_unapplied_changes` semantics):
+     - **Verify actual load order matches `owner_slug`:**
+       - If `last_applied is not None`, `(state.playsets_dir / f"{last_applied.playset_slug}.json").is_file()`, and `dlc_enabled_mods == last_applied.enabled_mod_ids`:
+         - `owner_slug = last_applied.playset_slug`, `owner_enabled_ids = list(last_applied.enabled_mod_ids)`.
+       - Else if `active_slug is not None` and `dlc_enabled_mods` matches the active playset's ordered enabled `registry_id` list:
+         - `owner_slug = active_slug`, `owner_enabled_ids = list(dlc_enabled_mods)`.
+       - Else: **skip capture** (`return None`) — prevents a session launched with a different Steam/Paradox load order from polluting a Codex playset's `last_run` baseline.
+   - Dedup-check against `existing = state.error_baseline_store.load(owner_slug)`: if `existing.last_run` already has matching `(log_mtime_ns, log_size)`, return `None`.
+   - Parse `error.log` outside `state._lock` using the cached `error_log_cache`, strip disk roots against the snapshotted descriptors, and build the bounded `ErrorBaselineSlot` (`MAX_MESSAGE_CHARS = 500`, `MAX_SIGNATURES_PER_SIDE = 20_000`).
+3. **Commit under `state._lock`:**
+   - Re-acquire `state._lock`, re-check `not blocked_apply`, and re-stat `error.log` and `dlc_load.json`.
+   - Only if both files' `(st_mtime_ns, st_size)` are unchanged since step 2 (and dedup still passes), update `state.error_log_cache` and call `state.error_baseline_store.save_last_run(owner_slug, slot)`.
+
+*(Note on short/partial sessions: a launch that quits at the main menu or crashes during early load produces a smaller `last_run` baseline. The UI displays `last_run`'s timestamp and `unique_signatures` count next to the selector and recommends pinning a known-good full-play baseline; it also shows a soft hint when `last_run.unique_signatures < current_active_unique * 0.25`.)*
 
 **Exact call sites (all before mutating `dlc_load.json` or spawning Stellaris):**
-1. `POST /api/playsets/{slug}/apply` (`stellaris_codex/api/routers/playsets.py`): inside `with state._lock:`, right after launcher-playset confirmation passes and **before** `apply_playset_to_paradox(...)` writes `dlc_load.json`.
-2. `POST /api/saves/restore-and-launch` (`stellaris_codex/api/routers/saves.py`): inside `with state._lock:`, **before** Step 2 (`apply_playset_to_paradox(...)`) writes `dlc_load.json`.
-3. `POST /api/launch` (`stellaris_codex/api/routers/system.py`): acquire `with state._lock:` briefly to call `capture_last_run_error_baseline(state)` **before** spawning `stellaris.exe` or opening `steam://rungameid/281990` (after validating `req.mode` and executable existence so failed 400/404 requests do not capture).
+1. `POST /api/playsets/{slug}/apply` (`stellaris_codex/api/routers/playsets.py`): call `capture_last_run_error_baseline(state)` **before** entering the apply lock (after confirming `blocked_apply` is false); Apply then acquires `state._lock` through `apply_playset_to_paradox(...)` as today.
+2. `POST /api/saves/resume` (`stellaris_codex/api/routers/saves.py`, `resume_campaign`): call `capture_last_run_error_baseline(state)` **before** entering the lock for Step 1/Step 2 (`saves.py:555-562`).
+3. `POST /api/launch` (`stellaris_codex/api/routers/system.py`): after validating `req.mode` and executable existence, call `capture_last_run_error_baseline(state)` (which internally skips silently if `blocked_apply` is true) **before** spawning `stellaris.exe` or opening `steam://rungameid/281990`.
 
-#### 3.4.3 Playset Deletion, Duplication & Import Rules
-- **Delete (`DELETE /api/playsets/{slug}` in `playsets.py`):** Call `state.error_baseline_store.delete_baseline(valid)` right alongside `state.triage_store.delete_triage(valid)` *before* `state.store.delete_playset(valid)`. If removal fails with `OSError` / `PermissionError`, abort with HTTP 403 (`read_only`) or HTTP 500 before deleting `<slug>.json`, preventing orphaned `.error_baselines/<slug>.json` files from being inherited by a future playset with the same slug.
+#### 3.4.3 Playset Deletion, Recycle Bin, Duplication & Import Rules
+- **Delete (`DELETE /api/playsets/{slug}` in `playsets.py:495-525`):** Delete sidecars **before** `state.store.delete_playset(valid)`, removing `.error_baselines/<slug>.json` **first** and then `triage_store.delete_triage(valid)`. If deleting the baseline fails (`OSError` / `PermissionError`), clean up the recycle-bin copy and abort with HTTP 403 (`read_only`) or HTTP 500 before touching triage or `<slug>.json`.
+- **Recycle bin (`stellaris_codex/backups.py:620-643`):** Update `recycle_playset` to also copy `playsets/.error_baselines/<slug>.json` into the recycle entry (alongside `.snapshots/` and `.triage/`) so user-authored `pinned` baselines are preserved on delete. Mention `.error_baselines/` in `_README_TEMPLATE` (`backups.py:390-393`) and `README.md`.
 - **Create / Duplicate / Compare Staging / Import:** Do **not** copy `.error_baselines/<slug>.json` onto newly created, duplicated, staged, or imported playsets—a new playset has no run history of its own yet.
-- **Stale `.tmp` sweep (`CodexState._sweep_stale_tmp_files`):** Include `self.playsets_dir / ".error_baselines"` alongside `.triage` and `.snapshots` when sweeping interrupted `.tmp` files on writable startup.
 
 ---
 
@@ -265,19 +288,21 @@ Response payload (`ErrorLogReportResponse`):
         "active_new_occurrences": int,
         "active_unchanged_unique": int,
         "active_unchanged_occurrences": int,
+        "active_fuzzy_matched_unique": int,
         "knock_on_new_unique": int,
         "knock_on_unchanged_unique": int,
         "overridden_new_unique": int,
         "overridden_unchanged_unique": int,
         "affected_mod_count": int,         # mods with >= 1 active error (new or unchanged)
         "new_error_mod_count": int,        # mods with >= 1 NEW active error
+        "truncated_signatures": int,       # omitted unique entries past MAX_SIGNATURES_PER_SIDE
     },
     "noise_counts": {
         "duplicate_object": int,
         "descriptor": int,
         "empire_designs": int,
     },
-    "mod_groups": [                        # sorted by (-new_unique, -new_occurrences, load_order_index)
+    "mod_groups": [                        # sorted by (-new_unique, -new_occurrences, load_order_index, registry_id)
         {
             "registry_id": str,
             "mod_name": str,
@@ -286,7 +311,7 @@ Response payload (`ErrorLogReportResponse`):
             "new_occurrences": int,
             "unchanged_unique": int,
             "unchanged_occurrences": int,
-            "entries": [                   # ALL entries (both is_new=True and is_new=False), sorted by (not is_new, -occurrences, relpath or "", first_line or 0)
+            "entries": [                   # sorted by (not is_new, -occurrences, relpath or "", first_line or 0, signature_hash)
                 {
                     "signature_hash": str,
                     "relpath": str | None,
@@ -294,12 +319,13 @@ Response payload (`ErrorLogReportResponse`):
                     "message": str,
                     "occurrences": int,
                     "is_new": bool,
+                    "matched_via_fuzzy": bool,
                     "baseline_occurrences": int | None,
                 }
             ],
         }
     ],
-    "knock_on_entries": [                  # sorted by (not is_new, -occurrences, relpath or "")
+    "knock_on_entries": [                  # sorted by (not is_new, -occurrences, relpath or "", signature_hash)
         {
             "signature_hash": str,
             "relpath": str | None,
@@ -307,11 +333,12 @@ Response payload (`ErrorLogReportResponse`):
             "message": str,
             "occurrences": int,
             "is_new": bool,
+            "matched_via_fuzzy": bool,
             "baseline_occurrences": int | None,
             "is_vanilla_file": bool,
         }
     ],
-    "overridden_entries": [                # sorted by (not is_new, -occurrences, relpath or "")
+    "overridden_entries": [                # sorted by (not is_new, -occurrences, relpath or "", signature_hash)
         {
             "signature_hash": str,
             "relpath": str | None,
@@ -319,6 +346,7 @@ Response payload (`ErrorLogReportResponse`):
             "message": str,
             "occurrences": int,
             "is_new": bool,
+            "matched_via_fuzzy": bool,
             "baseline_occurrences": int | None,
             "source_registry_id": str,
             "source_mod_name": str,
@@ -330,26 +358,28 @@ Response payload (`ErrorLogReportResponse`):
     ],
 }
 ```
-*(When `compare_mode == "all"`, every entry has `is_new = True` and `baseline_occurrences = None`, and `*_unchanged_*` counts are `0`.)*
+*(When `compare_mode == "all"`, every entry has `is_new = True`, `matched_via_fuzzy = False`, and `baseline_occurrences = None`, and `*_unchanged_*` counts are `0`.)*
 
 #### 3.5.2 `POST /api/validate/error-log/pin` & `DELETE /api/validate/error-log/pin`
 - **`POST /api/validate/error-log/pin`:**
   - Requires writable state (`403` when `state.read_only`), an active playset (`404` when `None`), and an existing `<user_dir>/logs/error.log` (`404` when missing).
-  - Parses current `error.log` (via `state.error_log_cache`), builds an `ErrorBaselineSlot` stamped with the active playset's current enabled mod IDs and `read_session_game_version`, writes it to `pinned` in `playsets/.error_baselines/<active_slug>.json`, and returns the refreshed `ErrorLogReportResponse` (`compare_mode="pinned"`).
+  - Parses current `error.log` (via `state.error_log_cache`), builds a bounded `ErrorBaselineSlot` stamped with the active playset's current enabled mod IDs and `read_session_game_version`, writes it to `pinned` in `playsets/.error_baselines/<active_slug>.json`, and returns the refreshed `ErrorLogReportResponse` (`compare_mode="pinned"`).
+  - Maps `ErrorBaselineSchemaError` to HTTP `409 Conflict` and `OSError` to HTTP `500`.
 - **`DELETE /api/validate/error-log/pin`:**
   - Requires writable state (`403` when `state.read_only`) and an active playset (`404` when `None`).
   - Clears `pinned` in `playsets/.error_baselines/<active_slug>.json` (unlinking the sidecar file if `last_run` is also `None`) and returns the refreshed `ErrorLogReportResponse` (`compare="auto"`).
+  - Maps `ErrorBaselineSchemaError` to HTTP `409 Conflict` and `OSError` to HTTP `500`.
 
 ---
 
 ### 3.6 `Baseline Health` Integration (`stellaris_codex/validate/baseline.py` & `cli.py`)
 
 - Extend `audit_baseline` with an optional keyword parameter `error_baseline: ErrorBaselineSlot | None = None`:
-  - **When `error_baseline is None` (default):** Preserve exact legacy behavior (`severity="info"`, `title=f"Engine log errors in {layer.mod_name} ({total_hits})"`, `evidence_hash=make_evidence_hash("engine_log_errors", layer.registry_id, sorted(path_counts.keys()))`) while still filtering newly added noise rules (`descriptor`, `empire_designs`) and Tier-2 overridden object spans when `fe.objects` are present.
-  - **When `error_baseline is not None`** (passed automatically by `_audit_baseline_locked` in `api/routers/validate.py` and `--validate` in `cli.py` using `baselines.pinned or baselines.last_run` for the active playset):
-    - Compare each active mod error signature against `baseline_sig_set = {e.signature_hash for e in error_baseline.entries}`:
+  - **When `error_baseline is None` (default):** Preserve legacy card shape (`severity="info"`, `title=f"Engine log errors in {layer.mod_name} ({total_hits})"`, `evidence_hash=make_evidence_hash("engine_log_errors", layer.registry_id, sorted(path_counts.keys()))`). *Intentional default-path changes:* multi-line entry grouping, `descriptor`/`empire_designs` noise filtering, and per-occurrence Tier-2 overridden-block exclusion (when `fe.objects` are present) apply on both default and baseline-compared paths.
+  - **When `error_baseline is not None`** (passed automatically by `_audit_baseline_locked` in `api/routers/validate.py` and `--validate` in `cli.py` using `baselines.pinned or baselines.last_run` for the active playset, **unless** `load_order_mismatch` is true, in which case `error_baseline = None` is passed):
+    - Compare each active mod error signature against `baseline_sig_set = {e.signature_hash for e in error_baseline.entries}` (with `loose_signature_hash` fallback matching counted separately):
     - **Case A — Mod has new active errors (`new_unique > 0`):**
-      - `severity = "warning"`
+      - `severity = "warning"` (intentional health-score impact: `-2` per mod with new active errors, capped at `-40`, and reported in `--validate` output)
       - `title = f"New engine log errors in {layer.mod_name} ({new_unique} new, {total_hits} total)"`
       - `detail` lists up to 3 new `(relpath or "general")` + truncated message snippets alongside total counts.
       - `suggested_action = "Open the Error Log tab in Validate to inspect new error lines since baseline."`
@@ -359,19 +389,20 @@ Response payload (`ErrorLogReportResponse`):
       - `title = f"Engine log errors in {layer.mod_name} (0 new, {total_hits} baseline)"`
       - `detail = f"All {total_hits} error(s) attributed to {layer.mod_name} match the saved baseline ({top_paths})."`
       - `evidence_hash = make_evidence_hash("engine_log_errors", layer.registry_id, sorted(path_counts.keys()))` (preserving any prior ignore).
+- Include a compact `error_log_summary` object (`log_available`, `compare_mode`, `has_baseline`, `active_new_unique`, `active_total_unique`) on `GET /api/validate/baseline` responses (computed from the same cached parse) so the `Error Log` tab badge updates immediately without parsing `AuditFinding.title`.
 
 ---
 
 ### 3.7 Frontend UI (`web/src/components/validate/ErrorLogPanel.tsx`, `ValidateView.tsx`, `BaselineAuditPanel.tsx`, `App.tsx`)
 
-1. **`ValidateSubTab` & Navigation:**
+1. **`ValidateSubTab` & Fetch Lifecycle:**
    - Extend `ValidateSubTab` (`ValidateView.tsx`) to `"baseline" | "error-log" | "triage" | "whatif" | "script-impact" | "script-docs"`.
    - Place the **`Error Log`** tab button second in the Validate sub-tab bar, immediately right of **`Baseline Health`**.
-   - Tab badge:
-     - When `errorLogReport` is loaded (or derived from `baselineReport`): if a baseline (`last_run` or `pinned`) exists and `summary.active_new_unique > 0`, show an amber pill `{N} new`; if a baseline exists and `summary.active_new_unique === 0`, show a neutral/emerald pill `0 new`; if no baseline exists yet and `log_available`, show total unique active errors `{N}`.
+   - **Fetch triggers:** Fetch `GET /api/validate/error-log` on `ValidateView` mount (or when opening the `Error Log` tab), whenever `activePlayset?.slug` or `indexEpoch` changes, after an inline `Disable` succeeds, and on manual `Refresh`. Use a request-sequence ref so stale responses cannot overwrite newer state.
+   - **Tab badge:** Driven directly by `errorLogReport?.summary` when loaded, or `baselineReport?.error_log_summary` beforehand: if `has_baseline` and `active_new_unique > 0`, show an amber pill `{N} new`; if `has_baseline` and `active_new_unique === 0`, show a neutral/emerald pill `0 new`; if no baseline exists yet and `log_available`, show total unique active errors `{N}`.
 2. **Jumping from `Baseline Health` (`BaselineAuditPanel.tsx` -> `ErrorLogPanel.tsx`):**
    - On `AuditFinding` cards with `finding.code === "engine_log_errors"`, render a **`View in Error Log`** button (`onJumpToErrorLog(finding.registry_ids[0])`).
-   - Clicking switches `ValidateView` to `subTab = "error-log"`, focuses/filters or auto-expands & scrolls to that `registry_id` (storing `focusedErrorModId` in `ValidateView`), and displays a subtle **`← Back to Baseline Health`** pill at the top of `ErrorLogPanel` when entered from `Baseline Health` (matching cross-tab return UX).
+   - Clicking switches `ValidateView` to `subTab = "error-log"`, stores `focusedErrorModId`, **auto-enables `Show Unchanged`** if the target mod currently has `new_unique === 0` so the user never lands on a hidden card, auto-expands and scrolls to that `registry_id`, and displays a subtle **`← Back to Baseline Health`** pill at the top of `ErrorLogPanel` when entered from `Baseline Health` (matching cross-tab return UX).
 3. **`ErrorLogPanel.tsx` Controls & Layout:**
    - **Top Control Bar:**
      - **Compare Mode Segmented Toggle:**
@@ -398,9 +429,9 @@ Response payload (`ErrorLogReportResponse`):
 
 ## 4. Concurrency, Safety & Edge Cases
 
-- **Locking discipline:** `CodexState._lock` is held briefly when reading `world_index` / `descriptor_map` references or capturing/deleting a baseline sidecar; file I/O on `error.log` uses the `(size, mtime_ns)` `ErrorLogCache` so repeated `GET /api/validate/baseline` and `GET /api/validate/error-log` calls do zero redundant disk reads.
-- **Read-only mode (`--check`, `--validate`, `read_only=True`):** Never writes or sweeps `.error_baselines/`; `POST` and `DELETE` pin routes return HTTP `403`.
-- **Large log protection:** Deduplication collapses arbitrarily many repeated runtime error lines into a single `AggregatedLogEntry` per unique `(relpath, normalized_template)`. To keep browser DOM rendering snappy on pathological mods that generate thousands of *distinct* error signatures, cap rendered entries per mod/section in the UI at 200 by default with an inline **`Show all N entries`** expander (the backend JSON and baseline sidecar still keep the full deduplicated signature set so future diffs never miss an entry).
+- **Locking discipline:** Heavy `error.log` stat/read/parse/aggregation during `capture_last_run_error_baseline` runs **outside** `CodexState._lock`; the lock is held only briefly to snapshot inputs and to commit the save after re-statting `error.log` and `dlc_load.json`. Repeated `GET /api/validate/baseline` and `GET /api/validate/error-log` calls reuse the `(size, mtime_ns)` `ErrorLogCache` with zero redundant disk reads.
+- **Read-only mode (`--check`, `--validate`, `read_only=True`):** Never writes or quarantines `.error_baselines/`; `POST` and `DELETE` pin routes return HTTP `403`.
+- **Large log protection:** Parse-time deduplication collapses arbitrarily many repeated runtime error lines into a single `RawLogGroup` per unique `(raw_norm_path, normalized_template)`, stored messages truncate at `500` chars, and sidecars/responses cap at `20,000` unique signatures (by occurrence count, reporting `truncated_signatures`). In the browser, rendered entries per mod/section cap at `200` by default with an inline **`Show all N entries`** expander.
 - **Windows & POSIX paths:** Disk-root stripping normalizes `\` and `/` case-insensitively when matching `ModDescriptor.path`, `game_dir`, and `user_dir`, and works with drive letters (`D:/Steam/...`), UNC paths (`//server/share/...`), and POSIX roots (`/home/...`).
 
 ---
@@ -408,17 +439,20 @@ Response payload (`ErrorLogReportResponse`):
 ## 5. Testing & Documentation Plan
 
 - **Python unit & API tests (`tests/test_error_log_diff.py`, plus regression checks in `tests/test_validate.py` & `tests/test_api.py`):**
-  - Multi-line entry grouping, `[HH:MM:SS]` stripping, line-shift-proof signature stability (inserting lines above an error preserves `signature_hash`), and `×N` aggregation.
-  - Full disk path stripping across Windows drive paths, UNC paths, and POSIX paths.
-  - Attribution into `active_mod`, `overridden` (both Tier-1 shadowed file via explicit disk path and Tier-2 `LIOS`/`FIOS`/`LOCA_REPLACE` overridden object span, while keeping `MERGE`/`DUPL` active!), and `knock_on` (vanilla file & pathless lines).
-  - Noise filtering (`duplicate_object`, `descriptor`, `empire_designs`) + `_ERROR_LOG_FILE_RE` / `_is_benign_error_log_line` / `parse_error_log_cached` backward-compatibility checks.
-  - Automatic `last_run` capture on Apply, Launch, and Restore & Launch: double-Apply anti-wipeout guard (`error.log.mtime < dlc_load.mtime`), same-`(mtime_ns, size)` deduplication, cross-playset attribution via `last_applied.playset_slug`, `delete_playset` sidecar cleanup, and `read_only=True` refusal/no-op.
-  - Staleness warnings (`dlc_load_newer`, `patch_undeployed`, `patch_deployed_after_log`, `mod_files_not_loaded`).
-  - `Baseline Health` Option A integration (`warning` on `new_unique > 0`, `info` on `0 new`, evidence-hash re-surfacing when a new error signature appears on an ignored mod).
+  - Multi-line entry grouping via `_LOG_HEADER_RE` (including `[t][x.cpp:1]:` fixture style), `[HH:MM:SS]` stripping, C++ tag line-number normalization, script line-shift-proof signature stability, `loose_signature_hash` fuzzy fallback matching, and `×N` aggregation.
+  - Bounded parse-time dedup (`RawLogGroup` memory check on repeated lines, 500-char message truncation, `20,000` signature cap reporting `truncated_signatures`).
+  - Full disk path stripping across Windows drive paths, UNC paths, and POSIX paths, plus `"__user_dir__"` unmatched knock-on handling.
+  - Per-occurrence Tier-2 classification splitting one signature across both an overridden block line and an active block line; Tier-1 shadowed file via explicit disk path; `MERGE`/`DUPL` staying active; `knock_on` for vanilla/pathless lines.
+  - Noise filtering (`duplicate_object`, `descriptor`, `empire_designs`) + `_ERROR_LOG_FILE_RE` / `_is_benign_error_log_line` / `parse_error_log_cached` backward-compatibility checks (`relpath_counts` unstripped, `cache2 is cache1`).
+  - Automatic `last_run` capture on Apply, Launch, and `POST /api/saves/resume`: running-process guard on `/api/launch`, `dlc_load.json` load-order mismatch skip, double-Apply anti-wipeout guard (`error.log.mtime < dlc_load.mtime`), corrupt `dlc_load.json` tolerance, same-`(mtime_ns, size)` deduplication, lock-free parse with re-stat before commit, `delete_playset` ordering (baseline before triage) + `recycle_playset` copy, corrupt sidecar quarantine, and `read_only=True` refusal/no-op.
+  - Staleness warnings (`dlc_load_newer`, `load_order_mismatch`, `patch_undeployed` reusing `list_patches()`, `patch_deployed_after_log`, `mod_files_not_loaded`).
+  - `Baseline Health` Option A integration (`warning` on `new_unique > 0` with `-2` health-score delta, `info` on `0 new`, fallback to no baseline on `load_order_mismatch`, `error_log_summary` on `/api/validate/baseline`, evidence-hash re-surfacing on new signature, and default-path count-delta regression tests on files with object spans).
+- **Live smoke check (on a copied user folder per `docs/review-process.md`):**
+  - Run `codex-stellaris --user-dir <copy> --data-root <empty> --no-open` and verify against a real session log: (1) whether Paradox Launcher rewrites `dlc_load.json` after a session; (2) real `error.log` header/continuation layout and `line:` placement; (3) whether absolute disk paths appear in `error.log`; (4) exact `Game Version:` line in `game.log`; (5) exact `"Could not find files for mod"` text; and (6) `error.log` readability while Stellaris is running (or skipped by the process guard). Save sanitized fixture lines into tests.
 - **Frontend tests (`web/src/__tests__/`):**
-  - `ErrorLogPanel` rendering: `Last Run` / `Pinned` / `Show All` switching, `Pin Current Log` / `Clear Pin`, `Show Unchanged` toggle, staleness warning banner, inline `Disable` callback, and `Baseline Health` -> `View in Error Log` -> `← Back to Baseline Health` navigation.
+  - `ErrorLogPanel` rendering: `Last Run` / `Pinned` / `Show All` switching, `Pin Current Log` / `Clear Pin`, `Show Unchanged` toggle, staleness warning banner, fuzzy-match counter, inline `Disable` callback, and `Baseline Health` -> `View in Error Log` (including auto-enabling `Show Unchanged` for `0 new` mods) -> `← Back to Baseline Health` navigation.
   - Verify **Simple** mode hides `Validate` / `Error Log` completely.
 - **Documentation & static bundle:**
   - Add user-facing entry under `## [Unreleased]` in `CHANGELOG.md`.
-  - Update `README.md` (**Validate & What-If Sandbox** and data-folder layout notes mentioning `playsets/.error_baselines/`) and `ARCHITECTURE.md` if sidecar paths are listed.
-  - Run `npm run lint --prefix web`, `npm test --prefix web`, `npx tsc --noEmit --prefix web`, and `npm run build --prefix web` sequentially and commit rebuilt `stellaris_codex/static/`.
+  - Update `README.md` (**Validate & What-If Sandbox** and data-folder layout notes mentioning `playsets/.error_baselines/`), `stellaris_codex/backups.py` (`_README_TEMPLATE`), and `ARCHITECTURE.md` if sidecar paths are listed.
+  - Run `npm run lint --prefix web`, `npm test --prefix web`, `(cd web && npx tsc --noEmit)`, and `npm run build --prefix web` sequentially and commit rebuilt `stellaris_codex/static/`.
