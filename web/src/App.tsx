@@ -6,6 +6,8 @@ import {
   BookOpen,
   CheckCircle2,
   Layers,
+  Loader2,
+  Power,
   ShieldCheck,
   Swords,
   Wrench,
@@ -382,6 +384,9 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
     slug: string;
     matches: LauncherPlaysetMatch[];
   } | null>(null);
+  const [powerState, setPowerState] = useState<
+    "idle" | "restarting" | "shutting_down" | "restart_timeout"
+  >("idle");
   const [inspectedModId, setInspectedModId] = useState<string | null>(null);
   const [inspectedEntity, setInspectedEntity] = useState<InspectedCatalogTarget | null>(null);
   const [selectedConflict, setSelectedConflict] = useState<ConflictRecordDto | null>(null);
@@ -967,6 +972,64 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
     }
   };
 
+  useEffect(() => {
+    if (powerState !== "restarting") return;
+    let cancelled = false;
+    const deadline = Date.now() + 30_000;
+    let pollTimer: number | undefined;
+
+    const check = async () => {
+      if (cancelled) return;
+      if (Date.now() >= deadline) {
+        setPowerState("restart_timeout");
+        return;
+      }
+      try {
+        await api.getStatus();
+        if (!cancelled) {
+          window.location.reload();
+        }
+      } catch {
+        if (!cancelled) {
+          pollTimer = window.setTimeout(() => void check(), 500);
+        }
+      }
+    };
+
+    const startTimer = window.setTimeout(() => void check(), 600);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(startTimer);
+      if (pollTimer !== undefined) window.clearTimeout(pollTimer);
+    };
+  }, [powerState]);
+
+  const handleRestartServer = async () => {
+    if (!confirmLeaveActiveTab()) return;
+    setBusyAction("restart");
+    try {
+      await api.restartServer();
+      setPowerState("restarting");
+    } catch (err) {
+      showToast("err", err instanceof ApiError ? err.detail : "Failed to restart Codex: Stellaris.");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleShutdownServer = async () => {
+    if (!window.confirm("Shut down Codex: Stellaris? Any unsaved changes will be lost.")) return;
+    setBusyAction("shutdown");
+    try {
+      await api.shutdownServer();
+      setPowerState("shutting_down");
+    } catch (err) {
+      showToast("err", err instanceof ApiError ? err.detail : "Failed to shut down Codex: Stellaris.");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
   const updateSeqRef = useRef(0);
 
   const handleUpdateItems = useCallback(
@@ -1524,6 +1587,8 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
         onLaunch={handleLaunch}
         onOpenResume={() => setResumeOpen(true)}
         onSetTargetVersion={handleSetTargetVersion}
+        onRestart={handleRestartServer}
+        onShutdown={handleShutdownServer}
       />
 
       <main className="mx-auto max-w-[1600px] space-y-4 px-4 py-4">
@@ -1891,6 +1956,56 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
           onChoose={(choice) => void handleApplyToParadox(launcherQuestion.slug, choice)}
           onClose={() => setLauncherQuestion(null)}
         />
+      )}
+
+      {powerState !== "idle" && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Codex server status"
+          className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/90 p-6 backdrop-blur-sm"
+        >
+          <div className="w-full max-w-md rounded-xl border border-slate-700 bg-slate-900 p-6 text-center shadow-2xl">
+            {powerState === "restarting" ? (
+              <>
+                <Loader2 className="mx-auto h-8 w-8 animate-spin text-cyan-400" />
+                <h2 className="mt-3 text-base font-semibold text-slate-100">
+                  Restarting Codex: Stellaris…
+                </h2>
+                <p className="mt-1.5 text-xs text-slate-400">
+                  This page will reload automatically once the server is back.
+                </p>
+              </>
+            ) : powerState === "shutting_down" ? (
+              <>
+                <Power className="mx-auto h-8 w-8 text-rose-400" />
+                <h2 className="mt-3 text-base font-semibold text-slate-100">
+                  Codex: Stellaris is shutting down
+                </h2>
+                <p className="mt-1.5 text-xs text-slate-400">
+                  You can close this browser tab.
+                </p>
+              </>
+            ) : (
+              <>
+                <AlertTriangle className="mx-auto h-8 w-8 text-amber-400" />
+                <h2 className="mt-3 text-base font-semibold text-slate-100">
+                  Restart is taking longer than expected
+                </h2>
+                <p className="mt-1.5 text-xs text-slate-400">
+                  Check that Codex: Stellaris is running, then reload this page.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => window.location.reload()}
+                  className="mt-4 rounded-md bg-cyan-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-cyan-500"
+                >
+                  Reload Page
+                </button>
+              </>
+            )}
+          </div>
+        </div>
       )}
     </div>
   );

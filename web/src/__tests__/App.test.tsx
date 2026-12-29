@@ -46,6 +46,8 @@ vi.mock("../api/client", () => {
       getStatus: vi.fn(),
       getParadoxStatus: vi.fn(),
       reindex: vi.fn(),
+      shutdownServer: vi.fn(),
+      restartServer: vi.fn(),
       listPlaysets: vi.fn(),
       getPlayset: vi.fn(),
       listMods: vi.fn(),
@@ -847,7 +849,7 @@ describe("App smoke tests", () => {
       const dialog = await applyAndAsk();
       fireEvent.click(screen.getByText("Alpha Mod"));
       await waitFor(() => expect(screen.getAllByRole("dialog")).toHaveLength(2));
-      fireEvent.keyDown(window, { key: "Escape" });
+      fireEvent.keyDown(document, { key: "Escape" });
       expect(dialog).not.toBeInTheDocument();
       expect(screen.getAllByRole("dialog")).toHaveLength(1);
     });
@@ -3979,6 +3981,38 @@ describe("Simple/Advanced UI mode", () => {
       const errToast = await screen.findByRole("status");
       expect(errToast).toHaveTextContent("Cannot undo: active playset has changed.");
       expect(api.updatePlayset).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe("Server power menu", () => {
+    it("opens the TopBar power dropdown, closes on Escape, and triggers Restart and Shut Down overlays", async () => {
+      vi.mocked(api.restartServer).mockResolvedValue({ status: "restarting" });
+      vi.mocked(api.shutdownServer).mockResolvedValue({ status: "shutting_down" });
+      vi.spyOn(window, "confirm").mockReturnValue(true);
+
+      const { unmount } = render(<App />);
+      const powerBtn = await screen.findByRole("button", { name: "Server power menu" });
+
+      // Open and dismiss with Escape
+      fireEvent.click(powerBtn);
+      expect(screen.getByRole("menu", { name: "Server power menu" })).toBeInTheDocument();
+      fireEvent.keyDown(document, { key: "Escape" });
+      expect(screen.queryByRole("menu", { name: "Server power menu" })).not.toBeInTheDocument();
+
+      // Trigger Restart
+      fireEvent.click(powerBtn);
+      fireEvent.click(screen.getByRole("menuitem", { name: "Restart Codex" }));
+      await waitFor(() => expect(api.restartServer).toHaveBeenCalledTimes(1));
+      expect(await screen.findByText("Restarting Codex: Stellaris…")).toBeInTheDocument();
+      unmount();
+
+      // Trigger Shut Down
+      render(<App />);
+      const powerBtn2 = await screen.findByRole("button", { name: "Server power menu" });
+      fireEvent.click(powerBtn2);
+      fireEvent.click(screen.getByRole("menuitem", { name: "Shut Down Codex" }));
+      await waitFor(() => expect(api.shutdownServer).toHaveBeenCalledTimes(1));
+      expect(await screen.findByText("Codex: Stellaris is shutting down")).toBeInTheDocument();
     });
   });
 });

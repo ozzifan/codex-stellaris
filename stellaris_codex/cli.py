@@ -5,6 +5,8 @@ from __future__ import annotations
 import argparse
 import os
 import socket
+import subprocess
+import sys
 import threading
 import time
 import webbrowser
@@ -15,6 +17,7 @@ from urllib.parse import urlsplit
 import uvicorn
 
 from stellaris_codex.api.app import CodexState, create_app
+from stellaris_codex.api.routers.system import build_restart_command
 from stellaris_codex.api.state_helpers import normalize_target_game_version
 from stellaris_codex.env import discover_paths, legacy_data_warning, resolve_data_root
 from stellaris_codex.model.types import StellarisPaths
@@ -172,7 +175,6 @@ def prepare_cli_environment(args: argparse.Namespace) -> StellarisPaths:
 
 
 def main(argv: list[str] | None = None) -> int:
-    import sys
 
     parser = _build_parser()
     args = parser.parse_args(argv)
@@ -188,7 +190,6 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _run_cli(args: argparse.Namespace, paths) -> int:
-    import sys
 
     if args.check:
         state = CodexState(
@@ -371,5 +372,22 @@ def _run_cli(args: argparse.Namespace, paths) -> int:
             daemon=True,
         ).start()
 
-    uvicorn.run(app, host=args.host, port=port, log_level="info")
+    config = uvicorn.Config(app, host=args.host, port=port, log_level="info")
+    server = uvicorn.Server(config)
+    restart_requested = threading.Event()
+
+    def _request_shutdown() -> None:
+        server.should_exit = True
+
+    def _request_restart() -> None:
+        restart_requested.set()
+        server.should_exit = True
+
+    app.state.shutdown_fn = _request_shutdown
+    app.state.restart_fn = _request_restart
+    server.run()
+
+    if restart_requested.is_set():
+        cmd = build_restart_command(sys.argv[1:], port=port)
+        subprocess.Popen(cmd, cwd=os.getcwd())
     return 0

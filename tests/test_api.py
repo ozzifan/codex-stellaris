@@ -1061,6 +1061,8 @@ def test_api_route_table_order_and_operation_ids(tmp_path: Path):
         ("POST", "/api/launch"),
         ("PUT", "/api/system/target-version"),
         ("POST", "/api/steam/open-workshop"),
+        ("POST", "/api/system/shutdown"),
+        ("POST", "/api/system/restart"),
         ("GET", "/api/playsets"),
         ("POST", "/api/playsets"),
         ("GET", "/api/playsets/paradox"),
@@ -1132,7 +1134,7 @@ def test_api_route_table_order_and_operation_ids(tmp_path: Path):
         ("POST", "/api/saves/resume"),
     ]
 
-    assert len(api_routes) == 75
+    assert len(api_routes) == 77
     assert api_routes == expected_api_routes
 
     # Route-order invariants
@@ -1141,7 +1143,7 @@ def test_api_route_table_order_and_operation_ids(tmp_path: Path):
     assert api_routes.index(("GET", "/api/patches/history")) < api_routes.index(("GET", "/api/patches/{slug}"))
     assert all_routes[-1] == ("GET", "/{full_path:path}")
 
-    # OpenAPI operationIds present and unique for all 75 /api/* operations
+    # OpenAPI operationIds present and unique for all 77 /api/* operations
     schema = app.openapi()
     operation_ids: list[str] = []
     for method, path in expected_api_routes:
@@ -1149,7 +1151,7 @@ def test_api_route_table_order_and_operation_ids(tmp_path: Path):
         op_id = op.get("operationId")
         assert isinstance(op_id, str) and op_id
         operation_ids.append(op_id)
-    assert len(set(operation_ids)) == 75
+    assert len(set(operation_ids)) == 77
 
 
 def test_corrupt_patch_entry_is_listed_and_deletable_over_http(tmp_path: Path):
@@ -4617,3 +4619,59 @@ def test_preview_fix_dependencies_forwards_write_cache(
 
 
 
+
+
+def test_system_shutdown_and_restart_endpoints(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    import threading
+    from starlette.requests import Request
+    from fastapi import HTTPException
+    from stellaris_codex.api.routers import system as system_router
+
+    game, user, data = _setup_fixture_env(tmp_path)
+    app = create_app(paths=discover_paths(game_dir=game, user_dir=user), data_root=data)
+    client = TestClient(app, base_url="http://127.0.0.1:8765", headers={"X-Codex-Request": "1"})
+
+    # 501 when lifecycle hooks are not registered
+    assert client.post("/api/system/shutdown").status_code == 501
+    assert client.post("/api/system/restart").status_code == 501
+
+    # 202 and invokes callback when registered
+    shutdown_called = threading.Event()
+    restart_called = threading.Event()
+    monkeypatch.setattr(
+        system_router,
+        "_schedule_lifecycle_action",
+        lambda fn, delay=0.15: fn(),
+    )
+    app.state.shutdown_fn = shutdown_called.set
+    app.state.restart_fn = restart_called.set
+
+    r_shut = client.post("/api/system/shutdown")
+    assert r_shut.status_code == 202
+    assert r_shut.json() == {"status": "shutting_down"}
+    assert shutdown_called.is_set()
+
+    r_rest = client.post("/api/system/restart")
+    assert r_rest.status_code == 202
+    assert r_rest.json() == {"status": "restarting"}
+    assert restart_called.is_set()
+
+    # 403 for non-loopback clients
+    fake_scope = {
+        "type": "http",
+        "method": "POST",
+        "path": "/api/system/shutdown",
+        "headers": [],
+        "client": ("192.168.1.50", 54321),
+    }
+    with pytest.raises(HTTPException) as exc_info:
+        system_router._require_loopback_client(Request(fake_scope))
+    assert exc_info.value.status_code == 403
+
+    # build_restart_command preserves --port and adds --no-open
+    cmd_frozen = system_router.build_restart_command(
+        ["--port", "9000", "--rebuild"], port=8770, frozen=True
+    )
+    assert cmd_frozen[-3:] == ["--port", "8770", "--no-open"]
+    assert "--rebuild" in cmd_frozen
+    assert "9000" not in cmd_frozen
