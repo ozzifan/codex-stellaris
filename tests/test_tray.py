@@ -418,3 +418,53 @@ def test_quit_click_does_not_block_menu_and_runs_once(tmp_path: Path, monkeypatc
 
     tray._run_tray_icon("http://127.0.0.1:1", tmp_path, tmp_path / "codex.log", on_quit)
     assert quits == [1]
+
+
+def test_tray_restart_clears_runtime_and_releases_mutex_before_spawn(tmp_path: Path, monkeypatch):
+    from types import SimpleNamespace
+
+    events: list[str] = []
+    app = SimpleNamespace(state=SimpleNamespace())
+    monkeypatch.setattr(tray, "create_app", lambda **_k: app)
+    monkeypatch.setattr(tray, "acquire_single_instance_mutex", lambda: (42, False))
+    monkeypatch.setattr(tray, "release_single_instance_mutex", lambda _h: events.append("mutex_released"))
+    monkeypatch.setattr(tray, "_wait_for_port", lambda *_a, **_k: True)
+    monkeypatch.setattr(tray, "_find_available_port", lambda *_a, **_k: 18777)
+
+    class DummyServer:
+        should_exit = False
+
+    dummy_server = DummyServer()
+    dummy_thread = SimpleNamespace(is_alive=lambda: True, join=lambda timeout=None: None)
+    monkeypatch.setattr(tray, "_start_server_thread", lambda *_a, **_k: (dummy_server, dummy_thread))
+
+    orig_remove = tray.remove_runtime_state
+
+    def tracked_remove(root):
+        orig_remove(root)
+        if "runtime_removed" not in events:
+            events.append("runtime_removed")
+
+    monkeypatch.setattr(tray, "remove_runtime_state", tracked_remove)
+
+    spawned: list[tuple[list[str], dict]] = []
+
+    def fake_popen(cmd, **kwargs):
+        events.append("spawned")
+        assert not tray.runtime_state_path(tmp_path).exists()
+        spawned.append((cmd, kwargs))
+
+    monkeypatch.setattr(tray.subprocess, "Popen", fake_popen)
+
+    def fake_run_tray(_url, _data_root, _log_path, _on_quit):
+        app.state.restart_fn()
+
+    monkeypatch.setattr(tray, "_run_tray_icon", fake_run_tray)
+
+    rc = tray.main(["--data-root", str(tmp_path), "--no-open", "--port", "18777"])
+    assert rc == 0
+    assert events == ["runtime_removed", "mutex_released", "spawned"]
+    cmd, kwargs = spawned[0]
+    assert "-m" in cmd and "stellaris_codex.tray" in cmd
+    assert "--port" in cmd and "18777" in cmd and "--no-open" in cmd
+    assert kwargs["env"]["CODEX_RESTARTING"] == "1"

@@ -460,7 +460,11 @@ def main(argv: list[str] | None = None) -> int:
             defer_index=True,
         )
         host = "127.0.0.1"
-        port = _find_available_port(host, args.port)
+        retry_seconds = 5.0 if os.environ.get("CODEX_RESTARTING") == "1" else 0.0
+        if retry_seconds > 0:
+            port = _find_available_port(host, args.port, retry_exact_seconds=retry_seconds)
+        else:
+            port = _find_available_port(host, args.port)
         url = _browser_url(host, port)
 
         server, server_thread = _start_server_thread(app, host, port)
@@ -526,8 +530,10 @@ def main(argv: list[str] | None = None) -> int:
             remove_runtime_state(owns_data_root)
         release_single_instance_mutex(mutex_handle)
         if restart_requested.is_set():
-            cmd = build_restart_command(raw_argv, port=port)
-            subprocess.Popen(cmd, cwd=os.getcwd())
+            cmd = build_restart_command(raw_argv, port=port, module="stellaris_codex.tray")
+            env = os.environ.copy()
+            env["CODEX_RESTARTING"] = "1"
+            subprocess.Popen(cmd, cwd=os.getcwd(), env=env)
 
 
 if __name__ == "__main__":

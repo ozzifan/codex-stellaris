@@ -135,7 +135,7 @@ If **Smart App Control** is turned on in Windows 11, it can block apps that are 
 
 **Good to know**
 
-- **Tray icon:** Right-click it for **Open Codex**, **Open Data Folder**, **View Log**, and **Quit** (which lets a change that is still being saved finish first). Closing the browser tab does not stop Codex. Starting it a second time opens the running copy instead of another server.
+- **Tray icon & web power menu:** Right-click the tray icon for **Open Codex**, **Open Data Folder**, **View Log**, and **Quit** (which lets a change that is still being saved finish first). You can also **Restart Codex** or **Shut Down Codex** from the power icon menu in the top bar (localhost only, blocked while indexing). Closing the browser tab does not stop Codex. Starting it a second time opens the running copy instead of another server.
 - **Updating:** Quit Codex, then run the newer Setup file. Your data is kept.
 - **Uninstalling:** Use **Settings → Apps → Installed apps**. This removes the app and its shortcuts, but keeps your playsets, patches, records, and logs in `%LOCALAPPDATA%\StellarisCodex`.
 - **Moving from a source copy:** The installed app keeps its own data, so playsets from a source copy don't show up in it by themselves. To bring them over before you make new ones in the installed app, close both, then copy `playsets`, `codex_patches`, `mod_records.json`, and `campaign_records.json` (those that exist) from the source copy's data folder to `%LOCALAPPDATA%\StellarisCodex`. See [Where Codex Keeps Its Data](#where-codex-keeps-its-data).

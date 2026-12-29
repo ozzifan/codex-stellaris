@@ -4622,6 +4622,7 @@ def test_preview_fix_dependencies_forwards_write_cache(
 
 
 def test_system_shutdown_and_restart_endpoints(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    import sys
     import threading
     from starlette.requests import Request
     from fastapi import HTTPException
@@ -4629,13 +4630,18 @@ def test_system_shutdown_and_restart_endpoints(tmp_path: Path, monkeypatch: pyte
 
     game, user, data = _setup_fixture_env(tmp_path)
     app = create_app(paths=discover_paths(game_dir=game, user_dir=user), data_root=data)
-    client = TestClient(app, base_url="http://127.0.0.1:8765", headers={"X-Codex-Request": "1"})
+    client = TestClient(
+        app,
+        base_url="http://127.0.0.1:8765",
+        client=("127.0.0.1", 50000),
+        headers={"X-Codex-Request": "1"},
+    )
 
     # 501 when lifecycle hooks are not registered
     assert client.post("/api/system/shutdown").status_code == 501
     assert client.post("/api/system/restart").status_code == 501
 
-    # 202 and invokes callback when registered
+    # 409 while indexing is in progress
     shutdown_called = threading.Event()
     restart_called = threading.Event()
     monkeypatch.setattr(
@@ -4646,6 +4652,16 @@ def test_system_shutdown_and_restart_endpoints(tmp_path: Path, monkeypatch: pyte
     app.state.shutdown_fn = shutdown_called.set
     app.state.restart_fn = restart_called.set
 
+    monkeypatch.setattr(app.state.codex, "is_indexing", lambda: True)
+    r_shut_idx = client.post("/api/system/shutdown")
+    r_rest_idx = client.post("/api/system/restart")
+    assert r_shut_idx.status_code == 503 and "Indexing" in r_shut_idx.json()["detail"]
+    assert r_rest_idx.status_code == 503 and "Indexing" in r_rest_idx.json()["detail"]
+    assert not shutdown_called.is_set()
+    assert not restart_called.is_set()
+    monkeypatch.setattr(app.state.codex, "is_indexing", lambda: False)
+
+    # 202 and invokes callback when registered and idle
     r_shut = client.post("/api/system/shutdown")
     assert r_shut.status_code == 202
     assert r_shut.json() == {"status": "shutting_down"}
@@ -4656,22 +4672,37 @@ def test_system_shutdown_and_restart_endpoints(tmp_path: Path, monkeypatch: pyte
     assert r_rest.json() == {"status": "restarting"}
     assert restart_called.is_set()
 
-    # 403 for non-loopback clients
-    fake_scope = {
-        "type": "http",
-        "method": "POST",
-        "path": "/api/system/shutdown",
-        "headers": [],
-        "client": ("192.168.1.50", 54321),
-    }
-    with pytest.raises(HTTPException) as exc_info:
-        system_router._require_loopback_client(Request(fake_scope))
-    assert exc_info.value.status_code == 403
+    # 403 for missing client or non-loopback client or testclient name
+    for bad_client in (None, ("192.168.1.50", 54321), ("testclient", 50000)):
+        fake_scope = {
+            "type": "http",
+            "method": "POST",
+            "path": "/api/system/shutdown",
+            "headers": [],
+            "client": bad_client,
+        }
+        with pytest.raises(HTTPException) as exc_info:
+            system_router._require_loopback_client(Request(fake_scope))
+        assert exc_info.value.status_code == 403
 
-    # build_restart_command preserves --port and adds --no-open
+    # build_restart_command: frozen preserves exe; non-frozen uses -m <module> even with Windows script argv[0]
     cmd_frozen = system_router.build_restart_command(
         ["--port", "9000", "--rebuild"], port=8770, frozen=True
     )
     assert cmd_frozen[-3:] == ["--port", "8770", "--no-open"]
     assert "--rebuild" in cmd_frozen
     assert "9000" not in cmd_frozen
+
+    monkeypatch.setattr(sys, "argv", [r"C:\Python\Scripts\codex-stellaris", "--port", "8765"])
+    cmd_cli = system_router.build_restart_command(
+        ["--port", "8765", "--rebuild"], port=8765, frozen=False, module="stellaris_codex"
+    )
+    assert cmd_cli[:3] == [sys.executable, "-m", "stellaris_codex"]
+    assert "--rebuild" in cmd_cli
+    assert cmd_cli[-3:] == ["--port", "8765", "--no-open"]
+
+    cmd_tray = system_router.build_restart_command(
+        ["--port", "8765"], port=8765, frozen=False, module="stellaris_codex.tray"
+    )
+    assert cmd_tray[:3] == [sys.executable, "-m", "stellaris_codex.tray"]
+    assert cmd_tray[-3:] == ["--port", "8765", "--no-open"]

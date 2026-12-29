@@ -25,15 +25,37 @@ from stellaris_codex.validate.baseline import audit_baseline, overlay_baseline_t
 from stellaris_codex.validate.candidates import scan_candidates
 
 
-def _find_available_port(host: str, start_port: int, max_attempts: int = 50) -> int:
+def _find_available_port(
+    host: str,
+    start_port: int,
+    max_attempts: int = 50,
+    *,
+    retry_exact_seconds: float = 0.0,
+) -> int:
     family = socket.AF_INET6 if ":" in host else socket.AF_INET
-    for port in range(start_port, start_port + max_attempts):
+
+    def _try_bind(port: int) -> bool:
         try:
             with socket.socket(family, socket.SOCK_STREAM) as sock:
+                if sys.platform != "win32":
+                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
                 sock.bind((host, port))
-                return port
+                return True
         except OSError:
-            continue
+            return False
+
+    if retry_exact_seconds > 0:
+        deadline = time.monotonic() + retry_exact_seconds
+        while True:
+            if _try_bind(start_port):
+                return start_port
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(0.1)
+
+    for port in range(start_port, start_port + max_attempts):
+        if _try_bind(port):
+            return port
     raise RuntimeError(f"No available port found in range {start_port}..{start_port + max_attempts - 1}")
 
 
@@ -358,7 +380,11 @@ def _run_cli(args: argparse.Namespace, paths) -> int:
         allowed_hosts=allowed_hosts,
     )
     try:
-        port = _find_available_port(args.host, args.port)
+        retry_seconds = 5.0 if os.environ.get("CODEX_RESTARTING") == "1" else 0.0
+        if retry_seconds > 0:
+            port = _find_available_port(args.host, args.port, retry_exact_seconds=retry_seconds)
+        else:
+            port = _find_available_port(args.host, args.port)
     except RuntimeError as exc:
         hint = " (this machine may not support IPv6; try --host 127.0.0.1)" if ":" in args.host else ""
         print(f"Error: {exc} on host {args.host!r}{hint}.", file=sys.stderr)
@@ -388,6 +414,13 @@ def _run_cli(args: argparse.Namespace, paths) -> int:
     server.run()
 
     if restart_requested.is_set():
-        cmd = build_restart_command(sys.argv[1:], port=port)
-        subprocess.Popen(cmd, cwd=os.getcwd())
+        cmd = build_restart_command(sys.argv[1:], port=port, module="stellaris_codex")
+        env = os.environ.copy()
+        env["CODEX_RESTARTING"] = "1"
+        proc = subprocess.Popen(cmd, cwd=os.getcwd(), env=env)
+        try:
+            return proc.wait()
+        except KeyboardInterrupt:
+            proc.terminate()
+            return proc.wait()
     return 0

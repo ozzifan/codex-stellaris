@@ -150,14 +150,12 @@ def post_open_steam_workshop(req: OpenSteamWorkshopRequest) -> dict[str, str]:
     return {"status": "opened", "workshop_id": clean_id, "uri": uri}
 
 
-_LOOPBACK_CLIENTS = frozenset({"127.0.0.1", "::1", "::ffff:127.0.0.1", "localhost", "testclient"})
+_LOOPBACK_CLIENTS = frozenset({"127.0.0.1", "::1", "::ffff:127.0.0.1", "localhost"})
 
 
 def _require_loopback_client(request: Request) -> None:
     client = request.client
-    if client is None or not client.host:
-        return
-    if client.host.lower() not in _LOOPBACK_CLIENTS:
+    if client is None or not client.host or client.host.lower() not in _LOOPBACK_CLIENTS:
         raise HTTPException(
             status_code=403,
             detail="Shutdown and restart are only allowed from localhost.",
@@ -173,7 +171,13 @@ def _schedule_lifecycle_action(fn: Callable[[], None], delay: float = 0.15) -> N
     threading.Thread(target=_runner, name="codex-lifecycle", daemon=True).start()
 
 
-def build_restart_command(argv: list[str], *, port: int | None = None, frozen: bool | None = None) -> list[str]:
+def build_restart_command(
+    argv: list[str],
+    *,
+    port: int | None = None,
+    frozen: bool | None = None,
+    module: str = "stellaris_codex",
+) -> list[str]:
     """Build a command list that restarts this Codex process without opening a duplicate browser tab."""
     use_frozen = getattr(sys, "frozen", False) if frozen is None else frozen
     filtered: list[str] = []
@@ -195,11 +199,7 @@ def build_restart_command(argv: list[str], *, port: int | None = None, frozen: b
     if use_frozen:
         cmd = [sys.executable, *filtered]
     else:
-        entry = sys.argv[0] if sys.argv else ""
-        if entry.endswith("__main__.py"):
-            cmd = [sys.executable, "-m", "stellaris_codex", *filtered]
-        else:
-            cmd = [sys.executable, entry, *filtered] if entry else [sys.executable, "-m", "stellaris_codex", *filtered]
+        cmd = [sys.executable, "-m", module, *filtered]
 
     if port is not None:
         cmd.extend(["--port", str(port)])
@@ -208,8 +208,16 @@ def build_restart_command(argv: list[str], *, port: int | None = None, frozen: b
 
 
 @router.post("/api/system/shutdown")
-def post_system_shutdown(request: Request) -> Any:
+def post_system_shutdown(
+    request: Request,
+    state: CodexState = Depends(get_codex_state),
+) -> Any:
     _require_loopback_client(request)
+    if state.is_indexing():
+        raise HTTPException(
+            status_code=409,
+            detail="Indexing is currently in progress. Wait for it to finish before shutting down.",
+        )
     fn: Callable[[], None] | None = getattr(request.app.state, "shutdown_fn", None)
     if fn is None:
         raise HTTPException(
@@ -221,8 +229,16 @@ def post_system_shutdown(request: Request) -> Any:
 
 
 @router.post("/api/system/restart")
-def post_system_restart(request: Request) -> Any:
+def post_system_restart(
+    request: Request,
+    state: CodexState = Depends(get_codex_state),
+) -> Any:
     _require_loopback_client(request)
+    if state.is_indexing():
+        raise HTTPException(
+            status_code=409,
+            detail="Indexing is currently in progress. Wait for it to finish before restarting.",
+        )
     fn: Callable[[], None] | None = getattr(request.app.state, "restart_fn", None)
     if fn is None:
         raise HTTPException(

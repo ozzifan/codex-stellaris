@@ -27,7 +27,9 @@ def test_cli_server_mode_defers_index_and_spawns_browser_thread(tmp_path: Path, 
     monkeypatch.setattr(cli, "discover_paths", lambda **kwargs: paths)
 
     create_calls: list[dict] = []
-    dummy_app = object()
+    from types import SimpleNamespace
+
+    dummy_app = SimpleNamespace(state=SimpleNamespace())
 
     def fake_create_app(**kwargs):
         create_calls.append(kwargs)
@@ -37,7 +39,22 @@ def test_cli_server_mode_defers_index_and_spawns_browser_thread(tmp_path: Path, 
     monkeypatch.setattr(cli, "_find_available_port", lambda host, port: 8765)
 
     uvicorn_calls: list[tuple] = []
-    monkeypatch.setattr(cli.uvicorn, "run", lambda *args, **kwargs: uvicorn_calls.append((args, kwargs)))
+
+    class FakeConfig:
+        def __init__(self, app, **kwargs):
+            self.app = app
+            self.kwargs = kwargs
+
+    class FakeServer:
+        def __init__(self, config):
+            self.config = config
+            self.should_exit = False
+
+        def run(self):
+            uvicorn_calls.append(((self.config.app,), self.config.kwargs))
+
+    monkeypatch.setattr(cli.uvicorn, "Config", FakeConfig)
+    monkeypatch.setattr(cli.uvicorn, "Server", FakeServer)
 
     thread_calls: list[dict] = []
 
@@ -71,11 +88,14 @@ def test_cli_server_mode_defers_index_and_spawns_browser_thread(tmp_path: Path, 
 
 
 def test_cli_server_mode_no_open_skips_browser_thread(tmp_path: Path, monkeypatch):
+    from types import SimpleNamespace
+
     paths = _dummy_paths(tmp_path)
     monkeypatch.setattr(cli, "discover_paths", lambda **kwargs: paths)
-    monkeypatch.setattr(cli, "create_app", lambda **kwargs: object())
+    monkeypatch.setattr(cli, "create_app", lambda **kwargs: SimpleNamespace(state=SimpleNamespace()))
     monkeypatch.setattr(cli, "_find_available_port", lambda host, port: 8765)
-    monkeypatch.setattr(cli.uvicorn, "run", lambda *args, **kwargs: None)
+    monkeypatch.setattr(cli.uvicorn, "Config", lambda app, **kwargs: SimpleNamespace(app=app, kwargs=kwargs))
+    monkeypatch.setattr(cli.uvicorn, "Server", lambda config: SimpleNamespace(config=config, should_exit=False, run=lambda: None))
 
     thread_calls: list[dict] = []
     monkeypatch.setattr(cli.threading, "Thread", lambda **kwargs: thread_calls.append(kwargs))
@@ -145,11 +165,14 @@ def test_browser_url_maps_wildcard_and_ipv6_hosts():
 
 
 def test_cli_server_mode_maps_wildcard_and_ipv6_browser_urls(tmp_path: Path, monkeypatch):
+    from types import SimpleNamespace
+
     paths = _dummy_paths(tmp_path)
     monkeypatch.setattr(cli, "discover_paths", lambda **kwargs: paths)
-    monkeypatch.setattr(cli, "create_app", lambda **kwargs: object())
+    monkeypatch.setattr(cli, "create_app", lambda **kwargs: SimpleNamespace(state=SimpleNamespace()))
     monkeypatch.setattr(cli, "_find_available_port", lambda host, port: port)
-    monkeypatch.setattr(cli.uvicorn, "run", lambda *args, **kwargs: None)
+    monkeypatch.setattr(cli.uvicorn, "Config", lambda app, **kwargs: SimpleNamespace(app=app, kwargs=kwargs))
+    monkeypatch.setattr(cli.uvicorn, "Server", lambda config: SimpleNamespace(config=config, should_exit=False, run=lambda: None))
 
     thread_calls: list[dict] = []
 
@@ -350,12 +373,17 @@ def test_allow_host_rejects_unusable_values(tmp_path: Path, monkeypatch, capsys)
 
 
 def test_allow_host_star_warns_even_with_specific_host(tmp_path: Path, monkeypatch, capsys):
+    from types import SimpleNamespace
+
     paths = _dummy_paths(tmp_path)
     monkeypatch.setattr(cli, "discover_paths", lambda **kwargs: paths)
     create_calls: list[dict] = []
-    monkeypatch.setattr(cli, "create_app", lambda **kwargs: create_calls.append(kwargs) or object())
+    monkeypatch.setattr(
+        cli, "create_app", lambda **kwargs: create_calls.append(kwargs) or SimpleNamespace(state=SimpleNamespace())
+    )
     monkeypatch.setattr(cli, "_find_available_port", lambda host, port, max_attempts=50: port)
-    monkeypatch.setattr(cli.uvicorn, "run", lambda *a, **k: None)
+    monkeypatch.setattr(cli.uvicorn, "Config", lambda app, **kwargs: SimpleNamespace(app=app, kwargs=kwargs))
+    monkeypatch.setattr(cli.uvicorn, "Server", lambda config: SimpleNamespace(config=config, should_exit=False, run=lambda: None))
     rc = cli_main(["--no-open", "--host", "192.168.1.5", "--allow-host", "*", "--data-root", str(tmp_path / "data")])
     assert rc == 0
     assert create_calls[0]["allowed_hosts"] == ["*"]
@@ -363,12 +391,17 @@ def test_allow_host_star_warns_even_with_specific_host(tmp_path: Path, monkeypat
 
 
 def test_n12_wildcard_host_warning_and_allow_host_keeps_dns_rebinding_protection(tmp_path: Path, monkeypatch, capsys):
+    from types import SimpleNamespace
+
     paths = _dummy_paths(tmp_path)
     monkeypatch.setattr(cli, "discover_paths", lambda **kwargs: paths)
     create_calls: list[dict] = []
-    monkeypatch.setattr(cli, "create_app", lambda **kw: create_calls.append(kw) or object())
+    monkeypatch.setattr(
+        cli, "create_app", lambda **kw: create_calls.append(kw) or SimpleNamespace(state=SimpleNamespace())
+    )
     monkeypatch.setattr(cli, "_find_available_port", lambda host, port: 8765)
-    monkeypatch.setattr(cli.uvicorn, "run", lambda *a, **kw: None)
+    monkeypatch.setattr(cli.uvicorn, "Config", lambda app, **kwargs: SimpleNamespace(app=app, kwargs=kwargs))
+    monkeypatch.setattr(cli.uvicorn, "Server", lambda config: SimpleNamespace(config=config, should_exit=False, run=lambda: None))
 
     assert cli_main(["--host", "0.0.0.0", "--no-open"]) == 0
     err1 = capsys.readouterr().err
@@ -532,3 +565,50 @@ def test_cli_readonly_triage_check_and_validate_strict(tmp_path: Path, monkeypat
 
 
 
+
+
+def test_cli_restart_spawns_after_server_stop_and_waits_for_child(tmp_path: Path, monkeypatch):
+    from types import SimpleNamespace
+
+    paths = _dummy_paths(tmp_path)
+    app = SimpleNamespace(state=SimpleNamespace())
+    events: list[str] = []
+
+    monkeypatch.setattr(cli, "discover_paths", lambda **kwargs: paths)
+    monkeypatch.setattr(cli, "create_app", lambda **kwargs: app)
+    monkeypatch.setattr(cli, "_find_available_port", lambda host, port, **kw: 8775)
+    monkeypatch.setattr(cli.uvicorn, "Config", lambda a, **kw: SimpleNamespace(app=a, kwargs=kw))
+
+    class FakeServer:
+        def __init__(self, config):
+            self.should_exit = False
+
+        def run(self):
+            events.append("server_start")
+            app.state.restart_fn()
+            assert self.should_exit is True
+            events.append("server_stopped")
+
+    class FakeProc:
+        def wait(self):
+            events.append("proc_wait")
+            return 0
+
+    spawned: list[tuple[list[str], dict]] = []
+
+    def fake_popen(cmd, **kwargs):
+        events.append("spawned")
+        spawned.append((cmd, kwargs))
+        return FakeProc()
+
+    monkeypatch.setattr(cli.uvicorn, "Server", FakeServer)
+    monkeypatch.setattr(cli.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(cli.sys, "argv", ["codex-stellaris", "--port", "8775"])
+
+    rc = cli_main(["--no-open", "--port", "8775"])
+    assert rc == 0
+    assert events == ["server_start", "server_stopped", "spawned", "proc_wait"]
+    cmd, kwargs = spawned[0]
+    assert "-m" in cmd and "stellaris_codex" in cmd
+    assert "--port" in cmd and "8775" in cmd and "--no-open" in cmd
+    assert kwargs["env"]["CODEX_RESTARTING"] == "1"
