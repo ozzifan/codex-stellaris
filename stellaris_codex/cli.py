@@ -5,6 +5,8 @@ from __future__ import annotations
 import argparse
 import os
 import socket
+import subprocess
+import sys
 import threading
 import time
 import webbrowser
@@ -15,6 +17,7 @@ from urllib.parse import urlsplit
 import uvicorn
 
 from stellaris_codex.api.app import CodexState, create_app
+from stellaris_codex.api.routers.system import build_restart_command
 from stellaris_codex.api.state_helpers import normalize_target_game_version
 from stellaris_codex.env import discover_paths, legacy_data_warning, resolve_data_root
 from stellaris_codex.model.types import StellarisPaths
@@ -22,15 +25,37 @@ from stellaris_codex.validate.baseline import audit_baseline, overlay_baseline_t
 from stellaris_codex.validate.candidates import scan_candidates
 
 
-def _find_available_port(host: str, start_port: int, max_attempts: int = 50) -> int:
+def _find_available_port(
+    host: str,
+    start_port: int,
+    max_attempts: int = 50,
+    *,
+    retry_exact_seconds: float = 0.0,
+) -> int:
     family = socket.AF_INET6 if ":" in host else socket.AF_INET
-    for port in range(start_port, start_port + max_attempts):
+
+    def _try_bind(port: int) -> bool:
         try:
             with socket.socket(family, socket.SOCK_STREAM) as sock:
+                if sys.platform != "win32":
+                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
                 sock.bind((host, port))
-                return port
+                return True
         except OSError:
-            continue
+            return False
+
+    if retry_exact_seconds > 0:
+        deadline = time.monotonic() + retry_exact_seconds
+        while True:
+            if _try_bind(start_port):
+                return start_port
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(0.1)
+
+    for port in range(start_port, start_port + max_attempts):
+        if _try_bind(port):
+            return port
     raise RuntimeError(f"No available port found in range {start_port}..{start_port + max_attempts - 1}")
 
 
@@ -172,7 +197,6 @@ def prepare_cli_environment(args: argparse.Namespace) -> StellarisPaths:
 
 
 def main(argv: list[str] | None = None) -> int:
-    import sys
 
     parser = _build_parser()
     args = parser.parse_args(argv)
@@ -188,7 +212,6 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _run_cli(args: argparse.Namespace, paths) -> int:
-    import sys
 
     if args.check:
         state = CodexState(
@@ -357,7 +380,11 @@ def _run_cli(args: argparse.Namespace, paths) -> int:
         allowed_hosts=allowed_hosts,
     )
     try:
-        port = _find_available_port(args.host, args.port)
+        retry_seconds = 5.0 if os.environ.get("CODEX_RESTARTING") == "1" else 0.0
+        if retry_seconds > 0:
+            port = _find_available_port(args.host, args.port, retry_exact_seconds=retry_seconds)
+        else:
+            port = _find_available_port(args.host, args.port)
     except RuntimeError as exc:
         hint = " (this machine may not support IPv6; try --host 127.0.0.1)" if ":" in args.host else ""
         print(f"Error: {exc} on host {args.host!r}{hint}.", file=sys.stderr)
@@ -371,5 +398,34 @@ def _run_cli(args: argparse.Namespace, paths) -> int:
             daemon=True,
         ).start()
 
-    uvicorn.run(app, host=args.host, port=port, log_level="info")
+    config = uvicorn.Config(app, host=args.host, port=port, log_level="info")
+    server = uvicorn.Server(config)
+    restart_requested = threading.Event()
+
+    def _request_shutdown() -> None:
+        server.should_exit = True
+
+    def _request_restart() -> None:
+        restart_requested.set()
+        server.should_exit = True
+
+    app.state.shutdown_fn = _request_shutdown
+    app.state.restart_fn = _request_restart
+    server.run()
+
+    if restart_requested.is_set():
+        cmd = build_restart_command(sys.argv[1:], port=port, module="stellaris_codex")
+        env = os.environ.copy()
+        env["CODEX_RESTARTING"] = "1"
+        proc = subprocess.Popen(cmd, cwd=os.getcwd(), env=env)
+        try:
+            return proc.wait()
+        except KeyboardInterrupt:
+            if sys.platform != "win32":
+                proc.terminate()
+            while True:
+                try:
+                    return proc.wait()
+                except KeyboardInterrupt:
+                    continue
     return 0

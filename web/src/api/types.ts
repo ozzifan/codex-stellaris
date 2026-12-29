@@ -71,6 +71,7 @@ export interface StatusResponse {
   parse_warnings: string[];
   indexing?: IndexingProgressDto;
   last_workshop_sync?: WorkshopSyncSummary | null;
+  instance_id?: string;
   auto_disabled_patches?: AutoDisabledPatchDto[];
   auto_disable_at?: string | null;
 }

@@ -12,6 +12,7 @@ import json
 import logging
 import os
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -25,6 +26,7 @@ import httpx
 import uvicorn
 
 from stellaris_codex.api.app import create_app
+from stellaris_codex.api.routers.system import build_restart_command
 from stellaris_codex.cli import (
     _browser_url,
     _connect_host,
@@ -320,6 +322,9 @@ def _load_tray_image():
     return img
 
 
+_CURRENT_ICON: dict[str, Any] = {}
+
+
 def _run_tray_icon(url: str, data_root: Path, log_path: Path, on_quit: Callable[[], None]) -> None:
     import pystray
 
@@ -361,19 +366,26 @@ def _run_tray_icon(url: str, data_root: Path, log_path: Path, on_quit: Callable[
         f"Codex: Stellaris ({url})",
         menu,
     )
-    icon.run()
+    _CURRENT_ICON["icon"] = icon
+    try:
+        icon.run()
+    finally:
+        _CURRENT_ICON.pop("icon", None)
 
 
 def main(argv: list[str] | None = None) -> int:
     """Entry point for the Windows system-tray launcher and headless ``--smoke`` mode."""
     ensure_stdio()
-    args = _build_parser().parse_args(argv)
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    args = _build_parser().parse_args(raw_argv)
     log_path: Path | None = None
     mutex_handle: int | None = None
     server: uvicorn.Server | None = None
     server_thread: threading.Thread | None = None
     wrote_runtime = False
     owns_data_root: Path | None = None
+    restart_requested = threading.Event()
+    port: int | None = None
 
     try:
         original_data_root = args.data_root
@@ -448,7 +460,11 @@ def main(argv: list[str] | None = None) -> int:
             defer_index=True,
         )
         host = "127.0.0.1"
-        port = _find_available_port(host, args.port)
+        retry_seconds = 5.0 if os.environ.get("CODEX_RESTARTING") == "1" else 0.0
+        if retry_seconds > 0:
+            port = _find_available_port(host, args.port, retry_exact_seconds=retry_seconds)
+        else:
+            port = _find_available_port(host, args.port)
         url = _browser_url(host, port)
 
         server, server_thread = _start_server_thread(app, host, port)
@@ -473,6 +489,28 @@ def main(argv: list[str] | None = None) -> int:
             if server is not None and server_thread is not None:
                 _stop_server_thread(server, server_thread, timeout=None)
 
+        exit_started = threading.Event()
+
+        def _trigger_exit(*, restart: bool) -> None:
+            if exit_started.is_set():
+                return
+            exit_started.set()
+            if restart:
+                restart_requested.set()
+            icon = _CURRENT_ICON.get("icon")
+            if icon is not None:
+                icon.title = (
+                    "Codex: Stellaris (restarting)"
+                    if restart
+                    else "Codex: Stellaris (finishing work, then closing)"
+                )
+            _on_quit()
+            if icon is not None:
+                icon.stop()
+
+        app.state.shutdown_fn = lambda: _trigger_exit(restart=False)
+        app.state.restart_fn = lambda: _trigger_exit(restart=True)
+
         _run_tray_icon(url, args.data_root, log_path, _on_quit)
         return 0
     except Exception:
@@ -491,6 +529,14 @@ def main(argv: list[str] | None = None) -> int:
         if wrote_runtime and owns_data_root is not None:
             remove_runtime_state(owns_data_root)
         release_single_instance_mutex(mutex_handle)
+        if restart_requested.is_set():
+            cmd = build_restart_command(raw_argv, port=port, module="stellaris_codex.tray")
+            env = os.environ.copy()
+            env["CODEX_RESTARTING"] = "1"
+            try:
+                subprocess.Popen(cmd, cwd=os.getcwd(), env=env)
+            except OSError:
+                logger.exception("Failed to start replacement Codex process: %s", cmd)
 
 
 if __name__ == "__main__":

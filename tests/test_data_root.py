@@ -28,12 +28,19 @@ def user_folder(tmp_path: Path, monkeypatch) -> Path:
 @pytest.fixture
 def server(tmp_path: Path, monkeypatch) -> list[dict]:
     """Let ``cli.main([])`` run up to the server start and record what it passes to the app."""
+    from types import SimpleNamespace
+
     paths = StellarisPaths(game_dir=tmp_path, user_dir=tmp_path, workshop_dir=None, errors=["Ignored config.json: bad"])
     calls: list[dict] = []
     monkeypatch.setattr(cli, "discover_paths", lambda **kwargs: paths)
-    monkeypatch.setattr(cli, "create_app", lambda **kwargs: calls.append(kwargs))
+    monkeypatch.setattr(
+        cli, "create_app", lambda **kwargs: calls.append(kwargs) or SimpleNamespace(state=SimpleNamespace())
+    )
     monkeypatch.setattr(cli, "_find_available_port", lambda host, port: port)
-    monkeypatch.setattr(cli.uvicorn, "run", lambda *args, **kwargs: None)
+    monkeypatch.setattr(cli.uvicorn, "Config", lambda app, **kwargs: SimpleNamespace(app=app, kwargs=kwargs))
+    monkeypatch.setattr(
+        cli.uvicorn, "Server", lambda config: SimpleNamespace(config=config, should_exit=False, run=lambda: None)
+    )
     return calls
 
 

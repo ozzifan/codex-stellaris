@@ -182,6 +182,18 @@ export const api = {
     });
   },
 
+  shutdownServer(): Promise<{ status: string }> {
+    return requestJson<{ status: string }>("/api/system/shutdown", {
+      method: "POST",
+    });
+  },
+
+  restartServer(): Promise<{ status: string; instance_id: string }> {
+    return requestJson<{ status: string; instance_id: string }>("/api/system/restart", {
+      method: "POST",
+    });
+  },
+
   openSteamWorkshop(
     workshopId: string,
   ): Promise<{ status: string; workshop_id: string; uri: string }> {

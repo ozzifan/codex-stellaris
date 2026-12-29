@@ -6,7 +6,9 @@ import {
   History,
   Play,
   Plus,
+  Power,
   RefreshCw,
+  RotateCw,
   ShieldAlert,
   Trash2,
   Upload,
@@ -41,6 +43,8 @@ interface TopBarProps {
   onLaunch: (mode: "steam" | "direct") => Promise<void>;
   onOpenResume?: () => void;
   onSetTargetVersion?: (targetVersion: string | null) => Promise<void>;
+  onRestart?: () => Promise<void>;
+  onShutdown?: () => Promise<void>;
 }
 
 export function TopBar({
@@ -61,6 +65,8 @@ export function TopBar({
   onLaunch,
   onOpenResume,
   onSetTargetVersion,
+  onRestart,
+  onShutdown,
 }: TopBarProps) {
   const resolved = modeChromeReady !== false && uiMode !== null && uiMode !== undefined;
   const simpleMode = resolved && uiMode === "simple";
@@ -72,14 +78,16 @@ export function TopBar({
   const [createError, setCreateError] = useState<string | null>(null);
   const [launchMenuOpen, setLaunchMenuOpen] = useState(false);
   const [versionMenuOpen, setVersionMenuOpen] = useState(false);
+  const [powerMenuOpen, setPowerMenuOpen] = useState(false);
   const [customVersionInput, setCustomVersionInput] = useState("");
 
   useEffect(() => {
-    if (!launchMenuOpen && !versionMenuOpen) return;
+    if (!launchMenuOpen && !versionMenuOpen && !powerMenuOpen) return;
     const onMouseDown = (e: MouseEvent) => {
       const inside = (e.target as Element).closest<HTMLElement>("[data-menu]")?.dataset.menu;
       if (inside !== "launch") setLaunchMenuOpen(false);
       if (inside !== "version") setVersionMenuOpen(false);
+      if (inside !== "power") setPowerMenuOpen(false);
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
@@ -87,6 +95,7 @@ export function TopBar({
       document.activeElement?.closest("[data-menu]")?.querySelector("button")?.focus();
       setLaunchMenuOpen(false);
       setVersionMenuOpen(false);
+      setPowerMenuOpen(false);
     };
     document.addEventListener("mousedown", onMouseDown);
     document.addEventListener("keydown", onKeyDown);
@@ -94,7 +103,7 @@ export function TopBar({
       document.removeEventListener("mousedown", onMouseDown);
       document.removeEventListener("keydown", onKeyDown);
     };
-  }, [launchMenuOpen, versionMenuOpen]);
+  }, [launchMenuOpen, versionMenuOpen, powerMenuOpen]);
 
   const handleOpenCreate = (mode: "new" | "clone") => {
     setCreateMode(mode);
@@ -495,6 +504,58 @@ export function TopBar({
               </div>
             )}
           </div>
+
+          {(onRestart || onShutdown) && (
+            <div className="relative" data-menu="power">
+              <button
+                type="button"
+                aria-label="Server power menu"
+                aria-expanded={powerMenuOpen}
+                title="Restart or shut down Codex: Stellaris"
+                onClick={() => setPowerMenuOpen((prev) => !prev)}
+                disabled={busyAction !== null}
+                className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-slate-700 bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-slate-100 disabled:opacity-50"
+              >
+                <Power className="h-3.5 w-3.5" />
+              </button>
+              {powerMenuOpen && (
+                <div
+                  role="menu"
+                  aria-label="Server power menu"
+                  className="absolute right-0 z-30 mt-1 w-44 rounded-md border border-slate-700 bg-slate-900 py-1 shadow-xl"
+                >
+                  {onRestart && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setPowerMenuOpen(false);
+                        void onRestart();
+                      }}
+                      className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-slate-200 hover:bg-slate-800"
+                    >
+                      <RotateCw className="h-3.5 w-3.5 text-cyan-300" />
+                      <span>Restart Codex</span>
+                    </button>
+                  )}
+                  {onShutdown && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setPowerMenuOpen(false);
+                        void onShutdown();
+                      }}
+                      className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-rose-300 hover:bg-slate-800"
+                    >
+                      <Power className="h-3.5 w-3.5 text-rose-400" />
+                      <span>Shut Down Codex</span>
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       </div>
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 import os
 import re
 import subprocess
@@ -22,7 +23,7 @@ from stellaris_codex.api.schemas import (
     StatusResponse,
     TargetGameVersionRequest,
 )
-from stellaris_codex.api.state import CodexState
+from stellaris_codex.api.state import SERVER_INSTANCE_ID, CodexState
 from stellaris_codex.env import STELLARIS_APP_ID
 from stellaris_codex.runtime import system_dll_search
 
@@ -147,3 +148,105 @@ def post_open_steam_workshop(req: OpenSteamWorkshopRequest) -> dict[str, str]:
             detail=f"Failed to launch Steam client for Workshop item {clean_id}: {exc}",
         ) from exc
     return {"status": "opened", "workshop_id": clean_id, "uri": uri}
+
+
+_LOOPBACK_CLIENTS = frozenset({"127.0.0.1", "::1", "::ffff:127.0.0.1", "localhost"})
+
+
+def _require_loopback_client(request: Request) -> None:
+    client = request.client
+    if client is None or not client.host or client.host.lower() not in _LOOPBACK_CLIENTS:
+        raise HTTPException(
+            status_code=403,
+            detail="Shutdown and restart are only allowed from localhost.",
+        )
+
+
+def _schedule_lifecycle_action(fn: Callable[[], None], delay: float = 0.15) -> None:
+    def _runner() -> None:
+        if delay > 0:
+            time.sleep(delay)
+        fn()
+
+    threading.Thread(target=_runner, name="codex-lifecycle", daemon=True).start()
+
+
+def build_restart_command(
+    argv: list[str],
+    *,
+    port: int | None = None,
+    frozen: bool | None = None,
+    module: str = "stellaris_codex",
+) -> list[str]:
+    """Build a command list that restarts this Codex process without opening a duplicate browser tab."""
+    use_frozen = getattr(sys, "frozen", False) if frozen is None else frozen
+    filtered: list[str] = []
+    skip_next = False
+    for arg in argv:
+        if skip_next:
+            skip_next = False
+            continue
+        if arg == "--no-open":
+            continue
+        if port is not None:
+            if arg == "--port":
+                skip_next = True
+                continue
+            if arg.startswith("--port="):
+                continue
+        filtered.append(arg)
+
+    if use_frozen:
+        cmd = [sys.executable, *filtered]
+    else:
+        cmd = [sys.executable, "-m", module, *filtered]
+
+    if port is not None:
+        cmd.extend(["--port", str(port)])
+    cmd.append("--no-open")
+    return cmd
+
+
+@router.post("/api/system/shutdown")
+def post_system_shutdown(
+    request: Request,
+    state: CodexState = Depends(get_codex_state),
+) -> Any:
+    _require_loopback_client(request)
+    if state.is_indexing():
+        raise HTTPException(
+            status_code=409,
+            detail="Indexing is currently in progress. Wait for it to finish before shutting down.",
+        )
+    fn: Callable[[], None] | None = getattr(request.app.state, "shutdown_fn", None)
+    if fn is None:
+        raise HTTPException(
+            status_code=501,
+            detail="Shutdown is not supported in this server mode.",
+        )
+    _schedule_lifecycle_action(fn)
+    return JSONResponse(status_code=202, content={"status": "shutting_down"})
+
+
+@router.post("/api/system/restart")
+def post_system_restart(
+    request: Request,
+    state: CodexState = Depends(get_codex_state),
+) -> Any:
+    _require_loopback_client(request)
+    if state.is_indexing():
+        raise HTTPException(
+            status_code=409,
+            detail="Indexing is currently in progress. Wait for it to finish before restarting.",
+        )
+    fn: Callable[[], None] | None = getattr(request.app.state, "restart_fn", None)
+    if fn is None:
+        raise HTTPException(
+            status_code=501,
+            detail="Restart is not supported in this server mode.",
+        )
+    _schedule_lifecycle_action(fn)
+    return JSONResponse(
+        status_code=202,
+        content={"status": "restarting", "instance_id": SERVER_INSTANCE_ID},
+    )

@@ -46,6 +46,8 @@ vi.mock("../api/client", () => {
       getStatus: vi.fn(),
       getParadoxStatus: vi.fn(),
       reindex: vi.fn(),
+      shutdownServer: vi.fn(),
+      restartServer: vi.fn(),
       listPlaysets: vi.fn(),
       getPlayset: vi.fn(),
       listMods: vi.fn(),
@@ -847,7 +849,7 @@ describe("App smoke tests", () => {
       const dialog = await applyAndAsk();
       fireEvent.click(screen.getByText("Alpha Mod"));
       await waitFor(() => expect(screen.getAllByRole("dialog")).toHaveLength(2));
-      fireEvent.keyDown(window, { key: "Escape" });
+      fireEvent.keyDown(document, { key: "Escape" });
       expect(dialog).not.toBeInTheDocument();
       expect(screen.getAllByRole("dialog")).toHaveLength(1);
     });
@@ -3979,6 +3981,118 @@ describe("Simple/Advanced UI mode", () => {
       const errToast = await screen.findByRole("status");
       expect(errToast).toHaveTextContent("Cannot undo: active playset has changed.");
       expect(api.updatePlayset).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe("Server power menu", () => {
+    it("opens the TopBar power dropdown, closes on Escape, and triggers Restart and Shut Down overlays", async () => {
+      vi.mocked(api.restartServer).mockResolvedValue({ status: "restarting", instance_id: "inst-old" });
+      vi.mocked(api.shutdownServer).mockResolvedValue({ status: "shutting_down" });
+      vi.spyOn(window, "confirm").mockReturnValue(true);
+
+      const { unmount } = render(<App />);
+      const powerBtn = await screen.findByRole("button", { name: "Server power menu" });
+
+      // Open and dismiss with Escape
+      fireEvent.click(powerBtn);
+      expect(screen.getByRole("menu", { name: "Server power menu" })).toBeInTheDocument();
+      fireEvent.keyDown(document, { key: "Escape" });
+      expect(screen.queryByRole("menu", { name: "Server power menu" })).not.toBeInTheDocument();
+
+      // Trigger Restart
+      fireEvent.click(powerBtn);
+      fireEvent.click(screen.getByRole("menuitem", { name: "Restart Codex" }));
+      await waitFor(() => expect(api.restartServer).toHaveBeenCalledTimes(1));
+      expect(await screen.findByText("Restarting Codex: Stellaris…")).toBeInTheDocument();
+      unmount();
+
+      // Trigger Shut Down
+      render(<App />);
+      const powerBtn2 = await screen.findByRole("button", { name: "Server power menu" });
+      fireEvent.click(powerBtn2);
+      fireEvent.click(screen.getByRole("menuitem", { name: "Shut Down Codex" }));
+      await waitFor(() => expect(api.shutdownServer).toHaveBeenCalledTimes(1));
+      expect(await screen.findByText("Codex: Stellaris is shutting down")).toBeInTheDocument();
+    });
+
+    it("never reloads when /api/status keeps returning the same instance_id and hits timeout after 30s", async () => {
+      vi.mocked(api.restartServer).mockResolvedValue({ status: "restarting", instance_id: "inst-old" });
+      const reloadSpy = vi.fn();
+      const origLocation = window.location;
+      Object.defineProperty(window, "location", {
+        configurable: true,
+        value: { ...origLocation, reload: reloadSpy },
+      });
+
+      try {
+        vi.mocked(api.getStatus).mockResolvedValue({ ...makeStatus(), instance_id: "inst-old" });
+        render(<App />);
+        const powerBtn = await screen.findByRole("button", { name: "Server power menu" });
+
+        vi.useFakeTimers();
+        fireEvent.click(powerBtn);
+        fireEvent.click(screen.getByRole("menuitem", { name: "Restart Codex" }));
+        await act(async () => {
+          await Promise.resolve();
+        });
+        expect(screen.getByText("Restarting Codex: Stellaris…")).toBeInTheDocument();
+
+        // Several polls returning the same instance_id must NOT reload
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(2_000);
+        });
+        expect(reloadSpy).not.toHaveBeenCalled();
+
+        // After 30s total, transitions to timeout without reloading
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(29_000);
+        });
+        expect(reloadSpy).not.toHaveBeenCalled();
+        expect(screen.getByText("Restart is taking longer than expected")).toBeInTheDocument();
+      } finally {
+        vi.useRealTimers();
+        Object.defineProperty(window, "location", {
+          configurable: true,
+          value: origLocation,
+        });
+      }
+    });
+
+    it("reloads as soon as /api/status returns a new instance_id even when no poll failed", async () => {
+      vi.mocked(api.restartServer).mockResolvedValue({ status: "restarting", instance_id: "inst-old" });
+      const reloadSpy = vi.fn();
+      const origLocation = window.location;
+      Object.defineProperty(window, "location", {
+        configurable: true,
+        value: { ...origLocation, reload: reloadSpy },
+      });
+
+      try {
+        render(<App />);
+        const powerBtn = await screen.findByRole("button", { name: "Server power menu" });
+
+        // First poll immediately returns a new instance_id without any failed poll
+        vi.mocked(api.getStatus).mockResolvedValueOnce({ ...makeStatus(), instance_id: "inst-new" });
+
+        vi.useFakeTimers();
+        fireEvent.click(powerBtn);
+        fireEvent.click(screen.getByRole("menuitem", { name: "Restart Codex" }));
+        await act(async () => {
+          await Promise.resolve();
+        });
+        expect(screen.getByText("Restarting Codex: Stellaris…")).toBeInTheDocument();
+
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(600);
+        });
+        expect(reloadSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+        Object.defineProperty(window, "location", {
+          configurable: true,
+          value: origLocation,
+        });
+      }
     });
   });
 });
