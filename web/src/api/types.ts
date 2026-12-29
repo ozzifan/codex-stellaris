@@ -1384,6 +1384,23 @@ export interface RecycleBinEntryDto {
   size: number;
 }
 
+export interface VanillaSnapshotSummary {
+  snapshot_id: string;
+  filename: string;
+  game_version: string;
+  raw_version: string;
+  build_id: string | null;
+  mods_compatibility_version: string;
+  captured_at: string;
+  updated_at: string;
+  size: number;
+  text_file_count: number;
+  binary_file_count: number;
+  object_count: number;
+  script_docs_included: boolean;
+  is_current: boolean;
+}
+
 export interface BackupsResponse {
   backup_dir: string;
   default_backup_dir: string;
@@ -1399,6 +1416,13 @@ export interface BackupsResponse {
   total_size: number;
   recycle_bin: RecycleBinEntryDto[];
   recycle_bin_size: number;
+  vanilla_snapshots_dir: string;
+  current_vanilla_snapshot_id: string | null;
+  vanilla_snapshot_capturing: boolean;
+  vanilla_snapshot_status: string | null;
+  vanilla_snapshots: VanillaSnapshotSummary[];
+  vanilla_snapshots_size: number;
+  indexing_in_progress?: boolean;
   previous_backup_dir?: string;
 }
 

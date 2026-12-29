@@ -40,6 +40,7 @@ This is a beta, so please read the safety notes below before you click **Apply t
 - **Multi-Patch Mod Builder & Deployer:** Create multiple independent local patch mods (`codex_patches/`) backed by a local Git repository, resolve conflicts in 1 click or via side-by-side manual merge, and deploy safely into your Stellaris `mod/` directory.
 - **Validate & What-If Sandbox:** Audit active playsets for health issues (including `error.log` mod attribution and optional `.mod` dependency hints), triage disabled mods with `.mod` + cached Steam confirmation signals, run on-demand **Script Impact** static breakage analysis across active mod overrides, dismiss known Baseline Health or Script Impact findings with evidence-bound **Ignore** / **Show Ignored** triage (respected read-only by `--validate --strict`), and simulate load-order changes in a strictly read-only What-If sandbox.
 - **English Encyclopedia (Catalog) & Pop-Out Tech Whiteboard:** Browse load-order-resolved game objects across 10 curated categories plus generic folders with resolved English tooltips, on-demand stat/modifier parsing, 1-click **Send to Patch**, and a dedicated pop-out **Tech Whiteboard** (`/?view=tech-whiteboard`) for dragging technologies across Tier columns and rewiring prerequisites into patch mods.
+- **Automatic Vanilla Version Snapshots (`vanilla_snapshots/`):** After startup or **Re-index**, Codex captures a compact (~20 MB) self-contained `.zip` snapshot of the installed *Stellaris* build in `<data_root>/vanilla_snapshots/` in the background (without reading binary textures/audio or blocking the UI). View captured versions, `script_documentation` status, and delete older builds inside the **Backups…** window; the currently installed build is kept automatically.
 - **Zero-Node End-User Runtime:** Ships with a pre-built production web UI in `stellaris_codex/static/` so Python-only users can run the app without Node.js.
 
 ---
@@ -210,7 +211,7 @@ python -m stellaris_codex
 | `--game-dir` | auto | Override the Stellaris game installation directory |
 | `--user-dir` | auto | Override the Paradox Interactive Stellaris user data directory |
 | `--workshop-dir` | auto | Override the Steam Workshop `281990` content directory |
-| `--data-root` | see below | Directory where Codex stores `playsets/`, `mod_records.json` (plus `mod_records.json.lock`), `campaign_records.json`, `backups/`, `backup_settings.json`, and `.stellariscodex_cache/` |
+| `--data-root` | see below | Directory where Codex stores `playsets/`, `mod_records.json` (plus `mod_records.json.lock`), `campaign_records.json`, `backups/`, `vanilla_snapshots/`, `backup_settings.json`, and `.stellariscodex_cache/` |
 | `--target-version` | `auto` | Override target Stellaris compatibility version (e.g. `4.6` or `auto`) |
 
 The Windows system-tray launcher (`Codex Stellaris.exe`) only accepts `--smoke` for isolated verification and does not expose `--host` or `--allow-host`.
@@ -236,7 +237,7 @@ Codex keeps its backups in one folder, `backups` inside the data folder by defau
 - **Back up now:** makes a `<UTC time>_manual` folder with the same contents. Codex never deletes these. The window shows each backup's size.
 - **Recycle bin:** deleting a playset first copies it, with its history and triage file, to `recycle-bin/` in the backup folder. If that copy fails, the playset is not deleted. Remove entries with **Delete forever** or **Empty recycle bin**.
 - **Choosing another folder:** type or paste a full path in the Backups window. Codex refuses folders inside your Stellaris user folder or its own `playsets` folder, checks that it can write there, and saves the choice in `backup_settings.json` in the data folder. Earlier backups are not moved. Workshop sync's own backups stay in `backups/workshop_sync/` in the data folder.
-- **Not backed up:** `codex_patches/`, the cache, and logs.
+- **Not backed up:** `codex_patches/`, `vanilla_snapshots/`, the cache, and logs.
 
 To restore, close Codex, the Paradox Launcher and Stellaris first. Every backup folder has a `README.txt` with these steps:
 

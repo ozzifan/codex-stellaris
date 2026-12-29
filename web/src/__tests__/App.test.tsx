@@ -4094,6 +4094,12 @@ describe("Simple/Advanced UI mode", () => {
         total_size: 0,
         recycle_bin: [],
         recycle_bin_size: 0,
+        vanilla_snapshots_dir: "/data/vanilla_snapshots",
+        current_vanilla_snapshot_id: null,
+        vanilla_snapshot_capturing: false,
+        vanilla_snapshot_status: null,
+        vanilla_snapshots: [],
+        vanilla_snapshots_size: 0,
       });
       render(<App />);
       fireEvent.click(await screen.findByRole("button", { name: "Server power menu" }));

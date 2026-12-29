@@ -192,6 +192,13 @@ def _parse_file_objects(raw: bytes, relpath: str) -> tuple[tuple[ObjectDef, ...]
     return (), []
 
 
+def parse_manifest_file_objects(
+    raw: bytes, relpath: str
+) -> tuple[tuple[ObjectDef, ...], list[str]]:
+    """Public wrapper around `_parse_file_objects` for offline/snapshot callers."""
+    return _parse_file_objects(raw, relpath)
+
+
 def build_or_load_layer_manifest(
     cache_dir: Path,
     layer_key: str,

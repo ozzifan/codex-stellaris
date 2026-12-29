@@ -15,7 +15,9 @@ from stellaris_codex import backups
 from stellaris_codex.api.deps import get_codex_state
 from stellaris_codex.api.routers.system import _LOOPBACK_CLIENTS
 from stellaris_codex.api.state import CodexState
+from stellaris_codex.env import read_game_version
 from stellaris_codex.runtime import system_dll_search
+from stellaris_codex.vanilla_snapshots import derive_snapshot_id, validate_snapshot_key
 
 router = APIRouter()
 
@@ -34,6 +36,19 @@ def _current(state: CodexState) -> tuple[dict[str, Any], Path, str | None]:
     return settings, backup_dir, notice
 
 
+def _is_vanilla_snapshot_capturing(state: CodexState) -> bool:
+    thread = getattr(state, "_vanilla_snapshot_thread", None)
+    return state.vanilla_snapshot_store.is_capturing() or bool(
+        thread is not None and thread.is_alive()
+    )
+
+
+def _current_vanilla_snapshot_id(state: CodexState) -> str | None:
+    if state.paths is None or state.paths.game_dir is None or not state.paths.game_dir.is_dir():
+        return None
+    return derive_snapshot_id(read_game_version(state.paths.game_dir))
+
+
 def backups_payload(state: CodexState) -> dict[str, Any]:
     settings, backup_dir, notice = _current(state)
     listed = backups.list_backups(backup_dir)
@@ -41,6 +56,8 @@ def backups_payload(state: CodexState) -> dict[str, Any]:
     default = backups.default_backup_dir(state.data_root)
     record = settings.get("first_run_backup")
     chosen = settings.get("backup_dir")
+    current_id = _current_vanilla_snapshot_id(state)
+    snapshots = state.vanilla_snapshot_store.list_vanilla_snapshots(current_snapshot_id=current_id)
     return {
         "backup_dir": str(backup_dir),
         "default_backup_dir": str(default),
@@ -57,6 +74,13 @@ def backups_payload(state: CodexState) -> dict[str, Any]:
         "total_size": sum(b["size"] for b in listed),
         "recycle_bin": recycle,
         "recycle_bin_size": sum(e["size"] for e in recycle),
+        "vanilla_snapshots_dir": str(state.vanilla_snapshot_store.snapshots_dir),
+        "current_vanilla_snapshot_id": current_id,
+        "vanilla_snapshot_capturing": _is_vanilla_snapshot_capturing(state),
+        "vanilla_snapshot_status": state.vanilla_snapshot_store.last_status,
+        "vanilla_snapshots": snapshots,
+        "vanilla_snapshots_size": sum(int(s["size"]) for s in snapshots),
+        "indexing_in_progress": state.is_indexing(),
     }
 
 
@@ -171,3 +195,39 @@ def empty_recycle_bin(state: CodexState = Depends(get_codex_state)) -> dict[str,
     except (OSError, backups.BackupError) as exc:
         raise HTTPException(status_code=500, detail=f"Could not empty the recycle bin: {exc}") from exc
     return {"deleted_count": count, **backups_payload(state)}
+
+
+@router.delete("/api/backups/vanilla-snapshots/{snapshot_id}")
+def delete_vanilla_snapshot_entry(
+    snapshot_id: str, state: CodexState = Depends(get_codex_state)
+) -> dict[str, Any]:
+    _require_writable(state)
+    try:
+        valid_id = validate_snapshot_key(snapshot_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    current_id = _current_vanilla_snapshot_id(state)
+    if valid_id == current_id:
+        raise HTTPException(
+            status_code=409,
+            detail="The snapshot for the currently installed Stellaris version is kept automatically and cannot be deleted.",
+        )
+    if _is_vanilla_snapshot_capturing(state):
+        raise HTTPException(
+            status_code=409,
+            detail="A vanilla snapshot capture is currently in progress. Wait for it to finish and try again.",
+        )
+    try:
+        state.vanilla_snapshot_store.delete_snapshot(valid_id)
+    except RuntimeError as exc:
+        if str(exc) == "already_capturing":
+            raise HTTPException(
+                status_code=409,
+                detail="A vanilla snapshot capture is currently in progress. Wait for it to finish and try again.",
+            ) from exc
+        raise
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=f"Vanilla snapshot not found: {valid_id}") from exc
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    return backups_payload(state)
