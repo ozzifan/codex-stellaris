@@ -20,19 +20,21 @@ Build the **`Error Log`** sub-tab inside **Validate** (`Advanced` mode only; **S
 3. **Create** `web/src/components/validate/ErrorLogPanel.tsx`
 4. **Modify** `web/src/components/validate/BaselineAuditPanel.tsx`
 5. **Modify** `web/src/views/ValidateView.tsx`
-6. **Create** `web/src/__tests__/ErrorLogPanel.test.tsx` (and check Simple-mode hiding in existing tests if applicable)
-7. **Minor Phase 2 polish:** `stellaris_codex/api/routers/validate.py` and `tests/test_error_log_diff.py`
-8. **Modify docs:** `README.md`, `ARCHITECTURE.md`, `CHANGELOG.md`
+6. **Create** `web/src/__tests__/ErrorLogPanel.test.tsx` (and update wholesale `vi.mock("../api/client")` stubs in `App.test.tsx` and any `ValidateView` test files such as `ConflictTriage`, `ModRecords`, `Views`, `ScriptDocPanel` that mount `ValidateView`)
+7. **Backend test completion:** `tests/test_error_log_diff.py`
+8. **Modify docs:** `README.md` (`Validate & What-If Sandbox`, line ~244 restore note, line ~282 module tree), `ARCHITECTURE.md` (consumer list + line ~37 frontend list), `CHANGELOG.md`
 9. **Rebuild & commit:** `stellaris_codex/static/`
 
 ---
 
 ## Step-by-Step Implementation
 
-### Step 1: Tiny Phase 2 Polish
+### Step 1: Complete Phase 2 Backend Test Coverage
 
-1. `stellaris_codex/api/routers/validate.py`: inside `pin_error_log_baseline`, assign `state.error_log_cache = new_cache` **after** `state.error_baseline_store.save_pinned(...)` succeeds so state is not mutated on a failed pin write.
-2. `tests/test_error_log_diff.py`: add a direct `POST /api/saves/resume` assertion (mocking `subprocess.Popen`) verifying `last_run` capture runs before `dlc_load.json` is written.
+1. `tests/test_error_log_diff.py`:
+   - Add a direct `POST /api/saves/resume` test (with a self-contained minimal `.sav` zip fixture inside `test_error_log_diff.py` and mocked `subprocess.Popen`) that writes a **fresh** `error.log` with a distinct signature count newer than `dlc_load.json`, calls resume, and asserts the stored `last_run` slot's `log_mtime_ns` and `unique_signatures` updated to match it (proving capture happened before `apply_playset_to_paradox` rewrote `dlc_load.json`).
+   - Verify `save_last_run` raising `OSError` and `ErrorBaselineSchemaError` never aborts `POST /api/playsets/{slug}/apply` or `POST /api/saves/resume` (HTTP 200).
+   - Add equal-count sort-tiebreaker assertions for `mod_groups`, `entries`, `knock_on_entries`, and `overridden_entries` (`registry_id` / `signature_hash` tiebreakers).
 
 ### Step 2: Frontend Types & API Client
 
@@ -99,7 +101,7 @@ UI & Behavior:
    - Loading spinner (initial fetch).
    - Error banner if `error` is set.
    - `!report.log_available`: informative card explaining `<user_dir>/logs/error.log` was not found and suggesting launching *Stellaris* once.
-   - `compare_mode !== "all"` and `active_new_unique === 0 && knock_on_new_unique === 0`: emerald clean card (`"No new errors since <Last Run / Pinned Baseline>"`, noting how many unchanged baseline errors and noise lines were hidden, with one-click **`Show Unchanged`** button).
+   - `compare_mode !== "all"` and `active_new_unique === 0 && knock_on_new_unique === 0` **and `!showUnchanged && focusedModId == null`**: emerald clean card (`"No new errors since <Last Run / Pinned Baseline>"`, noting how many unchanged baseline errors and noise lines were hidden, with one-click **`Show Unchanged`** button). *(Crucial: yields when `showUnchanged` is on or a `focusedModId` jump target is active so jumping to a `0 new` mod card never lands on the clean card.)*
 6. **Three Result Sections (200-entry DOM cap per mod/section with inline `Show all N entries` expander):**
    1. **Active Mod Errors:** Expandable cards per mod (`mod_groups` filtered by search and `new_unique > 0 || showUnchanged || group.registry_id === focusedModId`). Displays mod name (opens Mod Inspector drawer), load-order `#`, `{new_unique} new` + `({unchanged_unique} unchanged)` chips, and inline **`Inspect`** + **`Disable`** buttons (`onDisableMod` with `enabledModIds` check). Inside each card: compact monospace rows with `relpath:first_line` (or `(no file path)`), `New` badge (when `showUnchanged`), `Fuzzy` badge (when `matched_via_fuzzy`), multi-line-preserving error message (`whitespace-pre-wrap break-words`), and `×{occurrences}` count badge.
       - When `focusedModId` matches a card, auto-expand it and scroll it into view via a ref effect (calling `onClearFocusedMod` only when the user clicks Back or clears search/nav).
@@ -113,42 +115,52 @@ UI & Behavior:
    - Add optional prop `onJumpToErrorLog?: (registryId: string) => void`.
    - On `AuditFinding` cards with `finding.code === "engine_log_errors"` and `finding.registry_ids.length > 0` and `onJumpToErrorLog` provided, render a **`View in Error Log`** button (styled consistently with `Open Patch Builder` / `View Conflicts`).
 2. **`web/src/views/ValidateView.tsx`:**
-   - Extend `ValidateSubTab` (`ValidateView.tsx:37`) to `"baseline" | "error-log" | "triage" | "whatif" | "script-impact" | "script-docs"`.
+   - Extend `ValidateSubTab` (`ValidateView.tsx:38`) to `"baseline" | "error-log" | "triage" | "whatif" | "script-impact" | "script-docs"`.
+   - Wrap sub-tab switching so switching via `setSubTab(next)` clears `cameFromBaseline` and `focusedErrorModId` whenever `next !== "error-log"`.
    - Add state:
      - `errorLogReport`, `errorLogLoading`, `errorLogError`, `errorLogCompareMode` (`"auto"`), `errorLogPinning`, `errorLogShowUnchanged` (`false`), `focusedErrorModId` (`null`), `cameFromBaseline` (`false`)
      - `errorLogReqSeqRef = useRef(0)` for stale-response guarding.
    - Fetch `api.getErrorLogReport(compareMode)` on `ValidateView` mount, whenever `activePlayset?.slug` or `indexEpoch` changes, when `compareMode` changes, after an inline `Disable` succeeds inside `ErrorLogPanel`, and on manual `Refresh` (which also calls `onRefreshBaseline()`).
-   - If the requested explicit `compareMode` (`"last_run"` or `"pinned"`) returns HTTP `404` (e.g., after switching playsets), gracefully fall back to `"auto"`.
-   - Insert the **`Error Log`** sub-tab button immediately right of **`Baseline Health`**, with badge driven by `errorLogReport?.summary` (when loaded) or `baselineReport?.error_log_summary`:
+   - **Pin / Clear Pin handlers:**
+     - `handlePinCurrentLog`: calls `api.pinErrorLogBaseline()`, bumps `errorLogReqSeqRef`, sets `errorLogReport` from response, sets `errorLogCompareMode("pinned")`, and calls `onRefreshBaseline()`.
+     - `handleClearPin`: calls `api.clearErrorLogPin()`, bumps `errorLogReqSeqRef`, sets `errorLogReport` from response, sets `errorLogCompareMode("auto")`, and calls `onRefreshBaseline()`.
+   - If the requested explicit `compareMode` (`"last_run"` or `"pinned"`) returns HTTP `404` (e.g., after switching playsets), gracefully reset `errorLogCompareMode` to `"auto"` and re-fetch `"auto"`.
+   - Insert the **`Error Log`** sub-tab button immediately right of **`Baseline Health`**, with badge driven by `baselineReport?.error_log_summary` (falling back to `errorLogReport?.summary` only when `errorLogReport.compare_mode` matches the auto-resolved baseline mode, so switching to **`Show All`** never turns the badge amber `"51 new"`):
      - If baseline exists and `active_new_unique > 0`: amber pill `{N} new`
      - If baseline exists and `active_new_unique === 0`: emerald/neutral pill `0 new`
      - If no baseline and `log_available`: slate pill `{total}`
    - `handleJumpToErrorLog(registryId: string)`:
      - Sets `cameFromBaseline = true`, `focusedErrorModId = registryId`.
      - Checks if the matching `mod_group` in `errorLogReport` has `new_unique === 0`; if so, auto-sets `errorLogShowUnchanged = true` so the target card is visible.
-     - Switches `subTab = "error-log"`.
-   - Confirm **Simple** mode continues hiding the entire **Validate** tab (no changes needed to `App.tsx` / `TopBar.tsx`, verified by test).
+     - Calls **`setSubTab("error-log")`** (not `setLocalSubTab`, because `App.tsx` controls the sub-tab).
+   - Confirm **Simple** mode continues hiding the entire **Validate** tab (no changes needed to `App.tsx` / `TopBar.tsx`).
 
 ### Step 5: Frontend Tests (`web/src/__tests__/ErrorLogPanel.test.tsx`)
 
 Cover:
-- Rendering all three buckets (Active Mod Errors, Knock-On, Already Overridden collapsed by default).
-- Compare mode switching (`Last Run` / `Pinned Baseline` / `Show All`) and disabled states when slots are missing.
-- `Pin Current Log` / `Update Pin` / `Clear Pin` callbacks.
-- `Show Unchanged` toggle and clean emerald state when `0` new errors.
-- Staleness warning banner, fuzzy-match badge, and 200-entry DOM cap expander.
-- Inline `Disable` button callback.
-- `BaselineAuditPanel` `View in Error Log` button + `ValidateView` jump auto-enabling `Show Unchanged` for a `0 new` mod + `← Back to Baseline Health` return navigation.
-- Simple mode hides Validate / Error Log tab (sanity check in existing/new test).
+- Update existing wholesale `vi.mock("../api/client")` stubs (`App.test.tsx`, plus any of `ConflictTriage`, `ModRecords`, `Views`, `ScriptDocPanel` that mount `ValidateView`) to include `getErrorLogReport: vi.fn().mockResolvedValue(...)` so existing tests stay clean without `TypeError`.
+- In `web/src/__tests__/ErrorLogPanel.test.tsx` (stubbing `getErrorLogReport`, `pinErrorLogBaseline`, `clearErrorLogPin`, and polyfilling `Element.prototype.scrollIntoView` in the test):
+  - Rendering all three buckets (Active Mod Errors, Knock-On, Already Overridden collapsed by default).
+  - Compare mode switching (`Last Run` / `Pinned Baseline` / `Show All`) and disabled states when slots are missing.
+  - `Pin Current Log` / `Update Pin` / `Clear Pin` update `errorLogCompareMode` (`"pinned"` / `"auto"`) and call `onRefreshBaseline()`.
+  - `Show Unchanged` toggle and clean emerald state when `0` new errors.
+  - `log_available=false` informative card.
+  - Staleness warning banner, fuzzy-match badge, and 200-entry DOM cap expander.
+  - Inline `Disable` resolving `{ ok: true }` triggers refetch of `getErrorLogReport`.
+  - `ApiError(404)` on explicit `last_run`/`pinned` falls back to `"auto"` and triggers a second fetch.
+  - All three tab badge states (`{N} new` amber, `0 new` emerald, `{total}` slate when no baseline), verifying `Show All` does not turn the badge amber `"{total} new"`.
+  - Stale-response request-sequence guard (out-of-order response ignored).
+  - `BaselineAuditPanel` `View in Error Log` button + `ValidateView` jump on an **all-`0 new`** report auto-enabling `Show Unchanged`, yielding the clean card, expanding the focused card, and `← Back to Baseline Health` clearing state.
 
 ### Step 6: Documentation Updates & Rebuilt Static Bundle
 
 1. **`CHANGELOG.md`:** Update/expand `## [Unreleased]` entry to describe the complete **"What Broke" `error.log` diff & attribution** feature (silent auto-capture on Apply/Launch/Resume, optional pinned baseline, `Error Log` sub-tab, `Baseline Health` Option A integration, and `.error_baselines/` sidecars).
 2. **`README.md`:**
    - Update **Validate & What-If Sandbox** (note `playsets/.error_baselines/<slug>.json` as a Validate write, document the `Error Log` sub-tab and `Last Run` / `Pinned Baseline` workflow, and note health-score impact when a baseline exists and new errors appear).
-   - Update **Where Codex Keeps Its Data** / **Safety Notes** if sidecar folders are enumerated.
-3. **`ARCHITECTURE.md`:** Mention `playsets/.error_baselines/<slug>.json` alongside `.triage/` and `validate/error_log.py` under Consumers.
-4. Note for maintainers in the final summary (not as a code blocker): the manual live smoke-check checklist on a copied user folder (`docs/review-process.md`) remains available for verifying real Paradox Launcher `dlc_load.json` mtime behavior and real `error.log` formatting.
+   - Update restore-by-hand note (`README.md:244`) to mention `.error_baselines/<name>.json` alongside `.snapshots/<name>/` and `.triage/<name>.json`.
+   - Update module tree (`README.md:282`) to include `error_log.py` under `validate/`.
+3. **`ARCHITECTURE.md`:** Mention `playsets/.error_baselines/<slug>.json` alongside `.triage/` and `validate/error_log.py` under Consumers, and add `ErrorLogPanel.tsx` to the frontend component list (`ARCHITECTURE.md:37`).
+4. Live smoke check (spec §5, `docs/review-process.md`): deferred to the maintainer post-merge against a copied Stellaris user folder (cannot be executed inside headless CI/test runs without a live Paradox Launcher & game install).
 
 ---
 
