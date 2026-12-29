@@ -190,7 +190,8 @@ def test_wal_database_copy_includes_committed_rows_and_keeps_source(tmp_path: Pa
 
 
 def test_readonly_uri_handles_odd_characters(tmp_path: Path) -> None:
-    odd = tmp_path / "we?ird #folder 100%"
+    # "?" can't be in a Windows folder name; "#", "%" and spaces can, and all would break a raw URI.
+    odd = tmp_path / ("odd #folder 100%" if sys.platform == "win32" else "we?ird #folder 100%")
     odd.mkdir()
     with closing(sqlite3.connect(odd / "launcher-v2.sqlite")) as con:
         con.execute("CREATE TABLE t (x)")
