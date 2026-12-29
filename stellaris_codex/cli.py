@@ -19,6 +19,7 @@ import uvicorn
 from stellaris_codex.api.app import CodexState, create_app
 from stellaris_codex.api.routers.system import build_restart_command
 from stellaris_codex.api.state_helpers import normalize_target_game_version
+from stellaris_codex.backups import run_first_run_backup
 from stellaris_codex.env import discover_paths, legacy_data_warning, resolve_data_root
 from stellaris_codex.model.types import StellarisPaths
 from stellaris_codex.validate.baseline import audit_baseline, overlay_baseline_triage
@@ -370,6 +371,12 @@ def _run_cli(args: argparse.Namespace, paths) -> int:
     except OSError as exc:
         print(f"Error: cannot use the data folder {args.data_root}: {exc}", file=sys.stderr)
         return 1
+
+    first_backup = run_first_run_backup(data_root=args.data_root, user_dir=paths.user_dir)
+    if first_backup["status"] == "made":
+        print(f"[codex] Made a first backup of your launcher files and playsets in {first_backup['path']}")
+    elif first_backup["status"] == "failed":
+        print(f"[codex] WARNING: Could not make the first backup: {first_backup.get('error')}", file=sys.stderr)
 
     app = create_app(
         paths=paths,

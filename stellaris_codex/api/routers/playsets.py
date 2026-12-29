@@ -5,11 +5,13 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass
 import logging
 from pathlib import Path
+import shutil
 import time
 from typing import Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
 
+from stellaris_codex import backups
 from stellaris_codex.api.deps import (
     _utc_now_iso,
     _validate_slug_or_400,
@@ -453,23 +455,59 @@ def update_playset(
         }
 
 
+def _recycle_before_delete(state: CodexState, slug: str) -> str | None:
+    """Copy a playset into the recycle bin before it is deleted. Returns the entry's folder.
+
+    Raises 500, before anything is deleted, if the copy fails. Read-only mode refuses the delete
+    itself afterwards, so nothing is copied there.
+    """
+    if state.read_only:
+        return None
+    try:
+        ps = state.store.get_playset(slug)
+        name, mod_count = ps.name, sum(1 for item in ps.items if item.type == "mod")
+    except Exception:  # a damaged file is still worth keeping
+        name, mod_count = slug, 0
+    settings = backups.load_settings(state.data_root)
+    user_dir = state.paths.user_dir if state.paths is not None else None
+    backup_dir, _notice = backups.resolve_backup_dir(state.data_root, settings, user_dir)
+    try:
+        entry = backups.recycle_playset(
+            playsets_dir=state.playsets_dir,
+            slug=slug,
+            backup_dir=backup_dir,
+            name=name,
+            mod_count=mod_count,
+        )
+    except (OSError, backups.BackupError) as exc:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Could not move playset '{slug}' to the recycle bin, so it was not deleted: {exc}",
+        ) from exc
+    return entry["path"]
+
+
 @router.delete("/api/playsets/{slug}")
 def delete_playset(slug: str, state: CodexState = Depends(get_codex_state)) -> dict[str, Any]:
     with state._lock:
         valid = _validate_slug_or_400(slug)
         if not (state.playsets_dir / f"{valid}.json").is_file():
             raise HTTPException(status_code=404, detail=f"Playset not found: {valid}")
+        recycled = _recycle_before_delete(state, valid)
         # Remove the triage sidecar first: if that fails, nothing has been deleted yet and the
         # request can simply be retried. Deleting the playset first would leave it gone, the
         # active slug stale and an orphaned sidecar that a new playset with this slug would inherit.
         try:
             state.triage_store.delete_triage(valid)
         except OSError as exc:
+            if recycled is not None:  # nothing was deleted, so the recycle-bin copy isn't needed
+                shutil.rmtree(recycled, ignore_errors=True)
             status = 403 if state.triage_store.read_only else 500
             raise HTTPException(
                 status_code=status,
                 detail=f"Could not remove the triage data for playset '{valid}', so it was not deleted: {exc}",
             ) from exc
+        # From here on, keep the recycle-bin copy even if a step fails: it may be all that is left.
         if not state.store.delete_playset(valid):
             raise HTTPException(status_code=404, detail=f"Playset not found: {valid}")
         if state.active_slug == valid:
@@ -477,7 +515,7 @@ def delete_playset(slug: str, state: CodexState = Depends(get_codex_state)) -> d
             next_slug = remaining[0].slug if remaining else None
             state._save_active_slug(next_slug)
             state.resolve_active()
-        return {"deleted": valid, "active_slug": state.active_slug}
+        return {"deleted": valid, "active_slug": state.active_slug, "recycled": recycled}
 
 
 @router.post("/api/playsets/{slug}/activate")

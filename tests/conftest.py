@@ -17,3 +17,16 @@ def _isolate_from_developer_config(monkeypatch: pytest.MonkeyPatch) -> None:
         "_load_config",
         lambda path, errors, data_root=None: load_config(path, errors) if path is not None else {},
     )
+
+
+@pytest.fixture(autouse=True)
+def _no_first_run_backup_from_entry_points(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The CLI and tray make a real first-run backup in the data folder, which for many tests is the
+    repository checkout. Tests of that backup call `stellaris_codex.backups` directly instead."""
+    from stellaris_codex import cli, tray
+
+    def _skip(**_kwargs):
+        return {"status": "skipped-in-tests", "path": None}
+
+    monkeypatch.setattr(cli, "run_first_run_backup", _skip)
+    monkeypatch.setattr(tray, "run_first_run_backup", _skip)

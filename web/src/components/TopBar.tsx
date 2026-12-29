@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   AlertTriangle,
+  Archive,
   Copy,
   Download,
   History,
@@ -16,6 +18,7 @@ import {
 import type { ParadoxStatus, PlaysetSummary, StatusResponse } from "../api/types";
 import type { UiMode } from "../App";
 import { conflictCounts } from "../utils/conflictCounts";
+import { BackupsModal } from "./BackupsModal";
 import { ModalShell } from "./ModalShell";
 
 const PARADOX_IDLE: ParadoxStatus = {
@@ -79,6 +82,7 @@ export function TopBar({
   const [launchMenuOpen, setLaunchMenuOpen] = useState(false);
   const [versionMenuOpen, setVersionMenuOpen] = useState(false);
   const [powerMenuOpen, setPowerMenuOpen] = useState(false);
+  const [backupsOpen, setBackupsOpen] = useState(false);
   const [customVersionInput, setCustomVersionInput] = useState("");
 
   useEffect(() => {
@@ -511,7 +515,7 @@ export function TopBar({
                 type="button"
                 aria-label="Server power menu"
                 aria-expanded={powerMenuOpen}
-                title="Restart or shut down Codex: Stellaris"
+                title="Backups, restart or shut down Codex: Stellaris"
                 onClick={() => setPowerMenuOpen((prev) => !prev)}
                 disabled={busyAction !== null}
                 className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-slate-700 bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-slate-100 disabled:opacity-50"
@@ -524,6 +528,18 @@ export function TopBar({
                   aria-label="Server power menu"
                   className="absolute right-0 z-30 mt-1 w-44 rounded-md border border-slate-700 bg-slate-900 py-1 shadow-xl"
                 >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setPowerMenuOpen(false);
+                      setBackupsOpen(true);
+                    }}
+                    className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-slate-200 hover:bg-slate-800"
+                  >
+                    <Archive className="h-3.5 w-3.5 text-cyan-300" />
+                    <span>Backups…</span>
+                  </button>
                   {onRestart && (
                     <button
                       type="button"
@@ -647,6 +663,8 @@ export function TopBar({
           </form>
         </ModalShell>
       )}
+      {/* Portalled: the header's backdrop blur would otherwise pin a fixed overlay to the header. */}
+      {backupsOpen && createPortal(<BackupsModal onClose={() => setBackupsOpen(false)} />, document.body)}
     </header>
   );
 }
