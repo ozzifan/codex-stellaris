@@ -132,3 +132,17 @@ characters, and the release check refuses them.
 [*]Mods that add their own random name lists no longer cause false "Vanilla wins" warnings. The first start after updating takes longer while the index rebuilds.
 [/list]
 ```
+
+## [0.1.0-beta.9]
+
+```text
+[b]0.1.0-beta.9[/b]
+[list]
+[*]New power button in the top bar: [b]Restart Codex[/b] or [b]Shut Down Codex[/b] without closing a window or using the tray icon.
+[*]Disabled-mod triage: click a card to open the mod's details, and turn mods back on with [b]Enable[/b] or [b]Enable Selected[/b], with Undo.
+[*]Workshop mods you have unsubscribed from no longer stay stuck as "Mod files missing on disk".
+[*]Planet class changes from different mods are now told apart correctly. The first start after updating takes longer while the index rebuilds, and you may need to accept a few planet class conflicts again.
+[*]Fewer false alarms in Script Docs and Script Impact.
+[*]Many smaller fixes.
+[/list]
+```
