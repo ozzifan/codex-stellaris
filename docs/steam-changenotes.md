@@ -155,5 +155,6 @@ characters, and the release check refuses them.
 [*]Codex now makes a first backup of your launcher files, mod list files and playsets the first time it starts.
 [*]New [b]Backups[/b] window in the power menu: [b]Back up now[/b], see your backups, or choose where they go.
 [*]Deleted playsets go to a recycle bin instead of being lost.
+[*]Fixed: Codex no longer fails to start when the Paradox launcher's database file is damaged. It tells you about the file instead.
 [/list]
 ```

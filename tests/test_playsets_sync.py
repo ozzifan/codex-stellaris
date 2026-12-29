@@ -7,6 +7,7 @@ import pytest
 from stellaris_codex.model.types import ModDescriptor, Playset, PlaysetItem
 from stellaris_codex.playsets.paradox_sync import (
     ParadoxRunningError,
+    LauncherDatabaseError,
     SchemaMismatchError,
     apply_playset_to_paradox,
     find_launcher_playset,
@@ -245,8 +246,9 @@ def test_failed_commit_puts_dlc_load_back(tmp_path: Path, monkeypatch, previous:
     try:
         reader.execute("BEGIN")
         reader.execute("SELECT * FROM playsets").fetchall()
-        with pytest.raises(sqlite3.OperationalError, match="locked"):
+        with pytest.raises(LauncherDatabaseError, match="locked") as info:
             apply_playset_to_paradox(ps, tmp_path, force_check_processes=False)
+        assert isinstance(info.value.__cause__, sqlite3.OperationalError)
         assert (dlc_path.read_bytes() if dlc_path.exists() else None) == previous
         assert reader.execute("SELECT id, name, isActive FROM playsets").fetchall() == [("p1", "Old", 1)]
     finally:

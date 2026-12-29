@@ -1,5 +1,6 @@
 from stellaris_codex.playsets.paradox_sync import (
     ParadoxRunningError,
+    LauncherDatabaseError,
     SchemaMismatchError,
     apply_playset_to_paradox,
     find_launcher_playset,
@@ -15,6 +16,7 @@ from stellaris_codex.playsets.store import PlaysetStore, validate_slug
 __all__ = [
     "ParadoxRunningError",
     "PlaysetStore",
+    "LauncherDatabaseError",
     "SchemaMismatchError",
     "SteamWorkshopClient",
     "apply_playset_to_paradox",

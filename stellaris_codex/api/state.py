@@ -38,6 +38,7 @@ from stellaris_codex.patch.staleness import (
 from stellaris_codex.patch.workspace import PatchWorkspace
 from stellaris_codex.playsets.mod_records import ModRecordStore
 from stellaris_codex.playsets.paradox_sync import (
+    LauncherDatabaseError,
     SchemaMismatchError,
     has_unapplied_changes,
     import_from_dlc_load,
@@ -157,6 +158,7 @@ class CodexState:
         self._refresh_descriptors()
         self._load_acf_times()
         self._unreadable_files: list[Path] = []
+        self._startup_warnings: list[str] = []
         self._init_active_playset()
         if target_game_version is not None:
             self._save_ui_state()
@@ -383,6 +385,13 @@ class CodexState:
             imported: Playset | None = None
             try:
                 imported = import_from_sqlite(self.paths.user_dir)
+            except LauncherDatabaseError as exc:
+                # A damaged launcher database must not stop Codex from starting: fall back to dlc_load.json.
+                logger.warning("Could not import the launcher playset: %s", exc)
+                self._startup_warnings.append(
+                    f"Your first playset was not imported from the Paradox Launcher. {exc}"
+                )
+                imported = None
             except (FileNotFoundError, ValueError, SchemaMismatchError, OSError):
                 imported = None
 
@@ -841,6 +850,7 @@ class CodexState:
             *world_index.parse_warnings,
             *triage_warnings,
             *self.paths.errors,
+            *self._startup_warnings,
             *(f"Skipped unreadable file {path}; it was left as it is." for path in unreadable),
         ]:
             if w not in seen_w:
