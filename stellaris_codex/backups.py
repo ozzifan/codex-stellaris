@@ -387,10 +387,10 @@ A Codex playset:
      data folder. Keep the same file name: the name is also stored inside the
      file, and a renamed file will not load correctly.
   2. Only do this if no playset with that name is there now.
-  3. If you want its history and conflict decisions too, also copy
-     codex/playsets/.snapshots/<name>/ and codex/playsets/.triage/<name>.json
-     to the same places. Codex gives a triage file to whichever playset has
-     that name.
+  3. If you want its history, conflict decisions and error baselines too, also copy
+     codex/playsets/.snapshots/<name>/, codex/playsets/.triage/<name>.json and
+     codex/playsets/.error_baselines/<name>.json to the same places. Codex gives
+     a triage or error baseline file to whichever playset has that name.
 """
 
 
@@ -641,6 +641,10 @@ def recycle_playset(
         if triage.is_file():
             (dst / ".triage").mkdir()
             shutil.copy2(triage, dst / ".triage" / triage.name)
+        err_baseline = playsets_dir / ".error_baselines" / f"{slug}.json"
+        if err_baseline.is_file():
+            (dst / ".error_baselines").mkdir()
+            shutil.copy2(err_baseline, dst / ".error_baselines" / err_baseline.name)
         atomic_write_json(
             partial / ENTRY_FILENAME,
             {

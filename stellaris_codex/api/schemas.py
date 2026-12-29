@@ -438,3 +438,110 @@ class ResumeCampaignResponse(RestoreCampaignResponse):
     launched: bool
     skipped_unregistered_mods: list[str] = Field(default_factory=list)
 
+
+class ErrorLogBaselineMeta(BaseModel):
+    captured_at: str
+    log_mtime_sec: float | None = None
+    game_version: str | None = None
+    unique_signatures: int
+    total_occurrences: int
+
+
+class ErrorLogBaselines(BaseModel):
+    last_run: ErrorLogBaselineMeta | None = None
+    pinned: ErrorLogBaselineMeta | None = None
+
+
+class ErrorLogWarningItem(BaseModel):
+    code: str
+    message: str
+
+
+class ErrorLogSummary(BaseModel):
+    active_new_unique: int
+    active_new_occurrences: int
+    active_unchanged_unique: int
+    active_unchanged_occurrences: int
+    active_fuzzy_matched_unique: int
+    knock_on_new_unique: int
+    knock_on_unchanged_unique: int
+    overridden_new_unique: int
+    overridden_unchanged_unique: int
+    affected_mod_count: int
+    new_error_mod_count: int
+    truncated_signatures: int
+
+
+class ErrorLogNoiseCounts(BaseModel):
+    duplicate_object: int
+    descriptor: int
+    empire_designs: int
+
+
+class ErrorLogEntryItem(BaseModel):
+    signature_hash: str
+    relpath: str | None = None
+    first_line: int | None = None
+    message: str
+    occurrences: int
+    is_new: bool
+    matched_via_fuzzy: bool
+    baseline_occurrences: int | None = None
+
+
+class ErrorLogModGroup(BaseModel):
+    registry_id: str
+    mod_name: str
+    load_order: int
+    new_unique: int
+    new_occurrences: int
+    unchanged_unique: int
+    unchanged_occurrences: int
+    entries: list[ErrorLogEntryItem] = Field(default_factory=list)
+
+
+class ErrorLogKnockOnItem(BaseModel):
+    signature_hash: str
+    relpath: str | None = None
+    first_line: int | None = None
+    message: str
+    occurrences: int
+    is_new: bool
+    matched_via_fuzzy: bool
+    baseline_occurrences: int | None = None
+    is_vanilla_file: bool
+
+
+class ErrorLogOverriddenItem(BaseModel):
+    signature_hash: str
+    relpath: str | None = None
+    first_line: int | None = None
+    message: str
+    occurrences: int
+    is_new: bool
+    matched_via_fuzzy: bool
+    baseline_occurrences: int | None = None
+    source_registry_id: str
+    source_mod_name: str
+    overridden_by_registry_id: str
+    overridden_by_mod_name: str
+    overridden_object_id: str | None = None
+    override_reason: Literal["tier1_file", "tier2_object"]
+
+
+class ErrorLogReportResponse(BaseModel):
+    log_available: bool
+    playset_slug: str | None = None
+    error_log_mtime: float | None = None
+    error_log_size: int
+    session_game_version: str | None = None
+    compare_mode: Literal["last_run", "pinned", "all"]
+    baselines: ErrorLogBaselines
+    staleness_warnings: list[ErrorLogWarningItem] = Field(default_factory=list)
+    summary: ErrorLogSummary
+    noise_counts: ErrorLogNoiseCounts
+    mod_groups: list[ErrorLogModGroup] = Field(default_factory=list)
+    knock_on_entries: list[ErrorLogKnockOnItem] = Field(default_factory=list)
+    overridden_entries: list[ErrorLogOverriddenItem] = Field(default_factory=list)
+
+

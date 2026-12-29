@@ -410,13 +410,14 @@ def _audit_error_log_findings(
     for item in active_items:
         by_mod[str(item["registry_id"])].append(item)
 
-    active_total_unique = len(active_items)
+    active_total_unique = 0
     active_new_unique = 0
 
     for reg_id, items in by_mod.items():
         layer = layer_by_reg.get(reg_id)
         if layer is None:
             continue
+        active_total_unique += len(items)
         path_counts: dict[str, int] = {}
         new_items: list[dict[str, Any]] = []
         for item in items:

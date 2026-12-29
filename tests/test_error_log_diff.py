@@ -803,3 +803,557 @@ def test_audit_baseline_integration_and_option_a(tmp_path: Path) -> None:
         "active_new_unique": 0,
         "active_total_unique": 1,
     }
+
+
+# ---------------------------------------------------------------------------
+# Phase 2: Polish, Capture, API, Delete/Recycle, and CLI tests
+# ---------------------------------------------------------------------------
+
+
+def _setup_api_env(tmp_path: Path, *, with_log: bool = True, log_text: str | None = None):
+    """Create a minimal real Stellaris fixture for Phase 2 API tests."""
+    from fastapi.testclient import TestClient
+
+    from stellaris_codex.api.app import create_app
+    from stellaris_codex.env import discover_paths
+
+    game = tmp_path / "game"
+    user = tmp_path / "user"
+    data = tmp_path / "data"
+    (game / "common" / "buildings").mkdir(parents=True)
+    (game / "launcher-settings.json").write_text(
+        json.dumps({"version": "4.6.2", "rawVersion": "v4.6.2", "modsCompatibilityVersion": "4.6"}),
+        encoding="utf-8",
+    )
+    (game / "common" / "buildings" / "00_b.txt").write_text("b_1 = { cost = 100 }\n", encoding="utf-8")
+    exe_name = "stellaris.exe" if os.name == "nt" else "stellaris"
+    (game / exe_name).write_text("fake-exe", encoding="utf-8")
+
+    mod_a = tmp_path / "ws" / "111"
+    (mod_a / "common" / "buildings").mkdir(parents=True)
+    (mod_a / "common" / "buildings" / "a_b.txt").write_text("b_a = { cost = 10 }\n", encoding="utf-8")
+
+    mod_b = tmp_path / "ws" / "222"
+    (mod_b / "common" / "buildings").mkdir(parents=True)
+    (mod_b / "common" / "buildings" / "b_b.txt").write_text("b_b = { cost = 20 }\n", encoding="utf-8")
+
+    (user / "mod").mkdir(parents=True)
+    (user / "mod" / "ugc_111.mod").write_text(
+        f'name="Mod A"\npath="{mod_a.as_posix()}"\nremote_file_id="111"\nsupported_version="v4.6.*"\n',
+        encoding="utf-8",
+    )
+    (user / "mod" / "ugc_222.mod").write_text(
+        f'name="Mod B"\npath="{mod_b.as_posix()}"\nremote_file_id="222"\nsupported_version="v4.6.*"\n',
+        encoding="utf-8",
+    )
+    dlc_path = user / "dlc_load.json"
+    dlc_path.write_text(
+        json.dumps({"disabled_dlcs": [], "enabled_mods": ["mod/ugc_111.mod", "mod/ugc_222.mod"]}),
+        encoding="utf-8",
+    )
+
+    if with_log:
+        logs = user / "logs"
+        logs.mkdir(parents=True, exist_ok=True)
+        (logs / "game.log").write_text("Game Version: v4.6.2\n", encoding="utf-8")
+        err_path = logs / "error.log"
+        err_path.write_text(
+            log_text
+            if log_text is not None
+            else (
+                '[12:00:00][a.cpp:1]: Bad alpha in file: "common/buildings/a_b.txt" line: 1\n'
+                '[12:00:01][b.cpp:2]: Bad beta in file: "common/buildings/b_b.txt" line: 1\n'
+            ),
+            encoding="utf-8",
+        )
+        # Ensure error.log mtime is newer than dlc_load.json by default.
+        now = time.time()
+        os.utime(dlc_path, (now - 10, now - 10))
+        os.utime(err_path, (now, now))
+
+    app = create_app(paths=discover_paths(game_dir=game, user_dir=user), data_root=data)
+    client = TestClient(app, base_url="http://127.0.0.1:8765", headers={"X-Codex-Request": "1"})
+    return app, client, game, user, data, mod_a, mod_b
+
+
+def test_phase1_polish_multi_mod_collision_and_baseline_counts(tmp_path: Path) -> None:
+    mod_a = tmp_path / "mods" / "a"
+    mod_b = tmp_path / "mods" / "b"
+    descs = {
+        "mod/a.mod": _make_desc("mod/a.mod", "Mod A", mod_a),
+        "mod/b.mod": _make_desc("mod/b.mod", "Mod B", mod_b),
+    }
+    roots = build_disk_roots(descs, None, None)
+    raw_text = (
+        f'[12:00:00][a.cpp:1]: Boom in file: "{mod_a.as_posix()}/common/x.txt" line: 1\n'
+        f'[12:00:01][a.cpp:1]: Boom in file: "{mod_b.as_posix()}/common/x.txt" line: 1\n'
+        '[12:00:02][a.cpp:1]: Boom in file: "common/x.txt" line: 1\n'
+    )
+    raw_groups, _noise, _missing, _trunc = parse_raw_log_groups(raw_text)
+    agg, _ = aggregate_with_disk_roots(raw_groups, roots)
+
+    # Distinct explicit sources stay separate (relative path collapses into first explicit source).
+    explicit_sources = {e.explicit_source_registry_id for e in agg}
+    assert explicit_sources == {"mod/a.mod", "mod/b.mod"}
+    assert len({e.signature_hash for e in agg}) == 1
+    assert sum(e.occurrences for e in agg) == 3
+
+    # build_baseline_slot collapses duplicate signature_hash without double-counting.
+    slot = build_baseline_slot(
+        agg,
+        log_mtime_ns=1,
+        log_size=10,
+        log_mtime_sec=1.0,
+        game_version="v4.6.2",
+        enabled_mod_ids=["mod/a.mod", "mod/b.mod"],
+    )
+    assert slot.unique_signatures == 1
+    assert slot.total_occurrences == 3
+    assert len(slot.entries) == 1
+    assert slot.entries[0].occurrences == 3
+
+    # diff_error_log_report sums occurrences per signature_hash in exact_map and counts unique sigs.
+    fe = _make_fe("common/x.txt")
+    world = _make_world(
+        [_make_layer(1, "mod/a.mod", "Mod A", {"common/x.txt": fe})],
+        {"common/x.txt": (1, fe)},
+    )
+    sig = slot.entries[0].signature_hash
+    loose = slot.entries[0].loose_signature_hash
+    import dataclasses
+
+    dup_slot = dataclasses.replace(slot, entries=[slot.entries[0], slot.entries[0]])
+    report = diff_error_log_report(
+        log_available=True,
+        playset_slug="p",
+        error_log_mtime=2.0,
+        error_log_size=20,
+        session_game_version="v4.6.2",
+        compare_mode="last_run",
+        baseline_record=None,
+        baseline_slot=dup_slot,
+        staleness_warnings=[],
+        noise_counts={},
+        active_items=[
+            {
+                "signature_hash": sig,
+                "loose_signature_hash": loose,
+                "relpath": "common/x.txt",
+                "first_line": 1,
+                "message": "Boom",
+                "occurrences": 2,
+                "registry_id": "mod/a.mod",
+                "mod_name": "Mod A",
+                "load_order": 1,
+            },
+            {
+                "signature_hash": sig,
+                "loose_signature_hash": loose,
+                "relpath": "common/x.txt",
+                "first_line": 1,
+                "message": "Boom",
+                "occurrences": 1,
+                "registry_id": "mod/b.mod",
+                "mod_name": "Mod B",
+                "load_order": 2,
+            },
+        ],
+        knock_on_items=[],
+        overridden_items=[],
+        world_index=world,
+        descriptors=descs,
+    )
+    assert report["summary"]["active_unchanged_unique"] == 1
+    assert report["mod_groups"][0]["entries"][0]["baseline_occurrences"] == 6
+
+
+def test_error_log_api_compare_pin_and_errors(tmp_path: Path, monkeypatch) -> None:
+    app, client, _game, user, _data, _mod_a, _mod_b = _setup_api_env(tmp_path)
+    state = app.state.codex
+    slug = state.active_slug
+    assert slug is not None
+
+    # No baseline yet -> auto falls back to "all".
+    r_all = client.get("/api/validate/error-log")
+    assert r_all.status_code == 200
+    body = r_all.json()
+    expected_keys = {
+        "log_available",
+        "playset_slug",
+        "error_log_mtime",
+        "error_log_size",
+        "session_game_version",
+        "compare_mode",
+        "baselines",
+        "staleness_warnings",
+        "summary",
+        "noise_counts",
+        "mod_groups",
+        "knock_on_entries",
+        "overridden_entries",
+    }
+    assert set(body.keys()) == expected_keys
+    assert body["log_available"] is True
+    assert body["compare_mode"] == "all"
+    assert body["summary"]["active_new_unique"] == 2
+    assert body["session_game_version"] == "v4.6.2"
+
+    # Explicit missing baseline returns 404.
+    assert client.get("/api/validate/error-log?compare=last_run").status_code == 404
+    assert client.get("/api/validate/error-log?compare=pinned").status_code == 404
+
+    # Seed last_run -> auto selects last_run.
+    last_slot = build_baseline_slot(
+        [],
+        log_mtime_ns=1,
+        log_size=1,
+        log_mtime_sec=1.0,
+        game_version="v4.6.2",
+        enabled_mod_ids=["mod/ugc_111.mod", "mod/ugc_222.mod"],
+    )
+    state.error_baseline_store.save_last_run(slug, last_slot)
+    r_lr = client.get("/api/validate/error-log?compare=auto")
+    assert r_lr.status_code == 200
+    assert r_lr.json()["compare_mode"] == "last_run"
+    assert r_lr.json()["summary"]["active_new_unique"] == 2
+
+    # Pin current log -> auto prefers pinned over last_run and reports 0 new.
+    r_pin = client.post("/api/validate/error-log/pin")
+    assert r_pin.status_code == 200
+    pin_body = r_pin.json()
+    assert pin_body["compare_mode"] == "pinned"
+    assert pin_body["baselines"]["pinned"] is not None
+    assert pin_body["summary"]["active_new_unique"] == 0
+    assert pin_body["summary"]["active_unchanged_unique"] == 2
+
+    r_auto_pinned = client.get("/api/validate/error-log")
+    assert r_auto_pinned.status_code == 200
+    assert r_auto_pinned.json()["compare_mode"] == "pinned"
+
+    # Clear pin -> auto falls back to last_run.
+    r_clear = client.delete("/api/validate/error-log/pin")
+    assert r_clear.status_code == 200
+    assert r_clear.json()["compare_mode"] == "last_run"
+    assert r_clear.json()["baselines"]["pinned"] is None
+
+    # 409 on schema error, 500 on OSError.
+    def _raise_schema(*_a, **_kw):
+        raise ErrorBaselineSchemaError("newer schema")
+
+    def _raise_os(*_a, **_kw):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(state.error_baseline_store, "save_pinned", _raise_schema)
+    assert client.post("/api/validate/error-log/pin").status_code == 409
+    monkeypatch.setattr(state.error_baseline_store, "save_pinned", _raise_os)
+    assert client.post("/api/validate/error-log/pin").status_code == 500
+    monkeypatch.setattr(state.error_baseline_store, "clear_pinned", _raise_schema)
+    assert client.delete("/api/validate/error-log/pin").status_code == 409
+    monkeypatch.setattr(state.error_baseline_store, "clear_pinned", _raise_os)
+    assert client.delete("/api/validate/error-log/pin").status_code == 500
+
+    # read_only=True returns 403 on pin/clear.
+    state.read_only = True
+    assert client.post("/api/validate/error-log/pin").status_code == 403
+    assert client.delete("/api/validate/error-log/pin").status_code == 403
+    state.read_only = False
+
+    # Missing error.log -> log_available=False on GET and 404 on POST pin.
+    (user / "logs" / "error.log").unlink()
+    r_missing = client.get("/api/validate/error-log")
+    assert r_missing.status_code == 200
+    assert r_missing.json()["log_available"] is False
+    assert client.post("/api/validate/error-log/pin").status_code == 404
+
+    # user_dir=None -> log_available=False, never crashes.
+    orig_user = state.paths.user_dir
+    state.paths = state.paths.__class__(
+        game_dir=state.paths.game_dir,
+        user_dir=None,
+        workshop_dir=state.paths.workshop_dir,
+    )
+    r_none = client.get("/api/validate/error-log")
+    assert r_none.status_code == 200
+    assert r_none.json()["log_available"] is False
+    state.paths = state.paths.__class__(
+        game_dir=state.paths.game_dir,
+        user_dir=orig_user,
+        workshop_dir=state.paths.workshop_dir,
+    )
+
+
+def test_baseline_health_endpoint_and_load_order_mismatch(tmp_path: Path) -> None:
+    app, client, _game, user, _data, _mod_a, _mod_b = _setup_api_env(tmp_path)
+    state = app.state.codex
+    slug = state.active_slug
+    assert slug is not None
+
+    # No baseline: info severity.
+    r_base = client.get("/api/validate/baseline").json()
+    assert r_base["error_log_summary"]["has_baseline"] is False
+    assert r_base["error_log_summary"]["active_total_unique"] == 2
+    base_score = r_base["summary"]["health_score"]
+
+    # With empty baseline: both mods promoted to warning (-4 health score).
+    empty_slot = build_baseline_slot(
+        [],
+        log_mtime_ns=1,
+        log_size=1,
+        log_mtime_sec=1.0,
+        game_version="v4.6.2",
+        enabled_mod_ids=["mod/ugc_111.mod", "mod/ugc_222.mod"],
+    )
+    state.error_baseline_store.save_last_run(slug, empty_slot)
+    r_warn = client.get("/api/validate/baseline").json()
+    assert r_warn["error_log_summary"]["has_baseline"] is True
+    assert r_warn["error_log_summary"]["active_new_unique"] == 2
+    assert r_warn["summary"]["health_score"] == base_score - 4
+    ef = [f for f in r_warn["findings"] if f["code"] == "engine_log_errors"]
+    assert len(ef) == 2
+    assert all(f["severity"] == "warning" for f in ef)
+
+    # Mismatched dlc_load.json with newer error.log -> load_order_mismatch -> falls back to no baseline.
+    dlc_path = user / "dlc_load.json"
+    dlc_path.write_text(
+        json.dumps({"disabled_dlcs": [], "enabled_mods": ["mod/ugc_111.mod"]}),
+        encoding="utf-8",
+    )
+    now = time.time()
+    os.utime(dlc_path, (now - 10, now - 10))
+    os.utime(user / "logs" / "error.log", (now, now))
+    r_mm = client.get("/api/validate/baseline").json()
+    assert r_mm["error_log_summary"]["has_baseline"] is False
+    assert r_mm["summary"]["health_score"] == base_score
+
+
+def test_capture_on_apply_launch_resume_and_commit_safety(tmp_path: Path, monkeypatch) -> None:
+    from stellaris_codex.api import error_log_capture
+    from stellaris_codex.playsets.saves import LastAppliedRecord
+
+    app, client, _game, user, _data, _mod_a, _mod_b = _setup_api_env(tmp_path)
+    state = app.state.codex
+    slug = state.active_slug
+    assert slug is not None
+
+    blocked_flag = {"val": False}
+    monkeypatch.setattr(
+        "stellaris_codex.api.app.get_paradox_process_status",
+        lambda: {"stellaris_running": blocked_flag["val"], "launcher_running": False, "blocked_apply": blocked_flag["val"]},
+    )
+    monkeypatch.setattr(
+        "stellaris_codex.playsets.paradox_sync.get_paradox_process_status",
+        lambda: {"stellaris_running": blocked_flag["val"], "launcher_running": False, "blocked_apply": blocked_flag["val"]},
+    )
+    monkeypatch.setattr(
+        "stellaris_codex.api.routers.system.subprocess.Popen",
+        lambda *a, **kw: None,
+    )
+
+    # Launch when blocked_apply=True skips capture silently.
+    blocked_flag["val"] = True
+    r_blocked = client.post("/api/launch", json={"mode": "direct"})
+    assert r_blocked.status_code == 200
+    assert state.error_baseline_store.load(slug).last_run is None
+
+    # Launch when read_only=True skips capture silently.
+    blocked_flag["val"] = False
+    state.read_only = True
+    r_ro = client.post("/api/launch", json={"mode": "direct"})
+    assert r_ro.status_code == 200
+    assert state.error_baseline_store.load(slug).last_run is None
+    state.read_only = False
+
+    # Launch when idle captures last_run.
+    r_ok = client.post("/api/launch", json={"mode": "direct"})
+    assert r_ok.status_code == 200
+    saved = state.error_baseline_store.load(slug).last_run
+    assert saved is not None
+    assert saved.unique_signatures == 2
+
+    # Same (mtime_ns, size) skips re-save.
+    save_calls = []
+    orig_save = state.error_baseline_store.save_last_run
+
+    def _spy_save(s, slot):
+        save_calls.append((s, slot))
+        return orig_save(s, slot)
+
+    monkeypatch.setattr(state.error_baseline_store, "save_last_run", _spy_save)
+    assert error_log_capture.capture_last_run_error_baseline(state) is None
+    assert save_calls == []
+
+    # Record last_applied pointing to a different playset -> apply captures under last_applied.playset_slug.
+    other = client.post("/api/playsets", json={"name": "Other Pack", "slug": "other-pack"})
+    assert other.status_code == 200
+    data = state.campaign_store.load()
+    data.last_applied = LastAppliedRecord(
+        playset_slug="other-pack",
+        applied_at=time.time(),
+        enabled_mod_ids=["mod/ugc_111.mod", "mod/ugc_222.mod"],
+        mod_names={"mod/ugc_111.mod": "Mod A", "mod/ugc_222.mod": "Mod B"},
+    )
+    state.campaign_store.save(data)
+    # Write a fresh error.log newer than dlc_load.json
+    err_path = user / "logs" / "error.log"
+    err_path.write_text(
+        '[12:00:00][a.cpp:1]: Fresh in file: "common/buildings/a_b.txt" line: 1\n',
+        encoding="utf-8",
+    )
+    now = time.time()
+    os.utime(user / "dlc_load.json", (now - 10, now - 10))
+    os.utime(err_path, (now, now))
+    r_apply = client.post(f"/api/playsets/{slug}/apply")
+    assert r_apply.status_code == 200
+    assert state.error_baseline_store.load("other-pack").last_run is not None
+
+    # Double-apply (error.log.mtime < dlc_load.json.mtime) skips capture.
+    save_calls.clear()
+    r_apply2 = client.post(f"/api/playsets/{slug}/apply")
+    assert r_apply2.status_code == 200
+    assert save_calls == []
+
+    # Corrupt dlc_load.json does not abort Apply.
+    (user / "dlc_load.json").write_text("{corrupt", encoding="utf-8")
+    r_apply_corrupt = client.post(f"/api/playsets/{slug}/apply")
+    assert r_apply_corrupt.status_code == 200
+
+    # Commit-time safety: flipping blocked_apply inside parse aborts commit without mutating cache.
+    err_path.write_text(
+        '[12:00:05][a.cpp:1]: Race in file: "common/buildings/a_b.txt" line: 1\n',
+        encoding="utf-8",
+    )
+    dlc_path = user / "dlc_load.json"
+    dlc_path.write_text(
+        json.dumps({"disabled_dlcs": [], "enabled_mods": ["mod/ugc_111.mod", "mod/ugc_222.mod"]}),
+        encoding="utf-8",
+    )
+    now = time.time()
+    os.utime(dlc_path, (now - 10, now - 10))
+    os.utime(err_path, (now, now))
+    orig_cache = state.error_log_cache
+    orig_parse = error_log_capture.parse_error_log_cached
+    lock_was_free = []
+
+    def _race_parse(path, cache=None):
+        acquired = state._lock.acquire(blocking=False)
+        lock_was_free.append(acquired)
+        if acquired:
+            state._lock.release()
+        blocked_flag["val"] = True
+        return orig_parse(path, cache=cache)
+
+    monkeypatch.setattr(error_log_capture, "parse_error_log_cached", _race_parse)
+    assert error_log_capture.capture_last_run_error_baseline(state) is None
+    assert lock_was_free == [True]
+    assert state.error_log_cache is orig_cache
+    blocked_flag["val"] = False
+    monkeypatch.setattr(error_log_capture, "parse_error_log_cached", orig_parse)
+
+    # save_last_run raising OSError never aborts Launch.
+    monkeypatch.setattr(
+        state.error_baseline_store,
+        "save_last_run",
+        lambda *_a, **_kw: (_ for _ in ()).throw(OSError("boom")),
+    )
+    assert client.post("/api/launch", json={"mode": "direct"}).status_code == 200
+
+
+def test_delete_playset_baseline_recycle_and_rollback(tmp_path: Path, monkeypatch) -> None:
+    app, client, _game, _user, _data, _mod_a, _mod_b = _setup_api_env(tmp_path)
+    state = app.state.codex
+    c = client.post("/api/playsets", json={"name": "Disposable", "slug": "disposable"})
+    assert c.status_code == 200
+    slot = build_baseline_slot(
+        [],
+        log_mtime_ns=1,
+        log_size=1,
+        log_mtime_sec=1.0,
+        game_version="v4.6.2",
+        enabled_mod_ids=[],
+    )
+    state.error_baseline_store.save_pinned("disposable", slot)
+    state.triage_store.ignore_findings(
+        "disposable",
+        {"baseline:f1": {"source": "baseline", "finding_id": "f1", "evidence_hash": "h", "code": "c", "title": "t"}},
+        source="baseline",
+    )
+
+    # Failure in delete_baseline removes recycle copy and keeps triage + playset JSON intact.
+    monkeypatch.setattr(
+        state.error_baseline_store,
+        "delete_baseline",
+        lambda _s: (_ for _ in ()).throw(OSError("locked")),
+    )
+    r_fail1 = client.delete("/api/playsets/disposable")
+    assert r_fail1.status_code == 500
+    assert (state.playsets_dir / "disposable.json").is_file()
+    assert (state.playsets_dir / ".triage" / "disposable.json").is_file()
+    assert (state.playsets_dir / ".error_baselines" / "disposable.json").is_file()
+
+    # Success in delete_baseline followed by failure in delete_triage KEEPS recycled copy.
+    monkeypatch.undo()
+    monkeypatch.setattr(
+        state.triage_store,
+        "delete_triage",
+        lambda _s: (_ for _ in ()).throw(OSError("triage locked")),
+    )
+    r_fail2 = client.delete("/api/playsets/disposable")
+    assert r_fail2.status_code == 500
+    assert "recycle bin" in r_fail2.json()["detail"].lower()
+    assert not (state.playsets_dir / ".error_baselines" / "disposable.json").is_file()
+    assert (state.playsets_dir / "disposable.json").is_file()
+
+    # Re-seed baseline and delete cleanly -> recycle bin contains .error_baselines/disposable.json.
+    monkeypatch.undo()
+    state.error_baseline_store.save_pinned("disposable", slot)
+    r_ok = client.delete("/api/playsets/disposable")
+    assert r_ok.status_code == 200
+    recycled_path = Path(r_ok.json()["recycled"])
+    assert (recycled_path / "playsets" / ".error_baselines" / "disposable.json").is_file()
+    assert not (state.playsets_dir / ".error_baselines" / "disposable.json").is_file()
+
+
+def test_cli_validate_uses_error_baseline_read_only(tmp_path: Path, capsys) -> None:
+    from stellaris_codex.api.state import CodexState
+    from stellaris_codex.cli import main as cli_main
+    from stellaris_codex.env import discover_paths
+
+    app, _client, game, user, data, _mod_a, _mod_b = _setup_api_env(tmp_path)
+    slug = app.state.codex.active_slug
+    assert slug is not None
+    empty_slot = build_baseline_slot(
+        [],
+        log_mtime_ns=1,
+        log_size=1,
+        log_mtime_sec=1.0,
+        game_version="v4.6.2",
+        enabled_mod_ids=["mod/ugc_111.mod", "mod/ugc_222.mod"],
+    )
+    app.state.codex.error_baseline_store.save_last_run(slug, empty_slot)
+    sidecar = data / "playsets" / ".error_baselines" / f"{slug}.json"
+    before = sidecar.read_text(encoding="utf-8")
+
+    # Verify real read_only CodexState leaves sidecar untouched and prints WARNING.
+    ro_state = CodexState(
+        paths=discover_paths(game_dir=game, user_dir=user),
+        data_root=data,
+        read_only=True,
+    )
+    assert ro_state.error_baseline_store.read_only is True
+
+    rc = cli_main(
+        [
+            "--validate",
+            "--game-dir",
+            str(game),
+            "--user-dir",
+            str(user),
+            "--data-root",
+            str(data),
+        ]
+    )
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "[WARNING] engine_log_errors: New engine log errors in" in out
+    assert sidecar.read_text(encoding="utf-8") == before
+

@@ -16,6 +16,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 
 from stellaris_codex.api.deps import get_codex_state, resolve_paradox_status_fn
+from stellaris_codex.api.error_log_capture import capture_last_run_error_baseline
 from stellaris_codex.api.schemas import (
     LaunchRequest,
     OpenSteamWorkshopRequest,
@@ -102,6 +103,7 @@ def post_launch(
 ) -> dict[str, str]:
     mode = req.mode.strip().lower()
     if mode == "steam":
+        capture_last_run_error_baseline(state)
         uri = f"steam://rungameid/{STELLARIS_APP_ID}"
         if sys.platform == "win32":
             with system_dll_search():
@@ -116,6 +118,7 @@ def post_launch(
         exe_path = state.paths.game_dir / exe_name
         if not exe_path.is_file():
             raise HTTPException(status_code=404, detail=f"Stellaris executable not found: {exe_path}")
+        capture_last_run_error_baseline(state)
         with system_dll_search():
             subprocess.Popen([str(exe_path)], cwd=str(state.paths.game_dir))
         return {"status": "launched", "mode": "direct"}

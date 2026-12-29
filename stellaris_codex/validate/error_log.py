@@ -379,8 +379,12 @@ def aggregate_with_disk_roots(
         (root, _compile_prefix_regex(root.prefix)) for root in disk_roots
     ]
 
-    # key: (signature_hash, relpath, explicit_source_registry_id) -> mutable aggregator
-    merged: dict[str, dict[str, Any]] = {}
+    # key: (signature_hash, explicit_source_registry_id) -> mutable aggregator
+    # Two distinct non-None explicit sources stay separate so neither is discarded;
+    # a relative path (explicit_source=None) collapses into an existing explicit bucket
+    # for the same signature_hash (or stays under (sig_hash, None) until one arrives).
+    merged: dict[tuple[str, str | None], dict[str, Any]] = {}
+    first_explicit_key: dict[str, tuple[str, str | None]] = {}
 
     for group in raw_groups:
         relpath: str | None = group.raw_norm_path
@@ -404,12 +408,24 @@ def aggregate_with_disk_roots(
         new_template = normalize_message_for_signature(shortened_msg)
         sig_hash, loose_hash = compute_signature_hashes(relpath, new_template)
 
-        bucket = merged.get(sig_hash)
+        if explicit_source is not None:
+            target_key = (sig_hash, explicit_source)
+            if target_key not in merged:
+                none_key = (sig_hash, None)
+                if none_key in merged:
+                    migrated = merged.pop(none_key)
+                    migrated["explicit_source_registry_id"] = explicit_source
+                    merged[target_key] = migrated
+                first_explicit_key.setdefault(sig_hash, target_key)
+        else:
+            target_key = first_explicit_key.get(sig_hash, (sig_hash, None))
+
+        bucket = merged.get(target_key)
         if bucket is None:
             line_dict: dict[int | None, int] = {}
             for line_num, cnt in group.line_counts:
                 _merge_line_counts(line_dict, line_num, cnt)
-            merged[sig_hash] = {
+            merged[target_key] = {
                 "signature_hash": sig_hash,
                 "loose_signature_hash": loose_hash,
                 "relpath": relpath,
@@ -915,20 +931,37 @@ def build_baseline_slot(
     truncated_groups: int = 0,
 ) -> ErrorBaselineSlot:
     """Build a bounded `ErrorBaselineSlot` from aggregated log entries."""
-    sorted_entries = sorted(entries, key=lambda e: (-e.occurrences, e.signature_hash))
+    # Collapse duplicate signature_hashes so multi-source collisions never double-count.
+    collapsed: dict[str, dict[str, Any]] = {}
+    for e in entries:
+        existing = collapsed.get(e.signature_hash)
+        if existing is None:
+            collapsed[e.signature_hash] = {
+                "signature_hash": e.signature_hash,
+                "loose_signature_hash": e.loose_signature_hash,
+                "relpath": e.relpath,
+                "message": truncate_message(e.message, MAX_MESSAGE_CHARS),
+                "occurrences": e.occurrences,
+            }
+        else:
+            existing["occurrences"] += e.occurrences
+
+    sorted_entries = sorted(
+        collapsed.values(), key=lambda d: (-d["occurrences"], d["signature_hash"])
+    )
     overflow = max(0, len(sorted_entries) - MAX_SIGNATURES_PER_SIDE)
     kept = sorted_entries[:MAX_SIGNATURES_PER_SIDE]
-    total_occurrences = sum(e.occurrences for e in entries)
+    total_occurrences = sum(d["occurrences"] for d in collapsed.values())
 
     slot_entries = [
         ErrorBaselineEntry(
-            signature_hash=e.signature_hash,
-            loose_signature_hash=e.loose_signature_hash,
-            relpath=e.relpath,
-            message=truncate_message(e.message, MAX_MESSAGE_CHARS),
-            occurrences=e.occurrences,
+            signature_hash=d["signature_hash"],
+            loose_signature_hash=d["loose_signature_hash"],
+            relpath=d["relpath"],
+            message=d["message"],
+            occurrences=d["occurrences"],
         )
-        for e in kept
+        for d in kept
     ]
 
     return ErrorBaselineSlot(
@@ -939,7 +972,7 @@ def build_baseline_slot(
         game_version=game_version,
         enabled_mod_ids=list(enabled_mod_ids),
         total_occurrences=total_occurrences,
-        unique_signatures=len(entries),
+        unique_signatures=len(collapsed),
         truncated_signatures=truncated_groups + overflow,
         entries=slot_entries,
     )
@@ -999,16 +1032,18 @@ def diff_error_log_report(
     loose_map: dict[str, int] = {}
     if compare_mode != "all" and baseline_slot is not None:
         for b_entry in baseline_slot.entries:
-            exact_map[b_entry.signature_hash] = b_entry.occurrences
+            exact_map[b_entry.signature_hash] = (
+                exact_map.get(b_entry.signature_hash, 0) + b_entry.occurrences
+            )
             loose_map[b_entry.loose_signature_hash] = (
                 loose_map.get(b_entry.loose_signature_hash, 0) + b_entry.occurrences
             )
 
-    active_new_unique = 0
+    active_new_sigs: set[str] = set()
     active_new_occurrences = 0
-    active_unchanged_unique = 0
+    active_unchanged_sigs: set[str] = set()
     active_unchanged_occurrences = 0
-    active_fuzzy_matched_unique = 0
+    active_fuzzy_matched_sigs: set[str] = set()
 
     groups_by_reg: dict[str, dict[str, Any]] = {}
     for item in active_items:
@@ -1020,14 +1055,15 @@ def diff_error_log_report(
             loose_map,
         )
         occ = int(item["occurrences"])
+        sig = str(item["signature_hash"])
         if is_new:
-            active_new_unique += 1
+            active_new_sigs.add(sig)
             active_new_occurrences += occ
         else:
-            active_unchanged_unique += 1
+            active_unchanged_sigs.add(sig)
             active_unchanged_occurrences += occ
             if fuzzy:
-                active_fuzzy_matched_unique += 1
+                active_fuzzy_matched_sigs.add(sig)
 
         reg_id = str(item["registry_id"])
         grp = groups_by_reg.get(reg_id)
@@ -1084,8 +1120,8 @@ def diff_error_log_report(
         )
     )
 
-    knock_on_new_unique = 0
-    knock_on_unchanged_unique = 0
+    knock_on_new_sigs: set[str] = set()
+    knock_on_unchanged_sigs: set[str] = set()
     knock_on_entries: list[dict[str, Any]] = []
     for item in knock_on_items:
         is_new, fuzzy, base_occ = _match_against_baseline(
@@ -1096,9 +1132,9 @@ def diff_error_log_report(
             loose_map,
         )
         if is_new:
-            knock_on_new_unique += 1
+            knock_on_new_sigs.add(str(item["signature_hash"]))
         else:
-            knock_on_unchanged_unique += 1
+            knock_on_unchanged_sigs.add(str(item["signature_hash"]))
         knock_on_entries.append(
             {
                 "signature_hash": item["signature_hash"],
@@ -1121,8 +1157,8 @@ def diff_error_log_report(
         )
     )
 
-    overridden_new_unique = 0
-    overridden_unchanged_unique = 0
+    overridden_new_sigs: set[str] = set()
+    overridden_unchanged_sigs: set[str] = set()
     overridden_entries: list[dict[str, Any]] = []
     for item in overridden_items:
         is_new, fuzzy, base_occ = _match_against_baseline(
@@ -1133,9 +1169,9 @@ def diff_error_log_report(
             loose_map,
         )
         if is_new:
-            overridden_new_unique += 1
+            overridden_new_sigs.add(str(item["signature_hash"]))
         else:
-            overridden_unchanged_unique += 1
+            overridden_unchanged_sigs.add(str(item["signature_hash"]))
         overridden_entries.append(
             {
                 "signature_hash": item["signature_hash"],
@@ -1182,15 +1218,15 @@ def diff_error_log_report(
             {"code": w.code, "message": w.message} for w in staleness_warnings
         ],
         "summary": {
-            "active_new_unique": active_new_unique,
+            "active_new_unique": len(active_new_sigs),
             "active_new_occurrences": active_new_occurrences,
-            "active_unchanged_unique": active_unchanged_unique,
+            "active_unchanged_unique": len(active_unchanged_sigs),
             "active_unchanged_occurrences": active_unchanged_occurrences,
-            "active_fuzzy_matched_unique": active_fuzzy_matched_unique,
-            "knock_on_new_unique": knock_on_new_unique,
-            "knock_on_unchanged_unique": knock_on_unchanged_unique,
-            "overridden_new_unique": overridden_new_unique,
-            "overridden_unchanged_unique": overridden_unchanged_unique,
+            "active_fuzzy_matched_unique": len(active_fuzzy_matched_sigs),
+            "knock_on_new_unique": len(knock_on_new_sigs),
+            "knock_on_unchanged_unique": len(knock_on_unchanged_sigs),
+            "overridden_new_unique": len(overridden_new_sigs),
+            "overridden_unchanged_unique": len(overridden_unchanged_sigs),
             "affected_mod_count": len(mod_groups),
             "new_error_mod_count": new_error_mod_count,
             "truncated_signatures": truncated_groups,
