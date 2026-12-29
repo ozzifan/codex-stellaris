@@ -19,7 +19,7 @@ Wire `VanillaSnapshotStore` into `CodexState` (with live `game_version` refresh 
 2. **Modify** `stellaris_codex/api/app.py`
 3. **Modify** `stellaris_codex/api/routers/system.py`
 4. **Modify** `stellaris_codex/api/routers/backups.py`
-5. **Minor Phase 1 polish:** `stellaris_codex/vanilla_snapshots.py` (count `entry.stat()` `OSError` in `skipped_file_count` and `warnings` rather than silently skipping)
+5. **Minor Phase 1 polish:** `stellaris_codex/vanilla_snapshots.py` (count `entry.stat()` and subdirectory `os.scandir()` `OSError`s in `skipped_file_count` and `warnings` rather than silently skipping)
 6. **Modify** `web/src/api/types.ts`
 7. **Modify** `web/src/api/client.ts`
 8. **Modify** `web/src/components/BackupsModal.tsx`
@@ -32,7 +32,8 @@ Wire `VanillaSnapshotStore` into `CodexState` (with live `game_version` refresh 
 ## Step-by-Step Implementation
 
 ### Step 1: Tiny Phase 1 Polish (`stellaris_codex/vanilla_snapshots.py`)
-- In `_iter_game_files` (`vanilla_snapshots.py:375-378`), yield or record any `OSError` from `entry.stat(follow_symlinks=False)` into `skipped_file_count` and `warnings` (matching the source-read error handling).
+- In `_iter_game_files` (`vanilla_snapshots.py:348-378`), yield or record any `OSError` from `entry.stat(follow_symlinks=False)` into `skipped_file_count` and `warnings` (matching the source-read error handling).
+- Also record a `Could not list <relpath>` warning and bump `skipped_file_count` when `os.scandir(current_dir)` raises `OSError` on a subdirectory (rather than silently dropping the subtree with `continue`).
 
 ### Step 2: Wire `VanillaSnapshotStore` & Live `game_version` Refresh (`stellaris_codex/api/state.py`, `app.py`, `system.py`)
 
@@ -41,7 +42,7 @@ Wire `VanillaSnapshotStore` into `CodexState` (with live `game_version` refresh 
    - In `CodexState.__init__`, add keyword param `auto_snapshot_vanilla: bool | None = None`:
      - `self.auto_snapshot_vanilla: bool = bool(defer_index and not read_only) if auto_snapshot_vanilla is None else bool(auto_snapshot_vanilla and not read_only)`
      - `self.vanilla_snapshot_store = VanillaSnapshotStore(self.data_root, read_only=self.read_only)`
-   - In `CodexState._reindex_unlocked`: right before `_refresh_descriptors()` (when `self.paths.game_dir is not None and self.paths.game_dir.is_dir()`), refresh `self.paths = replace(self.paths, game_version=read_game_version(self.paths.game_dir))` so a running tray instance detects a *Stellaris* update on **Re-index**.
+   - In `CodexState._reindex_unlocked`: right before `_refresh_descriptors()` (when `self.paths.game_dir is not None and self.paths.game_dir.is_dir()`), refresh `detected_version = read_game_version(self.paths.game_dir)` and apply `self.paths = replace(self.paths, game_version=detected_version)` **only when `detected_version is not None`** so a missing or half-written `launcher-settings.json` during a Steam update does not null the installed version, while a running tray instance still detects a *Stellaris* update on **Re-index**.
    - Add single trigger entry point on `CodexState`:
      ```python
      def start_background_vanilla_snapshot(self) -> bool:
@@ -83,10 +84,10 @@ Wire `VanillaSnapshotStore` into `CodexState` (with live `game_version` refresh 
    - Compute live `current_id`; if `snapshot_id == current_id`, raise `HTTPException(status_code=409, detail="The snapshot for the currently installed Stellaris version is kept automatically and cannot be deleted.")`.
    - If `state.vanilla_snapshot_store.is_capturing()`, raise `HTTPException(status_code=409, detail="A vanilla snapshot capture is currently in progress. Wait for it to finish and try again.")`.
    - Call `state.vanilla_snapshot_store.delete_snapshot(valid_id)`:
-     - `PermissionError` → `403`
      - `RuntimeError` (`"already_capturing"`) → `409`
      - `FileNotFoundError` → `404`
-     - `OSError` → `500`
+     - `OSError` (including `PermissionError` from a locked zip) → `500` with `str(exc)`
+     (Keep `403` solely from `_require_writable(state)`.)
    - Return `backups_payload(state)`.
 
 ### Step 4: Frontend Types, API Client & `BackupsModal` UI
@@ -103,7 +104,7 @@ Wire `VanillaSnapshotStore` into `CodexState` (with live `game_version` refresh 
 2. **`web/src/api/client.ts`:**
    - Add `deleteVanillaSnapshot(snapshotId: string): Promise<BackupsResponse>` calling `DELETE /api/backups/vanilla-snapshots/${encodeURIComponent(snapshotId)}`.
 3. **`web/src/components/BackupsModal.tsx`:**
-   - Add 2-second auto-polling `useEffect`: when `data?.vanilla_snapshot_capturing` is `true`, set a `setInterval` (or chained `setTimeout`) calling `api.getBackups()` every `2000 ms` (updating `data` silently without flashing loading spinner, and stopping automatically once `vanilla_snapshot_capturing` becomes `false` or the modal unmounts). Non-capturing mounts still fetch only once.
+   - Add 2-second auto-polling `useEffect`: when `data?.vanilla_snapshot_capturing` is `true`, set a `setInterval` (or chained `setTimeout`) calling `api.getBackups()` every `2000 ms` (updating `data` silently without flashing loading spinner, and stopping automatically once `vanilla_snapshot_capturing` becomes `false` or the modal unmounts). Maintain a monotonically increasing request counter stamping each `getBackups()` and `run()` action call; apply a response only if its stamp is not older than the last applied one so an in-flight poll never reverts an action response (and ignore poll errors silently instead of setting `error`). Non-capturing mounts still fetch only once.
    - Add a **`Vanilla game snapshots ({data.vanilla_snapshots.length}, {formatBytes(data.vanilla_snapshots_size)})`** section between **Backups** and **Recycle bin**:
      - `Capturing current game version…` pill when `data.vanilla_snapshot_capturing` is `true`.
      - Helper text noting snapshots are captured automatically in `data.vanilla_snapshots_dir` (~20 MB per game update) for future update comparisons.
@@ -118,11 +119,11 @@ Wire `VanillaSnapshotStore` into `CodexState` (with live `game_version` refresh 
 ### Step 5: Tests
 
 1. **`tests/test_vanilla_snapshots.py`:**
-   - `CodexState._reindex_unlocked` refreshes `self.paths.game_version` when `launcher-settings.json` changes.
-   - `defer_index=True` + `auto_snapshot_vanilla=True` triggers background capture via `start_background_vanilla_snapshot()` and completes without blocking startup or holding `CodexState._lock`.
+   - `CodexState._reindex_unlocked` refreshes `self.paths.game_version` when `launcher-settings.json` changes, and preserves the existing `self.paths.game_version` when `read_game_version` returns `None`. (Note: reindex now populates `game_version` for hand-built `StellarisPaths` lacking it; re-check `tests/test_cli.py`.)
+   - Trigger wiring tests on a back-dated fixture joining the `codex-vanilla-snapshot` thread by name: (a) `defer_index=True, auto_snapshot_vanilla=None` produces the zip after indexing turns ready without holding `CodexState._lock`; (b) synchronous `POST /api/reindex` does the same; (c) `read_only=True` and `defer_index=False` never start the thread.
    - `GET /api/backups` returns all 6 new vanilla-snapshot keys with `is_current` and `vanilla_snapshot_status`.
-   - `DELETE /api/backups/vanilla-snapshots/{snapshot_id}`: `409` on `is_current`, `409` while `is_capturing()` is `True`, `403` on `read_only`, `400` on invalid key, `404` on missing, `200` deleting older version.
-   - Existing `entry.stat()` `OSError` counted in `skipped_file_count` / `warnings`.
+   - `DELETE /api/backups/vanilla-snapshots/{snapshot_id}`: `409` on `is_current`, `409` while `is_capturing()` is `True`, `403` on `read_only`, `400` on invalid key, `404` on missing, `500` on `PermissionError`/`OSError`, `200` deleting older version.
+   - `entry.stat()` `OSError` and subdirectory `os.scandir()` `OSError` (via `monkeypatch` on `os.scandir`) are counted in `skipped_file_count` and `warnings`.
 2. **`tests/test_api.py`:**
    - Add `("DELETE", "/api/backups/vanilla-snapshots/{snapshot_id}")` to ordered `expected_api_routes` and update route/operationId counts `86` → `87`.
    - Pass `auto_snapshot_vanilla=False` in existing `defer_index=True` test helpers only if needed to prevent background capture racing with `tmp_path` teardown.
