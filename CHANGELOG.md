@@ -11,6 +11,7 @@ All notable changes to **Codex: Stellaris** will be documented in this file.
 - **Open Backup Folder in the tray menu (`tray.py`).**
 
 ### Fixed
+- **Improved `error.log` parsing, noise filtering, and Tier-2 overridden-block exclusion (`validate/error_log.py`, `validate/baseline.py`):** Groups multi-line engine log entries, strips disk root prefixes and wall-clock timestamps into line-shift-proof signatures, filters `descriptor` and `empire_designs` noise lines, and excludes errors inside Tier-1 shadowed files or Tier-2 overridden object spans from active mod error counts.
 - **Codex starts when `launcher-v2.sqlite` is damaged (`playsets/paradox_sync.py`, `api/state.py`):** On a first start with no playsets, an unreadable launcher database (damaged, not a database, or locked) no longer stops Codex from starting: it imports the load order from `dlc_load.json` instead and names the file in the status warnings. Importing from the launcher and **Apply to Paradox** / **Restore & Launch** now refuse such a file with a clear message (HTTP 422) before anything is backed up or written, and an SQLite error during the apply itself is reported the same way after rolling back. The launcher-playset list shows no launcher playsets instead of failing.
 
 ## [0.1.0-beta.9] - 2026-12-29

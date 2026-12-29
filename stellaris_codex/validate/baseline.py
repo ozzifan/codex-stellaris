@@ -9,7 +9,7 @@ from collections.abc import Mapping, Sequence
 from contextlib import closing
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from stellaris_codex.index.resolver import WorldIndex
 from stellaris_codex.index.vfs import DigestCache
@@ -17,6 +17,15 @@ from stellaris_codex.model.types import GameVersionInfo, ModDescriptor, Playset
 from stellaris_codex.patch.staleness import check_entry_staleness
 from stellaris_codex.patch.workspace import GitUnavailableError, PatchWorkspace
 from stellaris_codex.playsets.mod_records import build_link_reachability
+from stellaris_codex.validate.error_log import (
+    ErrorBaselineSlot,
+    RawLogGroup,
+    aggregate_with_disk_roots,
+    build_disk_roots,
+    classify_error_log_entries,
+    parse_raw_log_groups,
+    truncate_message,
+)
 from stellaris_codex.validate.rules import (
     AuditFinding,
     Severity,
@@ -46,6 +55,10 @@ class ErrorLogCache:
     mtime_ns: int
     relpath_counts: dict[str, int]
     mtime_sec: float | None
+    raw_groups: tuple[RawLogGroup, ...] = ()
+    noise_counts: dict[str, int] = field(default_factory=dict)
+    missing_mod_paths: tuple[str, ...] = ()
+    truncated_groups: int = 0
 
 
 @dataclass
@@ -54,6 +67,7 @@ class BaselineReport:
     counts_by_code: dict[str, int]
     findings: list[AuditFinding] = field(default_factory=list)
     error_log_mtime: float | None = None
+    error_log_summary: dict[str, Any] | None = None
 
 
 def _is_benign_error_log_line(line: str) -> bool:
@@ -104,26 +118,29 @@ def parse_error_log_cached(
     if cache is not None and cache.size == size and cache.mtime_ns == mtime_ns:
         return dict(cache.relpath_counts), cache.mtime_sec, cache
 
-    relpath_counts: dict[str, int] = {}
     try:
         text = error_log_path.read_text(encoding="utf-8", errors="replace")
     except OSError:
         empty_cache = ErrorLogCache(size=0, mtime_ns=0, relpath_counts={}, mtime_sec=None)
         return {}, None, empty_cache
 
-    for line in text.splitlines():
-        if _is_benign_error_log_line(line):
-            continue
-        norm_path = extract_error_log_path(line)
-        if not norm_path:
-            continue
-        relpath_counts[norm_path] = relpath_counts.get(norm_path, 0) + 1
+    raw_groups, noise_counts, missing_mod_paths, truncated_groups = parse_raw_log_groups(text)
+    relpath_counts: dict[str, int] = {}
+    for grp in raw_groups:
+        if grp.raw_norm_path:
+            legacy_key = grp.raw_norm_path.lstrip("/")
+            if legacy_key:
+                relpath_counts[legacy_key] = relpath_counts.get(legacy_key, 0) + grp.occurrences
 
     new_cache = ErrorLogCache(
         size=size,
         mtime_ns=mtime_ns,
         relpath_counts=dict(relpath_counts),
         mtime_sec=mtime_sec,
+        raw_groups=raw_groups,
+        noise_counts=noise_counts,
+        missing_mod_paths=missing_mod_paths,
+        truncated_groups=truncated_groups,
     )
     return relpath_counts, mtime_sec, new_cache
 
@@ -330,53 +347,162 @@ def _audit_error_log_findings(
     findings: list[AuditFinding],
     user_dir: Path | None,
     world_index: WorldIndex,
+    descriptors: Mapping[str, ModDescriptor],
     layer_by_idx: dict[int, Any],
     include_error_log: bool,
     error_log_cache: ErrorLogCache | None,
-) -> tuple[float | None, ErrorLogCache | None]:
+    *,
+    compat_version: str | None = None,
+    game_dir: Path | None = None,
+    error_baseline: ErrorBaselineSlot | None = None,
+    error_baseline_source: Literal["last_run", "pinned"] | None = None,
+) -> tuple[float | None, ErrorLogCache | None, dict[str, Any] | None]:
     """Parse `user_dir/logs/error.log` (cached) and attribute errors to active mod layers."""
     error_log_mtime: float | None = None
     out_cache = error_log_cache
+    compare_mode = (
+        error_baseline_source
+        if (error_baseline is not None and error_baseline_source is not None)
+        else ("last_run" if error_baseline is not None else "all")
+    )
     if not include_error_log or user_dir is None:
-        return error_log_mtime, out_cache
+        return error_log_mtime, out_cache, None
     error_log_path = user_dir / "logs" / "error.log"
     if not error_log_path.is_file():
-        return error_log_mtime, out_cache
+        return (
+            error_log_mtime,
+            out_cache,
+            {
+                "log_available": False,
+                "compare_mode": compare_mode,
+                "has_baseline": error_baseline is not None,
+                "active_new_unique": 0,
+                "active_total_unique": 0,
+            },
+        )
 
     relpath_counts, error_log_mtime, out_cache = parse_error_log_cached(
         error_log_path, cache=error_log_cache
     )
-    mod_errors: dict[int, dict[str, int]] = defaultdict(dict)
-    for relpath, count in relpath_counts.items():
-        hit = world_index.active_files.get(relpath)
-        if hit is None:
-            continue
-        layer_idx, _fe = hit
-        if layer_idx > 0:
-            mod_errors[layer_idx][relpath] = count
+    # Re-parse if caller passed a legacy positional ErrorLogCache lacking raw_groups.
+    if not out_cache.raw_groups and relpath_counts:
+        relpath_counts, error_log_mtime, out_cache = parse_error_log_cached(
+            error_log_path, cache=None
+        )
 
-    for layer_idx, path_counts in mod_errors.items():
-        layer = layer_by_idx.get(layer_idx)
+    disk_roots = build_disk_roots(descriptors, game_dir, user_dir)
+    agg_entries, _ = aggregate_with_disk_roots(out_cache.raw_groups, disk_roots)
+    active_items, _knock_on_items, _overridden_items = classify_error_log_entries(
+        agg_entries, world_index, descriptors, compat_version
+    )
+
+    exact_sigs: set[str] = set()
+    loose_sigs: set[str] = set()
+    if error_baseline is not None:
+        for b_entry in error_baseline.entries:
+            exact_sigs.add(b_entry.signature_hash)
+            loose_sigs.add(b_entry.loose_signature_hash)
+
+    layer_by_reg = {
+        layer.registry_id: layer for layer in layer_by_idx.values() if layer.layer_index > 0
+    }
+    by_mod: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for item in active_items:
+        by_mod[str(item["registry_id"])].append(item)
+
+    active_total_unique = len(active_items)
+    active_new_unique = 0
+
+    for reg_id, items in by_mod.items():
+        layer = layer_by_reg.get(reg_id)
         if layer is None:
             continue
+        path_counts: dict[str, int] = {}
+        new_items: list[dict[str, Any]] = []
+        for item in items:
+            rel_key = item["relpath"] or "general"
+            path_counts[rel_key] = path_counts.get(rel_key, 0) + int(item["occurrences"])
+            is_new = True
+            if error_baseline is not None:
+                if (
+                    item["signature_hash"] in exact_sigs
+                    or item["loose_signature_hash"] in loose_sigs
+                ):
+                    is_new = False
+            if is_new:
+                new_items.append(item)
+
         total_hits = sum(path_counts.values())
         top_paths = ", ".join(
             f"{p} ({c})"
             for p, c in sorted(path_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:5]
         )
-        _add_finding(
-            findings,
-            code="engine_log_errors",
-            severity="info",
-            category="logs",
-            title=f"Engine log errors in {layer.mod_name} ({total_hits})",
-            detail=f"error.log attributed {total_hits} error(s) to {layer.mod_name}: {top_paths}.",
-            registry_ids=(layer.registry_id,),
-            evidence_hash=make_evidence_hash(
-                "engine_log_errors", layer.registry_id, sorted(path_counts.keys())
-            ),
-        )
-    return error_log_mtime, out_cache
+
+        if error_baseline is None:
+            active_new_unique += len(items)
+            _add_finding(
+                findings,
+                code="engine_log_errors",
+                severity="info",
+                category="logs",
+                title=f"Engine log errors in {layer.mod_name} ({total_hits})",
+                detail=f"error.log attributed {total_hits} error(s) to {layer.mod_name}: {top_paths}.",
+                registry_ids=(layer.registry_id,),
+                evidence_hash=make_evidence_hash(
+                    "engine_log_errors", layer.registry_id, sorted(path_counts.keys())
+                ),
+            )
+        elif new_items:
+            new_unique = len(new_items)
+            active_new_unique += new_unique
+            new_sig_hashes = sorted(str(it["signature_hash"]) for it in new_items)
+            samples = "; ".join(
+                f"{it['relpath'] or 'general'}: {truncate_message(str(it['message']), 100)}"
+                for it in sorted(
+                    new_items, key=lambda x: (-int(x["occurrences"]), str(x["signature_hash"]))
+                )[:3]
+            )
+            _add_finding(
+                findings,
+                code="engine_log_errors",
+                severity="warning",
+                category="logs",
+                title=f"New engine log errors in {layer.mod_name} ({new_unique} new, {total_hits} total)",
+                detail=(
+                    f"{new_unique} new error signature(s) ({total_hits} total occurrences) "
+                    f"attributed to {layer.mod_name}. Samples: {samples}."
+                ),
+                registry_ids=(layer.registry_id,),
+                suggested_action="Open the Error Log tab in Validate to inspect new error lines since baseline.",
+                evidence_hash=make_evidence_hash(
+                    "engine_log_errors", layer.registry_id, "new", new_sig_hashes
+                ),
+            )
+        else:
+            _add_finding(
+                findings,
+                code="engine_log_errors",
+                severity="info",
+                category="logs",
+                title=f"Engine log errors in {layer.mod_name} (0 new, {total_hits} baseline)",
+                detail=(
+                    f"All {total_hits} error(s) attributed to {layer.mod_name} "
+                    f"match the saved baseline ({top_paths})."
+                ),
+                registry_ids=(layer.registry_id,),
+                evidence_hash=make_evidence_hash(
+                    "engine_log_errors", layer.registry_id, sorted(path_counts.keys())
+                ),
+            )
+
+    summary = {
+        "log_available": True,
+        "compare_mode": compare_mode,
+        "has_baseline": error_baseline is not None,
+        "active_new_unique": active_new_unique,
+        "active_total_unique": active_total_unique,
+    }
+    return error_log_mtime, out_cache, summary
 
 
 def _audit_patch_staleness_findings(
@@ -454,6 +580,9 @@ def audit_baseline(
     *,
     index_ready: bool = True,
     acyclic_links: Mapping[str, Sequence[str]] | None = None,
+    error_baseline: ErrorBaselineSlot | None = None,
+    error_baseline_source: Literal["last_run", "pinned"] | None = None,
+    game_dir: Path | None = None,
 ) -> tuple[BaselineReport, ErrorLogCache | None]:
     """Run a read-only baseline health audit on the active playset and resolved WorldIndex."""
     findings: list[AuditFinding] = []
@@ -743,8 +872,18 @@ def audit_baseline(
             )
 
     # Error log attribution
-    error_log_mtime, out_cache = _audit_error_log_findings(
-        findings, user_dir, world_index, layer_by_idx, include_error_log, error_log_cache
+    error_log_mtime, out_cache, error_log_summary = _audit_error_log_findings(
+        findings,
+        user_dir,
+        world_index,
+        descriptors,
+        layer_by_idx,
+        include_error_log,
+        error_log_cache,
+        compat_version=compat_version,
+        game_dir=game_dir,
+        error_baseline=error_baseline,
+        error_baseline_source=error_baseline_source,
     )
 
     # Codex patch workspace checks
@@ -855,6 +994,7 @@ def audit_baseline(
         counts_by_code=counts_by_code,
         findings=findings,
         error_log_mtime=error_log_mtime,
+        error_log_summary=error_log_summary,
     )
     return report, out_cache
 
@@ -913,4 +1053,5 @@ def overlay_baseline_triage(
         "ignored_count": ignored_count,
         "findings": serialized_findings,
         "error_log_mtime": report.error_log_mtime,
+        "error_log_summary": report.error_log_summary,
     }
