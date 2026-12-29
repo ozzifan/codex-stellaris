@@ -293,7 +293,7 @@ export function ErrorLogPanel({
             className="inline-flex items-center gap-1.5 rounded-full border border-cyan-500/40 bg-cyan-500/10 px-3 py-1 text-xs font-medium text-cyan-200 transition hover:bg-cyan-500/20"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
-            ← Back to Baseline Health
+            Back to Baseline Health
           </button>
           {focusedModId && (
             <button
@@ -468,8 +468,8 @@ export function ErrorLogPanel({
           role="status"
           className="space-y-1.5 rounded-lg border border-amber-500/40 bg-amber-950/35 px-3.5 py-2.5 text-xs text-amber-200"
         >
-          {report.staleness_warnings.map((w) => (
-            <div key={w.code} className="flex items-start gap-2">
+          {report.staleness_warnings.map((w, idx) => (
+            <div key={`${w.code}:${idx}`} className="flex items-start gap-2">
               <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
               <span>{w.message}</span>
             </div>
@@ -494,7 +494,7 @@ export function ErrorLogPanel({
           <Loader2 className="h-4 w-4 animate-spin text-cyan-400" />
           Loading error.log analysis...
         </div>
-      ) : !report?.log_available ? (
+      ) : !report ? null : !report.log_available ? (
         <div className="flex flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-slate-700 bg-slate-900/40 py-14 text-center">
           <FileWarning className="h-8 w-8 text-slate-400" />
           <div className="text-sm font-semibold text-slate-200">No error.log found</div>
