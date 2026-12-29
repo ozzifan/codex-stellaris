@@ -174,7 +174,7 @@ Compute `staleness_warnings: list[ErrorLogWarning]` (`code: Literal["dlc_load_ne
    - When `load_order_mismatch` is true, `Baseline Health` passes `error_baseline = None` so diffs are not computed against the wrong playset's log.
 3. **`patch_undeployed` / `patch_deployed_after_log`:** For each enabled Codex patch (`mod/codex_patch_<slug>.mod`) in the active playset (when `patch_workspace` is available):
    - Reuse the single `patch_workspace.list_patches()` result shared with `Baseline Health` (do **not** invoke `get_patch_latest_sha()` per patch per GET):
-   - If `patch.get("needs_deploy")` (i.e. has entries and `last_deployed_sha is None` or `last_deployed_sha != latest_sha`):
+   - Derive undeployed state from the dict fields directly (note: `needs_deploy` alone is `False` when `last_deployed_sha` is `None`): if `int(patch.get("entry_count") or 0) > 0` and (`patch.get("last_deployed_sha") is None` or `patch.get("last_deployed_sha") != patch.get("latest_sha")`):
      - `patch_undeployed`: *"Enabled patch '<Patch Name>' has undeployed edits that were not active during this game run."*
    - Else if `<user_dir>/mod/codex_patch_<slug>` exists and any file inside it has `st_mtime > error_log_mtime + 0.001`:
      - `patch_deployed_after_log`: *"Enabled patch '<Patch Name>' was deployed after this error.log was written."*
@@ -190,7 +190,8 @@ Add `ErrorBaselineStore` in `stellaris_codex/validate/error_log.py` (instantiate
 
 - **Path:** `<playsets_dir>/.error_baselines/<slug>.json` (`slug` validated via `validate_slug`).
 - **Thread safety & atomicity:** Protected by an internal `threading.RLock()` and written via `stellaris_codex.utils.atomic_write_json`. When `read_only=True`, mutating methods raise `PermissionError("ErrorBaselineStore is in read-only mode.")`, while `load(slug)` remains strictly read-only.
-- **Corrupt / newer schema handling:** If `schema_version > 1`, refuse to overwrite (`ErrorBaselineSchemaError`) and treat as empty on read with a logged warning. If JSON is corrupt, **quarantine** the file to `<slug>.json.corrupt.<ts>` when writable (mirroring `PlaysetTriageStore._quarantine_corrupt_unlocked`), log a warning, and treat as empty without crashing startup or Apply/Launch (in read-only mode, log the warning without modifying the file).
+- **Corrupt / newer schema handling:** If `schema_version > 1`, refuse to overwrite (`ErrorBaselineSchemaError`) and treat as empty on read with a logged warning. If JSON is corrupt or structurally invalid (non-dict root, wrong slot/entry types), **quarantine** the file to `<slug>.json.corrupt.<ts>` when writable (mirroring `PlaysetTriageStore._quarantine_corrupt_unlocked`), log a warning, and treat as empty without crashing startup or Apply/Launch (in read-only mode, log the warning without modifying the file).
+- **Known v1 limitation (bucket-agnostic signatures):** Baseline entries store `(signature_hash, loose_signature_hash, relpath, message, occurrences)` without bucket or attributed mod. If an error was `overridden` in the baseline session and later becomes `active_mod` after disabling the winning patch, it still matches the baseline signature and appears unchanged.
 - **JSON Schema (`schema_version = 1`, capped at `MAX_SIGNATURES_PER_SIDE = 20_000` highest-occurrence entries):**
   ```json
   {
