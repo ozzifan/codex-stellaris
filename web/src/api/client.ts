@@ -2,6 +2,7 @@ import type {
   AcceptConflictsRequest,
   AcceptConflictsResponse,
   ApplyPlaysetResponse,
+  BackupsResponse,
   BaselineReport,
   CampaignSavesListResponse,
   CandidatesReport,
@@ -10,6 +11,7 @@ import type {
   CatalogEntityDetail,
   ConflictDiffResponse,
   ConflictListResponse,
+  CreateBackupResponse,
   CreateModLinkResponse,
   CreatePatchEntryRequest,
   CreatePlaysetResponse,
@@ -191,6 +193,37 @@ export const api = {
   restartServer(): Promise<{ status: string; instance_id: string }> {
     return requestJson<{ status: string; instance_id: string }>("/api/system/restart", {
       method: "POST",
+    });
+  },
+
+  getBackups(): Promise<BackupsResponse> {
+    return requestJson<BackupsResponse>("/api/backups");
+  },
+
+  createBackup(): Promise<CreateBackupResponse> {
+    return requestJson<CreateBackupResponse>("/api/backups", { method: "POST" });
+  },
+
+  setBackupLocation(path: string | null): Promise<BackupsResponse> {
+    return requestJson<BackupsResponse>("/api/backups/location", {
+      method: "PUT",
+      body: JSON.stringify({ path }),
+    });
+  },
+
+  openBackupFolder(): Promise<{ opened: string }> {
+    return requestJson<{ opened: string }>("/api/backups/open", { method: "POST" });
+  },
+
+  deleteRecycleBinEntry(entry: string): Promise<BackupsResponse> {
+    return requestJson<BackupsResponse>(`/api/backups/recycle-bin/${encodeURIComponent(entry)}`, {
+      method: "DELETE",
+    });
+  },
+
+  emptyRecycleBin(): Promise<BackupsResponse & { deleted_count: number }> {
+    return requestJson<BackupsResponse & { deleted_count: number }>("/api/backups/recycle-bin", {
+      method: "DELETE",
     });
   },
 

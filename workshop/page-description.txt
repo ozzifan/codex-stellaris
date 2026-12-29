@@ -38,7 +38,7 @@ Flip between [b]Simple[/b] and [b]Advanced[/b] mode at any time from the top bar
 
 [h2]Beta: please read[/h2]
 [list]
-[*]It can write to your launcher files, so back up [i]launcher-v2.sqlite[/i] and [i]dlc_load.json[/i] before using [b]Apply to Paradox[/b].
+[*]It can write to your launcher files. Codex makes a first backup of them for you when it first starts, but please also keep your own copy of [i]launcher-v2.sqlite[/i] and [i]dlc_load.json[/i] before using [b]Apply to Paradox[/b].
 [*]The installer is for 64-bit Windows and is mainly tested on Windows 11.
 [*]On Linux or macOS, run it from source with Python 3.11+ (steps on GitHub). Linux/Proton testers are very welcome.
 [/list]

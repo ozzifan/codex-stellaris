@@ -2,6 +2,7 @@
 /playsets/
 /codex_patches/
 /backups/
+/backup_settings.json
 /config.json
 /mod_records.json
 /mod_records.json.lock

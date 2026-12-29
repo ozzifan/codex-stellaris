@@ -12,6 +12,7 @@ from fastapi.staticfiles import StaticFiles
 
 from stellaris_codex import __version__
 from stellaris_codex.api.routers import (
+    backups,
     catalog,
     conflicts,
     mod_records,
@@ -83,6 +84,9 @@ def create_app(
             exempt = (
                 (request.method == "GET" and path in ("/api/status", "/api/system/paradox-status"))
                 or (request.method == "POST" and path in ("/api/reindex", "/api/steam/open-workshop"))
+                # Backups only read playsets under the state lock, so they work while indexing.
+                or path == "/api/backups"
+                or path.startswith("/api/backups/")
             )
             if not exempt:
                 if state.is_indexing():
@@ -134,6 +138,7 @@ def create_app(
     _mount_router(app, validate.router)
     _mount_router(app, mod_records.router)
     _mount_router(app, saves.router)
+    _mount_router(app, backups.router)
 
     static_dir = (
         bundle_dir() / "stellaris_codex" / "static"

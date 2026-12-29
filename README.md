@@ -13,7 +13,7 @@ This is a beta, so please read the safety notes below before you click **Apply t
 > [!IMPORTANT]
 > **Safety Notes Before Writing to Game Files**
 > - **Close Stellaris and Paradox Launcher** before clicking **Apply to Paradox**, **Sync Workshop**, or deploying/undeploying patch mods. The process guard blocks writes (and skips automatic startup/re-index Workshop descriptor sync) when running processes are detected and fails closed if process inspection fails.
-> - **Back up your Paradox user folder** (`dlc_load.json` and `launcher-v2.sqlite`) before first use. On every apply, **Codex: Stellaris** preserves a never-overwritten `.codex.orig.bak` alongside up to 10 rolling timestamped backups (using SQLite's backup API for WAL safety).
+> - **Backups:** The first time Codex starts its server it makes one automatic backup of `launcher-v2.sqlite`, `dlc_load.json`, the `.mod` files in your `mod` folder, and its own playsets, in the `backups` folder of its data folder (outside your Stellaris user folder). Use **Back up now** in the **Backups…** window (top-bar power menu) to make more. Deleted playsets go to a recycle bin there. This is a beta, so a copy of your own is still a good idea. On every apply, **Codex: Stellaris** also preserves a never-overwritten `.codex.orig.bak` alongside up to 10 rolling timestamped backups next to the launcher files (using SQLite's backup API for WAL safety). See [Backups and Restoring](#backups-and-restoring).
 > - **Steam Workshop Descriptor Sync (`<user_dir>/mod/ugc_<id>.mod`):** On startup, re-index, and manual **Sync Workshop**, Codex creates missing `ugc_<id>.mod` descriptors for installed Workshop mods (preserving existing valid descriptors and user hand-edits such as `supported_version` overrides). Orphaned `ugc_<id>.mod` files are pruned **only** when their target points inside your Workshop content folder, the Workshop folder is absent on disk, **and** `appworkshop_281990.acf` does not list the item in `WorkshopItemsInstalled` (or in `NeedsDownload`/`NeedsUpdate` when present as blocks); historical `WorkshopItemDetails`-only entries do not block pruning (local `.mod` and `codex_patch_*.mod` descriptors are never pruned). Before any `ugc_<id>.mod` is overwritten or pruned, the original is copied to `<data_root>/backups/workshop_sync/<UTC timestamp>/` (outside `mod/`, newest 10 folders kept); if the backup cannot be written, that file is left untouched and a warning is shown.
 > - **Do not expose `--host 0.0.0.0` on untrusted networks.** By default the server binds to `127.0.0.1` and enforces a loopback `Host` allowlist. Binding to `0.0.0.0` exposes unauthenticated write endpoints to your local network (DNS-rebinding `Host` protection stays active for loopback, your machine hostname, local interface IPs, and any `--allow-host` names). When browsing from another device over LAN, **Launch Stellaris** and **Open in Steam** open on the machine running Codex (use **Open in Browser** on the remote device to view Workshop pages locally).
 > - **Smart Merge (Experimental):** Always review the merged text before saving. Smart Merge groups contiguous `if`/`else_if`/`else` chains, preserves `#` comments, and falls back to the **Raw Clausewitz Editor** whenever non-contiguous repeated keys would change statement order.
@@ -135,10 +135,10 @@ If **Smart App Control** is turned on in Windows 11, it can block apps that are 
 
 **Good to know**
 
-- **Tray icon & web power menu:** Right-click the tray icon for **Open Codex**, **Open Data Folder**, **View Log**, and **Quit** (which lets a change that is still being saved finish first). You can also **Restart Codex** or **Shut Down Codex** from the power icon menu in the top bar (localhost only, blocked while indexing). Closing the browser tab does not stop Codex. Starting it a second time opens the running copy instead of another server.
+- **Tray icon & web power menu:** Right-click the tray icon for **Open Codex**, **Open Data Folder**, **Open Backup Folder**, **View Log**, and **Quit** (which lets a change that is still being saved finish first). You can also open **Backups…**, **Restart Codex** or **Shut Down Codex** from the power icon menu in the top bar (restart and shut down are localhost only and blocked while indexing). Closing the browser tab does not stop Codex. Starting it a second time opens the running copy instead of another server.
 - **Updating:** Quit Codex, then run the newer Setup file. Your data is kept.
-- **Uninstalling:** Use **Settings → Apps → Installed apps**. This removes the app and its shortcuts, but keeps your playsets, patches, records, and logs in `%LOCALAPPDATA%\StellarisCodex`.
-- **Moving from a source copy:** The installed app keeps its own data, so playsets from a source copy don't show up in it by themselves. To bring them over before you make new ones in the installed app, close both, then copy `playsets`, `codex_patches`, `mod_records.json`, and `campaign_records.json` (those that exist) from the source copy's data folder to `%LOCALAPPDATA%\StellarisCodex`. See [Where Codex Keeps Its Data](#where-codex-keeps-its-data).
+- **Uninstalling:** Use **Settings → Apps → Installed apps**. This removes the app and its shortcuts, but keeps your playsets, patches, records, backups (`backups/`, `backup_settings.json`), and logs in `%LOCALAPPDATA%\StellarisCodex`.
+- **Moving from a source copy:** The installed app keeps its own data, so playsets from a source copy don't show up in it by themselves. To bring them over before you make new ones in the installed app, close both, then copy `playsets`, `codex_patches`, `mod_records.json`, and `campaign_records.json` (those that exist) from the source copy's data folder to `%LOCALAPPDATA%\StellarisCodex`. To keep your backups too, also copy `backups` (but not `backup_settings.json`, which records paths in the old folder); the installed app then finds the existing first backup instead of making another. See [Where Codex Keeps Its Data](#where-codex-keeps-its-data).
 - **Where things are:** The app is in `%LOCALAPPDATA%\Programs\Codex Stellaris`, and the log is `%LOCALAPPDATA%\StellarisCodex\logs\codex.log`. MinGit (`2.56.1.2`) is included for Patch Builder.
 
 ### Source Installation
@@ -209,14 +209,14 @@ python -m stellaris_codex
 | `--game-dir` | auto | Override the Stellaris game installation directory |
 | `--user-dir` | auto | Override the Paradox Interactive Stellaris user data directory |
 | `--workshop-dir` | auto | Override the Steam Workshop `281990` content directory |
-| `--data-root` | see below | Directory where Codex stores `playsets/`, `mod_records.json` (plus `mod_records.json.lock`), `campaign_records.json`, and `.stellariscodex_cache/` |
+| `--data-root` | see below | Directory where Codex stores `playsets/`, `mod_records.json` (plus `mod_records.json.lock`), `campaign_records.json`, `backups/`, `backup_settings.json`, and `.stellariscodex_cache/` |
 | `--target-version` | `auto` | Override target Stellaris compatibility version (e.g. `4.6` or `auto`) |
 
 The Windows system-tray launcher (`Codex Stellaris.exe`) only accepts `--smoke` for isolated verification and does not expose `--host` or `--allow-host`.
 
 ### Where Codex Keeps Its Data
 
-Codex uses the first of these folders for its playsets, patches, records, cache, `runtime.json` (active tray server PID/URL), and `logs/` (`logs/codex.log` for the tray launcher), and prints the choice at every start:
+Codex uses the first of these folders for its playsets, patches, records, cache, `backups/` (unless you choose another backup folder), `backup_settings.json`, `runtime.json` (active tray server PID/URL), and `logs/` (`logs/codex.log` for the tray launcher), and prints the choice at every start:
 
 1. `--data-root`
 2. The `STELLARIS_DATA_ROOT` environment variable
@@ -226,6 +226,22 @@ Codex uses the first of these folders for its playsets, patches, records, cache,
 Earlier versions always used the folder you started from. Codex never moves data. When rule 3 or 4 picked the folder and the other one of the two also holds Codex data, for example because you just added a `config.json`, it says so at the start and in the web UI, where **Don't show again** hides the notice in that browser. Start it with `--data-root <that folder>`, or move the files, to use that data.
 
 For installed Windows builds, the install folder (`%LOCALAPPDATA%\Programs\Codex Stellaris`) is not a supported config location — keep `config.json` in `%LOCALAPPDATA%\StellarisCodex`.
+
+### Backups and Restoring
+
+Codex keeps its backups in one folder, `backups` inside the data folder by default. Open **Backups…** from the power icon in the top bar to see them, or use **Open Backup Folder** there or in the tray menu.
+
+- **First-run backup:** the first time Codex starts its server with your Stellaris user folder found, it copies `launcher-v2.sqlite` (with SQLite's online backup API, opened read-only), `dlc_load.json`, the top-level `.mod` files in your `mod` folder, its `playsets` folder (with history and conflict decisions), `mod_records.json` and `campaign_records.json` into a `<UTC time>_first-run` folder. It does this once. `--check` and `--validate` never make one. If that backup is later deleted, the Backups window says so instead of making a new one.
+- **Back up now:** makes a `<UTC time>_manual` folder with the same contents. Codex never deletes these. The window shows each backup's size.
+- **Recycle bin:** deleting a playset first copies it, with its history and triage file, to `recycle-bin/` in the backup folder. If that copy fails, the playset is not deleted. Remove entries with **Delete forever** or **Empty recycle bin**.
+- **Choosing another folder:** type or paste a full path in the Backups window. Codex refuses folders inside your Stellaris user folder or its own `playsets` folder, checks that it can write there, and saves the choice in `backup_settings.json` in the data folder. Earlier backups are not moved. Workshop sync's own backups stay in `backups/workshop_sync/` in the data folder.
+- **Not backed up:** `codex_patches/`, the cache, and logs.
+
+To restore, close Codex, the Paradox Launcher and Stellaris first. Every backup folder has a `README.txt` with these steps:
+
+1. **Launcher files:** delete `launcher-v2.sqlite-wal` and `launcher-v2.sqlite-shm` in your Stellaris user folder if they are there (a leftover `-wal` file can damage a restored database), then copy `stellaris-user/launcher-v2.sqlite` and `stellaris-user/dlc_load.json` back.
+2. **Mod descriptors:** copy the `.mod` files you want from `stellaris-user/mod/` back into your `mod` folder.
+3. **A playset:** copy `<name>.json` back into the data folder's `playsets` folder under the same file name (in a dated backup it is in `codex/playsets/`; in a recycle-bin entry it is in `playsets/`), only if no playset with that name exists. Don't rename it: the name is also stored inside the file. Copy `.snapshots/<name>/` and `.triage/<name>.json` from the same folder with it if you want its history and conflict decisions.
 
 ### Configuration & Path Discovery Precedence
 

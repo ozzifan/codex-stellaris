@@ -146,3 +146,14 @@ characters, and the release check refuses them.
 [*]Many smaller fixes.
 [/list]
 ```
+
+## [Unreleased]
+
+```text
+[b]Unreleased[/b]
+[list]
+[*]Codex now makes a first backup of your launcher files, mod list files and playsets the first time it starts.
+[*]New [b]Backups[/b] window in the power menu: [b]Back up now[/b], see your backups, or choose where they go.
+[*]Deleted playsets go to a recycle bin instead of being lost.
+[/list]
+```

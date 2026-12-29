@@ -48,6 +48,12 @@ vi.mock("../api/client", () => {
       reindex: vi.fn(),
       shutdownServer: vi.fn(),
       restartServer: vi.fn(),
+      getBackups: vi.fn(),
+      createBackup: vi.fn(),
+      setBackupLocation: vi.fn(),
+      openBackupFolder: vi.fn(),
+      deleteRecycleBinEntry: vi.fn(),
+      emptyRecycleBin: vi.fn(),
       listPlaysets: vi.fn(),
       getPlayset: vi.fn(),
       listMods: vi.fn(),
@@ -3985,6 +3991,33 @@ describe("Simple/Advanced UI mode", () => {
   });
 
   describe("Server power menu", () => {
+    it("opens the Backups window from the power menu", async () => {
+      vi.mocked(api.getBackups).mockResolvedValue({
+        backup_dir: "/data/backups",
+        default_backup_dir: "/data/backups",
+        chosen_backup_dir: null,
+        is_default: true,
+        location_notice: null,
+        first_run_backup: null,
+        first_backup_missing: false,
+        first_run_outcome: null,
+        workshop_sync_dir: "/data/backups/workshop_sync",
+        read_only: false,
+        backups: [],
+        total_size: 0,
+        recycle_bin: [],
+        recycle_bin_size: 0,
+      });
+      render(<App />);
+      fireEvent.click(await screen.findByRole("button", { name: "Server power menu" }));
+      fireEvent.click(screen.getByRole("menuitem", { name: "Backups…" }));
+      expect(await screen.findByRole("dialog", { name: "Backups" })).toBeInTheDocument();
+      expect(await screen.findByText("No backups in this folder yet.")).toBeInTheDocument();
+      expect(api.getBackups).toHaveBeenCalledTimes(1);
+      fireEvent.click(screen.getByRole("button", { name: "Close backups" }));
+      expect(screen.queryByRole("dialog", { name: "Backups" })).not.toBeInTheDocument();
+    });
+
     it("opens the TopBar power dropdown, closes on Escape, and triggers Restart and Shut Down overlays", async () => {
       vi.mocked(api.restartServer).mockResolvedValue({ status: "restarting", instance_id: "inst-old" });
       vi.mocked(api.shutdownServer).mockResolvedValue({ status: "shutting_down" });

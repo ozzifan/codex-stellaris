@@ -1245,3 +1245,46 @@ export interface ResumeCampaignResponse extends RestoreCampaignResponse {
   launched: boolean;
   skipped_unregistered_mods: string[];
 }
+
+export interface BackupDto {
+  name: string;
+  path: string;
+  reason: "first-run" | "manual";
+  created_at: string;
+  size: number;
+  missing: string[];
+  warnings: string[];
+  complete?: boolean;
+}
+
+export interface RecycleBinEntryDto {
+  name: string;
+  path: string;
+  slug: string;
+  playset_name: string;
+  mod_count: number | null;
+  deleted_at: string;
+  size: number;
+}
+
+export interface BackupsResponse {
+  backup_dir: string;
+  default_backup_dir: string;
+  chosen_backup_dir: string | null;
+  is_default: boolean;
+  location_notice: string | null;
+  first_run_backup: { created_at: string; path: string } | null;
+  first_backup_missing: boolean;
+  first_run_outcome: { status: string; path: string | null; error?: string; warnings?: string[] } | null;
+  workshop_sync_dir: string;
+  read_only: boolean;
+  backups: BackupDto[];
+  total_size: number;
+  recycle_bin: RecycleBinEntryDto[];
+  recycle_bin_size: number;
+  previous_backup_dir?: string;
+}
+
+export interface CreateBackupResponse extends BackupsResponse {
+  backup: BackupDto;
+}

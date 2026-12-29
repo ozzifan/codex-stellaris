@@ -27,6 +27,7 @@ import uvicorn
 
 from stellaris_codex.api.app import create_app
 from stellaris_codex.api.routers.system import build_restart_command
+from stellaris_codex.backups import load_settings, resolve_backup_dir, run_first_run_backup
 from stellaris_codex.cli import (
     _browser_url,
     _connect_host,
@@ -309,6 +310,16 @@ def _open_path(path: Path) -> None:
         webbrowser.open(path.as_uri())
 
 
+def open_backup_folder(data_root: Path) -> None:
+    """Open the backup folder, creating it first (no backup may exist yet). Logs instead of raising."""
+    try:
+        backup_dir, _notice = resolve_backup_dir(data_root, load_settings(data_root), None)
+        backup_dir.mkdir(parents=True, exist_ok=True)
+        _open_path(backup_dir)
+    except OSError:
+        logger.exception("Could not open the backup folder")
+
+
 def _load_tray_image():
     from PIL import Image, ImageDraw
 
@@ -334,6 +345,9 @@ def _run_tray_icon(url: str, data_root: Path, log_path: Path, on_quit: Callable[
     def _on_open_data(_icon: Any, _item: Any) -> None:
         _open_path(data_root)
 
+    def _on_open_backups(_icon: Any, _item: Any) -> None:
+        open_backup_folder(data_root)
+
     def _on_view_log(_icon: Any, _item: Any) -> None:
         _open_path(log_path)
 
@@ -356,6 +370,7 @@ def _run_tray_icon(url: str, data_root: Path, log_path: Path, on_quit: Callable[
     menu = pystray.Menu(
         pystray.MenuItem("Open Codex", _on_open, default=True),
         pystray.MenuItem("Open Data Folder", _on_open_data),
+        pystray.MenuItem("Open Backup Folder", _on_open_backups),
         pystray.MenuItem("View Log", _on_view_log),
         pystray.Menu.SEPARATOR,
         pystray.MenuItem("Quit", _on_quit_click),
@@ -451,6 +466,8 @@ def main(argv: list[str] | None = None) -> int:
             logger.error("Invalid startup configuration: %s", exc)
             show_message_box("Codex: Stellaris", f"Invalid configuration: {exc}", error=True)
             return 2
+
+        run_first_run_backup(data_root=args.data_root, user_dir=paths.user_dir)
 
         app = create_app(
             paths=paths,
