@@ -10,6 +10,9 @@ All notable changes to **Codex: Stellaris** will be documented in this file.
 - **Playset recycle bin (`api/routers/playsets.py`):** Deleting a playset first copies it, with its snapshots and triage file, to `recycle-bin/` in the backup folder; if that copy fails, the playset is not deleted. The Backups window lists the entries, with **Delete forever** and **Empty recycle bin**.
 - **Open Backup Folder in the tray menu (`tray.py`).**
 
+### Fixed
+- **Codex starts when `launcher-v2.sqlite` is damaged (`playsets/paradox_sync.py`, `api/state.py`):** On a first start with no playsets, an unreadable launcher database (damaged, not a database, or locked) no longer stops Codex from starting: it imports the load order from `dlc_load.json` instead and names the file in the status warnings. Importing from the launcher and **Apply to Paradox** / **Restore & Launch** now refuse such a file with a clear message (HTTP 422) before anything is backed up or written, and an SQLite error during the apply itself is reported the same way after rolling back. The launcher-playset list shows no launcher playsets instead of failing.
+
 ## [0.1.0-beta.9] - 2026-12-29
 
 Ninth public pre-release, for testing. Python package version `0.1.0b9`.

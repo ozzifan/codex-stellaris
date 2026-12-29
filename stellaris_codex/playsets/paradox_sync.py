@@ -7,7 +7,8 @@ import shutil
 import sqlite3
 import time
 import uuid
-from collections.abc import Collection
+from collections.abc import Collection, Iterator
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -25,6 +26,49 @@ class ParadoxRunningError(RuntimeError):
 
 class SchemaMismatchError(RuntimeError):
     """Raised when launcher-v2.sqlite lacks required tables or columns."""
+
+
+class LauncherDatabaseError(SchemaMismatchError):
+    """Raised when launcher-v2.sqlite cannot be read: damaged, not a database, or locked.
+
+    A subclass of `SchemaMismatchError`, so every caller that refuses a launcher database with the
+    wrong tables also refuses an unreadable one, before anything is backed up or written.
+    """
+
+
+def _is_unreadable_db_error(exc: BaseException) -> bool:
+    """True for SQLite errors about the file itself (damaged, not a database, locked, I/O).
+
+    Constraint and programming errors are left alone: they are not about the file.
+    """
+    return isinstance(exc, sqlite3.OperationalError) or type(exc) is sqlite3.DatabaseError
+
+
+def _launcher_db_error(db_path: Path, exc: sqlite3.Error) -> LauncherDatabaseError:
+    return LauncherDatabaseError(
+        f"Codex could not use {db_path} ({exc}). The file may be damaged, or another program may "
+        "be using it. Close the Paradox Launcher and try again. If that doesn't help, restore "
+        "launcher-v2.sqlite from a Codex backup."
+    )
+
+
+@contextmanager
+def _open_launcher_db(db_path: Path, **kwargs: Any) -> Iterator[sqlite3.Connection]:
+    """Connect to launcher-v2.sqlite, turning SQLite read errors into `LauncherDatabaseError`."""
+    try:
+        con = sqlite3.connect(db_path, **kwargs)
+    except sqlite3.Error as exc:
+        if _is_unreadable_db_error(exc):
+            raise _launcher_db_error(db_path, exc) from exc
+        raise
+    try:
+        yield con
+    except sqlite3.Error as exc:
+        if _is_unreadable_db_error(exc):
+            raise _launcher_db_error(db_path, exc) from exc
+        raise
+    finally:
+        con.close()
 
 
 _REQUIRED_SQLITE_SCHEMA: dict[str, set[str]] = {
@@ -184,15 +228,12 @@ def find_launcher_playset(
     db_path = Path(user_dir) / "launcher-v2.sqlite"
     if not db_path.is_file():
         return None, []
-    con = sqlite3.connect(db_path)
-    try:
+    with _open_launcher_db(db_path) as con:
         _check_sqlite_schema(con)
         free = [(pid, name) for pid, name in _live_playsets(con) if pid not in claimed_ids]
         if playset.launcher_playset_id in {pid for pid, _ in free}:
             return playset.launcher_playset_id, []
         details = {str(row["id"]): row for row in _query_sqlite_playsets(con)}
-    finally:
-        con.close()
     return None, [
         {
             "id": pid,
@@ -233,12 +274,9 @@ def list_sqlite_playsets(user_dir: Path) -> list[dict[str, Any]]:
     if not db_path.is_file():
         return []
 
-    con = sqlite3.connect(db_path)
-    try:
+    with _open_launcher_db(db_path) as con:
         _check_sqlite_schema(con)
         return _query_sqlite_playsets(con)
-    finally:
-        con.close()
 
 
 def import_from_sqlite(
@@ -251,8 +289,7 @@ def import_from_sqlite(
     if not db_path.is_file():
         raise FileNotFoundError(f"launcher-v2.sqlite not found in {user_dir}")
 
-    con = sqlite3.connect(db_path)
-    try:
+    with _open_launcher_db(db_path) as con:
         _check_sqlite_schema(con)
         if playset_id is not None:
             ps_row = con.execute(
@@ -278,8 +315,6 @@ def import_from_sqlite(
             """,
             (target_id,),
         ).fetchall()
-    finally:
-        con.close()
 
     items = [
         PlaysetItem(type="mod", registry_id=str(reg_id), enabled=bool(enabled))
@@ -388,11 +423,8 @@ def apply_playset_to_paradox(
 
     # Run schema guard BEFORE modifying or backing up any files.
     if db_path.is_file():
-        con_check = sqlite3.connect(db_path)
-        try:
+        with _open_launcher_db(db_path) as con_check:
             _check_sqlite_schema(con_check)
-        finally:
-            con_check.close()
 
     backups: list[str] = []
     if dlc_path.is_file():
@@ -493,13 +525,15 @@ def apply_playset_to_paradox(
             dlc_written = True
             con.execute("COMMIT")
             sqlite_updated = True
-        except Exception:
+        except Exception as exc:
             try:
                 con.execute("ROLLBACK")
             except sqlite3.Error:
                 pass
             if dlc_written:
                 _put_back(dlc_path, previous_dlc)
+            if isinstance(exc, sqlite3.Error) and _is_unreadable_db_error(exc):
+                raise _launcher_db_error(db_path, exc) from exc
             raise
         finally:
             con.close()
