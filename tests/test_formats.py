@@ -189,3 +189,37 @@ def test_descriptor_unc_path_collapses_doubled_separators(tmp_path: Path):
     desc.write_text('name="U"\n' + r'path="\\nas\\share\\mod"' + "\n", encoding="utf-8")
     parsed = parse_descriptor_file(desc, user_dir=tmp_path)
     assert str(parsed.path).replace("/", "\\") == r"\\nas\share\mod"
+
+
+def test_clausewitz_multiline_inline_math_and_comments():
+    text = (
+        "building_a = {\n"
+        "    inline_script = {\n"
+        "        script = jobs/test\n"
+        "        AMOUNT = @[\n"
+        "            base_rural_district_jobs # comment with ] and }\n"
+        "            + 1\n"
+        "        ]\n"
+        "    }\n"
+        "}\n"
+        "building_b = {\n"
+        "    cost = 100\n"
+        "}\n"
+    )
+    objs, warns = extract_clausewitz_objects(text, "common/buildings/00_math.txt")
+    assert warns == []
+    assert [o.object_id for o in objs] == ["building_a", "building_b"]
+    assert objs[0].start_line == 1
+    assert objs[0].end_line == 9
+    assert objs[1].start_line == 10
+    assert objs[1].end_line == 12
+
+
+def test_clausewitz_unterminated_multiline_inline_math_stops_at_braces_and_eof():
+    for snippet in (
+        "a = {\n    x = @[\n        1\n}\nb = {\n    y = 2\n}\n",
+        "a = {\n    x = @[\n        1\n    inner = {\n        z = 3\n    }\n}\n",
+        "a = {\n    x = @[\n        1\n",
+    ):
+        _objs, warns = extract_clausewitz_objects(snippet, "common/buildings/00_bad.txt")
+        assert any("Unterminated inline math '@['" in w for w in warns)

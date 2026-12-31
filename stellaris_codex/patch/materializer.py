@@ -268,9 +268,13 @@ def extract_referenced_local_vars(file_text: str, block_text: str) -> dict[str, 
     top_vars: dict[str, str] = {}
     depth = 0
     in_string = False
+    math_depth = 0
+    pending_parts: list[str] = []
 
     for raw_line in file_text.splitlines():
         line_start_depth = depth
+        line_started_in_math = math_depth > 0
+        aborted_pending = False
         code_chars: list[str] = []
         i = 0
         n = len(raw_line)
@@ -292,18 +296,58 @@ def extract_referenced_local_vars(file_text: str, block_text: str) -> dict[str, 
                 break
             if ch == '"':
                 in_string = True
-            elif ch == "{":
+                code_chars.append(ch)
+                i += 1
+                continue
+
+            if math_depth > 0:
+                if ch == "[":
+                    math_depth += 1
+                elif ch == "]":
+                    math_depth -= 1
+                elif ch in ("{", "}"):
+                    math_depth = 0
+                    pending_parts.clear()
+                    aborted_pending = True
+                    if ch == "{":
+                        depth += 1
+                    else:
+                        depth = max(0, depth - 1)
+                code_chars.append(ch)
+                i += 1
+                continue
+
+            if ch == "@" and i + 1 < n and raw_line[i + 1] == "[":
+                math_depth = 1
+                code_chars.append("@[")
+                i += 2
+                continue
+            if ch == "{":
                 depth += 1
             elif ch == "}":
                 depth = max(0, depth - 1)
             code_chars.append(ch)
             i += 1
 
-        if line_start_depth == 0:
-            code_line = "".join(code_chars).strip()
-            match = _TOP_VAR_DEF_RE.match(code_line)
-            if match:
-                top_vars[match.group(1)] = match.group(2).strip()
+        code_line = "".join(code_chars).strip()
+        if pending_parts:
+            if not aborted_pending:
+                if code_line:
+                    pending_parts.append(code_line)
+                if math_depth == 0:
+                    joined = " ".join(pending_parts)
+                    pending_parts.clear()
+                    match = _TOP_VAR_DEF_RE.match(joined)
+                    if match:
+                        top_vars[match.group(1)] = match.group(2).strip()
+        elif line_start_depth == 0 and not line_started_in_math:
+            if math_depth > 0:
+                if code_line:
+                    pending_parts.append(code_line)
+            else:
+                match = _TOP_VAR_DEF_RE.match(code_line)
+                if match:
+                    top_vars[match.group(1)] = match.group(2).strip()
 
     if not top_vars:
         return {}

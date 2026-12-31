@@ -109,7 +109,7 @@ In folders where every block is named after its type (such as `weapon_component_
 - **`FIOS` (First In, Only Served):** Folders such as `events/`, `common/component_templates/`, `common/scripted_variables/`, `common/solar_system_initializers/`, and `common/traits/` (before Stellaris 4.6). The **first** filename in ASCII order (`00_` beats `zz_`) wins for that object ID.
 - **`MERGE` (Additive Merge):** Folders where blocks with the same key are merged additively across files rather than one overwriting the other (`common/on_actions`, `common/country_limits/ownership_limits`, and `common/random_names/base`).
 - **`DUPL` (Duplicate Allowed):** Folders where duplicate definitions are permitted or handled independently by the engine (`common/name_lists`, `common/diplo_phrases`, `common/strategic_resources`, `common/terraform`).
-- **Localisation (`LOCA_ORDINARY` vs. `LOCA_REPLACE`):** Ordinary `localisation/english/` keys do not follow reliable filename `LIOS` (smallest UTF-8 byte sequence wins), whereas files under `localisation/replace/` load afterward using `LIOS` and reliably override standard keys.
+- **Localisation (`LOCA_ORDINARY` vs. `LOCA_REPLACE`):** Ordinary `localisation/**/*_l_english.yml` keys (including files placed directly under `localisation/` or in custom subfolders) do not follow reliable filename `LIOS` (smallest UTF-8 byte sequence wins), whereas files under `localisation/replace/` and `localisation/english/replace/` load afterward using `LIOS` and reliably override standard keys.
 
 > **When does reordering fix a conflict?**
 > Reordering only changes the outcome for **Tier 1** (`LOAD_ORDER` / `REPLACE_PATH`) conflicts where mods share the exact same file path or `replace_path`. For **Tier 2** (`LIOS` / `FIOS`) conflicts across different filenames, reordering your playset has no effect—the winner is determined by ASCII filename sorting, so resolving the conflict requires a patch mod or filename adjustment.
@@ -296,7 +296,7 @@ tests/                       # Pytest unit and FastAPI integration suite
 ## First-Run Performance, Limitations & Tested Platforms
 
 - **Cold vs. Warm Startup:** The first run builds per-layer JSON manifests in `.stellariscodex_cache/` under `--data-root` (parsing `.txt` definitions and English `.yml` localisation while lazily deferring SHA-256 hashing of binary `.dds`/`.wav` assets until an actual file-level collision occurs). Subsequent startups reuse the cached manifests and finish in seconds.
-- **Localisation Scope:** The Catalog and Entity Inspector index English localisation (`localisation/english/` and English `localisation/replace/`). Non-English localisation files are not parsed.
+- **Localisation Scope:** The Catalog and Entity Inspector index English localisation (`localisation/**/*_l_english.yml` and English `localisation/replace/`). Non-English localisation files are not parsed.
 - **Tested Platforms:** Primarily developed and verified on Windows 11 with Python 3.13 (CI tests Python 3.11 and 3.13) and Node.js 20+.
 
 ---

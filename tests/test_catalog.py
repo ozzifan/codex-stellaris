@@ -685,3 +685,24 @@ def test_conflict_winner_and_loca_store_agree(tmp_path: Path, relpath: str, text
         layers[winner.layer_index], winner.relpath, winner.start_line, winner.end_line
     )
     assert f'"{expected}"' in line
+
+
+def test_catalog_categories_include_interface_resource_groups(tmp_path: Path):
+    from stellaris_codex.catalog.categories import list_catalog_categories
+
+    vanilla = _make_layer(
+        tmp_path,
+        "Vanilla",
+        0,
+        {
+            "interface/resource_groups/topbar_other_resource_groups.txt": (
+                "tb_others_group = {\n\tphenomenon = energy\n}\n"
+            ),
+        },
+    )
+    world_index = resolve_world_index([vanilla])
+    cats = list_catalog_categories(world_index)
+    rg = [c for c in cats if c["id"] == "interface/resource_groups"]
+    assert len(rg) == 1
+    assert rg[0]["count"] == 1
+    assert rg[0]["curated"] is False

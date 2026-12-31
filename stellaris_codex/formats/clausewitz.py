@@ -49,6 +49,25 @@ BLOCK_TYPE_IDENTITY_FIELDS: dict[str, dict[str, str]] = {
 UNIDENTIFIED_BLOCKS_NOTE = "not indexed:"
 
 
+def _starts_with_var_assignment(text: str, pos: int) -> bool:
+    """Return True if ``text[pos:]`` begins (after horizontal whitespace) with ``@name =``."""
+    n = len(text)
+    k = pos
+    while k < n and text[k] in (" ", "\t"):
+        k += 1
+    if k >= n or text[k] != "@":
+        return False
+    k += 1
+    name_start = k
+    while k < n and (text[k].isalnum() or text[k] == "_"):
+        k += 1
+    if k == name_start:
+        return False
+    while k < n and text[k] in (" ", "\t"):
+        k += 1
+    return k < n and text[k] == "=" and (k + 1 >= n or text[k + 1] != "=")
+
+
 def _tokenize_clausewitz(text: str) -> tuple[list[_Token], list[str]]:
     tokens: list[_Token] = []
     warnings: list[str] = []
@@ -136,7 +155,20 @@ def _tokenize_clausewitz(text: str) -> tuple[list[_Token], list[str]]:
             closed = False
             while j < n:
                 c = text[j]
-                if c in ("\r", "\n", "{", "}"):
+                if c == "#":
+                    while j < n and text[j] != "\n":
+                        j += 1
+                    continue
+                if c == "\n":
+                    if _starts_with_var_assignment(text, j + 1):
+                        break
+                    line += 1
+                    j += 1
+                    continue
+                if c == "\r":
+                    j += 1
+                    continue
+                if c in ("{", "}"):
                     break
                 if c == "[":
                     depth += 1

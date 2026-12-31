@@ -177,9 +177,9 @@ def is_english_vanilla_localisation(norm_relpath: str) -> bool:
     suffix_match = _NON_ENGLISH_LOCA_SUFFIX_RE.search(parts[-1])
     if suffix_match is not None and suffix_match.group(1).lower() != "english":
         return False
-    if len(parts) == 2:
-        return suffix_match is not None and suffix_match.group(1).lower() == "english"
-    return parts[1] in ("english", "replace")
+    if suffix_match is not None:
+        return True
+    return len(parts) >= 3 and parts[1] in ("english", "replace")
 
 
 def classify_game_relpath(norm_relpath: str) -> Literal["skip", "text", "binary"]:
