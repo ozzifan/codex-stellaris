@@ -11,6 +11,8 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Literal
 
+from stellaris_codex.formats.clausewitz import starts_with_clausewitz_assignment
+
 _AT_VAR_RE = re.compile(r"@[A-Za-z0-9_]+")
 _TOP_VAR_DEF_RE = re.compile(r"^(@[A-Za-z0-9_]+)\s*=\s*(.+?)\s*$")
 _EVENT_ID_RE = re.compile(r"(?m)^\s*id\s*=\s*([A-Za-z0-9_]+)\.[A-Za-z0-9_]+")
@@ -272,6 +274,9 @@ def extract_referenced_local_vars(file_text: str, block_text: str) -> dict[str, 
     pending_parts: list[str] = []
 
     for raw_line in file_text.splitlines():
+        if math_depth > 0 and not in_string and starts_with_clausewitz_assignment(raw_line, 0):
+            math_depth = 0
+            pending_parts.clear()
         line_start_depth = depth
         line_started_in_math = math_depth > 0
         aborted_pending = False
@@ -340,7 +345,7 @@ def extract_referenced_local_vars(file_text: str, block_text: str) -> dict[str, 
                     match = _TOP_VAR_DEF_RE.match(joined)
                     if match:
                         top_vars[match.group(1)] = match.group(2).strip()
-        elif line_start_depth == 0 and not line_started_in_math:
+        elif line_start_depth == 0 and not line_started_in_math and not aborted_pending:
             if math_depth > 0:
                 if code_line:
                     pending_parts.append(code_line)

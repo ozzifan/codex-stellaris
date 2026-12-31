@@ -333,7 +333,7 @@ def lookup_folder_rule(relpath: str, compat_version: str | None = None) -> tuple
                 )
             return prefix, _BASE_RULES[prefix]
 
-    if norm.startswith("localisation/") and norm.endswith("_l_english.yml"):
+    if norm.startswith("localisation/") and norm.endswith(".yml") and "_l_english" in posixpath.basename(norm):
         return "localisation/english", _BASE_RULES["localisation/english"]
 
     folder = posixpath.dirname(norm) or norm
@@ -358,5 +358,5 @@ def english_localisation_rule(relpath: str) -> str | None:
     rule = lookup_folder_rule(norm)[1].rule
     if rule in ("LOCA_REPLACE", "LOCA_ORDINARY"):
         base = posixpath.basename(norm)
-        return rule if base.endswith("_l_english.yml") or "_l_" not in base else None
+        return rule if "_l_english" in base or "_l_" not in base else None
     return None

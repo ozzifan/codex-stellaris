@@ -658,3 +658,19 @@ def test_extract_referenced_local_vars_unclosed_math_does_not_swallow_following(
         "    100\n"
     )
     assert extract_referenced_local_vars(eof_text, "cost = @ok") == {"@ok": "50"}
+
+    next_var_text = (
+        "@bad = @[ 1 + 2\n"
+        "@ok = 50\n"
+        "a = {\n"
+        "\tc = @ok\n"
+        "}\n"
+    )
+    assert extract_referenced_local_vars(next_var_text, "a = {\n\tc = @ok\n}") == {"@ok": "50"}
+
+    same_line_brace_text = (
+        "@bad = @[ 100 {\n"
+        "}\n"
+        "@ok = 50\n"
+    )
+    assert extract_referenced_local_vars(same_line_brace_text, "x = @bad y = @ok") == {"@ok": "50"}

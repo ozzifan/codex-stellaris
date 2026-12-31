@@ -502,11 +502,19 @@ def test_english_localisation_root_and_custom_subfolders(tmp_path: Path):
         "localisation/mod_l_english.yml",
         "localisation/universal/mod_l_english.yml",
         "localisation/phantom reality/mod_l_english.yml",
+        "localisation/english/oxr_mdlc_l_english_common_keys.yml",
+        "localisation/english/ko_firstfounders_l_english copy.yml",
+        "localisation/universal/mod_l_english_common.yml",
     ):
         category, spec = lookup_folder_rule(relpath)
         assert category == "localisation/english"
         assert spec.rule == "LOCA_ORDINARY"
         assert english_localisation_rule(relpath) == "LOCA_ORDINARY"
+
+    rep_cat, rep_spec = lookup_folder_rule("localisation/replace/mod_l_english_common.yml")
+    assert rep_cat == "localisation/replace"
+    assert rep_spec.rule == "LOCA_REPLACE"
+    assert english_localisation_rule("localisation/replace/mod_l_english_common.yml") == "LOCA_REPLACE"
 
     for non_english in (
         "localisation/universal/mod_l_french.yml",
@@ -522,6 +530,7 @@ def test_english_localisation_root_and_custom_subfolders(tmp_path: Path):
             0,
             {
                 "localisation/00_root_l_english.yml": 'l_english:\n shared_key:0 "FromRoot"\n root_only:0 "Root"\n',
+                "localisation/english/mod_l_english_common.yml": 'l_english:\n common_only:0 "Common"\n',
                 "localisation/universal/mod_l_french.yml": 'l_french:\n fr_only:0 "Non"\n',
             },
         ),
@@ -537,6 +546,7 @@ def test_english_localisation_root_and_custom_subfolders(tmp_path: Path):
     index = resolve_world_index(layers)
     loca = build_loca_store(index)
     assert loca.raw_map["root_only"] == "Root"
+    assert loca.raw_map["common_only"] == "Common"
     assert loca.raw_map["custom_only"] == "Custom"
     assert "fr_only" not in loca.raw_map
     # LOCA_ORDINARY picks smallest UTF-8 byte sequence filename ("00_root_l_english.yml" < "zz_custom_l_english.yml")

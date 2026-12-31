@@ -43,20 +43,20 @@ We update the authoritative tokenizer, folder rules, cache root list, and local-
 
 ### 4.1 English Localisation Discovery
 - **`stellaris_codex/index/rules.py`:**
-  - In `lookup_folder_rule`: after longest-prefix matching (`localisation/english/replace`, `localisation/replace`, `localisation/english`), map any remaining `localisation/**/*_l_english.yml` path to `("localisation/english", _BASE_RULES["localisation/english"])` (`LOCA_ORDINARY`).
-  - In `english_localisation_rule`: apply the basename check (`base.endswith("_l_english.yml") or "_l_" not in base`) to both `LOCA_REPLACE` and `LOCA_ORDINARY`, so non-English `*_l_<other>.yml` files are rejected even inside `localisation/english/` while un-suffixed files inside `localisation/english/` or `localisation/replace/` still fall through to `is_english_localisation_text`.
+  - In `lookup_folder_rule`: after longest-prefix matching (`localisation/english/replace`, `localisation/replace`, `localisation/english`), map any remaining `localisation/**/*.yml` path whose filename contains `_l_english` to `("localisation/english", _BASE_RULES["localisation/english"])` (`LOCA_ORDINARY`).
+  - In `english_localisation_rule`: apply the basename check (`"_l_english" in base or "_l_" not in base`) to both `LOCA_REPLACE` and `LOCA_ORDINARY`, so real English files like `mod_l_english_common.yml` stay indexed and non-English `*_l_<other>.yml` files are rejected even inside `localisation/english/` while un-suffixed files inside `localisation/english/` or `localisation/replace/` still fall through to `is_english_localisation_text`.
 - **`stellaris_codex/vanilla_snapshots.py`:**
-  - In `is_english_vanilla_localisation`: after rejecting non-English `*_l_<lang>.yml` suffixes, return `True` for any `localisation/**/*_l_english.yml` file (including custom subfolders) and preserve existing `english`/`replace` folder behavior.
+  - In `is_english_vanilla_localisation`: return `True` when `"_l_english"` is in the basename, `False` when `"_l_"` is in the basename, and preserve existing `english`/`replace` folder behavior for un-suffixed files.
 
 ### 4.2 Multi-Line `@[ ... ]` Inline Math
 - **`stellaris_codex/formats/clausewitz.py` (`_tokenize_clausewitz`):**
   - Allow `@[ ... ]` scanning to cross `\r` and `\n`, incrementing `line` on each `\n`.
   - Skip `#` line comments up to (but not consuming) `\n` inside `@[ ... ]` so commented brackets or braces cannot affect nesting depth or stop scanning prematurely.
-  - Still stop at `{`, `}`, or EOF and emit `Line {start_line}: Unterminated inline math '@['`.
+  - Still stop at `{`, `}`, EOF, or any subsequent `key =` / `@var =` assignment line and emit `Line {start_line}: Unterminated inline math '@['`.
 - **`stellaris_codex/patch/materializer.py` (`extract_referenced_local_vars`):**
   - Track `@[ ... ]` bracket depth across lines for top-level (`depth == 0`) `@var = ...` definitions outside quoted strings and `#` comments.
   - Join continuation lines with a single space when `math_depth` returns to `0`, then match `_TOP_VAR_DEF_RE` so multi-line formulas and their transitive `@var` dependencies are extracted whole.
-  - If an unclosed `@[` hits `{`, `}`, or EOF, discard the incomplete pending definition without swallowing subsequent top-level variables or blocks.
+  - If an unclosed `@[` hits `{`, `}`, EOF, or a subsequent `key =` / `@var =` assignment line, discard the incomplete pending definition without swallowing subsequent top-level variables or blocks.
 
 ### 4.3 `interface/resource_groups` & Cache Version
 - **`stellaris_codex/index/cache.py`:**

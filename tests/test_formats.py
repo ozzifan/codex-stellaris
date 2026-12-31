@@ -223,3 +223,11 @@ def test_clausewitz_unterminated_multiline_inline_math_stops_at_braces_and_eof()
     ):
         _objs, warns = extract_clausewitz_objects(snippet, "common/buildings/00_bad.txt")
         assert any("Unterminated inline math '@['" in w for w in warns)
+
+
+def test_clausewitz_unclosed_inline_math_stops_before_next_field():
+    text = "country_event = {\n\tx = @[ 1 + 2\n\tid = foo.1\n}\n"
+    objs, warns = extract_clausewitz_objects(text, "events/broken_math.txt")
+    assert [o.object_id for o in objs] == ["foo.1"]
+    assert objs[0].kind == "country_event"
+    assert any("Unterminated inline math '@['" in w for w in warns)

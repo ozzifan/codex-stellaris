@@ -46,7 +46,6 @@ INDEX_MEMBER = "index.json"
 _SNAPSHOT_ID_RE = re.compile(r"^[0-9]+(?:\.[0-9]+)+(?:-[a-z0-9][a-z0-9_-]*)?\Z")
 _VERSION_WITH_BUILD_RE = re.compile(r"v?(\d+(?:\.\d+)+)\s*\(([A-Za-z0-9_-]+)\)")
 _VERSION_ONLY_RE = re.compile(r"v?(\d+(?:\.\d+)+)")
-_NON_ENGLISH_LOCA_SUFFIX_RE = re.compile(r"_l_([a-z0-9_]+)\.yml$", re.IGNORECASE)
 
 _NON_VFS_GAME_TOP_DIRS = frozenset(
     {
@@ -174,11 +173,11 @@ def is_english_vanilla_localisation(norm_relpath: str) -> bool:
     parts = norm.split("/")
     if len(parts) < 2 or parts[0] != "localisation":
         return False
-    suffix_match = _NON_ENGLISH_LOCA_SUFFIX_RE.search(parts[-1])
-    if suffix_match is not None and suffix_match.group(1).lower() != "english":
-        return False
-    if suffix_match is not None:
+    base = parts[-1]
+    if "_l_english" in base:
         return True
+    if "_l_" in base:
+        return False
     return len(parts) >= 3 and parts[1] in ("english", "replace")
 
 
