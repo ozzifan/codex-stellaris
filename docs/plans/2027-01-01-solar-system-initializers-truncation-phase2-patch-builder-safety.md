@@ -3,15 +3,25 @@
 **Spec:** `docs/specs/2027-01-01-solar-system-initializers-truncation-design.md`  
 **Base commit:** `0aa24c4` (end of Phase 1 on `feat/solar-system-initializers-truncation`)  
 **Scope:** Backend Patch Builder guards (`materializer.py`, `entry_builder.py`, `api/routers/patches.py`), Smart Merge eligibility (`smart_merge.py`), Staleness (`staleness.py`), and comprehensive unit/route tests.  
-**Out of scope for Phase 2:** Web UI, static bundle rebuild, `CHANGELOG.md`, `README.md`, `ARCHITECTURE.md`, and real-playset/live-engine manual acceptance checks (→ Phase 3).
+**Out of scope for Phase 2:** Web UI, static bundle rebuild, `CHANGELOG.md`, `README.md`, `ARCHITECTURE.md`, and real-playset/live-engine manual acceptance checks (→ Phase 3).  
+**Release coupling:** Phase 2 must land in the **same PR** as Phase 3. Between Phase 2 and Phase 3 commits on this branch, the unchanged UI still offers actions that now return HTTP 400 (`Re-save with current rule` in `PatchBuilderView`, `Take Left`/`Take Right`/`Manual Merge` in `ConflictDiffDrawer`, and `Send to Patch` in `EntityInspectorDrawer`).
 
 ---
 
-## Step 1: `stellaris_codex/patch/materializer.py`
-1. Import `is_truncation_folder` from `stellaris_codex.index.rules` and `TRUNCATION_ADVICE` from `stellaris_codex.validate.baseline` (or define `TRUNCATION_BLOCK_REASON` once in a dependency-free spot / `index/rules.py` or keep a single constant imported by both `materializer.py` and `baseline.py` — avoid circular imports!).
-   - Cleanest option: define `TRUNCATION_BLOCK_REASON` in `stellaris_codex/patch/materializer.py` and reuse or define `TRUNCATION_ADVICE` cleanly in `stellaris_codex/index/rules.py` (no circular import because both `materializer.py` and `baseline.py` already import `stellaris_codex.index.rules`!).
-   - Let's keep `TRUNCATION_ADVICE` in `baseline.py` (already committed in Phase 1) and define `TRUNCATION_BLOCK_REASON` in `materializer.py` with the exact same text (or re-export from `index/rules.py` — wait: simplest, minimal diff is importing `TRUNCATION_ADVICE as TRUNCATION_BLOCK_REASON` if no cycle; check before editing: `baseline.py` does not import `materializer.py` at top level, so check!). Either way, keep the exact string:
-     `"The game stops reading a file at the first system that an earlier file already defines, so a new file here can remove other systems. To restore lost systems without changing any winner, copy them into a file whose name sorts last (e.g. common/solar_system_initializers/~zz_restore.txt). To change which version wins, use full-file overrides under the original paths: put the version you want in the earliest file that defines the system, and remove that system from every later file."`
+## Step 1: Single Advice Constant (`rules.py` / `baseline.py`) & `stellaris_codex/patch/materializer.py`
+1. Define `TRUNCATION_ADVICE` once in `stellaris_codex/index/rules.py` (which has zero project imports, avoiding any circular import between `validate.baseline` and `patch.materializer`):
+   ```python
+   TRUNCATION_ADVICE = (
+       "The game stops reading a file at the first system that an earlier file already defines, "
+       "so a new file here can remove other systems. To restore lost systems without changing "
+       "any winner, copy them into a file whose name sorts last "
+       "(e.g. common/solar_system_initializers/~zz_restore.txt). To change which version wins, "
+       "use full-file overrides under the original paths: put the version you want in the "
+       "earliest file that defines the system, and remove that system from every later file."
+   )
+   ```
+   - In `stellaris_codex/validate/baseline.py`: replace the local literal with `from stellaris_codex.index.rules import FIRST_WINS_RULES, TRUNCATION_ADVICE` (re-export preserved).
+   - In `stellaris_codex/patch/materializer.py`: import `TRUNCATION_ADVICE as TRUNCATION_BLOCK_REASON` and `is_truncation_folder` from `stellaris_codex.index.rules`.
 2. Add `"FIOS_TRUNCATE"` to `_BLOCKED_OBJECT_RULES`.
 3. Update `reject_blocked_object_rule`:
    ```python
@@ -56,7 +66,7 @@
      reject_blocked_object_rule(rule, category)
      ```
    - This keeps `tier="file"` (`LOAD_ORDER`) callers working while preventing `tier="object"` callers from bypassing `reject_blocked_object_rule` with `rule="LOAD_ORDER"`.
-5. Leave `_resolve_entry_relpath` unchanged so already-saved legacy object entries **with a stored `target_filename`** remain deployable (while flagged `rule_changed` by staleness). Legacy entries with an **empty** `target_filename` fall through to `choose_target_filename`, which raises `FilenameSelectionError` until given a filename, converted to `tier="file"`, or deleted.
+5. Leave `_resolve_entry_relpath` unchanged for legacy object entries **with a stored `target_filename`** so they remain deployable (while flagged `rule_changed` by staleness). For legacy object entries with an **empty** `target_filename`, catch `FilenameSelectionError` from `choose_target_filename` inside `_resolve_entry_relpath` and re-raise with `entry.entry_id` included in the reason and `blocking_relpath=entry.category` (remedy: delete the entry and re-add as a full-file override).
 
 ---
 
@@ -64,7 +74,7 @@
 1. In `build_patch_entry` (`:125-133`):
    - When `not is_file`:
      - Call `reject_blocked_object_rule(rule, conflict.category)` before choosing `target_filename`.
-     - After `target_filename` is resolved (including when caller passed an explicit `target_filename`), also compute the candidate relpath (or check `resolved_relpath=target_filename` and `f"{conflict.category.strip('/')}/{target_filename.lstrip('/')}"` using `_resolve_entry_relpath(entry, slug)`) and call `reject_blocked_object_rule(rule, conflict.category, resolved_relpath=resolved)` before returning `(entry, blob_bytes)`.
+     - After constructing `entry`, compute `resolved = _resolve_entry_relpath(entry, slug)` and call `reject_blocked_object_rule(rule, conflict.category, resolved_relpath=resolved)` before returning `(entry, blob_bytes)`.
    - When `is_file` (`whole_file=True` or `conflict.tier == "file"`), `rule == "LOAD_ORDER"` and no object-tier block runs.
 
 ---
@@ -147,8 +157,11 @@
      - `category="common"`, `rule="LIOS"`, `target_filename="solar_system_initializers/!00_new.txt"`
    - `PUT /api/patches/{slug}/entries/{entry_id}` on an existing `tier="object"` entry refuses (HTTP 400):
      - updating `rule="LOAD_ORDER"` or `rule="FIOS_TRUNCATE"`
+     - updating `rule="LIOS"` or `rule="FIOS"` on a legacy `common/solar_system_initializers` object entry
      - updating only `target_filename` to move a `category="common"` object entry into `solar_system_initializers/!00_new.txt`
    - Content-only `PUT` on a legacy `tier="object"` entry in `common/solar_system_initializers` (sending its **unchanged** `target_filename` alongside new `content`) succeeds with HTTP 200.
+   - `POST /api/patches/{slug}/resolve-conflict` with `tier_override="file"` for a `common/solar_system_initializers` conflict returns HTTP 200 and writes the file at its original relpath.
+   - `POST /api/catalog/send-to-patch` for a `common/solar_system_initializers` object returns HTTP 400 with `TRUNCATION_BLOCK_REASON`.
    - `tier="file"` entry in `common/solar_system_initializers` with `target_filename="common/solar_system_initializers/~zz_codex_compat-lost-systems_1.txt"`: `POST` saves, `deploy` succeeds, and the file lands at `mod_tree/common/solar_system_initializers/~zz_codex_compat-lost-systems_1.txt`.
 3. **`tests/test_smart_merge.py`:**
    - `build_merge_preview` with `category="common/solar_system_initializers"` (even with `rule="FIOS"`) and with `rule="FIOS_TRUNCATE"` both return `supported=False` and `reason == TRUNCATION_BLOCK_REASON`.
