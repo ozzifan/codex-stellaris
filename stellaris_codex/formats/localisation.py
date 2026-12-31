@@ -17,7 +17,7 @@ def is_english_localisation_text(text: str, relpath: str) -> bool:
     norm = relpath.replace("\\", "/").lower()
     if norm.startswith("localisation/english/") and "/replace/" not in norm:
         return True
-    if norm.endswith("_l_english.yml"):
+    if norm.endswith(".yml") and "_l_english" in norm.rsplit("/", 1)[-1]:
         return True
     for line in text.lstrip("\ufeff").splitlines():
         if _HEADER_RE.match(line):

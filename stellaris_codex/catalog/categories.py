@@ -48,7 +48,7 @@ _FOLDER_TO_CATEGORY: dict[str, str] = {
 }
 
 _GENERIC_TOP_FOLDERS: frozenset[str] = frozenset(
-    {"events", "prescripted_countries", "missions", "situation_log"}
+    {"events", "prescripted_countries", "missions", "situation_log", "interface"}
 )
 
 

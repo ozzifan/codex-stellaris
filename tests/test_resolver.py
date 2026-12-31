@@ -492,3 +492,94 @@ def test_non_object_manifest_file_is_rebuilt(tmp_path: Path):
         )
         assert warns == []
         assert manifest.files.keys() == layer.manifest.files.keys()
+
+
+def test_english_localisation_root_and_custom_subfolders(tmp_path: Path):
+    from stellaris_codex.catalog.loca import build_loca_store
+    from stellaris_codex.index.rules import english_localisation_rule
+
+    for relpath in (
+        "localisation/mod_l_english.yml",
+        "localisation/universal/mod_l_english.yml",
+        "localisation/phantom reality/mod_l_english.yml",
+        "localisation/english/oxr_mdlc_l_english_common_keys.yml",
+        "localisation/english/ko_firstfounders_l_english copy.yml",
+        "localisation/universal/mod_l_english_common.yml",
+    ):
+        category, spec = lookup_folder_rule(relpath)
+        assert category == "localisation/english"
+        assert spec.rule == "LOCA_ORDINARY"
+        assert english_localisation_rule(relpath) == "LOCA_ORDINARY"
+
+    rep_cat, rep_spec = lookup_folder_rule("localisation/replace/mod_l_english_common.yml")
+    assert rep_cat == "localisation/replace"
+    assert rep_spec.rule == "LOCA_REPLACE"
+    assert english_localisation_rule("localisation/replace/mod_l_english_common.yml") == "LOCA_REPLACE"
+
+    for non_english in (
+        "localisation/universal/mod_l_french.yml",
+        "localisation/english/oops_l_spanish.yml",
+        "localisation/replace/oops_l_german.yml",
+    ):
+        assert english_localisation_rule(non_english) is None
+
+    layers = [
+        _make_layer(
+            tmp_path,
+            "ModA",
+            0,
+            {
+                "localisation/00_root_l_english.yml": 'l_english:\n shared_key:0 "FromRoot"\n root_only:0 "Root"\n',
+                "localisation/english/mod_l_english_common.yml": 'l_english:\n common_only:0 "Common"\n',
+                "localisation/universal/mod_l_french.yml": 'l_french:\n fr_only:0 "Non"\n',
+            },
+        ),
+        _make_layer(
+            tmp_path,
+            "ModB",
+            1,
+            {
+                "localisation/universal/zz_custom_l_english.yml": 'l_english:\n shared_key:0 "FromCustom"\n custom_only:0 "Custom"\n',
+            },
+        ),
+    ]
+    index = resolve_world_index(layers)
+    loca = build_loca_store(index)
+    assert loca.raw_map["root_only"] == "Root"
+    assert loca.raw_map["common_only"] == "Common"
+    assert loca.raw_map["custom_only"] == "Custom"
+    assert "fr_only" not in loca.raw_map
+    # LOCA_ORDINARY picks smallest UTF-8 byte sequence filename ("00_root_l_english.yml" < "zz_custom_l_english.yml")
+    assert loca.raw_map["shared_key"] == "FromRoot"
+    assert any(c.key == "shared_key" and c.rule == "LOCA_ORDINARY" for c in index.conflicts)
+
+
+def test_interface_resource_groups_indexed_as_lios(tmp_path: Path):
+    category, spec = lookup_folder_rule("interface/resource_groups/topbar_other_resource_groups.txt")
+    assert category == "interface/resource_groups"
+    assert spec.rule == "LIOS"
+
+    layers = [
+        _make_layer(
+            tmp_path,
+            "Vanilla",
+            0,
+            {
+                "interface/resource_groups/00_topbar_other_resource_groups.txt": "tb_others_group = {\n\tphenomenon = energy\n}\n",
+            },
+        ),
+        _make_layer(
+            tmp_path,
+            "ModA",
+            1,
+            {
+                "interface/resource_groups/zz_topbar_other_resource_groups.txt": "tb_others_group = {\n\tphenomenon = alloys\n}\n",
+            },
+        ),
+    ]
+    index = resolve_world_index(layers)
+    conflicts = [c for c in index.conflicts if c.key == "tb_others_group"]
+    assert len(conflicts) == 1
+    assert conflicts[0].category == "interface/resource_groups"
+    assert conflicts[0].rule == "LIOS"
+    assert conflicts[0].winner_layer == 1

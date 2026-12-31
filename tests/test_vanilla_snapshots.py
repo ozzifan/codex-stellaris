@@ -224,6 +224,8 @@ def test_file_filtering_and_localisation_rules():
     assert is_english_vanilla_localisation("localisation/replace/override.yml") is True
     assert is_english_vanilla_localisation("localisation/replace/a_l_french.yml") is False
     assert is_english_vanilla_localisation("localisation/a_l_english.yml") is True
+    assert is_english_vanilla_localisation("localisation/universal/a_l_english.yml") is True
+    assert is_english_vanilla_localisation("localisation/english/mod_l_english_common.yml") is True
     assert is_english_vanilla_localisation("localisation/a_l_german.yml") is False
     assert is_english_vanilla_localisation("localisation/french/a_l_french.yml") is False
     assert is_english_vanilla_localisation("localisation/english/a_l_spanish.yml") is False

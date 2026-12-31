@@ -615,3 +615,62 @@ def test_materialize_cleans_stale_old_backups_and_reports_failed_restore(
     backups = list(patch_dir.glob(".mod_tree.old.*"))
     assert len(backups) == 1
     assert (backups[0] / "common" / "buildings" / "a.txt").read_text(encoding="utf-8") == "old = 1\n"
+
+
+def test_extract_referenced_local_vars_multiline_inline_math():
+    from stellaris_codex.patch.materializer import extract_referenced_local_vars
+
+    file_text = (
+        "@unit = 25\n"
+        "@unused = 999\n"
+        "@cost = @[\n"
+        "    100 # base\n"
+        "    + @unit\n"
+        "]\n"
+        "building_a = {\n"
+        "    cost = @cost\n"
+        "}\n"
+    )
+    block_text = "building_a = {\n    cost = @cost\n}"
+    assert extract_referenced_local_vars(file_text, block_text) == {
+        "@unit": "25",
+        "@cost": "@[ 100 + @unit ]",
+    }
+
+
+def test_extract_referenced_local_vars_unclosed_math_does_not_swallow_following():
+    from stellaris_codex.patch.materializer import extract_referenced_local_vars
+
+    file_text = (
+        "@bad = @[\n"
+        "    100\n"
+        "building_a = {\n"
+        "    cost = @ok\n"
+        "}\n"
+        "@ok = 50\n"
+    )
+    block_text = "building_a = {\n    cost = @ok\n}"
+    assert extract_referenced_local_vars(file_text, block_text) == {"@ok": "50"}
+
+    eof_text = (
+        "@ok = 50\n"
+        "@bad = @[\n"
+        "    100\n"
+    )
+    assert extract_referenced_local_vars(eof_text, "cost = @ok") == {"@ok": "50"}
+
+    next_var_text = (
+        "@bad = @[ 1 + 2\n"
+        "@ok = 50\n"
+        "a = {\n"
+        "\tc = @ok\n"
+        "}\n"
+    )
+    assert extract_referenced_local_vars(next_var_text, "a = {\n\tc = @ok\n}") == {"@ok": "50"}
+
+    same_line_brace_text = (
+        "@bad = @[ 100 {\n"
+        "}\n"
+        "@ok = 50\n"
+    )
+    assert extract_referenced_local_vars(same_line_brace_text, "x = @bad y = @ok") == {"@ok": "50"}
