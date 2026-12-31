@@ -74,6 +74,7 @@ def test_cli_server_mode_defers_index_and_spawns_browser_thread(tmp_path: Path, 
             self.started = True
 
     monkeypatch.setattr(cli.threading, "Thread", FakeThread)
+    monkeypatch.setattr("stellaris_codex.version_info.get_head_commit", lambda: None)
 
     rc = cli_main(["--host", "127.0.0.1", "--port", "8765"])
     assert rc == 0
@@ -99,6 +100,7 @@ def test_cli_server_mode_no_open_skips_browser_thread(tmp_path: Path, monkeypatc
 
     thread_calls: list[dict] = []
     monkeypatch.setattr(cli.threading, "Thread", lambda **kwargs: thread_calls.append(kwargs))
+    monkeypatch.setattr("stellaris_codex.version_info.get_head_commit", lambda: None)
 
     rc = cli_main(["--no-open"])
     assert rc == 0
@@ -184,6 +186,7 @@ def test_cli_server_mode_maps_wildcard_and_ipv6_browser_urls(tmp_path: Path, mon
             pass
 
     monkeypatch.setattr(cli.threading, "Thread", FakeThread)
+    monkeypatch.setattr("stellaris_codex.version_info.get_head_commit", lambda: None)
 
     assert cli_main(["--host", "0.0.0.0", "--port", "9001"]) == 0
     assert thread_calls[-1]["args"] == ("0.0.0.0", 9001, "http://127.0.0.1:9001")
