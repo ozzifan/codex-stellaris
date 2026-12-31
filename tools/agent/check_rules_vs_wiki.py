@@ -123,6 +123,8 @@ def main() -> int:
         rule, category = code_rule(folder)
         if folder == "common/traits":
             expected = "LIOS" if _version_at_least(compat, (4, 6)) else "FIOS"
+        elif folder == "common/solar_system_initializers":
+            expected = "FIOS_TRUNCATE"
         elif kind == "❓":
             tally["unknown on wiki"] += 1
             guessed.append((folder, rule))

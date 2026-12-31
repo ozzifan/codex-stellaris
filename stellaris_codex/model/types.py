@@ -107,7 +107,13 @@ class ProvenanceEntry:
     relpath: str
     start_line: int | None
     end_line: int | None
-    status: Literal["winner", "overridden", "shadowed_by_file", "suppressed_by_replace_path"]
+    status: Literal[
+        "winner",
+        "overridden",
+        "shadowed_by_file",
+        "suppressed_by_replace_path",
+        "truncated",
+    ]
     normalized_hash: str | None = None
 
 
@@ -120,7 +126,8 @@ class ConflictRecord:
     - `vanilla_override`: one mod overrides Vanilla.
     - `vanilla_wins`: Vanilla outranks a mod (typically FIOS).
     - `additive_merge`: folder uses `MERGE` additive combination.
-    - `duplicate_ok`: `DUPL` folder or intra-mod duplicate with no cross-layer conflict.
+    - `duplicate_ok`: `DUPL` folder, intra-mod duplicate with no cross-layer conflict, or
+      `FIOS_TRUNCATE` key with a single loaded winner and one or more truncated earlier definitions.
     """
 
     conflict_id: str
@@ -134,3 +141,20 @@ class ConflictRecord:
     winner_layer: int
     losing_layers: tuple[int, ...]
     timeline: tuple[ProvenanceEntry, ...]
+
+
+@dataclass(frozen=True)
+class TruncatedFileRecord:
+    category: str
+    truncated_layer: int
+    truncated_mod: str
+    truncated_registry_id: str
+    truncated_relpath: str
+    trigger_key: str
+    trigger_line: int
+    earlier_layer: int
+    earlier_mod: str
+    earlier_registry_id: str
+    earlier_relpath: str
+    dropped_keys: tuple[str, ...]
+    lost_keys: tuple[str, ...]
