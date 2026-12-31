@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, Literal
@@ -30,6 +31,7 @@ from stellaris_codex.validate.error_log import (
 )
 
 logger = logging.getLogger(__name__)
+_parse_lock = threading.Lock()
 
 
 def _enabled_mod_ids(playset: Playset) -> list[str]:
@@ -112,7 +114,30 @@ def build_slot_from_log_file(
     return slot, out_cache
 
 
-def capture_last_run_error_baseline(state: CodexState) -> str | None:
+def warm_error_log_cache(state: CodexState) -> None:
+    """Pre-warm `state.error_log_cache` outside `state._lock` (serialized by `_parse_lock`)."""
+    with state._lock:
+        user_dir = state.paths.user_dir
+    if user_dir is None:
+        return
+    error_log_path = user_dir / "logs" / "error.log"
+    if not error_log_path.is_file():
+        return
+    with _parse_lock:
+        with state._lock:
+            cache = state.error_log_cache
+        relpath_counts, _, out_cache = parse_error_log_cached(error_log_path, cache=cache)
+        if not out_cache.raw_groups and relpath_counts:
+            _, _, out_cache = parse_error_log_cached(error_log_path, cache=None)
+    with state._lock:
+        state.error_log_cache = out_cache
+
+
+def capture_last_run_error_baseline(
+    state: CodexState,
+    *,
+    already_checked_idle: bool = False,
+) -> str | None:
     """Best-effort, lock-free capture of the previous run's `error.log` into `last_run`."""
     try:
         # Step A: brief lock snapshot (no process scan).
@@ -189,7 +214,7 @@ def capture_last_run_error_baseline(state: CodexState) -> str | None:
         ):
             return None
 
-        if resolve_paradox_status_fn()().get("blocked_apply"):
+        if not already_checked_idle and resolve_paradox_status_fn()().get("blocked_apply"):
             return None
 
         slot, new_cache = build_slot_from_log_file(
@@ -225,19 +250,24 @@ def capture_last_run_error_baseline(state: CodexState) -> str | None:
         return None
 
 
-def build_error_log_report_locked(
+def build_error_log_report(
     state: CodexState,
     *,
     compare: Literal["auto", "last_run", "pinned", "all"] = "auto",
 ) -> dict[str, Any]:
-    """Build the `ErrorLogReportResponse` payload while `state._lock` is held."""
-    playset = state.get_active_playset()
-    user_dir = state.paths.user_dir
-    game_dir = state.paths.game_dir
-    world_index = state.world_index
-    descriptors = state.descriptor_map
-    compat_version = state._compat_version()
-    effective_gv = state.effective_game_version()
+    """Build the `ErrorLogReportResponse` payload without holding `state._lock` during parsing."""
+    with state._lock:
+        playset = state.get_active_playset()
+        user_dir = state.paths.user_dir
+        game_dir = state.paths.game_dir
+        world_index = state.world_index
+        descriptors = dict(state.descriptor_map)
+        compat_version = state._compat_version()
+        effective_gv = state.effective_game_version()
+        error_log_cache = state.error_log_cache
+        error_baseline_store = state.error_baseline_store
+        workspace = state.workspace
+
     fallback_gv = (
         (effective_gv.raw_version or effective_gv.version or None)
         if effective_gv is not None
@@ -264,7 +294,7 @@ def build_error_log_report_locked(
             truncated_groups=0,
         )
 
-    record = state.error_baseline_store.load(playset.slug)
+    record = error_baseline_store.load(playset.slug)
     effective_compare: CompareMode
     baseline_slot: ErrorBaselineSlot | None
     if compare == "auto":
@@ -318,14 +348,18 @@ def build_error_log_report_locked(
             truncated_groups=0,
         )
 
-    relpath_counts, error_log_mtime, out_cache = parse_error_log_cached(
-        error_log_path, cache=state.error_log_cache
-    )
-    if not out_cache.raw_groups and relpath_counts:
+    with _parse_lock:
+        with state._lock:
+            latest_cache = state.error_log_cache or error_log_cache
         relpath_counts, error_log_mtime, out_cache = parse_error_log_cached(
-            error_log_path, cache=None
+            error_log_path, cache=latest_cache
         )
-    state.error_log_cache = out_cache
+        if not out_cache.raw_groups and relpath_counts:
+            relpath_counts, error_log_mtime, out_cache = parse_error_log_cached(
+                error_log_path, cache=None
+            )
+    with state._lock:
+        state.error_log_cache = out_cache
 
     disk_roots = build_disk_roots(descriptors, game_dir, user_dir)
     agg_entries, _ = aggregate_with_disk_roots(out_cache.raw_groups, disk_roots)
@@ -335,7 +369,7 @@ def build_error_log_report_locked(
 
     patches: list[dict[str, Any]] | None = None
     try:
-        patches = state.workspace.list_patches()
+        patches = workspace.list_patches()
     except (GitUnavailableError, OSError):
         patches = None
 

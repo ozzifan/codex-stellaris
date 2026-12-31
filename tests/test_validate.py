@@ -500,7 +500,7 @@ def test_error_log_cache_and_benign_filtering(tmp_path: Path, monkeypatch: pytes
 def test_error_log_file_re_is_unchanged():
     from stellaris_codex.validate.baseline import _ERROR_LOG_FILE_RE
 
-    assert _ERROR_LOG_FILE_RE.pattern == r'\bfile:\s*(?:"([^"]+)"|([^\s,;]+))'
+    assert _ERROR_LOG_FILE_RE.pattern == r'\bfile:\s*(?:"([^"]+)"|([^"\s,;]+))'
     assert _ERROR_LOG_FILE_RE.flags & re.IGNORECASE
 
     line = 'x file: "common/a b.txt" line: 3'

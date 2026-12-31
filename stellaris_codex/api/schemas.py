@@ -545,6 +545,10 @@ class ErrorLogReportResponse(BaseModel):
     overridden_entries: list[ErrorLogOverriddenItem] = Field(default_factory=list)
 
 
+class PinErrorLogRequest(BaseModel):
+    force: bool = False
+
+
 class UpdateCheckResponse(BaseModel):
     checked_at: str
     update_available: bool

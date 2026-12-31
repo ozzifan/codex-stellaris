@@ -97,7 +97,7 @@ def _make_desc(registry_id: str, name: str, path: Path | None = None) -> ModDesc
 def test_backward_compat_regex_and_cache(tmp_path: Path) -> None:
     assert (
         baseline_mod._ERROR_LOG_FILE_RE.pattern
-        == r'\bfile:\s*(?:"([^"]+)"|([^\s,;]+))'
+        == r'\bfile:\s*(?:"([^"]+)"|([^"\s,;]+))'
     )
     assert baseline_mod._is_benign_error_log_line(
         "[12:00:00][game_singleobjectdatabase.h:170]: Object with key: foo"
@@ -969,6 +969,10 @@ def test_phase1_polish_multi_mod_collision_and_baseline_counts(tmp_path: Path) -
 
 
 def test_error_log_api_compare_pin_and_errors(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(
+        "stellaris_codex.api.app.get_paradox_process_status",
+        lambda: {"blocked_apply": False, "stellaris_running": False, "launcher_running": False},
+    )
     app, client, _game, user, _data, _mod_a, _mod_b = _setup_api_env(tmp_path)
     state = app.state.codex
     slug = state.active_slug
@@ -1647,5 +1651,345 @@ def test_diff_error_log_report_equal_count_tiebreakers() -> None:
     assert [e["signature_hash"] for e in report["knock_on_entries"]] == ["ko_a", "ko_b"]
     # overridden_entries tiebreaker: (not is_new, -occurrences, relpath, signature_hash)
     assert [e["signature_hash"] for e in report["overridden_entries"]] == ["ov_a", "ov_b"]
+
+
+def test_path_extraction_unclosed_quote_and_empty_quoted() -> None:
+    line = '[12:00:00][effect.cpp:1]: Bad in file: " file: common/scripted_effects/foo.txt line: 7'
+    assert baseline_mod.extract_error_log_path(line) == "common/scripted_effects/foo.txt"
+    assert extract_raw_path_and_line(line) == ("common/scripted_effects/foo.txt", 7)
+
+    empty_quoted = '[12:00:00][effect.cpp:1]: Bad in file: " " file: common/scripted_effects/bar.txt line: 3'
+    assert baseline_mod.extract_error_log_path(empty_quoted) == "common/scripted_effects/bar.txt"
+    assert extract_raw_path_and_line(empty_quoted) == ("common/scripted_effects/bar.txt", 3)
+
+    stray_quote_later = '[12:00:00][effect.cpp:1]: in file: " file: common/a.txt msg "foo"'
+    assert baseline_mod.extract_error_log_path(stray_quote_later) == "common/a.txt"
+    assert extract_raw_path_and_line(stray_quote_later) == ("common/a.txt", None)
+
+
+def test_path_extraction_drive_letter_spaced_and_unspaced() -> None:
+    spaced = (
+        "[12:00:00][gfx.cpp:1]: Missing in file: "
+        "C:/Program Files (x86)/Steam/steamapps/common/Stellaris/gfx/a.dds line: 12"
+    )
+    assert extract_raw_path_and_line(spaced) == (
+        "c:/program files (x86)/steam/steamapps/common/stellaris/gfx/a.dds",
+        12,
+    )
+
+    unspaced = "[12:00:00][b.cpp:1]: Bad in file: C:/Steam/Stellaris/common/buildings/x.txt:701(inline_script) line: 5"
+    assert extract_raw_path_and_line(unspaced) == (
+        "c:/steam/stellaris/common/buildings/x.txt:701(inline_script)",
+        5,
+    )
+
+
+def test_path_extraction_left_to_right_priority() -> None:
+    line = (
+        "[12:00:00][x.cpp:1]: Bad in file: common/a.txt "
+        "ref file: C:/Program Files (x86)/b.dds line: 9"
+    )
+    assert extract_raw_path_and_line(line) == ("common/a.txt", 9)
+
+
+def test_path_extraction_inline_script_regression() -> None:
+    line = (
+        "[12:00:00][x.cpp:1]: file: common/buildings/x.txt:701(inline_script) "
+        "common/inline_scripts/jobs/toggled_code.txt"
+    )
+    assert extract_raw_path_and_line(line) == (
+        "common/buildings/x.txt:701(inline_script)",
+        None,
+    )
+
+
+def test_prefix_baseline_hash_resurfaces_after_quote_fix() -> None:
+    from stellaris_codex.validate.error_log import compute_signature_hashes
+
+    msg = "Bad in file: common/buildings/a_b.txt"
+    old_exact, old_loose = compute_signature_hashes('"', msg)
+    old_slot = build_baseline_slot(
+        [
+            AggregatedLogEntry(
+                signature_hash=old_exact,
+                loose_signature_hash=old_loose,
+                relpath='"',
+                first_line=1,
+                message=msg,
+                occurrences=1,
+            )
+        ],
+        log_mtime_ns=1,
+        log_size=1,
+        log_mtime_sec=1.0,
+        game_version="v4.6.2",
+        enabled_mod_ids=["mod/a.mod"],
+    )
+    new_exact, new_loose = compute_signature_hashes("common/buildings/a_b.txt", msg)
+    world = _make_world(
+        [
+            _make_layer(0, "vanilla", "Vanilla"),
+            _make_layer(1, "mod/a.mod", "Mod A"),
+        ],
+        {"common/buildings/a_b.txt": (1, _make_fe("common/buildings/a_b.txt"))},
+    )
+    report = diff_error_log_report(
+        log_available=True,
+        playset_slug="p",
+        error_log_mtime=2.0,
+        error_log_size=20,
+        session_game_version="v4.6.2",
+        compare_mode="pinned",
+        baseline_record=None,
+        baseline_slot=old_slot,
+        staleness_warnings=[],
+        noise_counts={},
+        active_items=[
+            {
+                "signature_hash": new_exact,
+                "loose_signature_hash": new_loose,
+                "relpath": "common/buildings/a_b.txt",
+                "first_line": 1,
+                "message": msg,
+                "occurrences": 1,
+                "registry_id": "mod/a.mod",
+                "mod_name": "Mod A",
+                "load_order": 1,
+            }
+        ],
+        knock_on_items=[],
+        overridden_items=[],
+        world_index=world,
+        descriptors={"mod/a.mod": _make_desc("mod/a.mod", "Mod A")},
+    )
+    assert report["summary"]["active_new_unique"] == 1
+    assert report["mod_groups"][0]["entries"][0]["is_new"] is True
+
+
+def test_pin_blocked_when_game_running_even_with_force(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(
+        "stellaris_codex.api.app.get_paradox_process_status",
+        lambda: {"blocked_apply": True, "stellaris_running": True, "launcher_running": False},
+    )
+    app, client, *_ = _setup_api_env(tmp_path)
+    assert client.post("/api/validate/error-log/pin").status_code == 409
+    assert client.post("/api/validate/error-log/pin", json={"force": True}).status_code == 409
+    assert app.state.codex.error_baseline_store.load(app.state.codex.active_slug).pinned is None
+
+
+def test_pin_stale_error_log_soft_guard_and_force_override(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(
+        "stellaris_codex.api.app.get_paradox_process_status",
+        lambda: {"blocked_apply": False, "stellaris_running": False, "launcher_running": False},
+    )
+    app, client, _game, user, *_ = _setup_api_env(tmp_path)
+    state = app.state.codex
+
+    list_patches_called = 0
+    build_slot_called = 0
+
+    def _spy_list_patches(*_a, **_kw):
+        nonlocal list_patches_called
+        list_patches_called += 1
+        return []
+
+    def _spy_build_slot(*_a, **_kw):
+        nonlocal build_slot_called
+        build_slot_called += 1
+        raise AssertionError("build_slot_from_log_file must not be called when stale guard fires")
+
+    monkeypatch.setattr(state.workspace, "list_patches", _spy_list_patches)
+    monkeypatch.setattr("stellaris_codex.api.routers.validate.build_slot_from_log_file", _spy_build_slot)
+
+    # Case 1: dlc_load_newer
+    dlc_path = user / "dlc_load.json"
+    err_path = user / "logs" / "error.log"
+    now = time.time()
+    os.utime(err_path, (now - 10, now - 10))
+    os.utime(dlc_path, (now, now))
+
+    r1 = client.post("/api/validate/error-log/pin")
+    assert r1.status_code == 409
+    d1 = r1.json()["detail"]
+    assert d1["code"] == "stale_error_log"
+    assert "dlc_load_newer" in d1["warning_codes"]
+    assert list_patches_called == 0
+    assert build_slot_called == 0
+
+    # Case 2: load_order_mismatch (error.log newer than dlc_load.json)
+    dlc_path.write_text(
+        json.dumps({"disabled_dlcs": [], "enabled_mods": ["mod/ugc_222.mod"]}),
+        encoding="utf-8",
+    )
+    os.utime(dlc_path, (now - 10, now - 10))
+    os.utime(err_path, (now, now))
+    r2 = client.post("/api/validate/error-log/pin")
+    assert r2.status_code == 409
+    d2 = r2.json()["detail"]
+    assert d2["code"] == "stale_error_log"
+    assert d2["warning_codes"] == ["load_order_mismatch"]
+    assert list_patches_called == 0
+    assert build_slot_called == 0
+
+    # Case 3: force=True bypasses soft staleness guard
+    monkeypatch.undo()
+    monkeypatch.setattr(
+        "stellaris_codex.api.app.get_paradox_process_status",
+        lambda: {"blocked_apply": False, "stellaris_running": False, "launcher_running": False},
+    )
+    r3 = client.post("/api/validate/error-log/pin", json={"force": True})
+    assert r3.status_code == 200
+    assert r3.json()["baselines"]["pinned"] is not None
+
+
+def test_pin_toctou_conflicts_return_409_without_saving(tmp_path: Path, monkeypatch) -> None:
+    from stellaris_codex.api.error_log_capture import build_slot_from_log_file as real_build
+
+    app, client, _game, user, *_ = _setup_api_env(tmp_path)
+    state = app.state.codex
+    slug = state.active_slug
+    err_path = user / "logs" / "error.log"
+    dlc_path = user / "dlc_load.json"
+
+    def _reset_mtimes():
+        now = time.time()
+        os.utime(dlc_path, (now - 10, now - 10))
+        os.utime(err_path, (now, now))
+
+    # 1. error.log changes mid-pin
+    monkeypatch.setattr(
+        "stellaris_codex.api.app.get_paradox_process_status",
+        lambda: {"blocked_apply": False, "stellaris_running": False, "launcher_running": False},
+    )
+
+    def _mutate_error_log(*args, **kwargs):
+        res = real_build(*args, **kwargs)
+        err_path.write_text(err_path.read_text(encoding="utf-8") + "\n[12:05:00][x.cpp:1]: extra\n", encoding="utf-8")
+        return res
+
+    monkeypatch.setattr("stellaris_codex.api.routers.validate.build_slot_from_log_file", _mutate_error_log)
+    r_err = client.post("/api/validate/error-log/pin")
+    assert r_err.status_code == 409
+    assert "changed while pinning" in r_err.json()["detail"]
+    assert state.error_baseline_store.load(slug).pinned is None
+
+    # 2. dlc_load.json changes mid-pin
+    _reset_mtimes()
+
+    def _mutate_dlc(*args, **kwargs):
+        res = real_build(*args, **kwargs)
+        dlc_path.write_text(dlc_path.read_text(encoding="utf-8") + " ", encoding="utf-8")
+        return res
+
+    monkeypatch.setattr("stellaris_codex.api.routers.validate.build_slot_from_log_file", _mutate_dlc)
+    r_dlc = client.post("/api/validate/error-log/pin")
+    assert r_dlc.status_code == 409
+    assert "changed while pinning" in r_dlc.json()["detail"]
+    assert state.error_baseline_store.load(slug).pinned is None
+
+    # 3. active playset enabled_mod_ids changes mid-pin
+    _reset_mtimes()
+
+    def _mutate_playset(*args, **kwargs):
+        res = real_build(*args, **kwargs)
+        ps = state.get_active_playset()
+        ps.items[0].enabled = False
+        state.store.save_playset(ps)
+        return res
+
+    monkeypatch.setattr("stellaris_codex.api.routers.validate.build_slot_from_log_file", _mutate_playset)
+    r_ps = client.post("/api/validate/error-log/pin")
+    assert r_ps.status_code == 409
+    assert "Active playset changed" in r_ps.json()["detail"]
+    assert state.error_baseline_store.load(slug).pinned is None
+
+    # Restore playset enabled state for case 4
+    ps = state.get_active_playset()
+    ps.items[0].enabled = True
+    state.store.save_playset(ps)
+    _reset_mtimes()
+
+    # 4. blocked_apply becomes True only at commit time
+    calls = {"n": 0}
+
+    def _running_on_commit():
+        calls["n"] += 1
+        return {
+            "blocked_apply": calls["n"] >= 2,
+            "stellaris_running": calls["n"] >= 2,
+            "launcher_running": False,
+        }
+
+    monkeypatch.setattr("stellaris_codex.api.app.get_paradox_process_status", _running_on_commit)
+    monkeypatch.setattr("stellaris_codex.api.routers.validate.build_slot_from_log_file", real_build)
+    r_blk = client.post("/api/validate/error-log/pin")
+    assert r_blk.status_code == 409
+    assert "running" in r_blk.json()["detail"]
+    assert calls["n"] >= 2
+    assert state.error_baseline_store.load(slug).pinned is None
+
+
+def test_capture_last_run_already_checked_idle(tmp_path: Path, monkeypatch) -> None:
+    from stellaris_codex.api.error_log_capture import capture_last_run_error_baseline
+
+    app, _client, _game, _user, *_ = _setup_api_env(tmp_path)
+    state = app.state.codex
+    calls = {"n": 0}
+
+    def _status():
+        calls["n"] += 1
+        return {"blocked_apply": False, "stellaris_running": False, "launcher_running": False}
+
+    monkeypatch.setattr("stellaris_codex.api.app.get_paradox_process_status", _status)
+    slug = capture_last_run_error_baseline(state, already_checked_idle=True)
+    assert slug == state.active_slug
+    assert calls["n"] == 1
+
+
+def test_error_log_routes_lock_free_and_baseline_prewarms(tmp_path: Path, monkeypatch) -> None:
+    from stellaris_codex.validate.baseline import parse_error_log_cached as real_parse
+
+    monkeypatch.setattr(
+        "stellaris_codex.api.app.get_paradox_process_status",
+        lambda: {"blocked_apply": False, "stellaris_running": False, "launcher_running": False},
+    )
+    app, client, *_ = _setup_api_env(tmp_path)
+    state = app.state.codex
+    lock_states: list[bool] = []
+
+    def _spy_parse(*args, **kwargs):
+        acquired = state._lock.acquire(blocking=False)
+        lock_states.append(acquired)
+        if acquired:
+            state._lock.release()
+        return real_parse(*args, **kwargs)
+
+    monkeypatch.setattr("stellaris_codex.api.error_log_capture.parse_error_log_cached", _spy_parse)
+
+    # 1. GET /api/validate/error-log
+    state.error_log_cache = None
+    lock_states.clear()
+    assert client.get("/api/validate/error-log").status_code == 200
+    assert lock_states and all(lock_states)
+
+    # 2. POST /api/validate/error-log/pin
+    state.error_log_cache = None
+    lock_states.clear()
+    assert client.post("/api/validate/error-log/pin").status_code == 200
+    assert lock_states and all(lock_states)
+
+    # 3. DELETE /api/validate/error-log/pin
+    state.error_log_cache = None
+    lock_states.clear()
+    assert client.delete("/api/validate/error-log/pin").status_code == 200
+    assert lock_states and all(lock_states)
+
+    # 4. GET /api/validate/baseline pre-warms outside state._lock
+    state.error_log_cache = None
+    lock_states.clear()
+    assert client.get("/api/validate/baseline").status_code == 200
+    assert state.error_log_cache is not None
+    assert lock_states and all(lock_states)
+
 
 

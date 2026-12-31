@@ -42,7 +42,7 @@ from stellaris_codex.validate.rules import (
 )
 
 _SEVERITY_RANK: dict[Severity, int] = {"error": 0, "warning": 1, "info": 2}
-_ERROR_LOG_FILE_RE = re.compile(r'\bfile:\s*(?:"([^"]+)"|([^\s,;]+))', re.IGNORECASE)
+_ERROR_LOG_FILE_RE = re.compile(r'\bfile:\s*(?:"([^"]+)"|([^"\s,;]+))', re.IGNORECASE)
 _BARE_ROOTS = (
     "common|events|interface|localisation|localization|gfx|map|prescripted_countries"
     "|flags|music|sound|fonts|missions|situation_log"
@@ -94,13 +94,20 @@ def _norm_relpath(relpath: str) -> str:
 def extract_error_log_path(line: str) -> str | None:
     """Return the normalized game-relative path an error.log line names, or None.
 
-    Tries the `file:` marker first (`_ERROR_LOG_FILE_RE`, groups 1/2), then a bare
-    game path such as `at common/scripted_effects/x.txt:10`.
+    Tries `file:` markers left-to-right (`_ERROR_LOG_FILE_RE`, groups 1/2), skipping
+    empty/whitespace matches and quoted group 1 values containing `file:`, then falls
+    back to a bare game path such as `at common/scripted_effects/x.txt:10`.
     """
-    match = _ERROR_LOG_FILE_RE.search(line)
-    if match:
-        raw = match.group(1) or match.group(2) or ""
-    else:
+    raw = ""
+    for match in _ERROR_LOG_FILE_RE.finditer(line):
+        quoted = match.group(1)
+        if quoted is not None and "file:" in quoted.lower():
+            continue
+        candidate = (quoted if quoted is not None else (match.group(2) or "")).strip()
+        if candidate:
+            raw = candidate
+            break
+    if not raw:
         bare = _ERROR_LOG_BARE_PATH_RE.search(line)
         raw = bare.group(1) if bare else ""
     norm = _norm_relpath(raw.strip())

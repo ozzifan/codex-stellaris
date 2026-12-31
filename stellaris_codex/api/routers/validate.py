@@ -6,16 +6,20 @@ from dataclasses import asdict
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import JSONResponse
 
-from stellaris_codex.api.deps import get_codex_state
+from stellaris_codex.api.deps import get_codex_state, resolve_paradox_status_fn
 from stellaris_codex.api.error_log_capture import (
     _enabled_mod_ids,
-    build_error_log_report_locked,
+    _stat_file_sig,
+    build_error_log_report,
     build_slot_from_log_file,
     resolve_active_baseline,
+    warm_error_log_cache,
 )
 from stellaris_codex.api.schemas import (
     ErrorLogReportResponse,
+    PinErrorLogRequest,
     ValidateIgnoreRequest,
     WhatIfRequestPayload,
 )
@@ -28,7 +32,10 @@ from stellaris_codex.validate.candidates import (
     build_active_lookup_maps,
     score_candidates_from_manifests,
 )
-from stellaris_codex.validate.error_log import ErrorBaselineSchemaError
+from stellaris_codex.validate.error_log import (
+    ErrorBaselineSchemaError,
+    compute_staleness_warnings,
+)
 from stellaris_codex.validate.script_check import (
     analyze_playset_script_docs,
     make_unscanned_report,
@@ -107,6 +114,7 @@ def validate_baseline(
     include_ignored: bool = Query(default=False),
     state: CodexState = Depends(get_codex_state),
 ) -> dict[str, Any]:
+    warm_error_log_cache(state)
     with state._lock:
         ps = state.get_active_playset()
         report = _audit_baseline_locked(state, ps)
@@ -127,14 +135,17 @@ def validate_error_log(
     compare: Literal["auto", "last_run", "pinned", "all"] = Query(default="auto"),
     state: CodexState = Depends(get_codex_state),
 ) -> dict[str, Any]:
-    with state._lock:
-        return build_error_log_report_locked(state, compare=compare)
+    return build_error_log_report(state, compare=compare)
 
 
 @router.post("/api/validate/error-log/pin", response_model=ErrorLogReportResponse)
 def pin_error_log_baseline(
+    req: PinErrorLogRequest | None = None,
     state: CodexState = Depends(get_codex_state),
-) -> dict[str, Any]:
+) -> Any:
+    force = bool(req.force) if req is not None else False
+
+    # Phase 1: brief snapshot under state._lock.
     with state._lock:
         if state.read_only:
             raise HTTPException(
@@ -147,34 +158,100 @@ def pin_error_log_baseline(
         user_dir = state.paths.user_dir
         if user_dir is None:
             raise HTTPException(status_code=404, detail="Stellaris user_dir is not configured.")
-        error_log_path = user_dir / "logs" / "error.log"
-        if not error_log_path.is_file():
-            raise HTTPException(status_code=404, detail="error.log not found.")
+        slug = ps.slug
+        enabled_ids = _enabled_mod_ids(ps)
+        descriptors = dict(state.descriptor_map)
+        game_dir = state.paths.game_dir
+        error_log_cache = state.error_log_cache
         effective_gv = state.effective_game_version()
         fallback_gv = (
             (effective_gv.raw_version or effective_gv.version or None)
             if effective_gv is not None
             else None
         )
-        slot, new_cache = build_slot_from_log_file(
-            error_log_path,
-            error_log_cache=state.error_log_cache,
-            descriptors=state.descriptor_map,
-            game_dir=state.paths.game_dir,
-            user_dir=user_dir,
-            enabled_mod_ids=_enabled_mod_ids(ps),
-            fallback_game_version=fallback_gv,
+        error_baseline_store = state.error_baseline_store
+
+    # Phase 2: validate & parse outside state._lock.
+    if resolve_paradox_status_fn()().get("blocked_apply"):
+        raise HTTPException(
+            status_code=409,
+            detail="Cannot pin error.log baseline while Stellaris or Paradox Launcher is running.",
         )
+
+    error_log_path = user_dir / "logs" / "error.log"
+    err_sig = _stat_file_sig(error_log_path)
+    if err_sig is None:
+        raise HTTPException(status_code=404, detail="error.log not found.")
+    dlc_load_path = user_dir / "dlc_load.json"
+    dlc_sig = _stat_file_sig(dlc_load_path)
+
+    stale_warnings = [
+        w
+        for w in compute_staleness_warnings(user_dir, err_sig[2], ps, descriptors, None, ())
+        if w.code in {"dlc_load_newer", "load_order_mismatch"}
+    ]
+    if stale_warnings and not force:
+        return JSONResponse(
+            status_code=409,
+            content={
+                "detail": {
+                    "code": "stale_error_log",
+                    "reason": " ".join(w.message for w in stale_warnings),
+                    "warning_codes": [w.code for w in stale_warnings],
+                }
+            },
+        )
+
+    slot, new_cache = build_slot_from_log_file(
+        error_log_path,
+        error_log_cache=error_log_cache,
+        descriptors=descriptors,
+        game_dir=game_dir,
+        user_dir=user_dir,
+        enabled_mod_ids=enabled_ids,
+        fallback_game_version=fallback_gv,
+    )
+
+    # Phase 3: brief commit under state._lock with TOCTOU re-checks.
+    with state._lock:
+        if state.read_only:
+            raise HTTPException(
+                status_code=403,
+                detail="Cannot pin error.log baseline in read-only mode.",
+            )
+        if resolve_paradox_status_fn()().get("blocked_apply"):
+            raise HTTPException(
+                status_code=409,
+                detail="Cannot pin error.log baseline while Stellaris or Paradox Launcher is running.",
+            )
+        current_ps = state.get_active_playset()
+        if (
+            current_ps is None
+            or current_ps.slug != slug
+            or _enabled_mod_ids(current_ps) != enabled_ids
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail="Active playset changed while pinning error.log baseline. Please retry.",
+            )
+        err_sig_after = _stat_file_sig(error_log_path)
+        dlc_sig_after = _stat_file_sig(dlc_load_path)
+        if err_sig_after != err_sig or dlc_sig_after != dlc_sig:
+            raise HTTPException(
+                status_code=409,
+                detail="error.log or dlc_load.json changed while pinning. Please retry.",
+            )
         state.error_log_cache = new_cache
         try:
-            state.error_baseline_store.save_pinned(ps.slug, slot)
+            error_baseline_store.save_pinned(slug, slot)
         except PermissionError as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
         except ErrorBaselineSchemaError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except OSError as exc:
             raise HTTPException(status_code=500, detail=str(exc)) from exc
-        return build_error_log_report_locked(state, compare="pinned")
+
+    return build_error_log_report(state, compare="pinned")
 
 
 @router.delete("/api/validate/error-log/pin", response_model=ErrorLogReportResponse)
@@ -198,7 +275,7 @@ def clear_error_log_pin(
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except OSError as exc:
             raise HTTPException(status_code=500, detail=str(exc)) from exc
-        return build_error_log_report_locked(state, compare="auto")
+    return build_error_log_report(state, compare="auto")
 
 
 @router.get("/api/validate/candidates")
@@ -490,6 +567,8 @@ def validate_ignore_findings(
     req: ValidateIgnoreRequest,
     state: CodexState = Depends(get_codex_state),
 ) -> dict[str, Any]:
+    if req.source == "baseline":
+        warm_error_log_cache(state)
     with state._lock:
         ps = state.get_active_playset()
         if ps is None:
@@ -579,6 +658,8 @@ def validate_unignore_findings(
     req: ValidateIgnoreRequest,
     state: CodexState = Depends(get_codex_state),
 ) -> dict[str, Any]:
+    if req.source == "baseline":
+        warm_error_log_cache(state)
     with state._lock:
         ps = state.get_active_playset()
         if ps is None:
