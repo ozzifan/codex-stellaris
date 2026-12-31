@@ -156,6 +156,7 @@ def test_should_run_installer_roundtrip_gating(build_mod, monkeypatch):
 
 def test_run_bundle_smoke_tests_enforces_timeout_and_prints_log(build_mod, tmp_path, capsys):
     bundle_root = tmp_path / "bundle"
+    build_mod.write_install_meta(bundle_root, version="0.1.0-beta.9", commit_sha="abc1234")
     temp_dir = tmp_path / "data"
     log_file = temp_dir / "logs" / "codex.log"
     log_file.parent.mkdir(parents=True)
@@ -220,6 +221,7 @@ def test_icon_and_spec_files_exist():
         "uvicorn.logging",
         "uvicorn.lifespan.on",
         "pystray._win32",
+        "packaging.version",
         "codex.ico",
         "static",
     ):
@@ -280,15 +282,23 @@ def test_build_order_runs_pyinstaller_before_mingit_and_stops_on_failure(build_m
     def fake_smoke(bundle_root, temp_dir):
         events.append("smoke")
 
+    def fake_write_meta(bundle_root, *, version, commit_sha):
+        events.append("meta")
+        assert version == "0.1.0-beta.7"
+        assert commit_sha == "deadbeef1234567890"
+        return bundle_root / "install_meta.json"
+
     with (
         patch.object(build_mod.subprocess, "run", side_effect=fake_pyinstaller_ok),
         patch.object(build_mod, "download_and_extract_mingit", side_effect=fake_mingit),
+        patch.object(build_mod, "resolve_git_commit_sha", return_value="deadbeef1234567890"),
+        patch.object(build_mod, "write_install_meta", side_effect=fake_write_meta),
         patch.object(build_mod, "run_bundle_smoke_tests", side_effect=fake_smoke),
     ):
         rc = build_mod.main(["--version", "v0.1.0-beta.7", "--skip-inno"], repo_root=tmp_path)
 
     assert rc == 0
-    assert events == ["pyinstaller", "mingit", "smoke"]
+    assert events == ["pyinstaller", "mingit", "meta", "smoke"]
 
     # Now verify a failing PyInstaller aborts before MinGit or smoke tests run.
     events.clear()
@@ -420,17 +430,31 @@ def test_build_script_main_iscc_branch_passes_resolved_paths_and_app_id(build_mo
             return subprocess.CompletedProcess(cmd, 0)
         raise AssertionError(f"Unexpected subprocess call: {cmd}")
 
+    order: list[str] = []
+
     def fake_mingit(dest_dir, cache_dir=None):
+        order.append("mingit")
         return dest_dir / "cmd" / "git.exe"
+
+    def fake_smoke(_bundle_root, _temp_dir):
+        order.append("smoke")
 
     def fake_roundtrip(setup_exe, work_dir, *, app_id=None):
         recorded["roundtrip_exe"] = setup_exe
         recorded["roundtrip_app_id"] = app_id
 
+    real_write_meta = build_mod.write_install_meta
+
+    def tracked_write_meta(bundle_root, *, version, commit_sha):
+        order.append("meta")
+        return real_write_meta(bundle_root, version=version, commit_sha=commit_sha)
+
     with (
         patch.object(build_mod.subprocess, "run", side_effect=fake_run),
         patch.object(build_mod, "download_and_extract_mingit", side_effect=fake_mingit),
-        patch.object(build_mod, "run_bundle_smoke_tests"),
+        patch.object(build_mod, "resolve_git_commit_sha", return_value="cafebabe1234"),
+        patch.object(build_mod, "write_install_meta", side_effect=tracked_write_meta),
+        patch.object(build_mod, "run_bundle_smoke_tests", side_effect=fake_smoke),
         patch.object(build_mod, "find_iscc", return_value=fake_iscc),
         patch.object(build_mod, "run_installer_roundtrip_test", side_effect=fake_roundtrip),
     ):
@@ -440,6 +464,11 @@ def test_build_script_main_iscc_branch_passes_resolved_paths_and_app_id(build_mo
         )
 
     assert rc == 0
+    assert order == ["mingit", "meta", "smoke"]
+    meta = json.loads((tmp_path / "dist" / "codex-stellaris" / "install_meta.json").read_text(encoding="utf-8"))
+    assert meta["version"] == "0.1.0-beta.7"
+    assert meta["commit_sha"] == "cafebabe1234"
+    assert meta["channel"] == "windows-installer"
     iscc_cmd = recorded["iscc_cmd"]
     assert isinstance(iscc_cmd, list)
     assert f"/DMySourceDir={(tmp_path / 'dist' / 'codex-stellaris').resolve()}" in iscc_cmd
@@ -483,3 +512,43 @@ def test_check_hkcu_not_installed_aborts_when_key_exists(build_mod, tmp_path):
             build_mod.run_installer_roundtrip_test(setup_exe, tmp_path / "work", app_id=build_mod.APP_ID)
 
     mock_run.assert_not_called()
+
+
+def test_write_and_verify_install_meta(build_mod, tmp_path):
+    bundle_root = tmp_path / "bundle"
+    meta_path = build_mod.write_install_meta(bundle_root, version="0.1.0-beta.9", commit_sha="abc1234def")
+    assert meta_path == bundle_root / "install_meta.json"
+
+    data = build_mod._verify_install_meta(bundle_root)
+    assert data["version"] == "0.1.0-beta.9"
+    assert data["commit_sha"] == "abc1234def"
+    assert data["channel"] == "windows-installer"
+    assert isinstance(data["built_at"], str) and data["built_at"].endswith("Z")
+
+    # Missing file
+    with pytest.raises(RuntimeError, match="Missing install metadata"):
+        build_mod._verify_install_meta(tmp_path / "empty")
+
+    # Non-dict JSON
+    bad_dir = tmp_path / "bad_shape"
+    bad_dir.mkdir()
+    (bad_dir / "install_meta.json").write_text("[]", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="expected JSON object"):
+        build_mod._verify_install_meta(bad_dir)
+
+    # Wrong channel
+    (bad_dir / "install_meta.json").write_text(
+        json.dumps({"version": "0.1.0", "channel": "git"}),
+        encoding="utf-8",
+    )
+    with pytest.raises(RuntimeError, match="channel"):
+        build_mod._verify_install_meta(bad_dir)
+
+    # Missing/blank version
+    (bad_dir / "install_meta.json").write_text(
+        json.dumps({"version": "   ", "channel": "windows-installer"}),
+        encoding="utf-8",
+    )
+    with pytest.raises(RuntimeError, match="version"):
+        build_mod._verify_install_meta(bad_dir)
+

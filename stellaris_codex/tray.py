@@ -36,8 +36,9 @@ from stellaris_codex.cli import (
     prepare_cli_environment,
 )
 from stellaris_codex.env import resolve_data_root
-from stellaris_codex.runtime import bundle_dir, is_frozen
+from stellaris_codex.runtime import bundle_dir, install_dir, is_frozen
 from stellaris_codex.utils import atomic_write_json
+from stellaris_codex.version_info import compare_release_versions, format_display_version
 
 TRAY_MUTEX_NAME = r"Local\CodexStellarisTrayMutex"
 DEFAULT_MUTEX_POLL_TIMEOUT = 20.0
@@ -293,6 +294,34 @@ def run_smoke_check(app: Any, host: str, port: int) -> int:
                         "Smoke check / returned HTTP %s with content-type %r",
                         index_resp.status_code,
                         content_type,
+                    )
+                    return 1
+
+            if compare_release_versions("0.1.0-beta.9", "0.1.0-beta.10") != -1:
+                logger.error("Smoke check version comparison failed for 0.1.0-beta.9 vs 0.1.0-beta.10")
+                return 1
+
+            if is_frozen():
+                ver_resp = client.get(f"{url}/api/system/version")
+                if ver_resp.status_code != 200:
+                    logger.error("Smoke check /api/system/version returned HTTP %s", ver_resp.status_code)
+                    return 1
+                ver_body = ver_resp.json()
+                if not isinstance(ver_body, dict) or ver_body.get("install_mode") != "windows-installer":
+                    logger.error("Smoke check /api/system/version unexpected body: %r", ver_body)
+                    return 1
+                api_version = ver_body.get("version")
+                if not isinstance(api_version, str) or not api_version.strip():
+                    logger.error("Smoke check /api/system/version missing version: %r", ver_body)
+                    return 1
+                meta_path = install_dir() / "install_meta.json"
+                meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                expected_version = format_display_version(str(meta.get("version", "")))
+                if api_version != expected_version:
+                    logger.error(
+                        "Smoke check /api/system/version version %r != install_meta.json %r",
+                        api_version,
+                        expected_version,
                     )
                     return 1
         return 0

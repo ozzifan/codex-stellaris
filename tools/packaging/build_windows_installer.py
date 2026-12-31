@@ -19,7 +19,9 @@ import time
 import urllib.request
 import zipfile
 from collections.abc import Sequence
+from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 from packaging.version import InvalidVersion, Version
 
@@ -104,6 +106,62 @@ def write_sha256sums(files: Sequence[Path], output_path: Path) -> Path:
     lines = [f"{_sha256_file(p)}  {p.name}\n" for p in files]
     output_path.write_text("".join(lines), encoding="utf-8")
     return output_path
+
+
+def resolve_git_commit_sha(repo_root: Path) -> str | None:
+    """Resolve the current git commit SHA, falling back to GITHUB_SHA or None."""
+    try:
+        res = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        if res.returncode == 0:
+            sha = res.stdout.strip()
+            if sha:
+                return sha
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    env_sha = os.environ.get("GITHUB_SHA", "").strip()
+    return env_sha or None
+
+
+def write_install_meta(bundle_root: Path, *, version: str, commit_sha: str | None) -> Path:
+    """Write ``install_meta.json`` into ``bundle_root`` describing the Windows installer build."""
+    bundle_root.mkdir(parents=True, exist_ok=True)
+    meta_path = bundle_root / "install_meta.json"
+    payload = {
+        "version": version,
+        "commit_sha": commit_sha,
+        "channel": "windows-installer",
+        "built_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+    meta_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    return meta_path
+
+
+def _verify_install_meta(app_dir: Path) -> dict[str, Any]:
+    """Validate that ``install_meta.json`` exists and has the expected shape."""
+    meta_path = app_dir / "install_meta.json"
+    if not meta_path.is_file():
+        raise RuntimeError(f"Missing install metadata file: {meta_path}")
+    try:
+        data = json.loads(meta_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise RuntimeError(f"Failed to parse {meta_path}: {exc}") from exc
+    if not isinstance(data, dict):
+        raise RuntimeError(f"Invalid install metadata in {meta_path}: expected JSON object")
+    if data.get("channel") != "windows-installer":
+        raise RuntimeError(
+            f"Invalid install metadata channel in {meta_path}: {data.get('channel')!r}"
+        )
+    version = data.get("version")
+    if not isinstance(version, str) or not version.strip():
+        raise RuntimeError(f"Invalid or missing version in {meta_path}: {version!r}")
+    return data
 
 
 def download_and_extract_mingit(dest_dir: Path, cache_dir: Path | None = None) -> Path:
@@ -230,6 +288,8 @@ def run_bundle_smoke_tests(bundle_root: Path, temp_dir: Path) -> None:
             _dump_codex_log(temp_dir)
             raise RuntimeError(f"Smoke test failed (exit {result.returncode}): {cmd}")
 
+    _verify_install_meta(bundle_root)
+
 
 def find_iscc() -> Path:
     """Locate Inno Setup 6's ``ISCC.exe`` compiler."""
@@ -313,6 +373,7 @@ def run_installer_roundtrip_test(setup_exe: Path, work_dir: Path, *, app_id: str
             raise RuntimeError(f"Installed bundle missing _internal directory: {app_dir / '_internal'}")
         if not (app_dir / "mingit" / "cmd" / "git.exe").is_file():
             raise RuntimeError(f"Installed bundle missing mingit/cmd/git.exe under {app_dir}")
+        _verify_install_meta(app_dir)
 
         check_cmd = [
             str(app_dir / "codex-stellaris.exe"),
@@ -411,6 +472,7 @@ def main(argv: list[str] | None = None, *, repo_root: Path | None = None) -> int
         raise RuntimeError(f"PyInstaller failed with exit code {py_res.returncode}")
 
     download_and_extract_mingit(bundle_root / "mingit", cache_dir=args.mingit_cache)
+    write_install_meta(bundle_root, version=display_version, commit_sha=resolve_git_commit_sha(root))
 
     with tempfile.TemporaryDirectory(prefix="codex-smoke-") as tmp:
         run_bundle_smoke_tests(bundle_root, Path(tmp))

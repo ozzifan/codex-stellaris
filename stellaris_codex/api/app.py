@@ -84,8 +84,14 @@ def create_app(
         path = request.url.path
         if path.startswith("/api/"):
             exempt = (
-                (request.method == "GET" and path in ("/api/status", "/api/system/paradox-status"))
-                or (request.method == "POST" and path in ("/api/reindex", "/api/steam/open-workshop"))
+                (
+                    request.method == "GET"
+                    and path in ("/api/status", "/api/system/paradox-status", "/api/system/version")
+                )
+                or (
+                    request.method == "POST"
+                    and path in ("/api/reindex", "/api/steam/open-workshop", "/api/system/update/check")
+                )
                 # Backups only read playsets under the state lock, so they work while indexing.
                 or path == "/api/backups"
                 or path.startswith("/api/backups/")
