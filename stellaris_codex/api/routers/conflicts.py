@@ -90,7 +90,7 @@ def _winner_and_loser_tokens(
             loser_tokens.add(l_name.lower())
 
     for e in c.timeline:
-        if e.status == "winner":
+        if e.status in ("winner", "truncated"):
             continue
         reg = "vanilla" if e.layer_index == 0 else (layer_reg_map.get(e.layer_index) or e.registry_id)
         if not reg or reg.lower() == winner_reg_lower:
@@ -135,7 +135,7 @@ def _is_expected(c: ConflictRecord, dependency_layers: dict[int, set[int]]) -> b
     """
     if c.scope != "mod_conflict" or c.winner_layer not in dependency_layers:
         return False
-    losers = {e.layer_index for e in c.timeline} - {0, c.winner_layer}
+    losers = {e.layer_index for e in c.timeline if e.status != "truncated"} - {0, c.winner_layer}
     return bool(losers) and losers <= dependency_layers[c.winner_layer]
 
 

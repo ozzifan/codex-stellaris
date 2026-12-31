@@ -972,6 +972,8 @@ def _conflict_winner_and_participants(
         if reg:
             participants.add(reg)
     for e in c.timeline:
+        if e.status == "truncated":
+            continue
         reg = "vanilla" if e.layer_index == 0 else (layer_reg_map.get(e.layer_index) or e.registry_id)
         if reg:
             participants.add(reg)

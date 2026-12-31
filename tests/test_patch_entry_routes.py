@@ -130,7 +130,7 @@ def test_custom_and_edited_entry_content_is_stored_with_lf(tmp_path: Path, monke
 
 @pytest.mark.parametrize(
     ("folder", "expected"),
-    [("common/buildings", "~zz_codex_p.txt"), ("common/solar_system_initializers", "!00_codex_p.txt")],
+    [("common/buildings", "~zz_codex_p.txt"), ("common/scripted_variables", "!00_codex_p.txt")],
 )
 def test_re_resolving_after_deploy_keeps_the_filename(
     tmp_path: Path, monkeypatch, folder: str, expected: str
@@ -147,6 +147,26 @@ def test_re_resolving_after_deploy_keeps_the_filename(
         assert client.post("/api/patches/p/deploy").status_code == 200
         updated = client.put(f"/api/patches/p/entries/{entry['entry_id']}", json={"rule": rule})
         assert updated.json()["entry"]["target_filename"] == expected
+
+
+def test_resolve_solar_system_initializer_object_auto_filename_returns_400(
+    tmp_path: Path, monkeypatch
+) -> None:
+    folder = "common/solar_system_initializers"
+    client = _client(
+        tmp_path,
+        monkeypatch,
+        {
+            "111": {f"{folder}/00_a.txt": b"sys_1 = { class = rl_standard_stars }\n"},
+            "222": {f"{folder}/01_b.txt": b"sys_1 = { class = sc_black_hole }\n"},
+        },
+    )
+    conflict = _conflict(client, "sys_1")
+    res = client.post(
+        "/api/patches/p/resolve-conflict",
+        json={"conflict_id": conflict["conflict_id"], "source_layer": _layer(conflict, MOD_A)},
+    )
+    assert res.status_code == 400, res.text
 
 
 def test_file_override_of_an_object_conflict_stores_the_whole_file(tmp_path: Path, monkeypatch) -> None:

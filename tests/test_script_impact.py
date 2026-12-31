@@ -445,3 +445,89 @@ def test_missing_inline_script_marked_as_placeholder_is_not_reported(tmp_path: P
 
     missing = {f.symbol: f.call_site_count for f in report.findings if f.kind == "missing_reference"}
     assert missing == {"jobs/gone": 1, "overwrites/also_called_elsewhere": 1}
+
+
+def test_script_impact_skips_truncated_tail_lines(tmp_path: Path):
+    from stellaris_codex.index.resolver import resolve_world_index
+    from stellaris_codex.validate.script_impact import analyze_script_impact
+
+    vanilla = _make_layer(tmp_path, "Vanilla", 0, {})
+    mod_a = _make_layer(
+        tmp_path,
+        "Mod A",
+        1,
+        {
+            "common/solar_system_initializers/00_a.txt": (
+                "sys_trig = { class = rl_standard_stars }\n"
+            ),
+            "common/scripted_triggers/00_t.txt": (
+                "dead_tail_trigger = { always = yes }\n"
+            ),
+        },
+    )
+    mod_b = _make_layer(
+        tmp_path,
+        "Mod B",
+        2,
+        {
+            "common/solar_system_initializers/01_b.txt": (
+                "sys_trig = {\n"
+                "\tclass = sc_black_hole\n"
+                "}\n"
+                "sys_dead = {\n"
+                "\tinit_effect = {\n"
+                "\t\tset_global_flag = dead_tail_flag\n"
+                "\t\thas_global_flag = never_set_dead_tail_flag\n"
+                "\t}\n"
+                "}\n"
+            ),
+        },
+    )
+    wi = resolve_world_index([vanilla, mod_a, mod_b], compat_version="4.5")
+    report = analyze_script_impact(wi)
+    dead_symbols = {f.symbol for f in report.findings}
+    assert "never_set_dead_tail_flag" not in dead_symbols
+    assert "dead_tail_flag" not in dead_symbols
+
+
+def test_script_impact_excludes_truncated_status_from_overridden_dependency(tmp_path: Path):
+    from stellaris_codex.index.resolver import resolve_world_index
+    from stellaris_codex.validate.script_impact import analyze_script_impact
+
+    vanilla = _make_layer(tmp_path, "Vanilla", 0, {})
+    mod_a = _make_layer(
+        tmp_path,
+        "Mod A",
+        1,
+        {
+            "common/solar_system_initializers/00_a.txt": (
+                "sys_trig = { class = rl_standard_stars }\n"
+            ),
+        },
+    )
+    mod_b = _make_layer(
+        tmp_path,
+        "Mod B",
+        2,
+        {
+            "common/solar_system_initializers/01_b.txt": (
+                "sys_trig = { class = sc_black_hole }\n"
+                "sys_shared = { class = sc_neutron_star }\n"
+            ),
+        },
+    )
+    mod_c = _make_layer(
+        tmp_path,
+        "Mod C",
+        3,
+        {
+            "common/solar_system_initializers/02_c.txt": (
+                "sys_shared = { class = rl_standard_stars }\n"
+            ),
+        },
+    )
+    wi = resolve_world_index([vanilla, mod_a, mod_b, mod_c], compat_version="4.5")
+    report = analyze_script_impact(wi)
+    assert not any(
+        f.kind == "overridden_dependency" and f.symbol == "sys_shared" for f in report.findings
+    )

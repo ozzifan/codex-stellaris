@@ -1635,3 +1635,108 @@ def test_whatif_shares_the_digest_cache(tmp_path: Path):
     digests.clear()
     assert client.post("/api/validate/whatif", json={}).status_code == 200
     assert digests == before
+
+
+def test_mod_records_and_playsets_exclude_truncated_and_duplicate_ok():
+    from stellaris_codex.api.routers.mod_records import _count_pair_conflicts
+    from stellaris_codex.api.routers.playsets import _conflict_winner_and_participants
+    from stellaris_codex.index.cache import LayerManifest
+    from stellaris_codex.index.resolver import WorldIndex
+    from stellaris_codex.index.vfs import VfsLayerInput
+    from stellaris_codex.model.types import ConflictRecord, ProvenanceEntry
+
+    def _layer(idx: int, rid: str, name: str) -> VfsLayerInput:
+        return VfsLayerInput(idx, rid, name, None, None, (), LayerManifest(rid, "dir"))
+
+    c_dup = ConflictRecord(
+        conflict_id="c_dup",
+        tier="object",
+        scope="duplicate_ok",
+        rule="FIOS_TRUNCATE",
+        category="common/solar_system_initializers",
+        key="sys_3",
+        resolution_reason="dup",
+        identical=False,
+        winner_layer=2,
+        losing_layers=(),
+        timeline=[
+            ProvenanceEntry(
+                layer_index=1,
+                mod_name="Mod A",
+                registry_id="mod/a.mod",
+                relpath="common/solar_system_initializers/01_a.txt",
+                start_line=2,
+                end_line=2,
+                status="truncated",
+            ),
+            ProvenanceEntry(
+                layer_index=2,
+                mod_name="Mod B",
+                registry_id="mod/b.mod",
+                relpath="common/solar_system_initializers/02_b.txt",
+                start_line=1,
+                end_line=1,
+                status="winner",
+            ),
+        ],
+    )
+    c_mod = ConflictRecord(
+        conflict_id="c_mod",
+        tier="object",
+        scope="mod_conflict",
+        rule="FIOS_TRUNCATE",
+        category="common/solar_system_initializers",
+        key="sys_1",
+        resolution_reason="mod",
+        identical=False,
+        winner_layer=1,
+        losing_layers=(2,),
+        timeline=[
+            ProvenanceEntry(
+                layer_index=1,
+                mod_name="Mod A",
+                registry_id="mod/a.mod",
+                relpath="common/solar_system_initializers/00_a.txt",
+                start_line=1,
+                end_line=1,
+                status="winner",
+            ),
+            ProvenanceEntry(
+                layer_index=2,
+                mod_name="Mod B",
+                registry_id="mod/b.mod",
+                relpath="common/solar_system_initializers/01_b.txt",
+                start_line=1,
+                end_line=1,
+                status="overridden",
+            ),
+            ProvenanceEntry(
+                layer_index=3,
+                mod_name="Mod C",
+                registry_id="mod/c.mod",
+                relpath="common/solar_system_initializers/02_c.txt",
+                start_line=2,
+                end_line=2,
+                status="truncated",
+            ),
+        ],
+    )
+    wi = WorldIndex(
+        layers=[
+            _layer(0, "vanilla", "Vanilla"),
+            _layer(1, "mod/a.mod", "Mod A"),
+            _layer(2, "mod/b.mod", "Mod B"),
+            _layer(3, "mod/c.mod", "Mod C"),
+        ],
+        active_files={},
+        conflicts=[c_dup, c_mod],
+        object_count=5,
+    )
+    assert _count_pair_conflicts(wi, "mod/a.mod", "mod/b.mod") == (True, 1, 1, 0, 0)
+    assert _count_pair_conflicts(wi, "mod/a.mod", "mod/c.mod") == (True, 0, 0, 0, 0)
+
+    win_reg, participants = _conflict_winner_and_participants(
+        c_mod, {1: "mod/a.mod", 2: "mod/b.mod", 3: "mod/c.mod"}
+    )
+    assert win_reg == "mod/a.mod"
+    assert participants == {"mod/a.mod", "mod/b.mod"}

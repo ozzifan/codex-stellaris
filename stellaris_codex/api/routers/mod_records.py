@@ -160,7 +160,7 @@ def _count_pair_conflicts(
     other_wins = 0
 
     for c in world_index.conflicts:
-        if c.rule in ("MERGE", "DUPL") or c.identical:
+        if c.scope in ("additive_merge", "duplicate_ok") or c.identical:
             continue
         win_reg = _resolve_layer_registry_id(c.winner_layer, c, layer_reg_map, is_winner=True)
         participants: set[str] = {win_reg} if win_reg else set()
@@ -169,6 +169,8 @@ def _count_pair_conflicts(
             if reg:
                 participants.add(reg)
         for e in c.timeline:
+            if e.status == "truncated":
+                continue
             reg = (
                 "vanilla"
                 if e.layer_index == 0
