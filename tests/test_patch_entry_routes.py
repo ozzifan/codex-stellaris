@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 
 from stellaris_codex.api.app import create_app
 from stellaris_codex.env import discover_paths
+from stellaris_codex.patch.materializer import TRUNCATION_BLOCK_REASON, PatchEntry
 from stellaris_codex.patch.workspace import GitCommandError, PatchWorkspace
 
 MOD_A = "mod/ugc_111.mod"
@@ -167,6 +168,7 @@ def test_resolve_solar_system_initializer_object_auto_filename_returns_400(
         json={"conflict_id": conflict["conflict_id"], "source_layer": _layer(conflict, MOD_A)},
     )
     assert res.status_code == 400, res.text
+    assert TRUNCATION_BLOCK_REASON in res.json()["detail"]["reason"]
 
 
 def test_file_override_of_an_object_conflict_stores_the_whole_file(tmp_path: Path, monkeypatch) -> None:
@@ -265,3 +267,150 @@ def test_create_patch_entry_normalizes_category_for_tech_layout(tmp_path: Path, 
     entries = [e for e in layout.json()["patch"]["entries"] if e["key"] == "tech_x"]
     assert len(entries) == 1
     assert "tier = 2" in entries[0]["content"]
+
+
+@pytest.mark.parametrize(
+    ("category", "rule", "target_filename", "expect_truncation"),
+    [
+        ("common/solar_system_initializers", "LIOS", None, True),
+        ("common/solar_system_initializers", "FIOS", None, True),
+        ("common/solar_system_initializers", "LOAD_ORDER", None, True),
+        ("common/buildings", "LOAD_ORDER", None, False),
+        ("common", "LIOS", "solar_system_initializers/!00_new.txt", True),
+    ],
+)
+def test_create_object_entry_blocks_truncation_and_load_order(
+    tmp_path: Path,
+    monkeypatch,
+    category: str,
+    rule: str,
+    target_filename: str | None,
+    expect_truncation: bool,
+) -> None:
+    client = _client(tmp_path, monkeypatch, {})
+    body: dict[str, Any] = {
+        "tier": "object",
+        "category": category,
+        "key": "sys_bad",
+        "rule": rule,
+        "content": "sys_bad = { }\n",
+    }
+    if target_filename is not None:
+        body["target_filename"] = target_filename
+    res = client.post("/api/patches/p/entries", json=body)
+    assert res.status_code == 400, res.text
+    if expect_truncation:
+        assert TRUNCATION_BLOCK_REASON in res.json()["detail"]["reason"]
+    else:
+        assert "LOAD_ORDER" in res.json()["detail"]["reason"]
+
+
+def test_update_object_entry_guards_and_legacy_content_save(tmp_path: Path, monkeypatch) -> None:
+    client = _client(tmp_path, monkeypatch, {})
+    # Non-truncation object entry rejects rule changes to LOAD_ORDER / FIOS_TRUNCATE
+    b_res = client.post(
+        "/api/patches/p/entries",
+        json={
+            "tier": "object",
+            "category": "common",
+            "key": "obj_x",
+            "rule": "LIOS",
+            "target_filename": "buildings/obj_x.txt",
+            "content": "obj_x = { }\n",
+        },
+    )
+    assert b_res.status_code == 200, b_res.text
+    b_id = b_res.json()["entry"]["entry_id"]
+
+    res_lo = client.put(f"/api/patches/p/entries/{b_id}", json={"rule": "LOAD_ORDER"})
+    assert res_lo.status_code == 400, res_lo.text
+    assert "LOAD_ORDER" in res_lo.json()["detail"]["reason"]
+
+    res_ft = client.put(f"/api/patches/p/entries/{b_id}", json={"rule": "FIOS_TRUNCATE"})
+    assert res_ft.status_code == 400, res_ft.text
+    assert TRUNCATION_BLOCK_REASON in res_ft.json()["detail"]["reason"]
+
+    # Moving a category="common" object entry into solar_system_initializers/ via target_filename is blocked
+    res_move = client.put(
+        f"/api/patches/p/entries/{b_id}",
+        json={"target_filename": "solar_system_initializers/!00_new.txt"},
+    )
+    assert res_move.status_code == 400, res_move.text
+    assert TRUNCATION_BLOCK_REASON in res_move.json()["detail"]["reason"]
+
+    # Seed a legacy tier="object" entry in common/solar_system_initializers directly in workspace
+    ws = PatchWorkspace(tmp_path / "data" / "codex_patches")
+    legacy = PatchEntry(
+        entry_id="legacy0123456789",
+        tier="object",
+        category="common/solar_system_initializers",
+        key="sys_leg",
+        rule="FIOS",
+        target_filename="!00_codex_p.txt",
+        content="sys_leg = { class = rl_standard_stars }\n",
+    )
+    ws.upsert_entry("p", legacy)
+
+    # Updating rule on legacy truncation entry is refused even with LIOS or FIOS
+    for rule in ("LIOS", "FIOS"):
+        res_rule = client.put(f"/api/patches/p/entries/{legacy.entry_id}", json={"rule": rule})
+        assert res_rule.status_code == 400, res_rule.text
+        assert TRUNCATION_BLOCK_REASON in res_rule.json()["detail"]["reason"]
+
+    # Content-only PUT sending unchanged target_filename succeeds (HTTP 200)
+    res_content = client.put(
+        f"/api/patches/p/entries/{legacy.entry_id}",
+        json={
+            "content": "sys_leg = { class = sc_black_hole }\n",
+            "target_filename": "!00_codex_p.txt",
+        },
+    )
+    assert res_content.status_code == 200, res_content.text
+    assert res_content.json()["entry"]["content"] == "sys_leg = { class = sc_black_hole }\n"
+
+
+def test_resolve_ssi_file_override_and_send_to_patch_blocked(tmp_path: Path, monkeypatch) -> None:
+    folder = "common/solar_system_initializers"
+    client = _client(
+        tmp_path,
+        monkeypatch,
+        {
+            "111": {f"{folder}/00_a.txt": b"sys_1 = { class = rl_standard_stars }\n"},
+            "222": {f"{folder}/01_b.txt": b"sys_1 = { class = sc_black_hole }\n"},
+        },
+    )
+    conflict = _conflict(client, "sys_1")
+    entry = _resolve(client, conflict, MOD_A, tier_override="file")
+    assert entry["tier"] == "file"
+    assert entry["rule"] == "LOAD_ORDER"
+    written = tmp_path / "data" / "codex_patches" / "p" / "mod_tree" / folder / "00_a.txt"
+    assert written.exists()
+
+    send_res = client.post(
+        "/api/catalog/send-to-patch",
+        json={"slug": "p", "category": folder, "object_id": "sys_1"},
+    )
+    assert send_res.status_code == 400, send_res.text
+    assert TRUNCATION_BLOCK_REASON in send_res.json()["detail"]["reason"]
+
+
+def test_file_tier_ssi_restore_saves_and_deploys_at_exact_relpath(
+    tmp_path: Path, monkeypatch
+) -> None:
+    restore_rel = "common/solar_system_initializers/~zz_codex_compat-lost-systems_1.txt"
+    client = _client(tmp_path, monkeypatch, {})
+    created = client.post(
+        "/api/patches/p/entries",
+        json={
+            "tier": "file",
+            "category": "common/solar_system_initializers",
+            "key": restore_rel,
+            "target_filename": restore_rel,
+            "content": "sys_restored = { class = rl_standard_stars }\n",
+        },
+    )
+    assert created.status_code == 200, created.text
+    dep = client.post("/api/patches/p/deploy")
+    assert dep.status_code == 200, dep.text
+    written = tmp_path / "data" / "codex_patches" / "p" / "mod_tree" / restore_rel
+    assert written.read_text(encoding="utf-8") == "sys_restored = { class = rl_standard_stars }\n"

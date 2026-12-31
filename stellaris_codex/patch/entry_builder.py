@@ -18,6 +18,7 @@ from stellaris_codex.index.vfs import VfsLayerInput
 from stellaris_codex.model.types import ConflictRecord, ProvenanceEntry
 from stellaris_codex.patch.materializer import (
     PatchEntry,
+    _resolve_entry_relpath,
     choose_target_filename,
     extract_referenced_local_vars,
     reject_blocked_object_rule,
@@ -206,4 +207,7 @@ def build_patch_entry(
         source_registry_id=tracked.registry_id if tracked is not None else "",
         source_hash=source_hash,
     )
+    if not is_file:
+        resolved = _resolve_entry_relpath(entry, slug)
+        reject_blocked_object_rule(rule, conflict.category, resolved_relpath=resolved)
     return entry, blob_bytes

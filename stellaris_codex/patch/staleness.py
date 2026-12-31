@@ -36,7 +36,7 @@ StalenessStatus = Literal[
 
 _FIRST_WINS = frozenset({"FIOS"})
 _LAST_WINS = frozenset({"LIOS", "UNKNOWN_DEFAULT"})
-_BLOCKED = frozenset({"MERGE", "DUPL", "REPLACE_PATH"})
+_BLOCKED = frozenset({"MERGE", "DUPL", "REPLACE_PATH", "FIOS_TRUNCATE"})
 
 
 @dataclass(frozen=True)

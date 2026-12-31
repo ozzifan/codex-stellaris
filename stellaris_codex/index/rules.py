@@ -206,6 +206,15 @@ _LIOS_COMMON_FOLDERS: tuple[str, ...] = (
 FIRST_WINS_RULES: frozenset[str] = frozenset({"FIOS", "FIOS_TRUNCATE"})
 TRUNCATION_FOLDERS: frozenset[str] = frozenset({"common/solar_system_initializers"})
 
+TRUNCATION_ADVICE = (
+    "The game stops reading a file at the first system that an earlier file already defines, "
+    "so a new file here can remove other systems. To restore lost systems without changing any "
+    "winner, copy them into a file whose name sorts last "
+    "(e.g. common/solar_system_initializers/~zz_restore.txt). To change which version wins, "
+    "use full-file overrides under the original paths: put the version you want in the "
+    "earliest file that defines the system, and remove that system from every later file."
+)
+
 
 def is_truncation_folder(category_or_path: str) -> bool:
     """Return True if the category or relative path is inside a truncation folder."""

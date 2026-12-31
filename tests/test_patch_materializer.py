@@ -7,11 +7,13 @@ from pathlib import Path
 import pytest
 
 from stellaris_codex.patch.materializer import (
+    TRUNCATION_BLOCK_REASON,
     FilenameSelectionError,
     PatchEntry,
     choose_target_filename,
     extract_referenced_local_vars,
     materialize_patch_tree,
+    reject_blocked_object_rule,
 )
 
 
@@ -674,3 +676,81 @@ def test_extract_referenced_local_vars_unclosed_math_does_not_swallow_following(
         "@ok = 50\n"
     )
     assert extract_referenced_local_vars(same_line_brace_text, "x = @bad y = @ok") == {"@ok": "50"}
+
+
+def test_truncation_guards_and_file_tier_relpath(tmp_path: Path) -> None:
+    # reject_blocked_object_rule raises TRUNCATION_BLOCK_REASON for rule, category, or resolved_relpath
+    for rule, category, resolved_relpath in (
+        ("FIOS_TRUNCATE", "common/buildings", ""),
+        ("LIOS", "common/solar_system_initializers", ""),
+        ("FIOS", "common/solar_system_initializers", ""),
+        ("LIOS", "common", "common/solar_system_initializers/!00_new.txt"),
+    ):
+        with pytest.raises(FilenameSelectionError) as exc_info:
+            reject_blocked_object_rule(rule, category, resolved_relpath=resolved_relpath)
+        assert exc_info.value.status_code == 400
+        assert exc_info.value.reason == TRUNCATION_BLOCK_REASON
+
+    # LOAD_ORDER is rejected for object-tier on non-truncation folders
+    with pytest.raises(FilenameSelectionError) as exc_load_order:
+        reject_blocked_object_rule("LOAD_ORDER", "common/buildings")
+    assert exc_load_order.value.status_code == 400
+    assert exc_load_order.value.reason == "Rule 'LOAD_ORDER' is only valid for file-tier entries."
+
+    # choose_target_filename preserves LOAD_ORDER (file-tier) even inside truncation folders
+    assert (
+        choose_target_filename(
+            "LOAD_ORDER",
+            "common/solar_system_initializers",
+            "p",
+            [],
+            source_relpath="common/solar_system_initializers/~zz_restore.txt",
+        )
+        == "common/solar_system_initializers/~zz_restore.txt"
+    )
+
+    # materialize_patch_tree writes tier="file" custom relpath verbatim under mod_tree/
+    restore_rel = "common/solar_system_initializers/~zz_codex_compat-lost-systems_1.txt"
+    file_entry = PatchEntry(
+        entry_id="f1",
+        tier="file",
+        category="common/solar_system_initializers",
+        key=restore_rel,
+        rule="LOAD_ORDER",
+        target_filename=restore_rel,
+        content="sys_lost = { class = rl_standard_stars }\n",
+    )
+    # Legacy tier="object" entry with stored target_filename still materializes without raising
+    legacy_entry = PatchEntry(
+        entry_id="leg1",
+        tier="object",
+        category="common/solar_system_initializers",
+        key="sys_old",
+        rule="FIOS",
+        target_filename="!00_codex_legacy.txt",
+        content="sys_old = { class = sc_black_hole }\n",
+    )
+    patch_dir = tmp_path / "patch"
+    patch_dir.mkdir()
+    generated = materialize_patch_tree(patch_dir, "p", [file_entry, legacy_entry])
+    assert restore_rel in generated
+    assert (patch_dir / "mod_tree" / restore_rel).read_text(encoding="utf-8") == (
+        "sys_lost = { class = rl_standard_stars }\n"
+    )
+    assert "common/solar_system_initializers/!00_codex_legacy.txt" in generated
+
+    # Legacy tier="object" entry with empty target_filename raises with entry_id and category
+    empty_target = PatchEntry(
+        entry_id="leg_empty",
+        tier="object",
+        category="common/solar_system_initializers",
+        key="sys_empty",
+        rule="FIOS",
+        target_filename="",
+        content="sys_empty = { class = sc_black_hole }\n",
+    )
+    with pytest.raises(FilenameSelectionError) as exc_empty:
+        materialize_patch_tree(patch_dir, "p", [empty_target])
+    assert exc_empty.value.status_code == 400
+    assert "leg_empty" in exc_empty.value.reason
+    assert exc_empty.value.blocking_relpath == "common/solar_system_initializers"

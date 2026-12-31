@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from stellaris_codex.formats.clausewitz import _tokenize_clausewitz, extract_clausewitz_objects
+from stellaris_codex.patch.materializer import TRUNCATION_BLOCK_REASON
 from stellaris_codex.patch.smart_merge import (
     assemble_merged_block,
     build_merge_preview,
@@ -579,5 +580,26 @@ def test_n2_refuses_interleaved_repeated_keys_and_n8_preserves_right_and_trailin
     assert "# right inline note" in p_n8.default_merged_text
     assert "# left footer note" in p_n8.default_merged_text
     assert "# right footer note" in p_n8.default_merged_text
+
+
+def test_smart_merge_rejects_truncation_folder_and_rule() -> None:
+    for rule, category in (
+        ("FIOS", "common/solar_system_initializers"),
+        ("FIOS_TRUNCATE", "common/solar_system_initializers"),
+        ("FIOS_TRUNCATE", "common/buildings"),
+    ):
+        preview = build_merge_preview(
+            conflict_id="c-trunc",
+            tier="object",
+            rule=rule,
+            category=category,
+            object_id="sys_1",
+            left_layer=1,
+            left_text="sys_1 = { class = rl_standard_stars }",
+            right_layer=2,
+            right_text="sys_1 = { class = sc_black_hole }",
+        )
+        assert preview.supported is False
+        assert preview.reason == TRUNCATION_BLOCK_REASON
 
 

@@ -91,6 +91,7 @@ def test_precedence_classes():
     assert precedence_class("DUPL") == "blocked"
     assert precedence_class("MERGE") == "blocked"
     assert precedence_class("REPLACE_PATH") == "blocked"
+    assert precedence_class("FIOS_TRUNCATE") == "blocked"
     assert precedence_class("LOCA_REPLACE") is None
     assert precedence_class("LOCA_ORDINARY") is None
     assert precedence_class("FILE_ONLY") is None
@@ -492,3 +493,39 @@ def test_no_api_or_fastapi_imports_in_patch_core():
                 mod = node.module or ""
                 assert not mod.startswith("stellaris_codex.api")
                 assert mod != "fastapi" and not mod.startswith("fastapi.")
+
+
+def test_ssi_staleness_legacy_object_vs_file_tier(tmp_path: Path):
+    rel = "common/solar_system_initializers/00_a.txt"
+    vanilla = _make_layer(tmp_path, "vanilla", 0, {rel: "sys_1 = { class = rl_standard_stars }\n"})
+    idx = resolve_world_index([vanilla], compat_version="4.6")
+
+    legacy_obj = PatchEntry(
+        entry_id="a" * 16,
+        tier="object",
+        category="common/solar_system_initializers",
+        key="sys_1",
+        rule="FIOS",
+        source_relpath=rel,
+        target_filename="!00_codex_p.txt",
+    )
+    res_legacy = check_entry_staleness(
+        legacy_obj, idx, compat_version="4.6", installed_registry_ids=set()
+    )
+    assert res_legacy is not None
+    assert res_legacy.status == "rule_changed"
+    assert res_legacy.live_rule == "FIOS_TRUNCATE"
+
+    restore_rel = "common/solar_system_initializers/~zz_codex_compat-lost-systems_1.txt"
+    file_entry = PatchEntry(
+        entry_id="b" * 16,
+        tier="file",
+        category="common/solar_system_initializers",
+        key=restore_rel,
+        rule="LOAD_ORDER",
+        target_filename=restore_rel,
+    )
+    res_file = check_entry_staleness(
+        file_entry, idx, compat_version="4.6", installed_registry_ids=set()
+    )
+    assert res_file is None or res_file.status != "rule_changed"

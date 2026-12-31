@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from stellaris_codex.index.resolver import WorldIndex
-from stellaris_codex.index.rules import FIRST_WINS_RULES
+from stellaris_codex.index.rules import FIRST_WINS_RULES, TRUNCATION_ADVICE
 from stellaris_codex.index.vfs import DigestCache
 from stellaris_codex.model.types import (
     GameVersionInfo,
@@ -74,16 +74,6 @@ class BaselineReport:
     findings: list[AuditFinding] = field(default_factory=list)
     error_log_mtime: float | None = None
     error_log_summary: dict[str, Any] | None = None
-
-
-TRUNCATION_ADVICE = (
-    "The game stops reading a file at the first system that an earlier file already defines, "
-    "so a new file here can remove other systems. To restore lost systems without changing any "
-    "winner, copy them into a file whose name sorts last (e.g. "
-    "common/solar_system_initializers/~zz_restore.txt). To change which version wins, use "
-    "full-file overrides under the original paths: put the version you want in the earliest "
-    "file that defines the system, and remove that system from every later file."
-)
 
 
 def count_distinct_lost_systems(truncated_files: Sequence[TruncatedFileRecord]) -> int:
