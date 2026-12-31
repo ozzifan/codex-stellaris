@@ -12,8 +12,14 @@ from pathlib import Path
 from typing import Any, Literal
 
 from stellaris_codex.index.resolver import WorldIndex
+from stellaris_codex.index.rules import FIRST_WINS_RULES, TRUNCATION_ADVICE
 from stellaris_codex.index.vfs import DigestCache
-from stellaris_codex.model.types import GameVersionInfo, ModDescriptor, Playset
+from stellaris_codex.model.types import (
+    GameVersionInfo,
+    ModDescriptor,
+    Playset,
+    TruncatedFileRecord,
+)
 from stellaris_codex.patch.staleness import check_entry_staleness
 from stellaris_codex.patch.workspace import GitUnavailableError, PatchWorkspace
 from stellaris_codex.playsets.mod_records import build_link_reachability
@@ -68,6 +74,11 @@ class BaselineReport:
     findings: list[AuditFinding] = field(default_factory=list)
     error_log_mtime: float | None = None
     error_log_summary: dict[str, Any] | None = None
+
+
+def count_distinct_lost_systems(truncated_files: Sequence[TruncatedFileRecord]) -> int:
+    """Count distinct system initializer IDs lost across truncated files."""
+    return len({k for r in truncated_files for k in r.lost_keys})
 
 
 def _is_benign_error_log_line(line: str) -> bool:
@@ -172,9 +183,10 @@ def _add_finding(
     registry_ids: tuple[str, ...],
     suggested_action: str = "",
     directed: bool = False,
+    discriminator: str | None = None,
     evidence_hash: str,
 ) -> None:
-    fid = make_finding_id(code, registry_ids, directed=directed)
+    fid = make_finding_id(code, registry_ids, directed=directed, discriminator=discriminator)
     findings.append(
         AuditFinding(
             finding_id=fid,
@@ -745,19 +757,29 @@ def audit_baseline(
                 ),
             )
 
-    # replace_path clobbers and vanilla_wins FIOS losses
+    # replace_path clobbers and vanilla_wins FIOS / FIOS_TRUNCATE losses
     clobbered_by_mod: dict[str, list[str]] = defaultdict(list)
     vanilla_fios_by_mod: dict[str, list[str]] = defaultdict(list)
+    vanilla_fios_truncate_by_mod: dict[str, list[str]] = defaultdict(list)
 
     for conflict in world_index.conflicts:
         if conflict.rule == "REPLACE_PATH":
             for entry in conflict.timeline:
                 if entry.layer_index > 0 and entry.status == "suppressed_by_replace_path":
                     clobbered_by_mod[entry.registry_id].append(conflict.key)
-        elif conflict.scope == "vanilla_wins" and conflict.rule == "FIOS" and not conflict.identical:
+        elif (
+            conflict.scope == "vanilla_wins"
+            and conflict.rule in FIRST_WINS_RULES
+            and not conflict.identical
+        ):
+            target = (
+                vanilla_fios_truncate_by_mod
+                if conflict.rule == "FIOS_TRUNCATE"
+                else vanilla_fios_by_mod
+            )
             for entry in conflict.timeline:
-                if entry.layer_index > 0 and entry.status != "winner":
-                    vanilla_fios_by_mod[entry.registry_id].append(conflict.key)
+                if entry.layer_index > 0 and entry.status == "overridden":
+                    target[entry.registry_id].append(conflict.key)
 
     for reg_id, paths in clobbered_by_mod.items():
         desc = descriptors.get(reg_id)
@@ -789,6 +811,59 @@ def audit_baseline(
             registry_ids=(reg_id,),
             suggested_action="Rename the mod file to sort alphabetically before Vanilla, or create a Codex patch.",
             evidence_hash=make_evidence_hash("vanilla_wins_fios", reg_id, sorted(keys)),
+        )
+
+    for reg_id, keys in vanilla_fios_truncate_by_mod.items():
+        desc = descriptors.get(reg_id)
+        mod_label = desc.name if desc else reg_id
+        sample = ", ".join(keys[:5])
+        _add_finding(
+            findings,
+            code="vanilla_wins_fios",
+            severity="warning",
+            category="conflicts",
+            title=f"Vanilla wins FIOS_TRUNCATE override in {mod_label}",
+            detail=f"{mod_label} has {len(keys)} FIOS_TRUNCATE object(s) silently beaten by Vanilla (e.g. {sample}).",
+            registry_ids=(reg_id,),
+            suggested_action=TRUNCATION_ADVICE,
+            discriminator="FIOS_TRUNCATE",
+            evidence_hash=make_evidence_hash("vanilla_wins_fios", reg_id, "FIOS_TRUNCATE", sorted(keys)),
+        )
+
+    # Solar system initializer file truncation warnings (only when lost_keys is non-empty)
+    for rec in world_index.truncated_files:
+        if not rec.lost_keys:
+            continue
+        lost_sample = ", ".join(rec.lost_keys[:10])
+        if len(rec.lost_keys) > 10:
+            lost_sample += ", ..."
+        reg_ids = tuple(
+            dict.fromkeys(
+                rid
+                for rid in (rec.truncated_registry_id, rec.earlier_registry_id)
+                if rid and rid.lower() != "vanilla"
+            )
+        )
+        _add_finding(
+            findings,
+            code="solar_system_initializer_truncation",
+            severity="warning",
+            category="conflicts",
+            title=f"Truncated solar system initializer file: {rec.truncated_relpath} ({rec.truncated_mod})",
+            detail=(
+                f"{rec.truncated_relpath} ({rec.truncated_mod}) was truncated at duplicate system "
+                f"'{rec.trigger_key}', which was already defined in {rec.earlier_relpath} ({rec.earlier_mod}). "
+                f"{len(rec.lost_keys)} system(s) were lost and not loaded anywhere else: {lost_sample}."
+            ),
+            registry_ids=reg_ids,
+            suggested_action=TRUNCATION_ADVICE,
+            discriminator=rec.truncated_relpath.lower(),
+            evidence_hash=make_evidence_hash(
+                "solar_system_initializer_truncation",
+                rec.truncated_relpath.lower(),
+                rec.trigger_key,
+                sorted(rec.lost_keys),
+            ),
         )
 
     # Version & Steam delisted checks

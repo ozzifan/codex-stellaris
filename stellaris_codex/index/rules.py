@@ -203,6 +203,25 @@ _LIOS_COMMON_FOLDERS: tuple[str, ...] = (
     "fonts",
 )
 
+FIRST_WINS_RULES: frozenset[str] = frozenset({"FIOS", "FIOS_TRUNCATE"})
+TRUNCATION_FOLDERS: frozenset[str] = frozenset({"common/solar_system_initializers"})
+
+TRUNCATION_ADVICE = (
+    "The game stops reading a file at the first system that an earlier file already defines, "
+    "so a new file here can remove other systems. To restore lost systems without changing any "
+    "winner, copy them into a file whose name sorts last "
+    "(e.g. common/solar_system_initializers/~zz_restore.txt). To change which version wins, "
+    "use full-file overrides under the original paths: put the version you want in the "
+    "earliest file that defines the system, and remove that system from every later file."
+)
+
+
+def is_truncation_folder(category_or_path: str) -> bool:
+    """Return True if the category or relative path is inside a truncation folder."""
+    norm = category_or_path.replace("\\", "/").strip("/").lower()
+    return any(norm == folder or norm.startswith(f"{folder}/") for folder in TRUNCATION_FOLDERS)
+
+
 _FIOS_FOLDERS: tuple[str, ...] = (
     "events",
     "common/component_sets",
@@ -211,7 +230,6 @@ _FIOS_FOLDERS: tuple[str, ...] = (
     "common/scripted_loc",  # Probed 4.6.2 (9281): only the 00_ copy was validated -> FIOS confirmed
     "common/scripted_variables",
     "common/ship_behaviors",
-    "common/solar_system_initializers",
     "common/special_projects",
 )
 
@@ -252,6 +270,11 @@ _BASE_RULES["common/governments/authorities"] = RuleSpec(
 _BASE_RULES["prescripted_countries"] = RuleSpec("LIOS", "Prescripted empires")
 for _p in _FIOS_FOLDERS:
     _BASE_RULES[_p] = RuleSpec("FIOS")
+_BASE_RULES["common/solar_system_initializers"] = RuleSpec(
+    "FIOS_TRUNCATE",
+    "FIOS with file truncation: hitting a duplicate initializer stops reading the rest of the file. "
+    "Truncation on identical copies and intra-file duplicates are not yet live-probed.",
+)
 for _p in _MERGE_FOLDERS:
     _BASE_RULES[_p] = RuleSpec(
         "MERGE", "Additive merge: matching blocks combine rather than overwrite."

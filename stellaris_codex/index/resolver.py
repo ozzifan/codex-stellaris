@@ -7,10 +7,27 @@ import posixpath
 import zipfile
 from collections import defaultdict
 from dataclasses import dataclass, field
+from typing import Any
 
-from stellaris_codex.index.rules import RuleSpec, lookup_folder_rule
+from stellaris_codex.index.rules import FIRST_WINS_RULES, RuleSpec, lookup_folder_rule
 from stellaris_codex.index.vfs import DigestCache, VfsLayerInput, build_vfs_plan
-from stellaris_codex.model.types import ConflictRecord, FileEntry, ObjectDef, ProvenanceEntry
+from stellaris_codex.model.types import (
+    ConflictRecord,
+    FileEntry,
+    ObjectDef,
+    ProvenanceEntry,
+    TruncatedFileRecord,
+)
+
+__all__ = [
+    "TruncatedFileRecord",
+    "WinningObject",
+    "WorldIndex",
+    "read_layer_bytes",
+    "read_layer_lines",
+    "resolve_world_index",
+    "split_lines",
+]
 
 
 @dataclass(frozen=True)
@@ -36,6 +53,7 @@ class WorldIndex:
     object_count: int = 0
     parse_warnings: list[str] = field(default_factory=list)
     winning_objects: dict[tuple[str, str], WinningObject] = field(default_factory=dict)
+    truncated_files: list[TruncatedFileRecord] = field(default_factory=list)
 
 
 def _conflict_id(tier: str, category: str, key: str) -> str:
@@ -64,6 +82,7 @@ def resolve_world_index(
     # Group active objects by (group_category, object_id)
     # Each entry: (layer_index, FileEntry, ObjectDef, RuleSpec)
     grouped: dict[tuple[str, str], list[tuple[int, FileEntry, ObjectDef, RuleSpec]]] = defaultdict(list)
+    truncate_files: list[tuple[int, FileEntry, str, RuleSpec]] = []
     object_count = 0
 
     for relpath, (layer_idx, fe) in vfs_plan.active_files.items():
@@ -73,9 +92,60 @@ def resolve_world_index(
         category, rule_spec = lookup_folder_rule(relpath, compat_version=compat_version)
         if rule_spec.rule == "FILE_ONLY":
             continue
+        if rule_spec.rule == "FIOS_TRUNCATE":
+            truncate_files.append((layer_idx, fe, category, rule_spec))
+            continue
         group_cat = "localisation/english" if rule_spec.rule in ("LOCA_REPLACE", "LOCA_ORDINARY") else category
         for obj in fe.objects:
             grouped[(group_cat, obj.object_id)].append((layer_idx, fe, obj, rule_spec))
+
+    # ASCII-basename file-order truncation pass for FIOS_TRUNCATE folders
+    truncate_files.sort(key=lambda item: (_basename_bytes(item[1]), -item[0], item[1].relpath))
+    loaded_keys: dict[str, tuple[int, FileEntry, ObjectDef]] = {}
+    truncated_by_key: dict[tuple[str, str], list[tuple[int, FileEntry, ObjectDef, RuleSpec]]] = defaultdict(list)
+    truncations_by_trigger: dict[tuple[str, str], list[tuple[str, int]]] = defaultdict(list)
+    pending_truncations: list[dict[str, Any]] = []
+
+    for layer_idx, fe, category, rule_spec in truncate_files:
+        file_accepted: list[ObjectDef] = []
+        for i, obj in enumerate(fe.objects):
+            if obj.object_id == "inline_script":
+                continue
+            if obj.object_id not in loaded_keys:
+                file_accepted.append(obj)
+            else:
+                # Truncation on identical copies is an unverified engine assumption kept intentionally.
+                file_accepted.append(obj)
+                tail_objs = [o for o in fe.objects[i + 1 :] if o.object_id != "inline_script"]
+                dropped_keys = tuple(dict.fromkeys(o.object_id for o in tail_objs))
+                for tail_obj in tail_objs:
+                    truncated_by_key[(category, tail_obj.object_id)].append(
+                        (layer_idx, fe, tail_obj, rule_spec)
+                    )
+                earlier_layer, earlier_fe, _ = loaded_keys[obj.object_id]
+                pending_truncations.append(
+                    {
+                        "category": category,
+                        "truncated_layer": layer_idx,
+                        "truncated_mod": layer_by_idx[layer_idx].mod_name,
+                        "truncated_registry_id": layer_by_idx[layer_idx].registry_id,
+                        "truncated_relpath": fe.relpath,
+                        "trigger_key": obj.object_id,
+                        "trigger_line": obj.start_line,
+                        "earlier_layer": earlier_layer,
+                        "earlier_mod": layer_by_idx[earlier_layer].mod_name,
+                        "earlier_registry_id": layer_by_idx[earlier_layer].registry_id,
+                        "earlier_relpath": earlier_fe.relpath,
+                        "dropped_keys": dropped_keys,
+                    }
+                )
+                truncations_by_trigger[(category, obj.object_id)].append(
+                    (fe.display_path, len(dropped_keys))
+                )
+                break
+        for obj in file_accepted:
+            loaded_keys.setdefault(obj.object_id, (layer_idx, fe, obj))
+            grouped[(category, obj.object_id)].append((layer_idx, fe, obj, rule_spec))
 
     for (category, obj_id), entries in grouped.items():
         should_collect = (
@@ -84,21 +154,84 @@ def resolve_world_index(
             and obj_id != "inline_script"
         )
         if len(entries) < 2:
+            trunc_entries = truncated_by_key.get((category, obj_id))
+            if not trunc_entries:
+                if should_collect:
+                    winner = entries[0]
+                    winner_layer_info = layer_by_idx[winner[0]]
+                    winning_objects[(category, obj_id)] = WinningObject(
+                        category=category,
+                        object_id=obj_id,
+                        kind=winner[2].kind,
+                        winner_layer=winner[0],
+                        winner_mod=winner_layer_info.mod_name,
+                        winner_registry_id=winner_layer_info.registry_id,
+                        relpath=winner[1].display_path,
+                        start_line=winner[2].start_line,
+                        end_line=winner[2].end_line,
+                        conflict_id=None,
+                        layer_count=1,
+                    )
+                continue
+
+            winner = entries[0]
+            winner_idx, winner_fe, winner_obj, _ = winner
+            winner_layer_info = layer_by_idx[winner_idx]
+            all_with_status = sorted(
+                [(winner, "winner"), *((te, "truncated") for te in trunc_entries)],
+                key=lambda pair: (pair[0][0], pair[0][1].relpath, pair[0][2].start_line),
+            )
+            timeline = tuple(
+                ProvenanceEntry(
+                    layer_index=idx,
+                    mod_name=layer_by_idx[idx].mod_name,
+                    registry_id=layer_by_idx[idx].registry_id,
+                    relpath=fe.display_path,
+                    start_line=obj.start_line,
+                    end_line=obj.end_line,
+                    status=status,  # type: ignore[arg-type]
+                    normalized_hash=obj.normalized_hash,
+                )
+                for (idx, fe, obj, _), status in all_with_status
+            )
+            identical = len({e.normalized_hash for e in timeline if e.normalized_hash is not None}) <= 1
+            trunc_count = len(trunc_entries)
+            reason = (
+                f"FIOS_TRUNCATE: '{posixpath.basename(winner_fe.display_path)}' "
+                f"({winner_layer_info.mod_name}) loaded uncontested; "
+                f"{trunc_count} earlier file definition(s) truncated before reaching this key."
+            )
+            if not identical:
+                reason += " Dropped copy differs and was not loaded."
+            cid = _conflict_id("object", category, obj_id)
+            conflicts.append(
+                ConflictRecord(
+                    conflict_id=cid,
+                    tier="object",
+                    scope="duplicate_ok",
+                    rule="FIOS_TRUNCATE",
+                    category=category,
+                    key=obj_id,
+                    resolution_reason=reason,
+                    identical=identical,
+                    winner_layer=winner_idx,
+                    losing_layers=(),
+                    timeline=timeline,
+                )
+            )
             if should_collect:
-                winner = entries[0]
-                winner_layer_info = layer_by_idx[winner[0]]
                 winning_objects[(category, obj_id)] = WinningObject(
                     category=category,
                     object_id=obj_id,
-                    kind=winner[2].kind,
-                    winner_layer=winner[0],
+                    kind=winner_obj.kind,
+                    winner_layer=winner_idx,
                     winner_mod=winner_layer_info.mod_name,
                     winner_registry_id=winner_layer_info.registry_id,
-                    relpath=winner[1].display_path,
-                    start_line=winner[2].start_line,
-                    end_line=winner[2].end_line,
-                    conflict_id=None,
-                    layer_count=1,
+                    relpath=winner_fe.display_path,
+                    start_line=winner_obj.start_line,
+                    end_line=winner_obj.end_line,
+                    conflict_id=cid,
+                    layer_count=len(timeline),
                 )
             continue
 
@@ -129,11 +262,11 @@ def resolve_world_index(
                     f"({layer_by_idx[winner[0]].mod_name}) sorts after "
                     f"'{posixpath.basename(other[1].display_path)}' ({layer_by_idx[other[0]].mod_name})"
                 )
-            elif effective_rule == "FIOS":
+            elif effective_rule in FIRST_WINS_RULES:
                 winner = min(entries, key=lambda e: (_basename_bytes(e[1]), -e[0], e[2].start_line))
                 other = next((e for e in entries if e is not winner), winner)
                 winner_reason = (
-                    f"FIOS: '{posixpath.basename(winner[1].display_path)}' "
+                    f"{effective_rule}: '{posixpath.basename(winner[1].display_path)}' "
                     f"({layer_by_idx[winner[0]].mod_name}) sorts before "
                     f"'{posixpath.basename(other[1].display_path)}' ({layer_by_idx[other[0]].mod_name})"
                 )
@@ -176,7 +309,21 @@ def resolve_world_index(
             sorted({e[0] for e in entries if e is not winner and e[0] != winner_idx})
         )
 
-        sorted_entries = sorted(entries, key=lambda e: (e[0], e[1].relpath, e[2].start_line))
+        trig_list = truncations_by_trigger.get((category, obj_id))
+        if trig_list:
+            n_files = len(trig_list)
+            n_dropped = sum(count for _, count in trig_list)
+            winner_reason += (
+                f"; truncates {n_files} later file(s) ({n_dropped} tail system(s) dropped)"
+            )
+
+        all_with_status = sorted(
+            [
+                *((entry, "winner" if entry is winner else "overridden") for entry in entries),
+                *((te, "truncated") for te in truncated_by_key.get((category, obj_id), ())),
+            ],
+            key=lambda pair: (pair[0][0], pair[0][1].relpath, pair[0][2].start_line),
+        )
         timeline = tuple(
             ProvenanceEntry(
                 layer_index=idx,
@@ -185,11 +332,10 @@ def resolve_world_index(
                 relpath=fe.display_path,
                 start_line=obj.start_line,
                 end_line=obj.end_line,
-                status="winner" if entry is winner else "overridden",
+                status=status,  # type: ignore[arg-type]
                 normalized_hash=obj.normalized_hash,
             )
-            for entry in sorted_entries
-            for idx, fe, obj, _ in (entry,)
+            for (idx, fe, obj, _), status in all_with_status
         )
 
         cid = _conflict_id("object", category, obj_id)
@@ -221,8 +367,28 @@ def resolve_world_index(
                 start_line=winner[2].start_line,
                 end_line=winner[2].end_line,
                 conflict_id=cid,
-                layer_count=len(entries),
+                layer_count=len(timeline),
             )
+
+    truncated_files = [
+        TruncatedFileRecord(
+            category=p["category"],
+            truncated_layer=p["truncated_layer"],
+            truncated_mod=p["truncated_mod"],
+            truncated_registry_id=p["truncated_registry_id"],
+            truncated_relpath=p["truncated_relpath"],
+            trigger_key=p["trigger_key"],
+            trigger_line=p["trigger_line"],
+            earlier_layer=p["earlier_layer"],
+            earlier_mod=p["earlier_mod"],
+            earlier_registry_id=p["earlier_registry_id"],
+            earlier_relpath=p["earlier_relpath"],
+            dropped_keys=p["dropped_keys"],
+            lost_keys=tuple(k for k in p["dropped_keys"] if k not in loaded_keys),
+        )
+        for p in pending_truncations
+    ]
+    truncated_files.sort(key=lambda r: (r.truncated_relpath.lower(), r.trigger_key))
 
     conflicts.sort(key=lambda c: (c.tier, c.category, c.key, c.conflict_id))
     return WorldIndex(
@@ -232,6 +398,7 @@ def resolve_world_index(
         object_count=object_count,
         parse_warnings=parse_warnings,
         winning_objects=winning_objects,
+        truncated_files=truncated_files,
     )
 
 

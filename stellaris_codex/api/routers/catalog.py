@@ -174,6 +174,7 @@ def catalog_entity(
                 "relpath": e.relpath,
                 "start_line": e.start_line,
                 "end_line": e.end_line,
+                "status": e.status,
             }
             for e in conflict.timeline
         ]
@@ -186,6 +187,7 @@ def catalog_entity(
                 "relpath": wo.relpath,
                 "start_line": wo.start_line,
                 "end_line": wo.end_line,
+                "status": "winner",
             }
         ]
 

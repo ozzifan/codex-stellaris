@@ -868,9 +868,9 @@ describe("Conflict triage, filtering, guarded Flip Order modal, and Validate ign
     const eligibleRow = screen.getByText("common/defines/00_eligible.txt").closest("tr")!;
     expect(within(eligibleRow).getByRole("button", { name: /Flip Order…/i })).toBeInTheDocument();
 
-    // REPLACE_PATH row gets "Inspect Diff", whereas LIOS gets "Inspect / Patch"
+    // File-tier REPLACE_PATH row gets "Inspect / Patch", matching ConflictDiffDrawer; LIOS also gets "Inspect / Patch"
     const rpRow = screen.getByText("common/buildings/00_rp.txt").closest("tr")!;
-    expect(within(rpRow).getByRole("button", { name: "Inspect Diff" })).toBeInTheDocument();
+    expect(within(rpRow).getByRole("button", { name: "Inspect / Patch" })).toBeInTheDocument();
     const liosRow = screen.getByText("tech_lios_row").closest("tr")!;
     expect(within(liosRow).getByRole("button", { name: "Inspect / Patch" })).toBeInTheDocument();
 
@@ -2534,5 +2534,250 @@ describe("ConflictsView auto-return", () => {
     );
     await waitFor(() => expect(api.listConflicts).toHaveBeenCalledTimes(6));
     expect(onFilterCleared).not.toHaveBeenCalled();
+  });
+});
+
+describe("FIOS_TRUNCATE row and diff drawer UI", () => {
+  it("renders FIOS_TRUNCATE pill, Inspect Diff, and deduplicates truncated entry sharing a losing layer", async () => {
+    const truncConflict: ConflictRecordDto = {
+      conflict_id: "c_trunc_row",
+      tier: "object",
+      scope: "mod_conflict",
+      rule: "FIOS_TRUNCATE",
+      category: "common/solar_system_initializers",
+      key: "sys_trunc_row",
+      winner_layer: 1,
+      losing_layers: [2],
+      identical: false,
+      resolution_reason: "FIOS_TRUNCATE first wins",
+      timeline: [
+        {
+          layer_index: 1,
+          mod_name: "Alpha Overhaul",
+          registry_id: "mod/ugc_101.mod",
+          relpath: "common/solar_system_initializers/00_a.txt",
+          start_line: 1,
+          end_line: 4,
+          status: "winner",
+          normalized_hash: "h1",
+        },
+        {
+          layer_index: 2,
+          mod_name: "Beta Balance",
+          registry_id: "mod/ugc_202.mod",
+          relpath: "common/solar_system_initializers/01_loaded.txt",
+          start_line: 1,
+          end_line: 4,
+          status: "overridden",
+          normalized_hash: "h2",
+        },
+        {
+          layer_index: 2,
+          mod_name: "Beta Balance",
+          registry_id: "mod/ugc_202.mod",
+          relpath: "common/solar_system_initializers/02_truncated.txt",
+          start_line: 10,
+          end_line: 14,
+          status: "truncated",
+          normalized_hash: "h3",
+        },
+      ],
+    };
+
+    vi.mocked(api.listConflicts).mockResolvedValue({
+      items: [truncConflict],
+      total: 1,
+      offset: 0,
+      limit: 25,
+      accepted_count: 0,
+      unaccepted_count: 1,
+      category_counts: [],
+    });
+    render(
+      <ConflictsView
+        mods={SAMPLE_MODS}
+        modFilter={null}
+        onModFilterChange={vi.fn()}
+        onSelectConflict={vi.fn()}
+        activePlaysetSlug="default"
+      />,
+    );
+
+    const row = (await screen.findByText("sys_trunc_row")).closest("tr")!;
+    expect(within(row).getByText("FIOS_TRUNCATE")).toBeInTheDocument();
+    expect(within(row).getByRole("button", { name: "Inspect Diff" })).toBeInTheDocument();
+    expect(within(row).getByText("1 layer")).toBeInTheDocument();
+  });
+
+  it("shows truncated badge, advice banner, disables patch buttons, and hides Set Left/Right on shared-layer truncated rows", async () => {
+    const truncConflict: ConflictRecordDto = {
+      conflict_id: "c_trunc_drawer",
+      tier: "object",
+      scope: "mod_conflict",
+      rule: "FIOS_TRUNCATE",
+      category: "common/solar_system_initializers",
+      key: "sys_trunc_drawer",
+      winner_layer: 2,
+      losing_layers: [3],
+      identical: false,
+      resolution_reason: "FIOS_TRUNCATE first wins",
+      timeline: [
+        {
+          layer_index: 1,
+          mod_name: "Early Truncated",
+          registry_id: "mod/ugc_101.mod",
+          relpath: "common/solar_system_initializers/00_t.txt",
+          start_line: 5,
+          end_line: 9,
+          status: "truncated",
+          normalized_hash: "h1",
+        },
+        {
+          layer_index: 2,
+          mod_name: "Winner Mod",
+          registry_id: "mod/ugc_202.mod",
+          relpath: "common/solar_system_initializers/01_w.txt",
+          start_line: 1,
+          end_line: 4,
+          status: "winner",
+          normalized_hash: "h2",
+        },
+        {
+          layer_index: 3,
+          mod_name: "Shared Layer Mod",
+          registry_id: "mod/ugc_303.mod",
+          relpath: "common/solar_system_initializers/02_loaded.txt",
+          start_line: 1,
+          end_line: 4,
+          status: "overridden",
+          normalized_hash: "h3",
+        },
+        {
+          layer_index: 3,
+          mod_name: "Shared Layer Mod",
+          registry_id: "mod/ugc_303.mod",
+          relpath: "common/solar_system_initializers/03_truncated.txt",
+          start_line: 10,
+          end_line: 14,
+          status: "truncated",
+          normalized_hash: "h4",
+        },
+      ],
+    };
+
+    const diffResp: ConflictDiffResponse = {
+      conflict_id: "c_trunc_drawer",
+      left_layer: 3,
+      right_layer: 2,
+      left_text: "sys_trunc_drawer = { a = 1 }",
+      right_text: "sys_trunc_drawer = { a = 2 }",
+      timeline: truncConflict.timeline,
+    };
+    vi.mocked(api.getConflictDiff).mockResolvedValue(diffResp);
+
+    const patches: PatchSummary[] = [
+      {
+        slug: "p1",
+        name: "Patch 1",
+        description: "",
+        supported_version: "",
+        tags: [],
+        entry_count: 0,
+        latest_sha: null,
+        last_deployed_sha: null,
+        deployed: false,
+        needs_deploy: false,
+        registry_id: "mod/codex_patch_p1.mod",
+      },
+    ];
+
+    render(
+      <ConflictDiffDrawer
+        conflict={truncConflict}
+        patches={patches}
+        onClose={vi.fn()}
+        onResolved={vi.fn()}
+      />,
+    );
+
+    expect(await screen.findByText(/~zz_restore\.txt/)).toBeInTheDocument();
+    expect(screen.getAllByText("truncated").length).toBeGreaterThanOrEqual(2);
+
+    const takeLeft = screen.getByRole("button", { name: /Take Left/i });
+    const takeRight = screen.getByRole("button", { name: /Take Right/i });
+    const manualMerge = screen.getByRole("button", { name: /Manual Merge \/ Edit/i });
+    expect(takeLeft).toBeDisabled();
+    expect(takeRight).toBeDisabled();
+    expect(manualMerge).toBeDisabled();
+
+    fireEvent.click(takeLeft);
+    fireEvent.click(takeRight);
+    expect(api.resolveConflictToPatch).not.toHaveBeenCalled();
+
+    // Shared-layer truncated row hides Set Left / Set Right buttons
+    const sharedTruncRow = screen
+      .getByText("common/solar_system_initializers/03_truncated.txt")
+      .closest("div.flex.flex-wrap") as HTMLElement;
+    expect(within(sharedTruncRow).queryByRole("button", { name: /Set Left|Left/i })).toBeNull();
+    expect(within(sharedTruncRow).queryByRole("button", { name: /Set Right|Right/i })).toBeNull();
+  });
+
+  it("opens with truncated layer as default Left when losing_layers is empty", async () => {
+    const truncOnlyShare: ConflictRecordDto = {
+      conflict_id: "c_trunc_only",
+      tier: "object",
+      scope: "duplicate_ok",
+      rule: "FIOS_TRUNCATE",
+      category: "common/solar_system_initializers",
+      key: "sys_only_trunc",
+      winner_layer: 2,
+      losing_layers: [],
+      identical: false,
+      resolution_reason: "Earlier file truncated before reaching key",
+      timeline: [
+        {
+          layer_index: 1,
+          mod_name: "Truncated Mod",
+          registry_id: "mod/ugc_101.mod",
+          relpath: "common/solar_system_initializers/00_t.txt",
+          start_line: 5,
+          end_line: 9,
+          status: "truncated",
+          normalized_hash: "h1",
+        },
+        {
+          layer_index: 2,
+          mod_name: "Winner Mod",
+          registry_id: "mod/ugc_202.mod",
+          relpath: "common/solar_system_initializers/01_w.txt",
+          start_line: 1,
+          end_line: 4,
+          status: "winner",
+          normalized_hash: "h2",
+        },
+      ],
+    };
+
+    vi.mocked(api.getConflictDiff).mockResolvedValue({
+      conflict_id: "c_trunc_only",
+      left_layer: 1,
+      right_layer: 2,
+      left_text: "a",
+      right_text: "b",
+      timeline: truncOnlyShare.timeline,
+    });
+
+    render(
+      <ConflictDiffDrawer
+        conflict={truncOnlyShare}
+        patches={[]}
+        onClose={vi.fn()}
+        onResolved={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(api.getConflictDiff).toHaveBeenCalledWith("c_trunc_only", 1, 2);
+    });
   });
 });

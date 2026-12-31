@@ -12,6 +12,10 @@ from pathlib import Path, PurePosixPath
 from typing import Literal
 
 from stellaris_codex.formats.clausewitz import starts_with_clausewitz_assignment
+from stellaris_codex.index.rules import (
+    TRUNCATION_ADVICE as TRUNCATION_BLOCK_REASON,
+    is_truncation_folder,
+)
 
 _AT_VAR_RE = re.compile(r"@[A-Za-z0-9_]+")
 _TOP_VAR_DEF_RE = re.compile(r"^(@[A-Za-z0-9_]+)\s*=\s*(.+?)\s*$")
@@ -19,7 +23,7 @@ _EVENT_ID_RE = re.compile(r"(?m)^\s*id\s*=\s*([A-Za-z0-9_]+)\.[A-Za-z0-9_]+")
 _NAMESPACE_LINE_RE = re.compile(r"(?m)^\s*namespace\s*=\s*[A-Za-z0-9_]+\s*(?:#.*)?\n?")
 _LOCA_HEADER_RE = re.compile(r"^\s*l_[A-Za-z0-9_]+:\s*(?:#.*)?$")
 
-_BLOCKED_OBJECT_RULES = frozenset({"MERGE", "DUPL", "REPLACE_PATH"})
+_BLOCKED_OBJECT_RULES = frozenset({"MERGE", "DUPL", "REPLACE_PATH", "FIOS_TRUNCATE"})
 _LIOS_LIKE_RULES = frozenset({"LIOS", "UNKNOWN_DEFAULT"})
 _LOCA_RULES = frozenset({"LOCA_REPLACE", "LOCA_ORDINARY"})
 
@@ -169,9 +173,28 @@ def _select_lios_filename(
     return candidate
 
 
-def reject_blocked_object_rule(rule: str, category: str) -> None:
-    """Raise when a folder's rule makes object-level new files load twice."""
+def reject_blocked_object_rule(
+    rule: str,
+    category: str,
+    *,
+    resolved_relpath: str = "",
+) -> None:
+    """Raise when a folder's rule or path disallows object-level new-file patching."""
     rule_upper = rule.strip().upper()
+    if (
+        rule_upper == "FIOS_TRUNCATE"
+        or is_truncation_folder(category)
+        or (resolved_relpath and is_truncation_folder(resolved_relpath))
+    ):
+        raise FilenameSelectionError(
+            status_code=400,
+            reason=TRUNCATION_BLOCK_REASON,
+        )
+    if rule_upper == "LOAD_ORDER":
+        raise FilenameSelectionError(
+            status_code=400,
+            reason="Rule 'LOAD_ORDER' is only valid for file-tier entries.",
+        )
     if rule_upper in _BLOCKED_OBJECT_RULES:
         raise FilenameSelectionError(
             status_code=400,
@@ -192,10 +215,9 @@ def choose_target_filename(
 ) -> str:
     """Choose a deterministic winning filename (or exact relpath for LOAD_ORDER)."""
     rule_upper = rule.strip().upper()
-    reject_blocked_object_rule(rule, category)
-
     if rule_upper == "LOAD_ORDER":
         return _validate_safe_relpath(source_relpath)
+    reject_blocked_object_rule(rule, category)
 
     ext = Path(source_relpath).suffix or ".txt"
     cleaned_existing = [b for b in existing_basenames if b]
@@ -383,13 +405,23 @@ def _resolve_entry_relpath(entry: PatchEntry, slug: str) -> str:
     if raw_fname.strip():
         fname = _validate_safe_relpath(raw_fname)
     else:
-        fname = choose_target_filename(
-            rule=entry.rule,
-            category=entry.category,
-            slug=slug,
-            existing_basenames=[],
-            source_relpath=entry.source_relpath,
-        )
+        try:
+            fname = choose_target_filename(
+                rule=entry.rule,
+                category=entry.category,
+                slug=slug,
+                existing_basenames=[],
+                source_relpath=entry.source_relpath,
+            )
+        except FilenameSelectionError as exc:
+            raise FilenameSelectionError(
+                status_code=exc.status_code,
+                reason=(
+                    f"Entry '{entry.entry_id}' has no stored target_filename and cannot select one: "
+                    f"{exc.reason} Delete the entry and re-add as a full-file override."
+                ),
+                blocking_relpath=entry.category,
+            ) from exc
 
     if rule_upper in _LOCA_RULES:
         if fname.startswith("localisation/replace/"):

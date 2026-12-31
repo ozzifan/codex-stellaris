@@ -34,7 +34,7 @@ OverrideReason = Literal["tier1_file", "tier2_object"]
 CompareMode = Literal["last_run", "pinned", "all"]
 
 _SINGLE_WINNER_RULES = frozenset(
-    {"LIOS", "FIOS", "UNKNOWN_DEFAULT", "LOCA_REPLACE", "LOCA_ORDINARY"}
+    {"LIOS", "FIOS", "FIOS_TRUNCATE", "UNKNOWN_DEFAULT", "LOCA_REPLACE", "LOCA_ORDINARY"}
 )
 _READ_ONLY_MSG = "ErrorBaselineStore is in read-only mode."
 

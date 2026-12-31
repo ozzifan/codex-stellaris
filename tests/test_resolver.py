@@ -583,3 +583,328 @@ def test_interface_resource_groups_indexed_as_lios(tmp_path: Path):
     assert conflicts[0].category == "interface/resource_groups"
     assert conflicts[0].rule == "LIOS"
     assert conflicts[0].winner_layer == 1
+
+
+def test_solar_system_initializers_rule_and_helpers():
+    from stellaris_codex.index.rules import (
+        FIRST_WINS_RULES,
+        TRUNCATION_FOLDERS,
+        is_truncation_folder,
+    )
+
+    cat, spec = lookup_folder_rule("common/solar_system_initializers/00_test.txt", "4.6")
+    assert cat == "common/solar_system_initializers"
+    assert spec.rule == "FIOS_TRUNCATE"
+    assert FIRST_WINS_RULES == frozenset({"FIOS", "FIOS_TRUNCATE"})
+    assert "common/solar_system_initializers" in TRUNCATION_FOLDERS
+    assert is_truncation_folder("common/solar_system_initializers") is True
+    assert is_truncation_folder("common\\SOLAR_SYSTEM_INITIALIZERS\\sub\\00_a.txt") is True
+    assert is_truncation_folder("common/solar_system_initializers_extra/00_a.txt") is False
+    assert is_truncation_folder("common/buildings") is False
+
+
+def test_fios_truncate_basic_drop_shared_and_object_count(tmp_path: Path):
+    vanilla = _make_layer(tmp_path, "Vanilla", 0, {
+        "common/solar_system_initializers/00_a.txt": "sys_1 = { a = 1 }\n",
+        "common/solar_system_initializers/02_c.txt": "sys_3 = { c = 1 }\n",
+    })
+    mod = _make_layer(tmp_path, "ModA", 1, {
+        "common/solar_system_initializers/01_b.txt": (
+            "sys_1 = { a = 2 }\n"
+            "sys_2 = { b = 2 }\n"
+            "sys_3 = { c = 1 }\n"
+        ),
+    })
+
+    idx = resolve_world_index([vanilla, mod], compat_version="4.6")
+
+    # object_count still counts all parsed objects including dropped tail objects
+    assert idx.object_count == 5
+
+    # sys_2 was dropped and never loaded anywhere
+    assert ("common/solar_system_initializers", "sys_2") not in idx.winning_objects
+    assert not any(c.key == "sys_2" for c in idx.conflicts)
+
+    # sys_3 loads uncontested from 02_c.txt, with 01_b.txt attached as truncated
+    sys3_win = idx.winning_objects[("common/solar_system_initializers", "sys_3")]
+    assert sys3_win.relpath == "common/solar_system_initializers/02_c.txt"
+    assert sys3_win.winner_layer == 0
+    assert sys3_win.layer_count == 2
+    assert sys3_win.conflict_id is not None
+
+    sys3_c = next(c for c in idx.conflicts if c.key == "sys_3")
+    assert sys3_c.rule == "FIOS_TRUNCATE"
+    assert sys3_c.scope == "duplicate_ok"
+    assert sys3_c.losing_layers == ()
+    assert sys3_c.identical is True
+    assert [(e.layer_index, e.status) for e in sys3_c.timeline] == [
+        (0, "winner"),
+        (1, "truncated"),
+    ]
+
+    # TruncatedFileRecord records dropped_keys and lost_keys
+    assert len(idx.truncated_files) == 1
+    rec = idx.truncated_files[0]
+    assert rec.truncated_relpath == "common/solar_system_initializers/01_b.txt"
+    assert rec.earlier_relpath == "common/solar_system_initializers/00_a.txt"
+    assert rec.trigger_key == "sys_1"
+    assert rec.dropped_keys == ("sys_2", "sys_3")
+    assert rec.lost_keys == ("sys_2",)
+
+    # Trigger conflict mentions truncation in resolution_reason
+    sys1_c = next(c for c in idx.conflicts if c.key == "sys_1")
+    assert sys1_c.rule == "FIOS_TRUNCATE"
+    assert sys1_c.scope == "vanilla_wins"
+    assert sys1_c.winner_layer == 0
+    assert sys1_c.losing_layers == (1,)
+    assert "; truncates 1 later file(s) (2 tail system(s) dropped)" in sys1_c.resolution_reason
+
+
+def test_fios_truncate_restoration_file_clears_lost_keys(tmp_path: Path):
+    vanilla = _make_layer(tmp_path, "Vanilla", 0, {
+        "common/solar_system_initializers/00_a.txt": "sys_1 = { a = 1 }\n",
+    })
+    mod = _make_layer(tmp_path, "ModA", 1, {
+        "common/solar_system_initializers/01_b.txt": "sys_1 = { a = 2 }\nsys_2 = { b = 2 }\n",
+    })
+    restore = _make_layer(tmp_path, "Restore", 2, {
+        "common/solar_system_initializers/~zz_restore.txt": "sys_2 = { b = 2 }\n",
+    })
+
+    idx = resolve_world_index([vanilla, mod, restore], compat_version="4.6")
+    sys2_win = idx.winning_objects[("common/solar_system_initializers", "sys_2")]
+    assert sys2_win.relpath == "common/solar_system_initializers/~zz_restore.txt"
+    assert sys2_win.winner_layer == 2
+    assert len(idx.truncated_files) == 1
+    assert idx.truncated_files[0].dropped_keys == ("sys_2",)
+    assert idx.truncated_files[0].lost_keys == ()
+
+
+def test_fios_truncate_identical_copies_still_truncate(tmp_path: Path):
+    vanilla = _make_layer(tmp_path, "Vanilla", 0, {
+        "common/solar_system_initializers/00_a.txt": "sys_1 = { a = 1 }\n",
+    })
+    mod = _make_layer(tmp_path, "ModA", 1, {
+        "common/solar_system_initializers/01_b.txt": "sys_1 = { a = 1 }\nsys_2 = { b = 2 }\n",
+    })
+
+    idx = resolve_world_index([vanilla, mod], compat_version="4.6")
+    assert ("common/solar_system_initializers", "sys_2") not in idx.winning_objects
+    assert len(idx.truncated_files) == 1
+    assert idx.truncated_files[0].lost_keys == ("sys_2",)
+
+
+def test_fios_truncate_dropped_tail_does_not_propagate(tmp_path: Path):
+    vanilla = _make_layer(tmp_path, "Vanilla", 0, {
+        "common/solar_system_initializers/00_a.txt": "sys_1 = { a = 1 }\n",
+    })
+    mod_a = _make_layer(tmp_path, "ModA", 1, {
+        "common/solar_system_initializers/01_b.txt": "sys_1 = { a = 2 }\nsys_3 = { c = 1 }\n",
+    })
+    mod_b = _make_layer(tmp_path, "ModB", 2, {
+        "common/solar_system_initializers/02_c.txt": "sys_3 = { c = 2 }\nsys_4 = { d = 1 }\n",
+    })
+
+    idx = resolve_world_index([vanilla, mod_a, mod_b], compat_version="4.6")
+    # 01_b.txt's dropped sys_3 must NOT truncate 02_c.txt's sys_4
+    assert ("common/solar_system_initializers", "sys_4") in idx.winning_objects
+    assert len(idx.truncated_files) == 1
+    assert idx.truncated_files[0].truncated_relpath == "common/solar_system_initializers/01_b.txt"
+
+
+def test_fios_truncate_intra_file_duplicate_does_not_truncate(tmp_path: Path):
+    vanilla = _make_layer(tmp_path, "Vanilla", 0, {
+        "common/solar_system_initializers/00_a.txt": (
+            "sys_1 = { a = 1 }\n"
+            "sys_1 = { a = 2 }\n"
+            "sys_2 = { b = 1 }\n"
+        ),
+    })
+
+    idx = resolve_world_index([vanilla], compat_version="4.6")
+    assert idx.truncated_files == []
+    assert ("common/solar_system_initializers", "sys_2") in idx.winning_objects
+
+
+def test_fios_truncate_sorts_first_wins_not_unknown_default(tmp_path: Path):
+    vanilla = _make_layer(tmp_path, "Vanilla", 0, {
+        "common/solar_system_initializers/00_a.txt": "sys_1 = { a = 1 }\n",
+    })
+    mod = _make_layer(tmp_path, "ModA", 1, {
+        "common/solar_system_initializers/zz_b.txt": "sys_1 = { a = 2 }\nsys_2 = { b = 2 }\n",
+    })
+
+    idx = resolve_world_index([vanilla, mod], compat_version="4.6")
+    sys1_c = next(c for c in idx.conflicts if c.key == "sys_1")
+    assert sys1_c.rule == "FIOS_TRUNCATE"
+    assert sys1_c.winner_layer == 0
+    assert sys1_c.scope == "vanilla_wins"
+    assert ("common/solar_system_initializers", "sys_2") not in idx.winning_objects
+
+
+def test_fios_truncate_mod_before_vanilla_truncates_vanilla(tmp_path: Path):
+    vanilla = _make_layer(tmp_path, "Vanilla", 0, {
+        "common/solar_system_initializers/10_vanilla.txt": (
+            "sys_1 = { a = 1 }\n"
+            "sys_v = { v = 1 }\n"
+        ),
+    })
+    mod = _make_layer(tmp_path, "ModA", 1, {
+        "common/solar_system_initializers/00_mod.txt": "sys_1 = { a = 2 }\n",
+    })
+
+    idx = resolve_world_index([vanilla, mod], compat_version="4.6")
+    assert ("common/solar_system_initializers", "sys_v") not in idx.winning_objects
+    assert len(idx.truncated_files) == 1
+    rec = idx.truncated_files[0]
+    assert rec.truncated_layer == 0
+    assert rec.earlier_layer == 1
+    assert rec.lost_keys == ("sys_v",)
+
+
+def test_fios_truncate_restoration_file_with_trigger_key_is_truncated(tmp_path: Path):
+    vanilla = _make_layer(tmp_path, "Vanilla", 0, {
+        "common/solar_system_initializers/00_a.txt": "sys_1 = { a = 1 }\n",
+    })
+    mod = _make_layer(tmp_path, "ModA", 1, {
+        "common/solar_system_initializers/01_b.txt": "sys_1 = { a = 2 }\nsys_2 = { b = 1 }\n",
+    })
+    bad_restore = _make_layer(tmp_path, "Restore", 2, {
+        "common/solar_system_initializers/~zz_restore.txt": "sys_1 = { a = 3 }\nsys_2 = { b = 1 }\n",
+    })
+
+    idx = resolve_world_index([vanilla, mod, bad_restore], compat_version="4.6")
+    assert ("common/solar_system_initializers", "sys_2") not in idx.winning_objects
+    assert [r.truncated_relpath for r in idx.truncated_files] == [
+        "common/solar_system_initializers/01_b.txt",
+        "common/solar_system_initializers/~zz_restore.txt",
+    ]
+    assert all(r.lost_keys == ("sys_2",) for r in idx.truncated_files)
+
+
+def test_fios_truncate_trigger_at_end_has_empty_dropped_keys(tmp_path: Path):
+    vanilla = _make_layer(tmp_path, "Vanilla", 0, {
+        "common/solar_system_initializers/00_a.txt": "sys_1 = { a = 1 }\n",
+    })
+    mod = _make_layer(tmp_path, "ModA", 1, {
+        "common/solar_system_initializers/01_b.txt": "sys_only = { b = 1 }\nsys_1 = { a = 2 }\n",
+    })
+
+    idx = resolve_world_index([vanilla, mod], compat_version="4.6")
+    assert ("common/solar_system_initializers", "sys_only") in idx.winning_objects
+    assert len(idx.truncated_files) == 1
+    assert idx.truncated_files[0].dropped_keys == ()
+    assert idx.truncated_files[0].lost_keys == ()
+
+
+def test_fios_truncate_key_dropped_by_two_files_no_conflict(tmp_path: Path):
+    vanilla = _make_layer(tmp_path, "Vanilla", 0, {
+        "common/solar_system_initializers/00_a.txt": "sys_1 = { a = 1 }\n",
+    })
+    mod_a = _make_layer(tmp_path, "ModA", 1, {
+        "common/solar_system_initializers/01_b.txt": "sys_1 = { a = 2 }\nsys_lost = { x = 1 }\n",
+    })
+    mod_b = _make_layer(tmp_path, "ModB", 2, {
+        "common/solar_system_initializers/02_c.txt": "sys_1 = { a = 3 }\nsys_lost = { x = 2 }\n",
+    })
+
+    idx = resolve_world_index([vanilla, mod_a, mod_b], compat_version="4.6")
+    assert ("common/solar_system_initializers", "sys_lost") not in idx.winning_objects
+    assert not any(c.key == "sys_lost" for c in idx.conflicts)
+
+
+def test_fios_truncate_differing_dropped_copy_noted_in_reason(tmp_path: Path):
+    vanilla = _make_layer(tmp_path, "Vanilla", 0, {
+        "common/solar_system_initializers/00_a.txt": "sys_1 = { a = 1 }\n",
+        "common/solar_system_initializers/02_c.txt": "sys_3 = { c = 1 }\n",
+    })
+    mod = _make_layer(tmp_path, "ModA", 1, {
+        "common/solar_system_initializers/01_b.txt": "sys_1 = { a = 2 }\nsys_3 = { c = 999 }\n",
+    })
+
+    idx = resolve_world_index([vanilla, mod], compat_version="4.6")
+    sys3_c = next(c for c in idx.conflicts if c.key == "sys_3")
+    assert sys3_c.scope == "duplicate_ok"
+    assert sys3_c.identical is False
+    assert "Dropped copy differs and was not loaded." in sys3_c.resolution_reason
+
+
+def test_fios_truncate_inline_script_omitted_and_guarded(tmp_path: Path):
+    from stellaris_codex.model.types import ObjectDef
+
+    # Real parser omits top-level inline_script blocks
+    layer = _make_layer(tmp_path, "ModA", 1, {
+        "common/solar_system_initializers/00_a.txt": (
+            "inline_script = { script = foo }\n"
+            "sys_1 = { a = 1 }\n"
+        ),
+        "common/solar_system_initializers/01_b.txt": (
+            "inline_script = { script = foo }\n"
+            "sys_2 = { b = 1 }\n"
+        ),
+    })
+    assert all(
+        obj.object_id != "inline_script"
+        for fe in layer.manifest.files.values()
+        for obj in fe.objects
+    )
+
+    # Synthetic FileEntry containing inline_script still must not trigger truncation
+    def _synthetic_layer(name: str, idx: int, rel: str, obj_id: str) -> VfsLayerInput:
+        fe = FileEntry(
+            relpath=rel.lower(),
+            display_path=rel,
+            size=10,
+            mtime_ns=1,
+            sha256=name,
+            objects=(
+                ObjectDef("inline_script", "inline_script", 1, 1, "h_inline"),
+                ObjectDef(obj_id, "solar_system_initializer", 2, 2, f"h_{obj_id}"),
+            ),
+        )
+        return VfsLayerInput(
+            layer_index=idx,
+            registry_id=name,
+            mod_name=name,
+            root_path=tmp_path / name,
+            archive_path=None,
+            replace_paths=(),
+            manifest=LayerManifest(layer_key=name, source_kind="dir", files={rel.lower(): fe}),
+        )
+
+    idx = resolve_world_index([
+        _synthetic_layer("A", 0, "common/solar_system_initializers/00_a.txt", "sys_1"),
+        _synthetic_layer("B", 1, "common/solar_system_initializers/01_b.txt", "sys_2"),
+    ], compat_version="4.6")
+    assert idx.truncated_files == []
+    assert ("common/solar_system_initializers", "sys_1") in idx.winning_objects
+    assert ("common/solar_system_initializers", "sys_2") in idx.winning_objects
+
+
+def test_fios_truncate_multiple_loaded_entries_with_truncated(tmp_path: Path):
+    vanilla = _make_layer(tmp_path, "Vanilla", 0, {
+        "common/solar_system_initializers/00_a.txt": "sys_1 = { a = 1 }\n",
+        "common/solar_system_initializers/02_c.txt": "sys_3 = { c = 1 }\n",
+    })
+    mod_a = _make_layer(tmp_path, "ModA", 1, {
+        "common/solar_system_initializers/01_b.txt": "sys_1 = { a = 2 }\nsys_3 = { c = 999 }\n",
+    })
+    mod_b = _make_layer(tmp_path, "ModB", 2, {
+        "common/solar_system_initializers/03_d.txt": "sys_3 = { c = 1 }\n",
+    })
+
+    idx = resolve_world_index([vanilla, mod_a, mod_b], compat_version="4.6")
+    sys3_c = next(c for c in idx.conflicts if c.key == "sys_3")
+    # Loaded entries are Vanilla (0) and ModB (2), both identical ({ c = 1 })
+    assert sys3_c.rule == "FIOS_TRUNCATE"
+    assert sys3_c.scope == "vanilla_wins"
+    assert sys3_c.winner_layer == 0
+    assert sys3_c.losing_layers == (2,)
+    assert sys3_c.identical is True
+    assert [(e.layer_index, e.status) for e in sys3_c.timeline] == [
+        (0, "winner"),
+        (1, "truncated"),
+        (2, "overridden"),
+    ]
+    sys3_win = idx.winning_objects[("common/solar_system_initializers", "sys_3")]
+    assert sys3_win.layer_count == 3

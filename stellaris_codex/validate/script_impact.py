@@ -17,7 +17,7 @@ from stellaris_codex.index.resolver import (
     _basename_bytes,
     read_layer_lines,
 )
-from stellaris_codex.index.rules import lookup_folder_rule
+from stellaris_codex.index.rules import FIRST_WINS_RULES, lookup_folder_rule
 from stellaris_codex.model.types import ConflictRecord, ProvenanceEntry
 from stellaris_codex.validate.script_check import (
     ScriptNode,
@@ -339,9 +339,12 @@ def _scan_file_references(
     relpath: str,
     refs: _LayerSurvivingRefs,
     overridden_ranges: list[tuple[int, int]] = (),
+    truncated_from_line: int | None = None,
 ) -> list[tuple[str, int]]:
     """Scan a single `.txt` file for references, consumers, surviving producers, and `inline_script` calls."""
     tokens = cache.get_tokens(layer_idx, relpath)
+    if truncated_from_line is not None:
+        tokens = [t for t in tokens if t.line < truncated_from_line]
     if overridden_ranges:
         surviving_tokens = [
             t for t in tokens if not any(s <= t.line <= e for s, e in overridden_ranges)
@@ -542,11 +545,11 @@ def _select_strongest_loser(
         layer = layer_by_idx.get(entry.layer_index)
         fe = layer.manifest.files.get(entry.relpath.lower()) if layer is not None else None
         bname = _basename_bytes(fe) if fe is not None else posixpath.basename(entry.relpath).encode("utf-8")
-        if rule == "FIOS":
+        if rule in FIRST_WINS_RULES:
             return (bname, -entry.layer_index)
         return (bname, entry.layer_index)
 
-    if rule == "FIOS":
+    if rule in FIRST_WINS_RULES:
         return min(entries, key=_key)
     return max(entries, key=_key)
 
@@ -640,6 +643,14 @@ def analyze_script_impact(
                     (entry.start_line, entry.end_line)
                 )
 
+    truncated_cutoffs: dict[tuple[int, str], int] = {}
+    for rec in world_index.truncated_files:
+        if rec.truncated_layer > 0:
+            key = (rec.truncated_layer, rec.truncated_relpath.replace("\\", "/").lstrip("/").lower())
+            prev = truncated_cutoffs.get(key)
+            if prev is None or rec.trigger_line < prev:
+                truncated_cutoffs[key] = rec.trigger_line
+
     while bfs_queue:
         cur_layer_idx, cur_display_path = bfs_queue.popleft()
         scanned_file_count += 1
@@ -651,6 +662,7 @@ def analyze_script_impact(
             cur_display_path,
             refs,
             overridden_line_ranges.get((cur_layer_idx, cur_norm), ()),
+            truncated_from_line=truncated_cutoffs.get((cur_layer_idx, cur_norm)),
         )
 
         for raw_inline, line_no in inline_calls:

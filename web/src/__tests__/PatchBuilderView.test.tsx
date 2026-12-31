@@ -946,3 +946,45 @@ describe("PatchBuilderView Git history", () => {
     expect(screen.getByText("fresh commit")).toBeTruthy();
   });
 });
+
+describe("PatchBuilderView FIOS_TRUNCATE guards", () => {
+  it("shows blocked staleness badge and hides Re-save for live_rule=FIOS_TRUNCATE", async () => {
+    const stale: EntryStalenessDto = {
+      status: "rule_changed",
+      detail: "Folder rule changed from FIOS to FIOS_TRUNCATE",
+      live_rule: "FIOS_TRUNCATE",
+    };
+    const legacy = entry("legacy", "sys_old = { }\n", "t1", {
+      tier: "object",
+      category: "common/solar_system_initializers",
+      key: "sys_old",
+      rule: "FIOS",
+      target_filename: "!00_codex_legacy.txt",
+      staleness: stale,
+    });
+    vi.mocked(api.getPatchesHistory).mockResolvedValue({ commits: [] } as never);
+    vi.mocked(api.getPatch).mockResolvedValue(detail("p", [legacy]));
+
+    renderView();
+    const matches = await screen.findAllByText("Folder no longer accepts object patches");
+    expect(matches.length).toBeGreaterThanOrEqual(1);
+    expect(screen.queryByRole("button", { name: /Re-save with current rule/i })).toBeNull();
+  });
+
+  it("shows inline truncation guidance for custom object and file entries", async () => {
+    vi.mocked(api.getPatchesHistory).mockResolvedValue({ commits: [] } as never);
+    vi.mocked(api.getPatch).mockResolvedValue(detail("p", []));
+    renderView();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Add Custom Entry" }));
+    const categoryInput = screen.getByLabelText("Category");
+    const targetInput = screen.getByLabelText("Target filename");
+    fireEvent.change(categoryInput, { target: { value: "common" } });
+    fireEvent.change(targetInput, { target: { value: "solar_system_initializers/!00_new.txt" } });
+    expect(screen.getByText(/stops reading a file at the first system/i)).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("Entry type"), { target: { value: "file" } });
+    fireEvent.change(categoryInput, { target: { value: "common/solar_system_initializers" } });
+    expect(screen.getByText(/Use a full relative path in/i)).toBeInTheDocument();
+  });
+});

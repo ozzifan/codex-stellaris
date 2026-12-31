@@ -223,7 +223,12 @@ export interface ProvenanceEntryDto {
   relpath: string;
   start_line: number | null;
   end_line: number | null;
-  status: "winner" | "overridden" | "shadowed_by_file" | "suppressed_by_replace_path";
+  status:
+    | "winner"
+    | "overridden"
+    | "shadowed_by_file"
+    | "suppressed_by_replace_path"
+    | "truncated";
   normalized_hash: string | null;
 }
 
@@ -853,6 +858,7 @@ export interface CatalogTimelineEntry {
   relpath: string;
   start_line: number | null;
   end_line: number | null;
+  status?: ProvenanceEntryDto["status"];
 }
 
 export interface CatalogEntityDetail {

@@ -706,3 +706,55 @@ def test_catalog_categories_include_interface_resource_groups(tmp_path: Path):
     assert len(rg) == 1
     assert rg[0]["count"] == 1
     assert rg[0]["curated"] is False
+
+
+def test_catalog_entity_timeline_includes_status(tmp_path: Path):
+    from fastapi.testclient import TestClient
+
+    from stellaris_codex.api.app import create_app
+    from stellaris_codex.env import discover_paths
+
+    game = tmp_path / "game"
+    user = tmp_path / "user"
+    data = tmp_path / "data"
+    (game / "common" / "solar_system_initializers").mkdir(parents=True)
+    (game / "common" / "solar_system_initializers" / "00_v.txt").write_text(
+        "sys_solo = { class = rl_standard_stars }\n", encoding="utf-8"
+    )
+    (user / "mod").mkdir(parents=True)
+    mod_a = tmp_path / "mods" / "a"
+    mod_b = tmp_path / "mods" / "b"
+    (mod_a / "common" / "solar_system_initializers").mkdir(parents=True)
+    (mod_a / "common" / "solar_system_initializers" / "01_a.txt").write_text(
+        "sys_solo = { class = sc_black_hole }\nsys_shared = { class = sc_black_hole }\n",
+        encoding="utf-8",
+    )
+    (mod_b / "common" / "solar_system_initializers").mkdir(parents=True)
+    (mod_b / "common" / "solar_system_initializers" / "02_b.txt").write_text(
+        "sys_shared = { class = rl_standard_stars }\n", encoding="utf-8"
+    )
+    (user / "mod" / "a.mod").write_text(f'name="Mod A"\npath="{mod_a.as_posix()}"\n', encoding="utf-8")
+    (user / "mod" / "b.mod").write_text(f'name="Mod B"\npath="{mod_b.as_posix()}"\n', encoding="utf-8")
+
+    app = create_app(paths=discover_paths(game_dir=game, user_dir=user), data_root=data)
+    client = TestClient(app, base_url="http://127.0.0.1:8765", headers={"X-Codex-Request": "1"})
+    client.post(
+        "/api/playsets",
+        json={
+            "name": "Test",
+            "slug": "test",
+            "activate": True,
+            "items": [
+                {"type": "mod", "registry_id": "mod/a.mod", "enabled": True},
+                {"type": "mod", "registry_id": "mod/b.mod", "enabled": True},
+            ],
+        },
+    )
+
+    detail = client.get(
+        "/api/catalog/entity",
+        params={"category": "common/solar_system_initializers", "object_id": "sys_shared"},
+    )
+    assert detail.status_code == 200
+    statuses = {e["registry_id"]: e["status"] for e in detail.json()["timeline"]}
+    assert statuses == {"mod/a.mod": "truncated", "mod/b.mod": "winner"}

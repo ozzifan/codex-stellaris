@@ -29,8 +29,8 @@ from stellaris_codex.patch.entry_builder import (
     target_filename_for,
 )
 from stellaris_codex.patch.materializer import (
-    FilenameSelectionError,
     PatchEntry,
+    _resolve_entry_relpath,
     choose_target_filename,
     reject_blocked_object_rule,
 )
@@ -245,15 +245,16 @@ def create_patch_entry(
         ).hexdigest()[:16]
         if req.tier == "file":
             rule = "LOAD_ORDER"
-        elif req.rule is not None:
-            rule = req.rule
         else:
-            _, spec = lookup_folder_rule(
-                f"{category}/x.txt", compat_version=state._compat_version()
-            )
-            rule = spec.rule
-        if req.target_filename is not None:
+            if req.rule is not None:
+                rule = req.rule
+            else:
+                _, spec = lookup_folder_rule(
+                    f"{category}/x.txt", compat_version=state._compat_version()
+                )
+                rule = spec.rule
             reject_blocked_object_rule(rule, category)
+        if req.target_filename is not None:
             target_filename = req.target_filename
         else:
             target_filename = choose_target_filename(
@@ -277,6 +278,9 @@ def create_patch_entry(
             local_vars=dict(req.local_vars),
             content=req.content,
         )
+        if req.tier == "object":
+            resolved = _resolve_entry_relpath(entry, valid)
+            reject_blocked_object_rule(rule, category, resolved_relpath=resolved)
         with state._lock:
             saved = state.workspace.upsert_entry(valid, entry)
             patch_detail = state.workspace.get_patch(valid)
@@ -297,23 +301,17 @@ def update_patch_entry(
         existing = next((e for e in entries if e.entry_id == valid_eid), None)
         if existing is None:
             raise FileNotFoundError(f"Entry '{valid_eid}' not found in patch '{valid}'.")
+        previous_relpath: str | None = None
+        if existing.tier == "object" and existing.target_filename.strip():
+            previous_relpath = _resolve_entry_relpath(existing, valid)
         if req.rule is not None:
             if existing.tier != "object":
                 raise HTTPException(
                     status_code=400,
                     detail="Rule cannot be changed on file-tier patch entries.",
                 )
-            new_rule = req.rule.strip().upper()
-            if new_rule in {"MERGE", "DUPL", "REPLACE_PATH"}:
-                raise FilenameSelectionError(
-                    status_code=400,
-                    reason=(
-                        f"Object-level new-file patching is not supported for {new_rule} folders "
-                        f"({existing.category}): creating a new file causes duplicate execution / double-firing. "
-                        "Use a Tier 1 full-file override instead."
-                    ),
-                )
-            existing.rule = new_rule
+            reject_blocked_object_rule(req.rule, existing.category)
+            existing.rule = req.rule.strip().upper()
             if req.target_filename is None:
                 conflict = None
                 if existing.conflict_id and state.has_ready_index():
@@ -343,6 +341,18 @@ def update_patch_entry(
             existing.target_filename = req.target_filename
         if req.local_vars is not None:
             existing.local_vars = dict(req.local_vars)
+        if existing.tier == "object":
+            if req.rule is not None:
+                resolved = _resolve_entry_relpath(existing, valid)
+                reject_blocked_object_rule(
+                    existing.rule, existing.category, resolved_relpath=resolved
+                )
+            elif req.target_filename is not None:
+                resolved = _resolve_entry_relpath(existing, valid)
+                if resolved != previous_relpath:
+                    reject_blocked_object_rule(
+                        existing.rule, existing.category, resolved_relpath=resolved
+                    )
         saved = state.workspace.upsert_entry(valid, existing)
         patch_detail = state.workspace.get_patch(valid)
         return {"entry": asdict(saved), "patch": patch_detail}

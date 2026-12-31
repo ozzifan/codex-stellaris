@@ -91,9 +91,12 @@ def make_finding_id(
     registry_ids: tuple[str, ...] | list[str],
     *,
     directed: bool = False,
+    discriminator: str | None = None,
 ) -> str:
     """Compute a deterministic 16-char finding ID from code and registry IDs."""
     payload = f"{code}:{'|'.join(registry_ids if directed else sorted(registry_ids))}"
+    if discriminator is not None:
+        payload = f"{payload}:{discriminator}"
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
 
 

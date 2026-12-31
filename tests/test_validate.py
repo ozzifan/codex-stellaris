@@ -2792,6 +2792,305 @@ def test_simulate_whatif_write_cache_guard(tmp_path: Path) -> None:
     assert (rw_cache / expected_name).is_file()
 
 
+def test_make_finding_id_discriminator_preserves_legacy_hash():
+    import hashlib
+
+    from stellaris_codex.validate.rules import make_finding_id
+
+    expected_legacy = hashlib.sha256(b"vanilla_wins_fios:mod/a.mod").hexdigest()[:16]
+    assert make_finding_id("vanilla_wins_fios", ("mod/a.mod",)) == expected_legacy
+    assert (
+        make_finding_id("vanilla_wins_fios", ("mod/a.mod",), discriminator=None)
+        == expected_legacy
+    )
+    disc_id = make_finding_id(
+        "vanilla_wins_fios", ("mod/a.mod",), discriminator="FIOS_TRUNCATE"
+    )
+    assert disc_id != expected_legacy
+    assert (
+        disc_id
+        == hashlib.sha256(b"vanilla_wins_fios:mod/a.mod:FIOS_TRUNCATE").hexdigest()[:16]
+    )
+
+
+def test_error_log_single_winner_rules_include_fios_truncate():
+    from stellaris_codex.validate.error_log import _SINGLE_WINNER_RULES
+
+    assert "FIOS_TRUNCATE" in _SINGLE_WINNER_RULES
+
+
+def test_count_distinct_lost_systems_deduplicates_across_files():
+    from stellaris_codex.model.types import TruncatedFileRecord
+    from stellaris_codex.validate.baseline import count_distinct_lost_systems
+
+    recs = [
+        TruncatedFileRecord(
+            category="common/solar_system_initializers",
+            truncated_layer=1,
+            truncated_mod="Mod A",
+            truncated_registry_id="mod/a.mod",
+            truncated_relpath="common/solar_system_initializers/01_a.txt",
+            trigger_key="sys_trig",
+            trigger_line=1,
+            earlier_layer=0,
+            earlier_mod="Vanilla",
+            earlier_registry_id="vanilla",
+            earlier_relpath="common/solar_system_initializers/00_v.txt",
+            dropped_keys=("sys_shared", "sys_only_a"),
+            lost_keys=("sys_shared", "sys_only_a"),
+        ),
+        TruncatedFileRecord(
+            category="common/solar_system_initializers",
+            truncated_layer=2,
+            truncated_mod="Mod B",
+            truncated_registry_id="mod/b.mod",
+            truncated_relpath="common/solar_system_initializers/02_b.txt",
+            trigger_key="sys_trig",
+            trigger_line=1,
+            earlier_layer=0,
+            earlier_mod="Vanilla",
+            earlier_registry_id="vanilla",
+            earlier_relpath="common/solar_system_initializers/00_v.txt",
+            dropped_keys=("sys_shared", "sys_only_b"),
+            lost_keys=("sys_shared", "sys_only_b"),
+        ),
+    ]
+    assert count_distinct_lost_systems(recs) == 3
+
+
+def test_baseline_truncation_findings_and_vanilla_wins_fios_split(tmp_path: Path):
+    from stellaris_codex.index.cache import build_or_load_layer_manifest
+    from stellaris_codex.index.resolver import resolve_world_index
+    from stellaris_codex.index.vfs import VfsLayerInput
+    from stellaris_codex.model.types import GameVersionInfo, ModDescriptor, Playset, PlaysetItem
+    from stellaris_codex.validate.baseline import TRUNCATION_ADVICE, audit_baseline
+    from stellaris_codex.validate.rules import make_evidence_hash, make_finding_id
+
+    cache_dir = tmp_path / "cache"
+    vanilla_dir = tmp_path / "vanilla"
+    mod_a_dir = tmp_path / "mod_a"
+    mod_b_dir = tmp_path / "mod_b"
+
+    # Vanilla defines sys_trig, sys_trig_b (00_v.txt) and var_x (00_vars.txt)
+    (vanilla_dir / "common" / "solar_system_initializers").mkdir(parents=True)
+    (vanilla_dir / "common" / "solar_system_initializers" / "00_v.txt").write_text(
+        "sys_trig = { class = rl_standard_stars }\n"
+        "sys_trig_b = { class = rl_standard_stars }\n",
+        encoding="utf-8",
+    )
+    (vanilla_dir / "common" / "scripted_variables").mkdir(parents=True)
+    (vanilla_dir / "common" / "scripted_variables" / "00_vars.txt").write_text(
+        "@var_x = 1\n", encoding="utf-8"
+    )
+
+    # Mod A has:
+    # - plain FIOS loss on @var_x (01_vars.txt sorts after 00_vars.txt)
+    # - FIOS_TRUNCATE loss on sys_trig (01_a.txt sorts after 00_v.txt) + loses sys_lost_1, sys_lost_2
+    # - FIOS_TRUNCATE trigger-only at end of file (02_end.txt) -> dropped_keys=() -> no finding
+    (mod_a_dir / "common" / "scripted_variables").mkdir(parents=True)
+    (mod_a_dir / "common" / "scripted_variables" / "01_vars.txt").write_text(
+        "@var_x = 2\n", encoding="utf-8"
+    )
+    (mod_a_dir / "common" / "solar_system_initializers").mkdir(parents=True)
+    (mod_a_dir / "common" / "solar_system_initializers" / "01_a.txt").write_text(
+        "sys_trig = { class = sc_black_hole }\n"
+        "sys_lost_1 = { class = rl_standard_stars }\n"
+        "sys_lost_2 = { class = rl_standard_stars }\n",
+        encoding="utf-8",
+    )
+    (mod_a_dir / "common" / "solar_system_initializers" / "02_end.txt").write_text(
+        "sys_trig = { class = sc_neutron_star }\n",
+        encoding="utf-8",
+    )
+
+    # Mod B has a truncated file whose dropped key differs from Vanilla/Mod A, but is restored elsewhere
+    (mod_b_dir / "common" / "solar_system_initializers").mkdir(parents=True)
+    (mod_b_dir / "common" / "solar_system_initializers" / "03_b.txt").write_text(
+        "sys_trig_b = { class = sc_pulsar }\n"
+        "sys_restored = { class = sc_black_hole }\n",
+        encoding="utf-8",
+    )
+    (mod_b_dir / "common" / "solar_system_initializers" / "~zz_restore.txt").write_text(
+        "sys_restored = { class = rl_standard_stars }\n",
+        encoding="utf-8",
+    )
+
+    m_v, _ = build_or_load_layer_manifest(cache_dir, "vanilla", vanilla_dir, None)
+    m_a, _ = build_or_load_layer_manifest(cache_dir, "mod/a.mod", mod_a_dir, None)
+    m_b, _ = build_or_load_layer_manifest(cache_dir, "mod/b.mod", mod_b_dir, None)
+
+    wi = resolve_world_index(
+        [
+            VfsLayerInput(0, "vanilla", "Vanilla", vanilla_dir, None, (), m_v),
+            VfsLayerInput(1, "mod/a.mod", "Mod A", mod_a_dir, None, (), m_a),
+            VfsLayerInput(2, "mod/b.mod", "Mod B", mod_b_dir, None, (), m_b),
+        ],
+        compat_version="4.5",
+    )
+    descriptors = {
+        "mod/a.mod": ModDescriptor(
+            registry_id="mod/a.mod", name="Mod A", supported_version="v4.5.*", path=mod_a_dir
+        ),
+        "mod/b.mod": ModDescriptor(
+            registry_id="mod/b.mod", name="Mod B", supported_version="v4.5.*", path=mod_b_dir
+        ),
+    }
+    playset = Playset(
+        slug="test",
+        name="Test",
+        source="manual",
+        updated_at="",
+        items=[
+            PlaysetItem(type="mod", registry_id="mod/a.mod", enabled=True),
+            PlaysetItem(type="mod", registry_id="mod/b.mod", enabled=True),
+        ],
+    )
+    gv = GameVersionInfo(version="v4.5.0", raw_version="4.5.0", mods_compatibility_version="4.5")
+    report, _ = audit_baseline(
+        playset=playset,
+        world_index=wi,
+        descriptors=descriptors,
+        steam_items={},
+        game_version=gv,
+        user_dir=tmp_path,
+        include_error_log=False,
+    )
+
+    trunc_findings = [f for f in report.findings if f.code == "solar_system_initializer_truncation"]
+    assert len(trunc_findings) == 1
+    tf = trunc_findings[0]
+    assert tf.severity == "warning"
+    assert tf.category == "conflicts"
+    assert tf.registry_ids == ("mod/a.mod",)
+    assert tf.suggested_action == TRUNCATION_ADVICE
+    assert "01_a.txt" in tf.title and "Mod A" in tf.title
+    assert "sys_trig" in tf.detail and "00_v.txt" in tf.detail
+    assert "sys_lost_1" in tf.detail and "sys_lost_2" in tf.detail
+    assert tf.finding_id == make_finding_id(
+        "solar_system_initializer_truncation",
+        ("mod/a.mod",),
+        discriminator="common/solar_system_initializers/01_a.txt",
+    )
+    assert tf.evidence_hash == make_evidence_hash(
+        "solar_system_initializer_truncation",
+        "common/solar_system_initializers/01_a.txt",
+        "sys_trig",
+        ["sys_lost_1", "sys_lost_2"],
+    )
+
+    # vanilla_wins_fios split: Mod A gets plain FIOS and FIOS_TRUNCATE findings with distinct IDs
+    vwf = [f for f in report.findings if f.code == "vanilla_wins_fios" and f.registry_ids == ("mod/a.mod",)]
+    assert len(vwf) == 2
+    by_id = {f.finding_id: f for f in vwf}
+    plain_id = make_finding_id("vanilla_wins_fios", ("mod/a.mod",))
+    trunc_id = make_finding_id("vanilla_wins_fios", ("mod/a.mod",), discriminator="FIOS_TRUNCATE")
+    assert plain_id in by_id and trunc_id in by_id
+    assert by_id[plain_id].suggested_action != TRUNCATION_ADVICE
+    assert by_id[trunc_id].suggested_action == TRUNCATION_ADVICE
+    assert by_id[trunc_id].evidence_hash == make_evidence_hash(
+        "vanilla_wins_fios", "mod/a.mod", "FIOS_TRUNCATE", ["sys_trig", "sys_trig"]
+    )
+
+
+def test_baseline_truncation_vanilla_truncated_by_mod_only_attributes_mod(tmp_path: Path):
+    from stellaris_codex.index.cache import build_or_load_layer_manifest
+    from stellaris_codex.index.resolver import resolve_world_index
+    from stellaris_codex.index.vfs import VfsLayerInput
+    from stellaris_codex.model.types import GameVersionInfo, ModDescriptor, Playset, PlaysetItem
+    from stellaris_codex.validate.baseline import audit_baseline
+
+    cache_dir = tmp_path / "cache"
+    vanilla_dir = tmp_path / "vanilla"
+    mod_dir = tmp_path / "mod_early"
+    (vanilla_dir / "common" / "solar_system_initializers").mkdir(parents=True)
+    (vanilla_dir / "common" / "solar_system_initializers" / "zz_v.txt").write_text(
+        "sys_trig = { class = rl_standard_stars }\n"
+        "sys_vanilla_lost = { class = rl_standard_stars }\n",
+        encoding="utf-8",
+    )
+    (mod_dir / "common" / "solar_system_initializers").mkdir(parents=True)
+    (mod_dir / "common" / "solar_system_initializers" / "00_early.txt").write_text(
+        "sys_trig = { class = sc_black_hole }\n",
+        encoding="utf-8",
+    )
+
+    m_v, _ = build_or_load_layer_manifest(cache_dir, "vanilla", vanilla_dir, None)
+    m_m, _ = build_or_load_layer_manifest(cache_dir, "mod/early.mod", mod_dir, None)
+    wi = resolve_world_index(
+        [
+            VfsLayerInput(0, "vanilla", "Vanilla", vanilla_dir, None, (), m_v),
+            VfsLayerInput(1, "mod/early.mod", "Early Mod", mod_dir, None, (), m_m),
+        ],
+        compat_version="4.5",
+    )
+    report, _ = audit_baseline(
+        playset=Playset(
+            slug="test",
+            name="Test",
+            source="manual",
+            updated_at="",
+            items=[PlaysetItem(type="mod", registry_id="mod/early.mod", enabled=True)],
+        ),
+        world_index=wi,
+        descriptors={
+            "mod/early.mod": ModDescriptor(
+                registry_id="mod/early.mod",
+                name="Early Mod",
+                supported_version="v4.5.*",
+                path=mod_dir,
+            )
+        },
+        steam_items={},
+        game_version=GameVersionInfo(
+            version="v4.5.0", raw_version="4.5.0", mods_compatibility_version="4.5"
+        ),
+        user_dir=tmp_path,
+        include_error_log=False,
+    )
+    trunc = [f for f in report.findings if f.code == "solar_system_initializer_truncation"]
+    assert len(trunc) == 1
+    assert trunc[0].registry_ids == ("mod/early.mod",)
+
+
+def test_whatif_participant_count_excludes_truncated():
+    from stellaris_codex.model.types import ConflictRecord, ProvenanceEntry
+    from stellaris_codex.validate.whatif import _serialize_conflict_summary
+
+    c = ConflictRecord(
+        conflict_id="c1",
+        tier="object",
+        scope="duplicate_ok",
+        rule="FIOS_TRUNCATE",
+        category="common/solar_system_initializers",
+        key="sys_3",
+        resolution_reason="truncated",
+        identical=True,
+        winner_layer=2,
+        losing_layers=(),
+        timeline=[
+            ProvenanceEntry(
+                layer_index=1,
+                mod_name="Mod A",
+                registry_id="mod/a.mod",
+                relpath="common/solar_system_initializers/01_a.txt",
+                start_line=2,
+                end_line=4,
+                status="truncated",
+            ),
+            ProvenanceEntry(
+                layer_index=2,
+                mod_name="Mod B",
+                registry_id="mod/b.mod",
+                relpath="common/solar_system_initializers/02_b.txt",
+                start_line=1,
+                end_line=3,
+                status="winner",
+            ),
+        ],
+    )
+    assert _serialize_conflict_summary(c)["participant_count"] == 1
+
+
 
 
 

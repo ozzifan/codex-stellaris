@@ -4,7 +4,7 @@ import type {
   ConflictScope,
   ProvenanceEntryDto,
 } from "../../api/types";
-import { NON_PATCHABLE_RULES } from "../../utils/patchRules";
+import { isNonPatchableObjectTarget } from "../../utils/patchRules";
 import { EXPECTED_HINT } from "./ConflictFilterBar";
 
 function scopeBadge(scope: ConflictScope): { label: string; cls: string } {
@@ -45,6 +45,8 @@ function rulePillClass(rule: string): string {
     case "FIOS":
     case "LOCA_ORDINARY":
       return "border-cyan-500/40 bg-cyan-500/15 text-cyan-300";
+    case "FIOS_TRUNCATE":
+      return "border-rose-500/40 bg-rose-500/15 text-rose-300";
     case "LOAD_ORDER":
       return "border-amber-500/40 bg-amber-500/15 text-amber-300";
     case "REPLACE_PATH":
@@ -97,7 +99,9 @@ export function ConflictRow({
     c.timeline.find((e) => e.layer_index === c.winner_layer) ??
     c.timeline.find((e) => e.status === "winner");
 
-  const losers = c.timeline.filter((e) => c.losing_layers.includes(e.layer_index));
+  const losers = c.timeline.filter(
+    (e) => e.status !== "truncated" && c.losing_layers.includes(e.layer_index),
+  );
   const loserNames = losers.map((l) => l.mod_name);
   const loserSummary =
     loserNames.length === 0
@@ -129,7 +133,7 @@ export function ConflictRow({
     eligibleLosers.length > 0;
 
   const inspectLabel =
-    !c.identical && !NON_PATCHABLE_RULES.has(c.rule.toUpperCase())
+    !c.identical && !(c.tier === "object" && isNonPatchableObjectTarget(c.rule, c.category))
       ? "Inspect / Patch"
       : "Inspect Diff";
 

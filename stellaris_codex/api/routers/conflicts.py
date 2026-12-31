@@ -35,11 +35,15 @@ router = APIRouter()
 
 
 def _entry_by_layer(conflict: ConflictRecord) -> dict[int, ProvenanceEntry]:
-    """Map layer_index -> representative ProvenanceEntry, preferring the winning entry."""
+    """Map layer_index -> representative ProvenanceEntry, preferring winner then non-truncated."""
     by_layer: dict[int, ProvenanceEntry] = {}
     for e in conflict.timeline:
         prev = by_layer.get(e.layer_index)
-        if prev is None or (e.status == "winner" and prev.status != "winner"):
+        if (
+            prev is None
+            or (e.status == "winner" and prev.status != "winner")
+            or (prev.status == "truncated" and e.status != "truncated")
+        ):
             by_layer[e.layer_index] = e
     return by_layer
 
@@ -90,7 +94,7 @@ def _winner_and_loser_tokens(
             loser_tokens.add(l_name.lower())
 
     for e in c.timeline:
-        if e.status == "winner":
+        if e.status in ("winner", "truncated"):
             continue
         reg = "vanilla" if e.layer_index == 0 else (layer_reg_map.get(e.layer_index) or e.registry_id)
         if not reg or reg.lower() == winner_reg_lower:
@@ -135,7 +139,7 @@ def _is_expected(c: ConflictRecord, dependency_layers: dict[int, set[int]]) -> b
     """
     if c.scope != "mod_conflict" or c.winner_layer not in dependency_layers:
         return False
-    losers = {e.layer_index for e in c.timeline} - {0, c.winner_layer}
+    losers = {e.layer_index for e in c.timeline if e.status != "truncated"} - {0, c.winner_layer}
     return bool(losers) and losers <= dependency_layers[c.winner_layer]
 
 

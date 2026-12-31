@@ -81,7 +81,7 @@ def _serialize_conflict_summary(conflict: ConflictRecord) -> dict[str, Any]:
         "winner_mod": winner_name,
         "winner_registry_id": winner_reg,
         "resolution_reason": conflict.resolution_reason,
-        "participant_count": len(conflict.timeline),
+        "participant_count": sum(1 for e in conflict.timeline if e.status != "truncated"),
     }
 
 

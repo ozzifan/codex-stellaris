@@ -112,3 +112,111 @@ def test_bulk_accept_and_undo_touch_only_expected_conflicts(client: TestClient):
     client.post("/api/conflicts/accept", json={"conflict_ids": [other]})
     body = client.post("/api/conflicts/unaccept", json={"unaccept_filtered": True, "filters": filters}).json()
     assert (body["unaccepted_removed"], body["total_accepted"]) == (len(EXPECTED), 1)
+
+
+def test_conflicts_router_ignores_truncated_entries_in_losers_and_expected():
+    from stellaris_codex.api.routers.conflicts import _is_expected, _winner_and_loser_tokens
+    from stellaris_codex.model.types import ConflictRecord, ProvenanceEntry
+
+    c = ConflictRecord(
+        conflict_id="c_trunc",
+        tier="object",
+        scope="mod_conflict",
+        rule="FIOS_TRUNCATE",
+        category="common/solar_system_initializers",
+        key="sys_x",
+        resolution_reason="FIOS_TRUNCATE",
+        identical=False,
+        winner_layer=1,
+        losing_layers=(2,),
+        timeline=[
+            ProvenanceEntry(
+                layer_index=1,
+                mod_name="Winner",
+                registry_id="mod/win.mod",
+                relpath="common/solar_system_initializers/00_w.txt",
+                start_line=1,
+                end_line=1,
+                status="winner",
+            ),
+            ProvenanceEntry(
+                layer_index=2,
+                mod_name="Loser",
+                registry_id="mod/lose.mod",
+                relpath="common/solar_system_initializers/01_l.txt",
+                start_line=1,
+                end_line=1,
+                status="overridden",
+            ),
+            ProvenanceEntry(
+                layer_index=3,
+                mod_name="Truncated",
+                registry_id="mod/trunc.mod",
+                relpath="common/solar_system_initializers/02_t.txt",
+                start_line=2,
+                end_line=2,
+                status="truncated",
+            ),
+        ],
+    )
+    _, winner_tokens, loser_tokens = _winner_and_loser_tokens(
+        c,
+        {1: "mod/win.mod", 2: "mod/lose.mod", 3: "mod/trunc.mod"},
+        {1: "Winner", 2: "Loser", 3: "Truncated"},
+    )
+    assert "mod/win.mod" in winner_tokens
+    assert "mod/lose.mod" in loser_tokens
+    assert "mod/trunc.mod" not in loser_tokens
+    # Winner declares dependency only on layer 2 (not truncated layer 3) -> still expected
+    assert _is_expected(c, {1: {2}}) is True
+
+
+def test_entry_by_layer_prefers_winner_then_non_truncated():
+    from stellaris_codex.api.routers.conflicts import _entry_by_layer
+    from stellaris_codex.model.types import ConflictRecord, ProvenanceEntry
+
+    c = ConflictRecord(
+        conflict_id="c_same_layer",
+        tier="object",
+        scope="mod_conflict",
+        rule="FIOS_TRUNCATE",
+        category="common/solar_system_initializers",
+        key="sys_dup",
+        resolution_reason="FIOS_TRUNCATE",
+        identical=False,
+        winner_layer=1,
+        losing_layers=(2,),
+        timeline=[
+            ProvenanceEntry(
+                layer_index=1,
+                mod_name="Winner",
+                registry_id="mod/win.mod",
+                relpath="common/solar_system_initializers/00_w.txt",
+                start_line=1,
+                end_line=1,
+                status="winner",
+            ),
+            ProvenanceEntry(
+                layer_index=2,
+                mod_name="Loser",
+                registry_id="mod/lose.mod",
+                relpath="common/solar_system_initializers/01_truncated.txt",
+                start_line=5,
+                end_line=8,
+                status="truncated",
+            ),
+            ProvenanceEntry(
+                layer_index=2,
+                mod_name="Loser",
+                registry_id="mod/lose.mod",
+                relpath="common/solar_system_initializers/02_loaded.txt",
+                start_line=1,
+                end_line=4,
+                status="overridden",
+            ),
+        ],
+    )
+    by_layer = _entry_by_layer(c)
+    assert by_layer[1].status == "winner"
+    assert by_layer[2].status == "overridden"
+    assert by_layer[2].relpath == "common/solar_system_initializers/02_loaded.txt"

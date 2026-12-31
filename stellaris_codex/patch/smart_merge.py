@@ -15,7 +15,11 @@ from stellaris_codex.formats.clausewitz import (
     _tokenize_clausewitz,
     extract_clausewitz_objects,
 )
-from stellaris_codex.patch.materializer import extract_referenced_local_vars
+from stellaris_codex.index.rules import is_truncation_folder
+from stellaris_codex.patch.materializer import (
+    TRUNCATION_BLOCK_REASON,
+    extract_referenced_local_vars,
+)
 
 MergeFieldStatus = Literal[
     "agreed",
@@ -394,6 +398,8 @@ def _check_eligibility(tier: str, rule: str, category: str) -> str | None:
     if tier != "object":
         return "Smart Merge is only supported for object-level conflicts."
     norm_rule = rule.strip().upper()
+    if norm_rule == "FIOS_TRUNCATE" or is_truncation_folder(category):
+        return TRUNCATION_BLOCK_REASON
     if norm_rule in _BLOCKED_RULES:
         return f"Rule '{norm_rule}' is not eligible for Smart Merge."
     norm_cat = category.replace("\\", "/").strip("/").lower()

@@ -21,6 +21,7 @@ export const RULE_OPTIONS: { value: string; label: string }[] = [
   { value: "LOAD_ORDER", label: "LOAD_ORDER" },
   { value: "LIOS", label: "LIOS (Last In)" },
   { value: "FIOS", label: "FIOS (First In)" },
+  { value: "FIOS_TRUNCATE", label: "FIOS_TRUNCATE (Truncating)" },
   { value: "REPLACE_PATH", label: "REPLACE_PATH" },
   { value: "LOCA_REPLACE", label: "LOCA_REPLACE" },
   { value: "LOCA_ORDINARY", label: "LOCA_ORDINARY" },
