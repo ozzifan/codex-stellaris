@@ -32,7 +32,7 @@
   - `checkingUpdates: boolean`
   - `updateCheckError: string | null`
 - Add optional prop `onApplyUpdate?: () => Promise<void>` (wired from `App.tsx`).
-- When the Power menu opens (`powerMenuOpen` transitions to `true`), lazily call `api.getSystemVersion()` (local-only, zero network) if not yet loaded (or refresh local metadata). **Never** call `api.checkSystemUpdates()` automatically on mount or menu open.
+- When the Power menu opens (`powerMenuOpen` transitions to `true`), **always** call `api.getSystemVersion()` (local-only, zero network) to refresh local metadata and `last_update_check`. **Never** call `api.checkSystemUpdates()` automatically on mount or menu open.
 - Render a footer section below `Backups…`, `Restart Codex`, `Shut Down Codex` separated by `border-t border-slate-800 px-3 py-2 text-[11px]`:
   - **Loading / error state:** subtle `"Loading version…"` or rose inline error if `getSystemVersion()` fails.
   - **Version row:** `"Codex: Stellaris"` on the left, `v${versionInfo.version}` in monospace on the right.
@@ -52,40 +52,45 @@
   - **Repository link:** `<a href={versionInfo.repo_url} target="_blank" rel="noopener noreferrer">GitHub Repository ↗</a>`.
 - Keep the existing `{(onRestart || onShutdown) && ...}` guard on the Power button so existing TopBar callers/tests without lifecycle props stay unaffected.
 
-## Step 3: Update-Apply Busy State & Restart Recovery (`web/src/App.tsx`)
+## Step 3: Update-Apply Full-Page Overlay & Restart Recovery (`web/src/App.tsx`)
+- Add `"updating"` to the `powerState` union alongside `"restarting"`, `"shutting_down"`, and `"restart_timeout"`, and render an `aria-modal="true"` `"Updating Codex: Stellaris…"` branch inside the existing power overlay so the entire UI (including Patch Builder, Validate Enable buttons, and tab switches) is blocked during the up-to-50s fetch+merge.
 - Track `const updateOldCommitRef = useRef<string | null>(null)` alongside `restartingFromInstanceIdRef`.
 - Add `handleApplyUpdate`:
   1. `if (!confirmLeaveActiveTab()) return;`
-  2. `setBusyAction("update");` (disables the Power button and action buttons during the up-to-50s server-side fetch+merge so no new edits or double-clicks happen).
+  2. `setBusyAction("update");` and `setPowerState("updating");`.
   3. Call `const res = await api.applySystemUpdate();`.
   4. On `res.status === "restarting"`: set `restartingFromInstanceIdRef.current = res.instance_id`, `updateOldCommitRef.current = res.old_commit`, and `setPowerState("restarting")`.
-  5. On `res.status === "already_up_to_date"`: clear `updateOldCommitRef.current`, show an `"ok"` toast (`"Codex: Stellaris is already up to date."`).
-  6. On `res.status === "updated"`: clear `updateOldCommitRef.current`, show an `"ok"` toast noting Codex updated from `${res.old_commit}` to `${res.new_commit}` and needs a manual restart.
-  7. In `catch (err)`: format `err instanceof ApiError ? err.detail : "Failed to update Codex: Stellaris."` (append `(previous commit: ${err.oldCommit})` if `err instanceof ApiError && err.oldCommit` and not already present in `detail`) and `showToast("err", ...)`.
+  5. On `res.status === "already_up_to_date"`: clear `updateOldCommitRef.current`, set `setPowerState("idle")`, show an `"ok"` toast (`"Codex: Stellaris is already up to date."`).
+  6. On `res.status === "updated"`: clear `updateOldCommitRef.current`, set `setPowerState("idle")`, show an `"ok"` toast noting Codex updated from `${res.old_commit}` to `${res.new_commit}` and needs a manual restart.
+  7. In `catch (err)`: set `setPowerState("idle")`, format `err instanceof ApiError ? err.detail : "Failed to update Codex: Stellaris."` (append ` (previous commit: ${err.oldCommit})` when `err instanceof ApiError && err.oldCommit`), and `showToast("err", ...)`.
   8. In `finally`: `setBusyAction(null)`.
 - On `powerState === "restart_timeout"` overlay message: if `updateOldCommitRef.current` is set, include a recovery note showing the previous commit (`Previous commit: ${updateOldCommitRef.current} — to roll back, run git reset --hard ${updateOldCommitRef.current}.`).
-- Pass `onApplyUpdate={handleApplyUpdate}` to `<TopBar ... />`.
-- When `handleApplyUpdate` finishes without restarting (error or `already_up_to_date`), increment a small `versionRefreshKey` prop (or let `TopBar` re-fetch `getSystemVersion()` on next open after apply — simplest: bump `versionRefreshKey` passed to `TopBar` so its cached `versionInfo` clears and re-fetches fresh state next time the menu opens).
+- Pass `onApplyUpdate={handleApplyUpdate}` to `<TopBar ... />`. (No `versionRefreshKey` is needed because `TopBar` refreshes `getSystemVersion()` on every menu open.)
 
 ## Step 4: Error-Log Pin Staleness Confirm (`web/src/views/ValidateView.tsx`)
 - In `handlePinCurrentLog` (around line 337):
-  - Call `await api.pinErrorLogBaseline()` first.
-  - In `catch (err)`: if `err instanceof ApiError && err.status === 409 && err.code === "stale_error_log"`:
-    - Call `const proceed = window.confirm(`${err.detail}\n\nPin this log anyway?`);`.
-    - If `proceed`, retry `const res = await api.pinErrorLogBaseline(true);` and update `errorLogReport` + `compareMode = "pinned"` + `onRefreshBaseline()` just like the normal success path.
-    - If cancelled, leave `errorLogError` cleared and return cleanly.
-  - For any other error (including running-game `409` without `code === "stale_error_log"`), show `err.detail` in `errorLogError` without prompting to force.
+  - Run a small `attempt(force: boolean)` helper inside `try` (at most two passes):
+    - Call `await api.pinErrorLogBaseline(force)`.
+    - If it succeeds, update `errorLogReport`, set `compareMode = "pinned"`, call `onRefreshBaseline()`, and return.
+    - If it throws `ApiError` with `status === 409 && code === "stale_error_log"` on the first pass (`!force`), call `const proceed = window.confirm(`${err.detail}\n\nPin this log anyway?`)`. If cancelled, return cleanly without setting `errorLogError`. If confirmed, re-run `await api.pinErrorLogBaseline(true)` inside the `try` so any rejection from the forced retry (e.g. game started mid-confirm or mid-pin `409`) is caught by the outer `catch` and displayed via `setErrorLogError(...)`.
+    - For any other error (including running-game `409` without `code === "stale_error_log"`), show `err.detail` in `errorLogError` without prompting to force.
 
 ## Step 5: Frontend Tests (`web/src/__tests__/`)
+- **`web/src/__tests__/client.test.ts`:**
+  - Add cases verifying `requestJson` extracts `detail.code` -> `ApiError.code` and `detail.old_commit` -> `ApiError.oldCommit`.
+  - Verify `pinErrorLogBaseline(true)` sends `body: JSON.stringify({ force: true })` and `pinErrorLogBaseline()` sends no body.
+  - Verify method and URL of `getSystemVersion()`, `checkSystemUpdates()`, and `applySystemUpdate()`.
 - **`web/src/__tests__/App.test.tsx`:**
   - Update the mocked `../api/client` to include `getSystemVersion`, `checkSystemUpdates`, `applySystemUpdate`, and optional `code`/`oldCommit` params on `MockApiError`.
   - Ensure existing Power menu tests (around lines 4105, 4123) pass with `getSystemVersion` returning a valid default payload.
   - Add tests verifying:
-    - Opening Power menu fetches `getSystemVersion()` (and does NOT call `checkSystemUpdates()` automatically).
-    - Clicking **Check for updates** updates the menu to **Up to date**, Windows installer link, or git **Update now**.
-    - Clicking **Update now** sets busy state while pending, transitions to `"restarting"` on `202`, handles `already_up_to_date` toast, and shows `old_commit` on `restart_timeout`.
+    - Opening Power menu fetches `getSystemVersion()` (including on re-open), renders version/commit/GitHub link rows, and does NOT call `checkSystemUpdates()` automatically.
+    - Clicking **Check for updates** updates the menu to **Up to date**, Windows installer link, git **Update now**, git `blocked_reason`, or check error with **Retry**.
+    - Clicking **Update now** renders the `"Updating Codex: Stellaris…"` modal overlay while pending, transitions to `"restarting"` on `202`, handles `already_up_to_date` and `updated` toasts, surfaces apply rejection `409` (with `oldCommit` in toast and Power button re-enabled), and shows `old_commit` on `restart_timeout`.
 - **`web/src/__tests__/ErrorLogPanel.test.tsx`:**
+  - Update `MockApiError` / `ApiError` stub (lines 14–22) to accept optional `code`.
   - Add a test confirming that `409` with `code="stale_error_log"` triggers `window.confirm` and retries `api.pinErrorLogBaseline(true)`.
+  - Add a test confirming that a rejected forced retry shows the inline error message and clears the spinner (no unhandled rejection).
   - Add a test confirming that a running-game `409` (no `code`) shows the error inline without calling `window.confirm` or retrying.
 
 ## Step 6: Static Rebuild & Required Documentation
@@ -96,7 +101,9 @@
     - `### Fixed`: Error-log attribution for malformed `in file: " file: common/...` entries (note: previously misattributed entries stored under bogus path `"` resurface once until the user re-pins) and unquoted drive-letter spaced Windows paths.
   - **`README.md`**:
     - Under **Error Log Diff**: add a one-line tip noting that launching via Codex (**Launch** / **Resume**) — or clicking **Apply to Paradox** between external Steam/Launcher runs — ensures each session's `error.log` is archived before the next launch overwrites it. Also mention the pin running-game / staleness guard (with confirmable override) and the one-time re-pin note for entries previously stored under path `"`.
-    - Under **Windows Installer** ("Good to know" / "Where things are"): document `install_meta.json` inside `%LOCALAPPDATA%\Programs\Codex Stellaris` and the Power menu **Check for updates** feature (manual, offline by default).
+    - Under **Windows Installer** ("Good to know" / "Where things are"): update the **Updating:** bullet (line 142) to point to Power menu **Check for updates**, and document `install_meta.json` inside `%LOCALAPPDATA%\Programs\Codex Stellaris` (manual, offline by default).
+    - Under **Source Installation** (line 155): move `packaging>=23` from `[dev]` to runtime dependencies, and add an **Updating a git checkout** line (Power menu → **Check for updates** → **Update now**, requires clean `main` fast-forward only; if dependencies changed run `git pull` and `pip install -e .`).
+  - **`THIRD_PARTY_NOTICES.md`**: add `packaging` to both the runtime dependencies table and the Windows installer bundled-closure note.
   - **`ARCHITECTURE.md`**:
     - Update `stellaris_codex/runtime.py` description to include `resolve_git_executable()`.
     - Add `stellaris_codex/version_info.py` and the three `/api/system/version`, `/api/system/update/check`, `/api/system/update/apply` routes.
