@@ -246,6 +246,7 @@ def test_bounded_dedup_truncation_and_line_buckets() -> None:
         game_version="v4.6.2",
         enabled_mod_ids=[],
     )
+    assert MAX_SIGNATURES_PER_SIDE == 30_000
     assert len(slot.entries) == MAX_SIGNATURES_PER_SIDE
     assert slot.truncated_signatures == 5
     assert slot.entries[0].occurrences == MAX_SIGNATURES_PER_SIDE + 5
@@ -1080,6 +1081,28 @@ def test_error_log_api_compare_pin_and_errors(tmp_path: Path, monkeypatch) -> No
         user_dir=orig_user,
         workshop_dir=state.paths.workshop_dir,
     )
+
+
+def test_truncated_baseline_warns(tmp_path: Path) -> None:
+    app, client, *_ = _setup_api_env(tmp_path)
+    state = app.state.codex
+    slot = build_baseline_slot(
+        [],
+        log_mtime_ns=1,
+        log_size=1,
+        log_mtime_sec=1.0,
+        game_version="v4.6.2",
+        enabled_mod_ids=[],
+        truncated_groups=7,
+    )
+    state.error_baseline_store.save_pinned(state.active_slug, slot)
+
+    def codes(compare: str) -> set[str]:
+        body = client.get(f"/api/validate/error-log?compare={compare}").json()
+        return {w["code"] for w in body["staleness_warnings"]}
+
+    assert "baseline_truncated" in codes("pinned")
+    assert "baseline_truncated" not in codes("all")
 
 
 def test_baseline_health_endpoint_and_load_order_mismatch(tmp_path: Path) -> None:

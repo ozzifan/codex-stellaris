@@ -190,6 +190,7 @@ export function ValidateView({
   const [errorLogCompareMode, setErrorLogCompareMode] = useState<ErrorLogCompareMode>("auto");
   const [errorLogPinning, setErrorLogPinning] = useState(false);
   const [errorLogShowUnchanged, setErrorLogShowUnchanged] = useState(false);
+  const [errorLogDeduped, setErrorLogDeduped] = useState(true);
   const [focusedErrorModId, setFocusedErrorModId] = useState<string | null>(null);
   const [cameFromBaseline, setCameFromBaseline] = useState(false);
   const errorLogReqSeqRef = useRef(0);
@@ -842,6 +843,8 @@ export function ValidateView({
           onDisableMod={onDisableMod ? handleErrorLogDisableMod : undefined}
           showUnchanged={errorLogShowUnchanged}
           onToggleShowUnchanged={setErrorLogShowUnchanged}
+          deduped={errorLogDeduped}
+          onToggleDeduped={setErrorLogDeduped}
           focusedModId={focusedErrorModId}
           onClearFocusedMod={() => setFocusedErrorModId(null)}
           cameFromBaseline={cameFromBaseline}

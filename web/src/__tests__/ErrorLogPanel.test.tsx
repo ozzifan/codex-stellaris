@@ -294,7 +294,7 @@ describe("ErrorLogPanel", () => {
     // Staleness warning, fuzzy badge, truncation note, and footer noise bar.
     expect(screen.getByText("Load order was applied after error.log.")).toBeInTheDocument();
     expect(screen.getByText(/2 matched by digits-collapsed fallback/)).toBeInTheDocument();
-    expect(screen.getByText(/7 more unique entries omitted/)).toBeInTheDocument();
+    expect(screen.getByText(/7 more unique entries omitted \(30,000 cap\)/)).toBeInTheDocument();
     expect(screen.getByText(/Filtered noise: 4 duplicate-object notices/)).toBeInTheDocument();
 
     // Knock-on auto-expanded because knock_on_new_unique > 0.
@@ -307,12 +307,409 @@ describe("ErrorLogPanel", () => {
     expect(screen.getByText(/Overridden by Beta Mod/)).toBeInTheDocument();
     expect(screen.getByText("b_overridden")).toBeInTheDocument();
 
-    // Expand Alpha Mod card and verify 200-entry cap expander.
+    // Expand Alpha Mod card and verify Deduped collapses 205 similar entries with inner 200-cap.
     fireEvent.click(screen.getByRole("button", { name: /Alpha Mod/i }));
+    const groupToggle = screen.getByRole("button", { name: "205 similar, 205 new" });
+    expect(groupToggle).toBeInTheDocument();
+    expect(screen.getByText("×410")).toBeInTheDocument();
+    fireEvent.click(groupToggle);
     expect(screen.getByText("[effect.cpp:1]: Error line 200")).toBeInTheDocument();
     expect(screen.queryByText("[effect.cpp:1]: Error line 201")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Show all 205 entries" }));
     expect(screen.getByText("[effect.cpp:1]: Error line 205")).toBeInTheDocument();
+
+    // Switch to Raw mode and verify outer 200-cap applies to individual entries.
+    fireEvent.click(screen.getByRole("button", { name: "Raw" }));
+    expect(screen.getByRole("button", { name: "Raw" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByText("[effect.cpp:1]: Error line 200")).toBeInTheDocument();
+    expect(screen.queryByText("[effect.cpp:1]: Error line 201")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Show all 205 entries" }));
+    expect(screen.getByText("[effect.cpp:1]: Error line 205")).toBeInTheDocument();
+  });
+
+  it("groups entries by mod, relpath, and leading [file:line] tag (including .inl) in Deduped mode", () => {
+    const report = makeEmptyReport({
+      compare_mode: "all",
+      baselines: { last_run: null, pinned: null },
+      summary: {
+        ...makeEmptyReport().summary,
+        active_new_unique: 6,
+      },
+      mod_groups: [
+        {
+          registry_id: "mod/a.mod",
+          mod_name: "Alpha Mod",
+          load_order: 1,
+          new_unique: 5,
+          new_occurrences: 5,
+          unchanged_unique: 0,
+          unchanged_occurrences: 0,
+          entries: [
+            {
+              signature_hash: "a1",
+              relpath: "common/ships.txt",
+              first_line: 1,
+              message: "[ship_design_templates.inl:122]: Missing part A",
+              occurrences: 1,
+              is_new: true,
+              matched_via_fuzzy: false,
+              baseline_occurrences: null,
+            },
+            {
+              signature_hash: "a2",
+              relpath: "common/ships.txt",
+              first_line: 2,
+              message: "[ship_design_templates.inl:122]: Missing part B",
+              occurrences: 1,
+              is_new: true,
+              matched_via_fuzzy: false,
+              baseline_occurrences: null,
+            },
+            {
+              signature_hash: "a3",
+              relpath: "common/other.txt",
+              first_line: 1,
+              message: "[ship_design_templates.inl:122]: Different file",
+              occurrences: 1,
+              is_new: true,
+              matched_via_fuzzy: false,
+              baseline_occurrences: null,
+            },
+            {
+              signature_hash: "a4",
+              relpath: "common/ships.txt",
+              first_line: 3,
+              message: "[ship_design_templates.cpp:99]: Different tag",
+              occurrences: 1,
+              is_new: true,
+              matched_via_fuzzy: false,
+              baseline_occurrences: null,
+            },
+            {
+              signature_hash: "a5",
+              relpath: "common/ships.txt",
+              first_line: 4,
+              message: "Untagged error one",
+              occurrences: 1,
+              is_new: true,
+              matched_via_fuzzy: false,
+              baseline_occurrences: null,
+            },
+            {
+              signature_hash: "a6",
+              relpath: "common/ships.txt",
+              first_line: 5,
+              message: "Untagged error two",
+              occurrences: 1,
+              is_new: true,
+              matched_via_fuzzy: false,
+              baseline_occurrences: null,
+            },
+          ],
+        },
+        {
+          registry_id: "mod/b.mod",
+          mod_name: "Beta Mod",
+          load_order: 2,
+          new_unique: 1,
+          new_occurrences: 1,
+          unchanged_unique: 0,
+          unchanged_occurrences: 0,
+          entries: [
+            {
+              signature_hash: "b1",
+              relpath: "common/ships.txt",
+              first_line: 1,
+              message: "[ship_design_templates.inl:122]: Beta missing part",
+              occurrences: 1,
+              is_new: true,
+              matched_via_fuzzy: false,
+              baseline_occurrences: null,
+            },
+          ],
+        },
+      ],
+    });
+
+    render(
+      <ErrorLogPanel
+        report={report}
+        loading={false}
+        error={null}
+        compareMode="all"
+        onCompareModeChange={vi.fn()}
+        pinning={false}
+        onPinCurrentLog={vi.fn()}
+        onClearPin={vi.fn()}
+        onRefresh={vi.fn()}
+        modNameMap={new Map(makeMods().map((m) => [m.registry_id, m]))}
+        onInspectMod={vi.fn()}
+        showUnchanged={false}
+        onToggleShowUnchanged={vi.fn()}
+        focusedModId={null}
+        onClearFocusedMod={vi.fn()}
+        cameFromBaseline={false}
+        onBackToBaseline={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Alpha Mod/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Beta Mod/i }));
+
+    // Show All mode omits ", N new" suffix on similar pill.
+    expect(screen.getByRole("button", { name: "2 similar" })).toBeInTheDocument();
+    expect(screen.getByText("[ship_design_templates.inl:122]: Missing part A")).toBeInTheDocument();
+    expect(screen.queryByText("[ship_design_templates.inl:122]: Missing part B")).not.toBeInTheDocument();
+    expect(screen.getByText("[ship_design_templates.inl:122]: Different file")).toBeInTheDocument();
+    expect(screen.getByText("[ship_design_templates.cpp:99]: Different tag")).toBeInTheDocument();
+    expect(screen.getByText("Untagged error one")).toBeInTheDocument();
+    expect(screen.getByText("Untagged error two")).toBeInTheDocument();
+    expect(screen.getByText("[ship_design_templates.inl:122]: Beta missing part")).toBeInTheDocument();
+  });
+
+  it("shows New badge and first new entry message for mixed group when Show Unchanged is on, and sums occurrences", () => {
+    const report = makeEmptyReport({
+      summary: {
+        ...makeEmptyReport().summary,
+        active_new_unique: 1,
+        active_unchanged_unique: 1,
+      },
+      mod_groups: [
+        {
+          registry_id: "mod/a.mod",
+          mod_name: "Alpha Mod",
+          load_order: 1,
+          new_unique: 1,
+          new_occurrences: 5,
+          unchanged_unique: 1,
+          unchanged_occurrences: 3,
+          entries: [
+            {
+              signature_hash: "u1",
+              relpath: "common/a.txt",
+              first_line: 1,
+              message: "[effect.cpp:10]: Old unchanged message",
+              occurrences: 3,
+              is_new: false,
+              matched_via_fuzzy: false,
+              baseline_occurrences: 3,
+            },
+            {
+              signature_hash: "n1",
+              relpath: "common/a.txt",
+              first_line: 2,
+              message: "[effect.cpp:10]: Fresh new message",
+              occurrences: 5,
+              is_new: true,
+              matched_via_fuzzy: false,
+              baseline_occurrences: null,
+            },
+          ],
+        },
+      ],
+    });
+
+    render(
+      <ErrorLogPanel
+        report={report}
+        loading={false}
+        error={null}
+        compareMode="last_run"
+        onCompareModeChange={vi.fn()}
+        pinning={false}
+        onPinCurrentLog={vi.fn()}
+        onClearPin={vi.fn()}
+        onRefresh={vi.fn()}
+        modNameMap={new Map(makeMods().map((m) => [m.registry_id, m]))}
+        onInspectMod={vi.fn()}
+        showUnchanged={true}
+        onToggleShowUnchanged={vi.fn()}
+        focusedModId={null}
+        onClearFocusedMod={vi.fn()}
+        cameFromBaseline={false}
+        onBackToBaseline={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Alpha Mod/i }));
+    expect(screen.getByText("[effect.cpp:10]: Fresh new message")).toBeInTheDocument();
+    expect(screen.queryByText("[effect.cpp:10]: Old unchanged message")).not.toBeInTheDocument();
+    expect(screen.getByText("New")).toBeInTheDocument();
+    expect(screen.getByText("×8")).toBeInTheDocument();
+
+    // Expand grouped row -> individual entries keep their own occurrence counts.
+    fireEvent.click(screen.getByRole("button", { name: "2 similar, 1 new" }));
+    expect(screen.getByText("[effect.cpp:10]: Old unchanged message")).toBeInTheDocument();
+    expect(screen.getByText("×3")).toBeInTheDocument();
+    expect(screen.getByText("×5")).toBeInTheDocument();
+  });
+
+  it("splits Overridden rows by overridden_by_registry_id even when source, file, and tag match", () => {
+    const mods: ModSummary[] = [
+      ...makeMods(),
+      {
+        registry_id: "mod/c.mod",
+        name: "Gamma Mod",
+        version: "1.0",
+        supported_version: "v4.6.*",
+        workshop_id: "333",
+        tags: [],
+        is_local: false,
+        is_patch: false,
+        missing: false,
+      } as unknown as ModSummary,
+    ];
+    const report = makeEmptyReport({
+      summary: {
+        ...makeEmptyReport().summary,
+        overridden_new_unique: 3,
+      },
+      overridden_entries: [
+        {
+          signature_hash: "ov1",
+          relpath: "common/shared.txt",
+          first_line: 10,
+          message: "[parser.cpp:10]: Bad line in obj 1",
+          occurrences: 2,
+          is_new: true,
+          matched_via_fuzzy: false,
+          baseline_occurrences: null,
+          source_registry_id: "mod/a.mod",
+          source_mod_name: "Alpha Mod",
+          overridden_by_registry_id: "mod/b.mod",
+          overridden_by_mod_name: "Beta Mod",
+          overridden_object_id: "obj_1",
+          override_reason: "tier2_object",
+        },
+        {
+          signature_hash: "ov2",
+          relpath: "common/shared.txt",
+          first_line: 11,
+          message: "[parser.cpp:10]: Bad line in obj 2",
+          occurrences: 4,
+          is_new: true,
+          matched_via_fuzzy: false,
+          baseline_occurrences: null,
+          source_registry_id: "mod/a.mod",
+          source_mod_name: "Alpha Mod",
+          overridden_by_registry_id: "mod/b.mod",
+          overridden_by_mod_name: "Beta Mod",
+          overridden_object_id: "obj_2",
+          override_reason: "tier2_object",
+        },
+        {
+          signature_hash: "ov3",
+          relpath: "common/shared.txt",
+          first_line: 12,
+          message: "[parser.cpp:10]: Bad line in obj 3",
+          occurrences: 1,
+          is_new: true,
+          matched_via_fuzzy: false,
+          baseline_occurrences: null,
+          source_registry_id: "mod/a.mod",
+          source_mod_name: "Alpha Mod",
+          overridden_by_registry_id: "mod/c.mod",
+          overridden_by_mod_name: "Gamma Mod",
+          overridden_object_id: "obj_3",
+          override_reason: "tier2_object",
+        },
+      ],
+    });
+
+    render(
+      <ErrorLogPanel
+        report={report}
+        loading={false}
+        error={null}
+        compareMode="last_run"
+        onCompareModeChange={vi.fn()}
+        pinning={false}
+        onPinCurrentLog={vi.fn()}
+        onClearPin={vi.fn()}
+        onRefresh={vi.fn()}
+        modNameMap={new Map(mods.map((m) => [m.registry_id, m]))}
+        onInspectMod={vi.fn()}
+        showUnchanged={true}
+        onToggleShowUnchanged={vi.fn()}
+        focusedModId={null}
+        onClearFocusedMod={vi.fn()}
+        cameFromBaseline={false}
+        onBackToBaseline={vi.fn()}
+      />,
+    );
+
+    const overriddenHeader = screen.getByRole("button", {
+      name: /Already Overridden by Winning Mod/i,
+    });
+    expect(within(overriddenHeader).getByText("3")).toBeInTheDocument();
+    fireEvent.click(overriddenHeader);
+
+    expect(screen.getByText(/Overridden by Beta Mod/)).toBeInTheDocument();
+    expect(screen.getByText(/Overridden by Gamma Mod/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "2 similar, 2 new" })).toBeInTheDocument();
+    expect(screen.getByText("×6")).toBeInTheDocument();
+    expect(screen.getByText("[parser.cpp:10]: Bad line in obj 3")).toBeInTheDocument();
+  });
+
+  it("uses 'Show all N rows' in Deduped mode and 'Show all N entries' in Raw mode", () => {
+    const distinctRows = Array.from({ length: 205 }, (_, i) => ({
+      signature_hash: `row_${i}`,
+      relpath: "common/a.txt",
+      first_line: i + 1,
+      message: `[effect.cpp:${i + 1}]: Distinct error ${i + 1}`,
+      occurrences: 1,
+      is_new: true,
+      matched_via_fuzzy: false,
+      baseline_occurrences: null,
+    }));
+
+    const report = makeEmptyReport({
+      summary: {
+        ...makeEmptyReport().summary,
+        active_new_unique: 205,
+        active_new_occurrences: 205,
+      },
+      mod_groups: [
+        {
+          registry_id: "mod/a.mod",
+          mod_name: "Alpha Mod",
+          load_order: 1,
+          new_unique: 205,
+          new_occurrences: 205,
+          unchanged_unique: 0,
+          unchanged_occurrences: 0,
+          entries: distinctRows,
+        },
+      ],
+    });
+
+    render(
+      <ErrorLogPanel
+        report={report}
+        loading={false}
+        error={null}
+        compareMode="last_run"
+        onCompareModeChange={vi.fn()}
+        pinning={false}
+        onPinCurrentLog={vi.fn()}
+        onClearPin={vi.fn()}
+        onRefresh={vi.fn()}
+        modNameMap={new Map(makeMods().map((m) => [m.registry_id, m]))}
+        onInspectMod={vi.fn()}
+        showUnchanged={false}
+        onToggleShowUnchanged={vi.fn()}
+        focusedModId={null}
+        onClearFocusedMod={vi.fn()}
+        cameFromBaseline={false}
+        onBackToBaseline={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Alpha Mod/i }));
+    expect(screen.getByRole("button", { name: "Show all 205 rows" })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Raw" }));
+    expect(screen.getByRole("button", { name: "Show all 205 entries" })).toBeInTheDocument();
   });
 
   it("shows missing log card when log_available is false", () => {
@@ -678,6 +1075,15 @@ describe("ErrorLogPanel", () => {
     // Back to Baseline Health clears state
     fireEvent.click(screen.getByRole("button", { name: /Back to Baseline Health/i }));
     expect(screen.getByRole("button", { name: "View in Error Log" })).toBeInTheDocument();
+
+    // Deduped/Raw preference persists in ValidateView across sub-tab switches
+    fireEvent.click(screen.getByRole("button", { name: "View in Error Log" }));
+    expect(screen.getByRole("button", { name: "Deduped" })).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(screen.getByRole("button", { name: "Raw" }));
+    expect(screen.getByRole("button", { name: "Raw" })).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(screen.getByRole("button", { name: /Back to Baseline Health/i }));
+    fireEvent.click(screen.getByRole("button", { name: "View in Error Log" }));
+    expect(screen.getByRole("button", { name: "Raw" })).toHaveAttribute("aria-pressed", "true");
 
     // Amber N new badge and slate no-baseline badge
     rerender(

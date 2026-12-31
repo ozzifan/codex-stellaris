@@ -26,7 +26,7 @@ logger = logging.getLogger(__name__)
 ERROR_BASELINE_SCHEMA_VERSION = 1
 ERROR_BASELINES_DIRNAME = ".error_baselines"
 MAX_MESSAGE_CHARS = 500
-MAX_SIGNATURES_PER_SIDE = 20_000
+MAX_SIGNATURES_PER_SIDE = 30_000
 MAX_LINE_BUCKETS_PER_GROUP = 500
 
 NoiseKind = Literal["duplicate_object", "descriptor", "empire_designs"]

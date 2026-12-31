@@ -27,6 +27,70 @@ import type {
 } from "../../api/types";
 
 const ENTRY_RENDER_CAP = 200;
+const MESSAGE_TAG_RE = /^\[[^\]]+:\d+\]/;
+
+interface EntryRow<T extends ErrorLogEntryItem> {
+  key: string;
+  primary: T;
+  entries: T[];
+  totalOccurrences: number;
+  newCount: number;
+  hasNew: boolean;
+}
+
+function messageTagOrFull(message: string): string {
+  const match = MESSAGE_TAG_RE.exec(message);
+  return match ? match[0] : message;
+}
+
+function buildEntryRows<T extends ErrorLogEntryItem>(
+  entries: T[],
+  isDeduped: boolean,
+  groupScopeOf: (entry: T) => unknown,
+): EntryRow<T>[] {
+  if (!isDeduped) {
+    return entries.map((entry, idx) => ({
+      key: `${entry.signature_hash}:${idx}`,
+      primary: entry,
+      entries: [entry],
+      totalOccurrences: entry.occurrences,
+      newCount: entry.is_new ? 1 : 0,
+      hasNew: entry.is_new,
+    }));
+  }
+
+  const groups = new Map<string, T[]>();
+  for (const entry of entries) {
+    const key = JSON.stringify([
+      groupScopeOf(entry),
+      entry.relpath,
+      messageTagOrFull(entry.message),
+    ]);
+    const bucket = groups.get(key);
+    if (bucket) bucket.push(entry);
+    else groups.set(key, [entry]);
+  }
+
+  const rows: EntryRow<T>[] = [];
+  for (const [key, groupEntries] of groups) {
+    const primary = groupEntries.find((e) => e.is_new) ?? groupEntries[0];
+    let totalOccurrences = 0;
+    let newCount = 0;
+    for (const e of groupEntries) {
+      totalOccurrences += e.occurrences;
+      if (e.is_new) newCount += 1;
+    }
+    rows.push({
+      key,
+      primary,
+      entries: groupEntries,
+      totalOccurrences,
+      newCount,
+      hasNew: newCount > 0,
+    });
+  }
+  return rows;
+}
 
 export interface ErrorLogPanelProps {
   report: ErrorLogReportResponse | null;
@@ -44,6 +108,8 @@ export interface ErrorLogPanelProps {
   onDisableMod?: (registryId: string) => Promise<DisableModResult>;
   showUnchanged: boolean;
   onToggleShowUnchanged: (next: boolean) => void;
+  deduped?: boolean;
+  onToggleDeduped?: (next: boolean) => void;
   focusedModId: string | null;
   onClearFocusedMod: () => void;
   cameFromBaseline: boolean;
@@ -114,14 +180,20 @@ export function ErrorLogPanel({
   onDisableMod,
   showUnchanged,
   onToggleShowUnchanged,
+  deduped,
+  onToggleDeduped,
   focusedModId,
   onClearFocusedMod,
   cameFromBaseline,
   onBackToBaseline,
 }: ErrorLogPanelProps) {
+  const [localDeduped, setLocalDeduped] = useState(true);
+  const isDeduped = deduped ?? localDeduped;
+  const handleSetDeduped = onToggleDeduped ?? setLocalDeduped;
   const [search, setSearch] = useState("");
   const [expandedMods, setExpandedMods] = useState<Set<string>>(() => new Set());
   const [expandedCaps, setExpandedCaps] = useState<Set<string>>(() => new Set());
+  const [expandedRows, setExpandedRows] = useState<Set<string>>(() => new Set());
   const [knockOnOpen, setKnockOnOpen] = useState(false);
   const [overriddenOpen, setOverriddenOpen] = useState(false);
   const [disablingModId, setDisablingModId] = useState<string | null>(null);
@@ -240,6 +312,15 @@ export function ErrorLogPanel({
 
   const toggleCapExpanded = (key: string) => {
     setExpandedCaps((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+
+  const toggleRowExpanded = (key: string) => {
+    setExpandedRows((prev) => {
       const next = new Set(prev);
       if (next.has(key)) next.delete(key);
       else next.add(key);
@@ -434,6 +515,33 @@ export function ErrorLogPanel({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-0.5 rounded-md border border-slate-700 bg-slate-950/70 p-0.5">
+              <button
+                type="button"
+                aria-pressed={isDeduped}
+                onClick={() => handleSetDeduped(true)}
+                className={`rounded px-2 py-0.5 text-[11px] font-medium transition ${
+                  isDeduped
+                    ? "bg-cyan-500/20 text-cyan-200 ring-1 ring-cyan-500/40"
+                    : "text-slate-400 hover:bg-slate-800 hover:text-slate-200"
+                }`}
+              >
+                Deduped
+              </button>
+              <button
+                type="button"
+                aria-pressed={!isDeduped}
+                onClick={() => handleSetDeduped(false)}
+                className={`rounded px-2 py-0.5 text-[11px] font-medium transition ${
+                  !isDeduped
+                    ? "bg-cyan-500/20 text-cyan-200 ring-1 ring-cyan-500/40"
+                    : "text-slate-400 hover:bg-slate-800 hover:text-slate-200"
+                }`}
+              >
+                Raw
+              </button>
+            </div>
+
             {effectiveMode !== "all" && (
               <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-slate-700 bg-slate-800/80 px-2.5 py-1 text-[11px] font-medium text-slate-200 hover:bg-slate-700">
                 <input
@@ -455,7 +563,7 @@ export function ErrorLogPanel({
 
             {report && report.summary.truncated_signatures > 0 && (
               <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/35 bg-amber-500/10 px-2 py-0.5 text-[11px] text-amber-200">
-                {report.summary.truncated_signatures} more unique entries omitted (20,000 cap)
+                {report.summary.truncated_signatures} more unique entries omitted (30,000 cap)
               </span>
             )}
           </div>
@@ -542,10 +650,11 @@ export function ErrorLogPanel({
               visibleModGroups.map(({ group, entries }) => {
                 const modName = modNameMap.get(group.registry_id)?.name ?? group.mod_name;
                 const isExpanded = expandedMods.has(group.registry_id) || focusedModId === group.registry_id;
+                const rows = buildEntryRows(entries, isDeduped, () => group.registry_id);
                 const capKey = `mod:${group.registry_id}`;
-                const showAllEntries = expandedCaps.has(capKey);
-                const renderedEntries = showAllEntries ? entries : entries.slice(0, ENTRY_RENDER_CAP);
-                const hiddenCount = entries.length - renderedEntries.length;
+                const showAllRows = expandedCaps.has(capKey);
+                const renderedRows = showAllRows ? rows : rows.slice(0, ENTRY_RENDER_CAP);
+                const hiddenCount = rows.length - renderedRows.length;
                 const canDisable =
                   Boolean(onDisableMod) &&
                   (enabledModIds === undefined || enabledModIds.has(group.registry_id));
@@ -624,31 +733,100 @@ export function ErrorLogPanel({
 
                     {isExpanded && (
                       <div className="divide-y divide-slate-800/80 border-t border-slate-800 px-3 py-1">
-                        {renderedEntries.map((entry) => (
-                          <div key={entry.signature_hash} className="space-y-1 py-2">
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                <EntryLocation entry={entry} />
-                                {showUnchanged && effectiveMode !== "all" && entry.is_new && (
-                                  <span className="rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-200">
-                                    New
-                                  </span>
-                                )}
-                                {entry.matched_via_fuzzy && (
-                                  <span className="rounded border border-sky-500/35 bg-sky-500/10 px-1.5 py-0.5 text-[10px] font-medium text-sky-200">
-                                    Fuzzy
-                                  </span>
-                                )}
+                        {renderedRows.map((row) => {
+                          const rowKey = `mod:${group.registry_id}:${row.key}`;
+                          const isGrouped = row.entries.length > 1;
+                          const isRowOpen = isGrouped && expandedRows.has(rowKey);
+                          const innerCapKey = `cap:${rowKey}`;
+                          const showAllInner = expandedCaps.has(innerCapKey);
+                          const renderedInner = showAllInner
+                            ? row.entries
+                            : row.entries.slice(0, ENTRY_RENDER_CAP);
+                          const hiddenInner = row.entries.length - renderedInner.length;
+
+                          return (
+                            <div key={rowKey} className="space-y-1 py-2">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <EntryLocation entry={row.primary} />
+                                  {showUnchanged && effectiveMode !== "all" && row.hasNew && (
+                                    <span className="rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-200">
+                                      New
+                                    </span>
+                                  )}
+                                  {row.primary.matched_via_fuzzy && (
+                                    <span className="rounded border border-sky-500/35 bg-sky-500/10 px-1.5 py-0.5 text-[10px] font-medium text-sky-200">
+                                      Fuzzy
+                                    </span>
+                                  )}
+                                  {isGrouped && (
+                                    <button
+                                      type="button"
+                                      aria-expanded={isRowOpen}
+                                      onClick={() => toggleRowExpanded(rowKey)}
+                                      className="inline-flex items-center gap-1 rounded-full border border-slate-700 bg-slate-800 px-2 py-0.5 text-[10px] font-medium text-slate-200 hover:bg-slate-700"
+                                    >
+                                      {isRowOpen ? (
+                                        <ChevronDown className="h-3 w-3 text-slate-400" />
+                                      ) : (
+                                        <ChevronRight className="h-3 w-3 text-slate-400" />
+                                      )}
+                                      {effectiveMode !== "all" && row.newCount > 0
+                                        ? `${row.entries.length} similar, ${row.newCount} new`
+                                        : `${row.entries.length} similar`}
+                                    </button>
+                                  )}
+                                </div>
+                                <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
+                                  ×{row.totalOccurrences}
+                                </span>
                               </div>
-                              <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
-                                ×{entry.occurrences}
-                              </span>
+                              <pre className="whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed text-slate-200">
+                                {row.primary.message}
+                              </pre>
+                              {isRowOpen && (
+                                <div className="ml-3 mt-1.5 divide-y divide-slate-800/60 border-l border-slate-700/80 pl-3">
+                                  {renderedInner.map((entry, idx) => (
+                                    <div key={`${entry.signature_hash}:${idx}`} className="space-y-1 py-1.5">
+                                      <div className="flex flex-wrap items-center justify-between gap-2">
+                                        <div className="flex flex-wrap items-center gap-1.5">
+                                          <EntryLocation entry={entry} />
+                                          {showUnchanged && effectiveMode !== "all" && entry.is_new && (
+                                            <span className="rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-200">
+                                              New
+                                            </span>
+                                          )}
+                                          {entry.matched_via_fuzzy && (
+                                            <span className="rounded border border-sky-500/35 bg-sky-500/10 px-1.5 py-0.5 text-[10px] font-medium text-sky-200">
+                                              Fuzzy
+                                            </span>
+                                          )}
+                                        </div>
+                                        <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
+                                          ×{entry.occurrences}
+                                        </span>
+                                      </div>
+                                      <pre className="whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed text-slate-300">
+                                        {entry.message}
+                                      </pre>
+                                    </div>
+                                  ))}
+                                  {hiddenInner > 0 && (
+                                    <div className="py-1.5 text-center">
+                                      <button
+                                        type="button"
+                                        onClick={() => toggleCapExpanded(innerCapKey)}
+                                        className="text-xs font-medium text-cyan-300 hover:underline"
+                                      >
+                                        Show all {row.entries.length} entries
+                                      </button>
+                                    </div>
+                                  )}
+                                </div>
+                              )}
                             </div>
-                            <pre className="whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed text-slate-200">
-                              {entry.message}
-                            </pre>
-                          </div>
-                        ))}
+                          );
+                        })}
                         {hiddenCount > 0 && (
                           <div className="py-2 text-center">
                             <button
@@ -656,7 +834,9 @@ export function ErrorLogPanel({
                               onClick={() => toggleCapExpanded(capKey)}
                               className="text-xs font-medium text-cyan-300 hover:underline"
                             >
-                              Show all {entries.length} entries
+                              {isDeduped
+                                ? `Show all ${rows.length} rows`
+                                : `Show all ${rows.length} entries`}
                             </button>
                           </div>
                         )}
@@ -696,55 +876,128 @@ export function ErrorLogPanel({
                   <div className="py-4 text-center text-xs text-slate-500">
                     No vanilla or unattributed knock-on errors.
                   </div>
-                ) : (
-                  <>
-                    {(expandedCaps.has("knock_on")
-                      ? visibleKnockOnEntries
-                      : visibleKnockOnEntries.slice(0, ENTRY_RENDER_CAP)
-                    ).map((entry) => (
-                      <div key={entry.signature_hash} className="space-y-1 py-2">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <EntryLocation entry={entry} />
-                            {entry.is_vanilla_file && (
-                              <span className="rounded border border-slate-700 bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300">
-                                Vanilla
+                ) : (() => {
+                  const knockOnRows = buildEntryRows(visibleKnockOnEntries, isDeduped, () => "");
+                  const renderedKnockOnRows = expandedCaps.has("knock_on")
+                    ? knockOnRows
+                    : knockOnRows.slice(0, ENTRY_RENDER_CAP);
+                  return (
+                    <>
+                      {renderedKnockOnRows.map((row) => {
+                        const rowKey = `knock_on:${row.key}`;
+                        const isGrouped = row.entries.length > 1;
+                        const isRowOpen = isGrouped && expandedRows.has(rowKey);
+                        const innerCapKey = `cap:${rowKey}`;
+                        const showAllInner = expandedCaps.has(innerCapKey);
+                        const renderedInner = showAllInner
+                          ? row.entries
+                          : row.entries.slice(0, ENTRY_RENDER_CAP);
+                        const hiddenInner = row.entries.length - renderedInner.length;
+
+                        return (
+                          <div key={rowKey} className="space-y-1 py-2">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <EntryLocation entry={row.primary} />
+                                {row.primary.is_vanilla_file && (
+                                  <span className="rounded border border-slate-700 bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300">
+                                    Vanilla
+                                  </span>
+                                )}
+                                {showUnchanged && effectiveMode !== "all" && row.hasNew && (
+                                  <span className="rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-200">
+                                    New
+                                  </span>
+                                )}
+                                {row.primary.matched_via_fuzzy && (
+                                  <span className="rounded border border-sky-500/35 bg-sky-500/10 px-1.5 py-0.5 text-[10px] font-medium text-sky-200">
+                                    Fuzzy
+                                  </span>
+                                )}
+                                {isGrouped && (
+                                  <button
+                                    type="button"
+                                    aria-expanded={isRowOpen}
+                                    onClick={() => toggleRowExpanded(rowKey)}
+                                    className="inline-flex items-center gap-1 rounded-full border border-slate-700 bg-slate-800 px-2 py-0.5 text-[10px] font-medium text-slate-200 hover:bg-slate-700"
+                                  >
+                                    {isRowOpen ? (
+                                      <ChevronDown className="h-3 w-3 text-slate-400" />
+                                    ) : (
+                                      <ChevronRight className="h-3 w-3 text-slate-400" />
+                                    )}
+                                    {effectiveMode !== "all" && row.newCount > 0
+                                      ? `${row.entries.length} similar, ${row.newCount} new`
+                                      : `${row.entries.length} similar`}
+                                  </button>
+                                )}
+                              </div>
+                              <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
+                                ×{row.totalOccurrences}
                               </span>
-                            )}
-                            {showUnchanged && effectiveMode !== "all" && entry.is_new && (
-                              <span className="rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-200">
-                                New
-                              </span>
-                            )}
-                            {entry.matched_via_fuzzy && (
-                              <span className="rounded border border-sky-500/35 bg-sky-500/10 px-1.5 py-0.5 text-[10px] font-medium text-sky-200">
-                                Fuzzy
-                              </span>
+                            </div>
+                            <pre className="whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed text-slate-200">
+                              {row.primary.message}
+                            </pre>
+                            {isRowOpen && (
+                              <div className="ml-3 mt-1.5 divide-y divide-slate-800/60 border-l border-slate-700/80 pl-3">
+                                {renderedInner.map((entry, idx) => (
+                                  <div key={`${entry.signature_hash}:${idx}`} className="space-y-1 py-1.5">
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                      <div className="flex flex-wrap items-center gap-1.5">
+                                        <EntryLocation entry={entry} />
+                                        {showUnchanged && effectiveMode !== "all" && entry.is_new && (
+                                          <span className="rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-200">
+                                            New
+                                          </span>
+                                        )}
+                                        {entry.matched_via_fuzzy && (
+                                          <span className="rounded border border-sky-500/35 bg-sky-500/10 px-1.5 py-0.5 text-[10px] font-medium text-sky-200">
+                                            Fuzzy
+                                          </span>
+                                        )}
+                                      </div>
+                                      <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
+                                        ×{entry.occurrences}
+                                      </span>
+                                    </div>
+                                    <pre className="whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed text-slate-300">
+                                      {entry.message}
+                                    </pre>
+                                  </div>
+                                ))}
+                                {hiddenInner > 0 && (
+                                  <div className="py-1.5 text-center">
+                                    <button
+                                      type="button"
+                                      onClick={() => toggleCapExpanded(innerCapKey)}
+                                      className="text-xs font-medium text-cyan-300 hover:underline"
+                                    >
+                                      Show all {row.entries.length} entries
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
                             )}
                           </div>
-                          <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
-                            ×{entry.occurrences}
-                          </span>
-                        </div>
-                        <pre className="whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed text-slate-200">
-                          {entry.message}
-                        </pre>
-                      </div>
-                    ))}
-                    {!expandedCaps.has("knock_on") &&
-                      visibleKnockOnEntries.length > ENTRY_RENDER_CAP && (
+                        );
+                      })}
+                      {!expandedCaps.has("knock_on") && knockOnRows.length > ENTRY_RENDER_CAP && (
                         <div className="py-2 text-center">
                           <button
                             type="button"
                             onClick={() => toggleCapExpanded("knock_on")}
                             className="text-xs font-medium text-cyan-300 hover:underline"
                           >
-                            Show all {visibleKnockOnEntries.length} entries
+                            {isDeduped
+                              ? `Show all ${knockOnRows.length} rows`
+                              : `Show all ${knockOnRows.length} entries`}
                           </button>
                         </div>
                       )}
-                  </>
-                )}
+                    </>
+                  );
+                })()}
               </div>
             )}
           </section>
@@ -783,57 +1036,154 @@ export function ErrorLogPanel({
                   <div className="py-4 text-center text-xs text-slate-500">
                     No overridden parse-time errors.
                   </div>
-                ) : (
-                  <>
-                    {(expandedCaps.has("overridden")
-                      ? visibleOverriddenEntries
-                      : visibleOverriddenEntries.slice(0, ENTRY_RENDER_CAP)
-                    ).map((entry, idx) => (
-                      <div
-                        key={`${entry.signature_hash}:${entry.overridden_by_registry_id}:${entry.overridden_object_id ?? ""}:${idx}`}
-                        className="space-y-1 py-2"
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <EntryLocation entry={entry} />
-                            <span className="rounded border border-slate-700 bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300">
-                              Source: {modNameMap.get(entry.source_registry_id)?.name ?? entry.source_mod_name}
-                            </span>
-                            <span className="inline-flex items-center gap-1 rounded border border-emerald-500/35 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] text-emerald-200">
-                              <Wrench className="h-3 w-3" />
-                              Overridden by{" "}
-                              {modNameMap.get(entry.overridden_by_registry_id)?.name ??
-                                entry.overridden_by_mod_name}
-                            </span>
-                            {entry.override_reason === "tier2_object" && entry.overridden_object_id && (
-                              <span className="rounded border border-slate-700 bg-slate-950 px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
-                                {entry.overridden_object_id}
+                ) : (() => {
+                  const overriddenRows = buildEntryRows(
+                    visibleOverriddenEntries,
+                    isDeduped,
+                    (e) => [e.source_registry_id, e.overridden_by_registry_id],
+                  );
+                  const renderedOverriddenRows = expandedCaps.has("overridden")
+                    ? overriddenRows
+                    : overriddenRows.slice(0, ENTRY_RENDER_CAP);
+                  return (
+                    <>
+                      {renderedOverriddenRows.map((row) => {
+                        const rowKey = `overridden:${row.key}`;
+                        const isGrouped = row.entries.length > 1;
+                        const isRowOpen = isGrouped && expandedRows.has(rowKey);
+                        const innerCapKey = `cap:${rowKey}`;
+                        const showAllInner = expandedCaps.has(innerCapKey);
+                        const renderedInner = showAllInner
+                          ? row.entries
+                          : row.entries.slice(0, ENTRY_RENDER_CAP);
+                        const hiddenInner = row.entries.length - renderedInner.length;
+
+                        return (
+                          <div key={rowKey} className="space-y-1 py-2">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <EntryLocation entry={row.primary} />
+                                <span className="rounded border border-slate-700 bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300">
+                                  Source:{" "}
+                                  {modNameMap.get(row.primary.source_registry_id)?.name ??
+                                    row.primary.source_mod_name}
+                                </span>
+                                <span className="inline-flex items-center gap-1 rounded border border-emerald-500/35 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] text-emerald-200">
+                                  <Wrench className="h-3 w-3" />
+                                  Overridden by{" "}
+                                  {modNameMap.get(row.primary.overridden_by_registry_id)?.name ??
+                                    row.primary.overridden_by_mod_name}
+                                </span>
+                                {row.primary.override_reason === "tier2_object" &&
+                                  row.primary.overridden_object_id && (
+                                    <span className="rounded border border-slate-700 bg-slate-950 px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
+                                      {row.primary.overridden_object_id}
+                                    </span>
+                                  )}
+                                {showUnchanged && effectiveMode !== "all" && row.hasNew && (
+                                  <span className="rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-200">
+                                    New
+                                  </span>
+                                )}
+                                {row.primary.matched_via_fuzzy && (
+                                  <span className="rounded border border-sky-500/35 bg-sky-500/10 px-1.5 py-0.5 text-[10px] font-medium text-sky-200">
+                                    Fuzzy
+                                  </span>
+                                )}
+                                {isGrouped && (
+                                  <button
+                                    type="button"
+                                    aria-expanded={isRowOpen}
+                                    onClick={() => toggleRowExpanded(rowKey)}
+                                    className="inline-flex items-center gap-1 rounded-full border border-slate-700 bg-slate-800 px-2 py-0.5 text-[10px] font-medium text-slate-200 hover:bg-slate-700"
+                                  >
+                                    {isRowOpen ? (
+                                      <ChevronDown className="h-3 w-3 text-slate-400" />
+                                    ) : (
+                                      <ChevronRight className="h-3 w-3 text-slate-400" />
+                                    )}
+                                    {effectiveMode !== "all" && row.newCount > 0
+                                      ? `${row.entries.length} similar, ${row.newCount} new`
+                                      : `${row.entries.length} similar`}
+                                  </button>
+                                )}
+                              </div>
+                              <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
+                                ×{row.totalOccurrences}
                               </span>
+                            </div>
+                            <pre className="whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed text-slate-200">
+                              {row.primary.message}
+                            </pre>
+                            {isRowOpen && (
+                              <div className="ml-3 mt-1.5 divide-y divide-slate-800/60 border-l border-slate-700/80 pl-3">
+                                {renderedInner.map((entry, idx) => (
+                                  <div
+                                    key={`${entry.signature_hash}:${entry.overridden_by_registry_id}:${entry.overridden_object_id ?? ""}:${idx}`}
+                                    className="space-y-1 py-1.5"
+                                  >
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                      <div className="flex flex-wrap items-center gap-1.5">
+                                        <EntryLocation entry={entry} />
+                                        {entry.override_reason === "tier2_object" &&
+                                          entry.overridden_object_id && (
+                                            <span className="rounded border border-slate-700 bg-slate-950 px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
+                                              {entry.overridden_object_id}
+                                            </span>
+                                          )}
+                                        {showUnchanged && effectiveMode !== "all" && entry.is_new && (
+                                          <span className="rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-200">
+                                            New
+                                          </span>
+                                        )}
+                                        {entry.matched_via_fuzzy && (
+                                          <span className="rounded border border-sky-500/35 bg-sky-500/10 px-1.5 py-0.5 text-[10px] font-medium text-sky-200">
+                                            Fuzzy
+                                          </span>
+                                        )}
+                                      </div>
+                                      <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
+                                        ×{entry.occurrences}
+                                      </span>
+                                    </div>
+                                    <pre className="whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed text-slate-300">
+                                      {entry.message}
+                                    </pre>
+                                  </div>
+                                ))}
+                                {hiddenInner > 0 && (
+                                  <div className="py-1.5 text-center">
+                                    <button
+                                      type="button"
+                                      onClick={() => toggleCapExpanded(innerCapKey)}
+                                      className="text-xs font-medium text-cyan-300 hover:underline"
+                                    >
+                                      Show all {row.entries.length} entries
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
                             )}
                           </div>
-                          <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
-                            ×{entry.occurrences}
-                          </span>
-                        </div>
-                        <pre className="whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed text-slate-200">
-                          {entry.message}
-                        </pre>
-                      </div>
-                    ))}
-                    {!expandedCaps.has("overridden") &&
-                      visibleOverriddenEntries.length > ENTRY_RENDER_CAP && (
-                        <div className="py-2 text-center">
-                          <button
-                            type="button"
-                            onClick={() => toggleCapExpanded("overridden")}
-                            className="text-xs font-medium text-cyan-300 hover:underline"
-                          >
-                            Show all {visibleOverriddenEntries.length} entries
-                          </button>
-                        </div>
-                      )}
-                  </>
-                )}
+                        );
+                      })}
+                      {!expandedCaps.has("overridden") &&
+                        overriddenRows.length > ENTRY_RENDER_CAP && (
+                          <div className="py-2 text-center">
+                            <button
+                              type="button"
+                              onClick={() => toggleCapExpanded("overridden")}
+                              className="text-xs font-medium text-cyan-300 hover:underline"
+                            >
+                              {isDeduped
+                                ? `Show all ${overriddenRows.length} rows`
+                                : `Show all ${overriddenRows.length} entries`}
+                            </button>
+                          </div>
+                        )}
+                    </>
+                  );
+                })()}
               </div>
             )}
           </section>

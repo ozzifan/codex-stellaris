@@ -19,6 +19,7 @@ from stellaris_codex.validate.error_log import (
     CompareMode,
     ErrorBaselineSlot,
     ErrorBaselineStore,
+    ErrorLogWarning,
     aggregate_with_disk_roots,
     build_baseline_slot,
     build_disk_roots,
@@ -346,6 +347,16 @@ def build_error_log_report_locked(
         patches,
         out_cache.missing_mod_paths,
     )
+    if baseline_slot is not None and baseline_slot.truncated_signatures > 0:
+        staleness_warnings.append(
+            ErrorLogWarning(
+                code="baseline_truncated",
+                message=(
+                    f"The baseline is missing {baseline_slot.truncated_signatures:,} entries that did "
+                    "not fit when it was saved, so old errors can show as new. Save a new baseline."
+                ),
+            )
+        )
     session_gv = read_session_game_version(user_dir, fallback=fallback_gv)
 
     return diff_error_log_report(
