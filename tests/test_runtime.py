@@ -99,13 +99,13 @@ def test_workspace_prefers_bundled_git_when_frozen_and_hides_console(tmp_path: P
     bundled = tmp_path / "mingit" / "cmd" / "git.exe"
 
     # Frozen prefers bundled git over PATH
-    monkeypatch.setattr("stellaris_codex.patch.workspace.is_frozen", lambda: True)
-    monkeypatch.setattr("stellaris_codex.patch.workspace.bundled_git_path", lambda: bundled)
-    monkeypatch.setattr("stellaris_codex.patch.workspace.shutil.which", lambda _name: "C:/system/git.exe")
+    monkeypatch.setattr("stellaris_codex.runtime.is_frozen", lambda: True)
+    monkeypatch.setattr("stellaris_codex.runtime.bundled_git_path", lambda: bundled)
+    monkeypatch.setattr("stellaris_codex.runtime.shutil.which", lambda _name: "C:/system/git.exe")
     assert ws._require_git() == str(bundled)
 
     # Unfrozen prefers PATH git over bundled git
-    monkeypatch.setattr("stellaris_codex.patch.workspace.is_frozen", lambda: False)
+    monkeypatch.setattr("stellaris_codex.runtime.is_frozen", lambda: False)
     assert ws._require_git() == "C:/system/git.exe"
 
     # Verify CREATE_NO_WINDOW is passed on win32
@@ -120,6 +120,17 @@ def test_workspace_prefers_bundled_git_when_frozen_and_hides_console(tmp_path: P
     monkeypatch.setattr("stellaris_codex.patch.workspace.subprocess.run", fake_run)
     ws._run_git(["status"])
     assert captured["creationflags"] == 0x08000000
+
+
+def test_resolve_git_executable_returns_none_when_missing(monkeypatch):
+    monkeypatch.setattr("stellaris_codex.runtime.bundled_git_path", lambda: None)
+    monkeypatch.setattr("stellaris_codex.runtime.shutil.which", lambda _name: None)
+
+    monkeypatch.setattr("stellaris_codex.runtime.is_frozen", lambda: False)
+    assert runtime.resolve_git_executable() is None
+
+    monkeypatch.setattr("stellaris_codex.runtime.is_frozen", lambda: True)
+    assert runtime.resolve_git_executable() is None
 
 
 def test_system_dll_search_resets_and_restores_only_when_frozen_on_windows(monkeypatch):
