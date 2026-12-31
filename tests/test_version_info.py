@@ -5,7 +5,9 @@ from __future__ import annotations
 import builtins
 import json
 import shutil
+import socket
 import subprocess
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -484,7 +486,9 @@ def test_apply_git_update_untracked_overwrite_and_timeout_carry_old_commit(
     with pytest.raises(UpdateApplyError) as exc_info:
         apply_git_update(repo_root=clone, git_exe=GIT_EXE)
     assert exc_info.value.old_commit == old_head
-    assert "git merge --ff-only origin/main" in str(exc_info.value)
+    assert "conflict.txt" in str(exc_info.value)
+    assert "reset --hard" not in str(exc_info.value)
+    assert (clone / "conflict.txt").read_text(encoding="utf-8") == "local untracked\n"
 
     # Timeout during merge also carries old_commit and recovery hint
     real_run_git = version_info._run_git
@@ -509,3 +513,46 @@ def test_apply_git_update_single_flight_lock(tmp_path: Path) -> None:
             apply_git_update(repo_root=tmp_path, git_exe=GIT_EXE)
     finally:
         version_info._apply_lock.release()
+
+
+def test_run_git_timeout_returns_while_the_server_stalls(tmp_path: Path) -> None:
+    if GIT_EXE is None:
+        pytest.skip("git executable not available")
+    _run_git(tmp_path, "init", "-b", "main")
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        port = server.getsockname()[1]
+        _run_git(tmp_path, "remote", "add", "origin", f"http://127.0.0.1:{port}/repo.git")
+        outcome: list[BaseException] = []
+
+        def fetch() -> None:
+            try:
+                version_info._run_git(
+                    ["fetch", "--quiet", "origin", "main"], cwd=tmp_path, git_exe=GIT_EXE, timeout=2.0
+                )
+            except BaseException as exc:
+                outcome.append(exc)
+
+        # A thread, so that a regression fails this test instead of hanging the suite.
+        worker = threading.Thread(target=fetch, daemon=True)
+        worker.start()
+        worker.join(12.0)
+        returned = not worker.is_alive()
+        if not returned:
+            conn, _ = server.accept()
+            conn.close()
+    assert returned, "git fetch was still blocked 10 s after its timeout"
+    assert isinstance(outcome[0], subprocess.TimeoutExpired)
+
+
+def test_get_head_commit_handles_missing_and_errors(tmp_path: Path, monkeypatch) -> None:
+    # Non-git directory returns None
+    assert version_info.get_head_commit(repo_root=tmp_path, git_exe=GIT_EXE) is None
+
+    # git failure returns None and does not raise
+    (tmp_path / ".git").mkdir()
+
+    def boom(*_args, **_kwargs):
+        raise subprocess.TimeoutExpired(cmd=["git", "rev-parse", "HEAD"], timeout=5.0)
+
+    monkeypatch.setattr(version_info, "_run_git", boom)
+    assert version_info.get_head_commit(repo_root=tmp_path, git_exe="git") is None

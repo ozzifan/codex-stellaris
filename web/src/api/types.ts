@@ -1463,6 +1463,7 @@ export interface VersionInfoResponse {
   dirty: boolean | null;
   built_at: string | null;
   git_error: string | null;
+  restart_pending?: boolean;
   last_update_check: UpdateCheckResponse | null;
 }
 

@@ -266,3 +266,26 @@ def test_update_apply_updated_without_restart_fn_sets_restart_required(tmp_path:
         "restart_required": True,
     }
     assert client.get("/api/system/version").json()["last_update_check"] is None
+
+
+def test_version_restart_pending_flag(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(system_router, "get_version_info", _git_info)
+    app, client = _make_client(tmp_path)
+
+    # Nothing stored -> False
+    assert client.get("/api/system/version").json()["restart_pending"] is False
+
+    # Same full commit -> False
+    app.state.started_commit_sha = "a" * 40
+    monkeypatch.setattr(system_router, "get_head_commit", lambda: "a" * 40)
+    assert client.get("/api/system/version").json()["restart_pending"] is False
+
+    # HEAD moved after server start -> True
+    monkeypatch.setattr(system_router, "get_head_commit", lambda: "b" * 40)
+    assert client.get("/api/system/version").json()["restart_pending"] is True
+
+    # Git failure (returns None) -> False and no error
+    monkeypatch.setattr(system_router, "get_head_commit", lambda: None)
+    resp = client.get("/api/system/version")
+    assert resp.status_code == 200
+    assert resp.json()["restart_pending"] is False

@@ -554,8 +554,11 @@ def main(argv: list[str] | None = None) -> int:
             if icon is not None:
                 icon.stop()
 
+        from stellaris_codex.version_info import get_head_commit
+
         app.state.shutdown_fn = lambda: _trigger_exit(restart=False)
         app.state.restart_fn = lambda: _trigger_exit(restart=True)
+        app.state.started_commit_sha = get_head_commit()
 
         _run_tray_icon(url, args.data_root, log_path, _on_quit)
         return 0

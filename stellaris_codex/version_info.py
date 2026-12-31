@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import httpx
+import psutil
 
 import stellaris_codex
 from stellaris_codex import runtime
@@ -28,6 +29,9 @@ INSTALLER_ASSET_RE = re.compile(r"^Codex-Stellaris-.+-Setup\.exe$", re.IGNORECAS
 _PEP440_PRERELEASE_RE = re.compile(r"^(\d+(?:\.\d+)*)(a|b|rc)(\d+)$", re.IGNORECASE)
 _PRERELEASE_MAP = {"a": "alpha", "b": "beta", "rc": "rc"}
 _MERGE_RECOVERY_HINT = "Run 'git status', then 'git merge --ff-only origin/main' or 'git reset --hard origin/main'."
+_MERGE_REFUSED_HINT = (
+    "Nothing was updated. Fix what git reports (move or rename any files it lists), then try again."
+)
 
 _apply_lock = threading.Lock()
 
@@ -97,6 +101,19 @@ def _git_env() -> dict[str, str]:
     return env
 
 
+def _kill_process_tree(proc: subprocess.Popen[str]) -> None:
+    try:
+        children = psutil.Process(proc.pid).children(recursive=True)
+    except psutil.Error:
+        children = []
+    for child in children:
+        try:
+            child.kill()
+        except psutil.Error:
+            pass
+    proc.kill()
+
+
 def _run_git(
     args: list[str],
     *,
@@ -107,18 +124,46 @@ def _run_git(
     extra_kwargs: dict[str, Any] = {}
     if sys.platform == "win32":
         extra_kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
-    return subprocess.run(
-        [git_exe, *args],
+    cmd = [git_exe, *args]
+    proc = subprocess.Popen(
+        cmd,
         cwd=cwd,
-        capture_output=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         text=True,
         encoding="utf-8",
         errors="replace",
         env=_git_env(),
-        timeout=timeout,
-        check=False,
         **extra_kwargs,
     )
+    try:
+        stdout, stderr = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        # git's network helpers inherit the pipes: killing git alone leaves communicate() waiting on them.
+        _kill_process_tree(proc)
+        proc.communicate(timeout=5.0)
+        raise
+    return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
+
+
+def get_head_commit(*, repo_root: Path | None = None, git_exe: str | None = None) -> str | None:
+    """Return the full HEAD commit SHA for a git checkout, or None on any non-git/error case."""
+    if repo_root is None and runtime.is_frozen():
+        return None
+    root = repo_root if repo_root is not None else runtime.install_dir()
+    if not (root / ".git").exists():
+        return None
+    resolved_git = git_exe or runtime.resolve_git_executable()
+    if not resolved_git:
+        return None
+    try:
+        proc = _run_git(["rev-parse", "HEAD"], cwd=root, git_exe=resolved_git, timeout=5.0)
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+    if proc.returncode != 0:
+        return None
+    sha = proc.stdout.strip()
+    return sha or None
 
 
 def _parse_git_describe(output: str) -> tuple[str | None, int | None]:
@@ -470,7 +515,7 @@ def _blocked_reason(
     if ahead_count > 0:
         return "Local branch has commits ahead of origin/main."
     if deps_changed:
-        return "Dependencies changed in pyproject.toml. Update manually: run 'git pull' then 'pip install -e .'"
+        return "Dependencies changed in pyproject.toml. Update manually: run 'git pull', then 'pip install -e .', then restart Codex."
     return None
 
 
@@ -566,7 +611,7 @@ def apply_git_update(
 
         if _pyproject_deps_changed(root, git_exe=resolved_git):
             raise UpdateApplyError(
-                "Dependencies changed in pyproject.toml. Update manually: run 'git pull' then 'pip install -e .'"
+                "Dependencies changed in pyproject.toml. Update manually: run 'git pull', then 'pip install -e .', then restart Codex."
             )
 
         try:
@@ -583,13 +628,13 @@ def apply_git_update(
             ) from exc
         except OSError as exc:
             raise UpdateApplyError(
-                f"git merge --ff-only origin/main failed: {exc}. {_MERGE_RECOVERY_HINT}",
+                f"git merge --ff-only origin/main failed: {exc}. {_MERGE_REFUSED_HINT}",
                 old_commit=old_commit,
             ) from exc
         if merge_proc.returncode != 0:
             detail = _short_error(merge_proc, "merge failed")
             raise UpdateApplyError(
-                f"git merge --ff-only origin/main failed: {detail}. {_MERGE_RECOVERY_HINT}",
+                f"git merge --ff-only origin/main failed: {detail}. {_MERGE_REFUSED_HINT}",
                 old_commit=old_commit,
             )
 

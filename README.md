@@ -154,7 +154,7 @@ For Linux, macOS, development, or if you prefer Python on Windows. You need:
 
 `pip` installs the rest, as declared in `pyproject.toml`: `fastapi>=0.115`, `uvicorn>=0.30`, `httpx>=0.27`, `psutil>=5.9`, and `packaging>=23`, plus `pytest>=8.0` and `ruff>=0.8` for development (`[dev]`).
 
-**Updating a git checkout:** Open the top-bar power menu and click **Check for updates** (manual and offline by default). When on a clean `main` checkout with no `pyproject.toml` dependency changes, click **Update now** to run a fast-forward merge from `origin/main` and restart automatically. If dependencies changed, update manually with `git pull` followed by `pip install -e .`.
+**Updating a git checkout:** Open the top-bar power menu and click **Check for updates** (manual and offline by default). When on a clean `main` checkout with no `pyproject.toml` dependency changes, click **Update now** to run a fast-forward merge from `origin/main` and restart automatically. If dependencies changed, update manually: run `git pull`, then `pip install -e .`, then restart Codex. If Codex files changed since the server started, the power menu shows a restart notice instead of **Up to date**.
 
 Download the code, then install it in editable mode:
 
