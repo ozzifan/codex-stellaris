@@ -1435,3 +1435,41 @@ export interface BackupsResponse {
 export interface CreateBackupResponse extends BackupsResponse {
   backup: BackupDto;
 }
+
+export type InstallMode = "windows-installer" | "git" | "package";
+
+export interface UpdateCheckResponse {
+  checked_at: string;
+  update_available: boolean;
+  can_apply_update: boolean;
+  latest_version: string | null;
+  latest_commit: string | null;
+  ahead_count: number | null;
+  behind_count: number | null;
+  release_url: string | null;
+  asset_name: string | null;
+  asset_url: string | null;
+  blocked_reason: string | null;
+}
+
+export interface VersionInfoResponse {
+  version: string;
+  install_mode: InstallMode;
+  repo_url: string;
+  commit_sha: string | null;
+  branch: string | null;
+  tag: string | null;
+  commits_since_tag: number | null;
+  dirty: boolean | null;
+  built_at: string | null;
+  git_error: string | null;
+  last_update_check: UpdateCheckResponse | null;
+}
+
+export interface UpdateApplyResponse {
+  status: "restarting" | "updated" | "already_up_to_date";
+  instance_id: string | null;
+  old_commit: string;
+  new_commit: string;
+  restart_required: boolean;
+}

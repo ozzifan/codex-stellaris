@@ -62,9 +62,12 @@ import type {
   UnacceptConflictsRequest,
   UnacceptConflictsResponse,
   UndeployPatchResponse,
+  UpdateApplyResponse,
+  UpdateCheckResponse,
   UpdatePatchEntryRequest,
   ValidateIgnoreRequest,
   ValidateIgnoreResponse,
+  VersionInfoResponse,
   WhatIfReport,
   WhatIfRequest,
 } from "./types";
@@ -74,12 +77,16 @@ export class ApiError extends Error {
   detail: string;
   blockingRelpath: string | null;
   preview: Record<string, unknown> | null;
+  code: string | null;
+  oldCommit: string | null;
 
   constructor(
     status: number,
     detail: string,
     blockingRelpath: string | null = null,
     preview: Record<string, unknown> | null = null,
+    code: string | null = null,
+    oldCommit: string | null = null,
   ) {
     super(detail);
     this.name = "ApiError";
@@ -87,6 +94,8 @@ export class ApiError extends Error {
     this.detail = detail;
     this.blockingRelpath = blockingRelpath;
     this.preview = preview;
+    this.code = code;
+    this.oldCommit = oldCommit;
   }
 }
 
@@ -105,6 +114,8 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
     let detail = `HTTP ${res.status}`;
     let blockingRelpath: string | null = null;
     let preview: Record<string, unknown> | null = null;
+    let code: string | null = null;
+    let oldCommit: string | null = null;
     const rawText = await res.text().catch(() => "");
     if (rawText) {
       try {
@@ -115,6 +126,8 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
                 reason?: string;
                 blocking_relpath?: string | null;
                 preview?: Record<string, unknown> | null;
+                code?: string | null;
+                old_commit?: string | null;
               }
             | Array<{ loc?: unknown[]; msg?: string }>;
         };
@@ -143,12 +156,18 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
           ) {
             preview = data.detail.preview;
           }
+          if (typeof data.detail.code === "string") {
+            code = data.detail.code;
+          }
+          if (typeof data.detail.old_commit === "string") {
+            oldCommit = data.detail.old_commit;
+          }
         }
       } catch {
         detail = rawText;
       }
     }
-    throw new ApiError(res.status, detail, blockingRelpath, preview);
+    throw new ApiError(res.status, detail, blockingRelpath, preview, code, oldCommit);
   }
 
   return (await res.json()) as T;
@@ -194,6 +213,22 @@ export const api = {
 
   restartServer(): Promise<{ status: string; instance_id: string }> {
     return requestJson<{ status: string; instance_id: string }>("/api/system/restart", {
+      method: "POST",
+    });
+  },
+
+  getSystemVersion(): Promise<VersionInfoResponse> {
+    return requestJson<VersionInfoResponse>("/api/system/version");
+  },
+
+  checkSystemUpdates(): Promise<UpdateCheckResponse> {
+    return requestJson<UpdateCheckResponse>("/api/system/update/check", {
+      method: "POST",
+    });
+  },
+
+  applySystemUpdate(): Promise<UpdateApplyResponse> {
+    return requestJson<UpdateApplyResponse>("/api/system/update/apply", {
       method: "POST",
     });
   },
@@ -636,9 +671,10 @@ export const api = {
     return requestJson<ErrorLogReportResponse>(`/api/validate/error-log?${qs.toString()}`);
   },
 
-  pinErrorLogBaseline(): Promise<ErrorLogReportResponse> {
+  pinErrorLogBaseline(force?: boolean): Promise<ErrorLogReportResponse> {
     return requestJson<ErrorLogReportResponse>("/api/validate/error-log/pin", {
       method: "POST",
+      ...(force ? { body: JSON.stringify({ force: true }) } : {}),
     });
   },
 

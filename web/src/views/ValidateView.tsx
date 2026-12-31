@@ -338,15 +338,34 @@ export function ValidateView({
     const seq = ++errorLogReqSeqRef.current;
     setErrorLogPinning(true);
     setErrorLogError(null);
-    try {
-      const res = await api.pinErrorLogBaseline();
-      if (seq !== errorLogReqSeqRef.current) return;
-      setErrorLogReport(res);
-      if (errorLogCompareMode !== "pinned") {
-        skipNextErrorLogFetchRef.current = true;
-        setErrorLogCompareMode("pinned");
+    const attempt = async (force: boolean): Promise<void> => {
+      try {
+        const res = await api.pinErrorLogBaseline(force);
+        if (seq !== errorLogReqSeqRef.current) return;
+        setErrorLogReport(res);
+        if (errorLogCompareMode !== "pinned") {
+          skipNextErrorLogFetchRef.current = true;
+          setErrorLogCompareMode("pinned");
+        }
+        onRefreshBaseline();
+      } catch (err) {
+        if (seq !== errorLogReqSeqRef.current) return;
+        if (
+          !force &&
+          err instanceof ApiError &&
+          err.status === 409 &&
+          err.code === "stale_error_log"
+        ) {
+          const proceed = window.confirm(`${err.detail}\n\nPin this log anyway?`);
+          if (!proceed) return;
+          await attempt(true);
+          return;
+        }
+        throw err;
       }
-      onRefreshBaseline();
+    };
+    try {
+      await attempt(false);
     } catch (err) {
       if (seq !== errorLogReqSeqRef.current) return;
       setErrorLogError(err instanceof ApiError ? err.detail : "Failed to pin baseline.");

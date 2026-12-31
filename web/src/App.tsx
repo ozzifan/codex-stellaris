@@ -385,9 +385,10 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
     matches: LauncherPlaysetMatch[];
   } | null>(null);
   const [powerState, setPowerState] = useState<
-    "idle" | "restarting" | "shutting_down" | "restart_timeout"
+    "idle" | "updating" | "restarting" | "shutting_down" | "restart_timeout"
   >("idle");
   const restartingFromInstanceIdRef = useRef<string | null>(null);
+  const updateOldCommitRef = useRef<string | null>(null);
   const [inspectedModId, setInspectedModId] = useState<string | null>(null);
   const [inspectedEntity, setInspectedEntity] = useState<InspectedCatalogTarget | null>(null);
   const [selectedConflict, setSelectedConflict] = useState<ConflictRecordDto | null>(null);
@@ -1009,6 +1010,42 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
     };
   }, [powerState]);
 
+  const handleApplyUpdate = async () => {
+    if (!confirmLeaveActiveTab()) return;
+    setBusyAction("update");
+    setPowerState("updating");
+    try {
+      const res = await api.applySystemUpdate();
+      if (res.status === "restarting") {
+        restartingFromInstanceIdRef.current = res.instance_id ?? null;
+        updateOldCommitRef.current = res.old_commit;
+        setPowerState("restarting");
+      } else if (res.status === "already_up_to_date") {
+        updateOldCommitRef.current = null;
+        setPowerState("idle");
+        showToast("ok", "Codex: Stellaris is already up to date.");
+      } else {
+        updateOldCommitRef.current = null;
+        setPowerState("idle");
+        showToast(
+          "ok",
+          `Updated Codex: Stellaris from ${res.old_commit} to ${res.new_commit}. Please restart Codex: Stellaris to apply the update.`,
+        );
+      }
+    } catch (err) {
+      setPowerState("idle");
+      const base =
+        err instanceof ApiError ? err.detail : "Failed to update Codex: Stellaris.";
+      const withCommit =
+        err instanceof ApiError && err.oldCommit
+          ? `${base} (previous commit: ${err.oldCommit})`
+          : base;
+      showToast("err", withCommit);
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
   const handleRestartServer = async () => {
     if (!confirmLeaveActiveTab()) return;
     setBusyAction("restart");
@@ -1593,6 +1630,7 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
         onLaunch={handleLaunch}
         onOpenResume={() => setResumeOpen(true)}
         onSetTargetVersion={handleSetTargetVersion}
+        onApplyUpdate={handleApplyUpdate}
         onRestart={handleRestartServer}
         onShutdown={handleShutdownServer}
       />
@@ -1972,7 +2010,17 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
           className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/90 p-6 backdrop-blur-sm"
         >
           <div className="w-full max-w-md rounded-xl border border-slate-700 bg-slate-900 p-6 text-center shadow-2xl">
-            {powerState === "restarting" ? (
+            {powerState === "updating" ? (
+              <>
+                <Loader2 className="mx-auto h-8 w-8 animate-spin text-cyan-400" />
+                <h2 className="mt-3 text-base font-semibold text-slate-100">
+                  Updating Codex: Stellaris…
+                </h2>
+                <p className="mt-1.5 text-xs text-slate-400">
+                  Fetching and applying the latest commit. Please keep this tab open.
+                </p>
+              </>
+            ) : powerState === "restarting" ? (
               <>
                 <Loader2 className="mx-auto h-8 w-8 animate-spin text-cyan-400" />
                 <h2 className="mt-3 text-base font-semibold text-slate-100">
@@ -2001,6 +2049,12 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
                 <p className="mt-1.5 text-xs text-slate-400">
                   Check that Codex: Stellaris is running, then reload this page.
                 </p>
+                {updateOldCommitRef.current && (
+                  <p className="mt-2 font-mono text-[11px] text-amber-300">
+                    Previous commit: {updateOldCommitRef.current} — to roll back, run git reset
+                    --hard {updateOldCommitRef.current}.
+                  </p>
+                )}
                 <button
                   type="button"
                   onClick={() => window.location.reload()}

@@ -208,4 +208,97 @@ describe("api client error handling (M7)", () => {
       }),
     );
   });
+
+  it("extracts detail.code and detail.old_commit onto ApiError", async () => {
+    globalThis.fetch = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          detail: {
+            reason: "Stale error.log",
+            code: "stale_error_log",
+            old_commit: "abc1234",
+          },
+        }),
+        {
+          status: 409,
+          headers: { "Content-Type": "application/json" },
+        },
+      ),
+    ) as unknown as typeof fetch;
+
+    await expect(api.pinErrorLogBaseline()).rejects.toMatchObject({
+      name: "ApiError",
+      status: 409,
+      detail: "Stale error.log",
+      code: "stale_error_log",
+      oldCommit: "abc1234",
+    } satisfies Partial<ApiError>);
+  });
+
+  it("sends force body only when pinErrorLogBaseline(true) is called", async () => {
+    const fetchMock = vi.fn().mockImplementation(() =>
+      Promise.resolve(
+        new Response(JSON.stringify({ log_available: true }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      ),
+    );
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    await api.pinErrorLogBaseline();
+    const defaultInit = fetchMock.mock.calls[0]?.[1] as RequestInit;
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      "/api/validate/error-log/pin",
+      expect.objectContaining({ method: "POST" }),
+    );
+    expect(defaultInit.body).toBeUndefined();
+
+    await api.pinErrorLogBaseline(true);
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      "/api/validate/error-log/pin",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({ force: true }),
+      }),
+    );
+  });
+
+  it("calls system version and update endpoints with expected methods and URLs", async () => {
+    const fetchMock = vi.fn().mockImplementation(() =>
+      Promise.resolve(
+        new Response(JSON.stringify({}), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      ),
+    );
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    await api.getSystemVersion();
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      "/api/system/version",
+      expect.objectContaining({
+        headers: expect.objectContaining({ "X-Codex-Request": "1" }),
+      }),
+    );
+
+    await api.checkSystemUpdates();
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      "/api/system/update/check",
+      expect.objectContaining({
+        method: "POST",
+        headers: expect.objectContaining({ "X-Codex-Request": "1" }),
+      }),
+    );
+
+    await api.applySystemUpdate();
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      "/api/system/update/apply",
+      expect.objectContaining({
+        method: "POST",
+        headers: expect.objectContaining({ "X-Codex-Request": "1" }),
+      }),
+    );
+  });
 });

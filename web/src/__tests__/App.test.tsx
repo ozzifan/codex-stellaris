@@ -15,6 +15,7 @@ import type {
   ScriptImpactReportDto,
   StatusResponse,
   TechTreeResponse,
+  VersionInfoResponse,
   WhatIfReport,
 } from "../api/types";
 
@@ -24,12 +25,16 @@ vi.mock("../api/client", () => {
     detail: string;
     blockingRelpath: string | null;
     preview: Record<string, unknown> | null;
+    code: string | null;
+    oldCommit: string | null;
 
     constructor(
       status: number,
       detail: string,
       blockingRelpath: string | null = null,
       preview: Record<string, unknown> | null = null,
+      code: string | null = null,
+      oldCommit: string | null = null,
     ) {
       super(detail);
       this.name = "ApiError";
@@ -37,6 +42,8 @@ vi.mock("../api/client", () => {
       this.detail = detail;
       this.blockingRelpath = blockingRelpath;
       this.preview = preview;
+      this.code = code;
+      this.oldCommit = oldCommit;
     }
   }
 
@@ -48,6 +55,9 @@ vi.mock("../api/client", () => {
       reindex: vi.fn(),
       shutdownServer: vi.fn(),
       restartServer: vi.fn(),
+      getSystemVersion: vi.fn(),
+      checkSystemUpdates: vi.fn(),
+      applySystemUpdate: vi.fn(),
       getBackups: vi.fn(),
       createBackup: vi.fn(),
       setBackupLocation: vi.fn(),
@@ -239,6 +249,19 @@ describe("App smoke tests", () => {
       stellaris_running: false,
       launcher_running: false,
       blocked_apply: false,
+    });
+    vi.mocked(api.getSystemVersion).mockResolvedValue({
+      version: "0.9.0",
+      install_mode: "git",
+      repo_url: "https://github.com/example/codex-stellaris",
+      commit_sha: "abc1234",
+      branch: "main",
+      tag: "v0.9.0",
+      commits_since_tag: 0,
+      dirty: false,
+      built_at: null,
+      git_error: null,
+      last_update_check: null,
     });
     vi.mocked(api.listPlaysets).mockResolvedValue({
       active_slug: "default",
@@ -1832,6 +1855,19 @@ describe("Return-to-Origin tab navigation & auto-return", () => {
       launcher_running: false,
       blocked_apply: false,
     });
+    vi.mocked(api.getSystemVersion).mockResolvedValue({
+      version: "0.9.0",
+      install_mode: "git",
+      repo_url: "https://github.com/example/codex-stellaris",
+      commit_sha: "abc1234",
+      branch: "main",
+      tag: "v0.9.0",
+      commits_since_tag: 0,
+      dirty: false,
+      built_at: null,
+      git_error: null,
+      last_update_check: null,
+    });
     vi.mocked(api.listPlaysets).mockResolvedValue({
       active_slug: "default",
       playsets: [
@@ -2493,6 +2529,19 @@ describe("Simple/Advanced UI mode", () => {
       stellaris_running: false,
       launcher_running: false,
       blocked_apply: false,
+    });
+    vi.mocked(api.getSystemVersion).mockResolvedValue({
+      version: "0.9.0",
+      install_mode: "git",
+      repo_url: "https://github.com/example/codex-stellaris",
+      commit_sha: "abc1234",
+      branch: "main",
+      tag: "v0.9.0",
+      commits_since_tag: 0,
+      dirty: false,
+      built_at: null,
+      git_error: null,
+      last_update_check: null,
     });
     vi.mocked(api.listPlaysets).mockResolvedValue({
       active_slug: "default",
@@ -4219,6 +4268,289 @@ describe("Simple/Advanced UI mode", () => {
           value: origLocation,
         });
       }
+    });
+
+    it("fetches getSystemVersion on every menu open without calling checkSystemUpdates automatically", async () => {
+      const versionPayload: VersionInfoResponse = {
+        version: "0.9.0",
+        install_mode: "git",
+        repo_url: "https://github.com/example/codex-stellaris",
+        commit_sha: "deadbeef",
+        branch: "main",
+        tag: "v0.9.0",
+        commits_since_tag: 3,
+        dirty: true,
+        built_at: null,
+        git_error: null,
+        last_update_check: null,
+      };
+      vi.mocked(api.getSystemVersion).mockResolvedValue(versionPayload);
+
+      render(<App />);
+      const powerBtn = await screen.findByRole("button", { name: "Server power menu" });
+      expect(api.getSystemVersion).not.toHaveBeenCalled();
+
+      fireEvent.click(powerBtn);
+      expect(await screen.findByText("v0.9.0")).toBeInTheDocument();
+      expect(screen.getByText(/deadbeef/)).toBeInTheDocument();
+      expect(screen.getByText(/\+3 commits/)).toBeInTheDocument();
+      expect(screen.getByText(/\(dirty\)/)).toBeInTheDocument();
+      expect(screen.getByRole("link", { name: "GitHub Repository ↗" })).toHaveAttribute(
+        "href",
+        "https://github.com/example/codex-stellaris",
+      );
+      expect(api.getSystemVersion).toHaveBeenCalledTimes(1);
+      expect(api.checkSystemUpdates).not.toHaveBeenCalled();
+
+      // Close and re-open -> fetches getSystemVersion again
+      fireEvent.keyDown(document, { key: "Escape" });
+      fireEvent.click(powerBtn);
+      await waitFor(() => expect(api.getSystemVersion).toHaveBeenCalledTimes(2));
+      expect(api.checkSystemUpdates).not.toHaveBeenCalled();
+    });
+
+    it("handles Check for updates outcomes: up to date, installer link, git update now, blocked_reason, and error retry", async () => {
+      // 1. Up to date
+      vi.mocked(api.checkSystemUpdates).mockResolvedValueOnce({
+        checked_at: "2027-01-01T00:00:00Z",
+        update_available: false,
+        can_apply_update: false,
+        latest_version: "0.9.0",
+        latest_commit: "abc1234",
+        ahead_count: 0,
+        behind_count: 0,
+        release_url: null,
+        asset_name: null,
+        asset_url: null,
+        blocked_reason: null,
+      });
+
+      const { unmount } = render(<App />);
+      fireEvent.click(await screen.findByRole("button", { name: "Server power menu" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Check for updates" }));
+      expect(await screen.findByText("Up to date")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Re-check" })).toBeInTheDocument();
+      unmount();
+
+      // 2. Windows installer link
+      vi.mocked(api.getSystemVersion).mockResolvedValueOnce({
+        version: "0.9.0",
+        install_mode: "windows-installer",
+        repo_url: "https://github.com/example/codex-stellaris",
+        commit_sha: "abc1234",
+        branch: null,
+        tag: null,
+        commits_since_tag: null,
+        dirty: null,
+        built_at: "2026-12-31T00:00:00Z",
+        git_error: null,
+        last_update_check: null,
+      });
+      vi.mocked(api.checkSystemUpdates).mockResolvedValueOnce({
+        checked_at: "2027-01-01T00:00:00Z",
+        update_available: true,
+        can_apply_update: false,
+        latest_version: "1.0.0",
+        latest_commit: null,
+        ahead_count: null,
+        behind_count: null,
+        release_url: "https://github.com/example/codex-stellaris/releases/tag/v1.0.0",
+        asset_name: null,
+        asset_url: null,
+        blocked_reason: null,
+      });
+      const r2 = render(<App />);
+      fireEvent.click(await screen.findByRole("button", { name: "Server power menu" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Check for updates" }));
+      const releaseLink = await screen.findByRole("link", { name: "Update available: v1.0.0 ↗" });
+      expect(releaseLink).toHaveAttribute(
+        "href",
+        "https://github.com/example/codex-stellaris/releases/tag/v1.0.0",
+      );
+      r2.unmount();
+
+      // 3. Git blocked_reason
+      vi.mocked(api.getSystemVersion).mockResolvedValueOnce({
+        version: "0.9.0",
+        install_mode: "git",
+        repo_url: "https://github.com/example/codex-stellaris",
+        commit_sha: "abc1234",
+        branch: "main",
+        tag: "v0.9.0",
+        commits_since_tag: 0,
+        dirty: true,
+        built_at: null,
+        git_error: null,
+        last_update_check: null,
+      });
+      vi.mocked(api.checkSystemUpdates).mockResolvedValueOnce({
+        checked_at: "2027-01-01T00:00:00Z",
+        update_available: true,
+        can_apply_update: false,
+        latest_version: null,
+        latest_commit: "def5678",
+        ahead_count: 0,
+        behind_count: 4,
+        release_url: null,
+        asset_name: null,
+        asset_url: null,
+        blocked_reason: "Working tree has uncommitted changes.",
+      });
+      const r3 = render(<App />);
+      fireEvent.click(await screen.findByRole("button", { name: "Server power menu" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Check for updates" }));
+      expect(
+        await screen.findByText(/4 behind — Working tree has uncommitted changes\./),
+      ).toBeInTheDocument();
+      r3.unmount();
+
+      // 4. Check error + Retry -> succeeds with Update now
+      vi.mocked(api.checkSystemUpdates)
+        .mockRejectedValueOnce(new ApiError(502, "Network unreachable."))
+        .mockResolvedValueOnce({
+          checked_at: "2027-01-01T00:00:00Z",
+          update_available: true,
+          can_apply_update: true,
+          latest_version: null,
+          latest_commit: "def5678",
+          ahead_count: 0,
+          behind_count: 2,
+          release_url: null,
+          asset_name: null,
+          asset_url: null,
+          blocked_reason: null,
+        });
+      const r4 = render(<App />);
+      fireEvent.click(await screen.findByRole("button", { name: "Server power menu" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Check for updates" }));
+      expect(await screen.findByText("Network unreachable.")).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+      expect(await screen.findByRole("button", { name: "Update now (2 behind)" })).toBeInTheDocument();
+      r4.unmount();
+    });
+
+    it("shows updating overlay while pending, handles restarting/already_up_to_date/updated/409/timeout recovery", async () => {
+      const updateAvailableInfo: VersionInfoResponse = {
+        version: "0.9.0",
+        install_mode: "git",
+        repo_url: "https://github.com/example/codex-stellaris",
+        commit_sha: "abc1234",
+        branch: "main",
+        tag: "v0.9.0",
+        commits_since_tag: 0,
+        dirty: false,
+        built_at: null,
+        git_error: null,
+        last_update_check: {
+          checked_at: "2027-01-01T00:00:00Z",
+          update_available: true,
+          can_apply_update: true,
+          latest_version: null,
+          latest_commit: "def5678",
+          ahead_count: 0,
+          behind_count: 2,
+          release_url: null,
+          asset_name: null,
+          asset_url: null,
+          blocked_reason: null,
+        },
+      };
+      vi.mocked(api.getSystemVersion).mockResolvedValue(updateAvailableInfo);
+
+      // 1. Pending overlay -> restarting -> restart_timeout shows old_commit recovery hint
+      let resolveApply!: (val: {
+        status: "restarting";
+        instance_id: string;
+        old_commit: string;
+        new_commit: string;
+        restart_required: boolean;
+      }) => void;
+      vi.mocked(api.applySystemUpdate).mockImplementationOnce(
+        () =>
+          new Promise((r) => {
+            resolveApply = r;
+          }),
+      );
+      vi.mocked(api.getStatus).mockResolvedValue({ ...makeStatus(), instance_id: "inst-old" });
+
+      const r1 = render(<App />);
+      const powerBtn1 = await screen.findByRole("button", { name: "Server power menu" });
+      vi.useFakeTimers();
+      try {
+        fireEvent.click(powerBtn1);
+        await act(async () => {
+          await Promise.resolve();
+        });
+        fireEvent.click(screen.getByRole("button", { name: "Update now (2 behind)" }));
+        expect(screen.getByText("Updating Codex: Stellaris…")).toBeInTheDocument();
+
+        await act(async () => {
+          resolveApply({
+            status: "restarting",
+            instance_id: "inst-old",
+            old_commit: "old9999",
+            new_commit: "new1111",
+            restart_required: true,
+          });
+          await Promise.resolve();
+        });
+        expect(screen.getByText("Restarting Codex: Stellaris…")).toBeInTheDocument();
+
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(31_000);
+        });
+        expect(screen.getByText("Restart is taking longer than expected")).toBeInTheDocument();
+        expect(
+          screen.getByText(/Previous commit: old9999 — to roll back, run git reset --hard old9999\./),
+        ).toBeInTheDocument();
+      } finally {
+        vi.useRealTimers();
+      }
+      r1.unmount();
+
+      // 2. already_up_to_date toast
+      vi.mocked(api.applySystemUpdate).mockResolvedValueOnce({
+        status: "already_up_to_date",
+        instance_id: null,
+        old_commit: "abc1234",
+        new_commit: "abc1234",
+        restart_required: false,
+      });
+      const r2 = render(<App />);
+      fireEvent.click(await screen.findByRole("button", { name: "Server power menu" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Update now (2 behind)" }));
+      expect(await screen.findByText("Codex: Stellaris is already up to date.")).toBeInTheDocument();
+      r2.unmount();
+
+      // 3. updated (manual restart) toast
+      vi.mocked(api.applySystemUpdate).mockResolvedValueOnce({
+        status: "updated",
+        instance_id: null,
+        old_commit: "abc1234",
+        new_commit: "def5678",
+        restart_required: true,
+      });
+      const r3 = render(<App />);
+      fireEvent.click(await screen.findByRole("button", { name: "Server power menu" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Update now (2 behind)" }));
+      expect(
+        await screen.findByText(/Updated Codex: Stellaris from abc1234 to def5678/),
+      ).toBeInTheDocument();
+      r3.unmount();
+
+      // 4. 409 error with oldCommit shows toast and re-enables Power button
+      vi.mocked(api.applySystemUpdate).mockRejectedValueOnce(
+        new ApiError(409, "pyproject.toml changed.", null, null, null, "abc1234"),
+      );
+      const r4 = render(<App />);
+      const powerBtn4 = await screen.findByRole("button", { name: "Server power menu" });
+      fireEvent.click(powerBtn4);
+      fireEvent.click(await screen.findByRole("button", { name: "Update now (2 behind)" }));
+      expect(
+        await screen.findByText("pyproject.toml changed. (previous commit: abc1234)"),
+      ).toBeInTheDocument();
+      expect(powerBtn4).not.toBeDisabled();
+      r4.unmount();
     });
   });
 });

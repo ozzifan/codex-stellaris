@@ -6,6 +6,7 @@ import {
   Copy,
   Download,
   History,
+  Loader2,
   Play,
   Plus,
   Power,
@@ -15,7 +16,13 @@ import {
   Trash2,
   Upload,
 } from "lucide-react";
-import type { ParadoxStatus, PlaysetSummary, StatusResponse } from "../api/types";
+import { api, ApiError } from "../api/client";
+import type {
+  ParadoxStatus,
+  PlaysetSummary,
+  StatusResponse,
+  VersionInfoResponse,
+} from "../api/types";
 import type { UiMode } from "../App";
 import { conflictCounts } from "../utils/conflictCounts";
 import { BackupsModal } from "./BackupsModal";
@@ -46,6 +53,7 @@ interface TopBarProps {
   onLaunch: (mode: "steam" | "direct") => Promise<void>;
   onOpenResume?: () => void;
   onSetTargetVersion?: (targetVersion: string | null) => Promise<void>;
+  onApplyUpdate?: () => Promise<void>;
   onRestart?: () => Promise<void>;
   onShutdown?: () => Promise<void>;
 }
@@ -68,6 +76,7 @@ export function TopBar({
   onLaunch,
   onOpenResume,
   onSetTargetVersion,
+  onApplyUpdate,
   onRestart,
   onShutdown,
 }: TopBarProps) {
@@ -84,6 +93,48 @@ export function TopBar({
   const [powerMenuOpen, setPowerMenuOpen] = useState(false);
   const [backupsOpen, setBackupsOpen] = useState(false);
   const [customVersionInput, setCustomVersionInput] = useState("");
+  const [versionInfo, setVersionInfo] = useState<VersionInfoResponse | null>(null);
+  const [versionLoading, setVersionLoading] = useState(false);
+  const [versionError, setVersionError] = useState<string | null>(null);
+  const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const [updateCheckError, setUpdateCheckError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!powerMenuOpen) return;
+    let cancelled = false;
+    setVersionLoading(true);
+    setVersionError(null);
+    void api
+      .getSystemVersion()
+      .then((info) => {
+        if (!cancelled) setVersionInfo(info);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setVersionError(err instanceof ApiError ? err.detail : "Failed to load version info.");
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setVersionLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [powerMenuOpen]);
+
+  const handleCheckUpdates = async () => {
+    if (checkingUpdates) return;
+    setCheckingUpdates(true);
+    setUpdateCheckError(null);
+    try {
+      const check = await api.checkSystemUpdates();
+      setVersionInfo((prev) => (prev ? { ...prev, last_update_check: check } : prev));
+    } catch (err) {
+      setUpdateCheckError(err instanceof ApiError ? err.detail : "Failed to check for updates.");
+    } finally {
+      setCheckingUpdates(false);
+    }
+  };
 
   useEffect(() => {
     if (!launchMenuOpen && !versionMenuOpen && !powerMenuOpen) return;
@@ -526,7 +577,7 @@ export function TopBar({
                 <div
                   role="menu"
                   aria-label="Server power menu"
-                  className="absolute right-0 z-30 mt-1 w-44 rounded-md border border-slate-700 bg-slate-900 py-1 shadow-xl"
+                  className="absolute right-0 z-30 mt-1 w-64 rounded-md border border-slate-700 bg-slate-900 py-1 shadow-xl"
                 >
                   <button
                     type="button"
@@ -568,6 +619,171 @@ export function TopBar({
                       <span>Shut Down Codex</span>
                     </button>
                   )}
+
+                  <div className="mt-1 border-t border-slate-800 px-3 py-2 text-[11px] text-slate-300">
+                    {versionLoading && !versionInfo ? (
+                      <p className="text-slate-400">Loading version…</p>
+                    ) : versionError && !versionInfo ? (
+                      <p className="text-rose-300">{versionError}</p>
+                    ) : versionInfo ? (
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-medium text-slate-200">Codex: Stellaris</span>
+                          <span className="font-mono text-cyan-300">v{versionInfo.version}</span>
+                        </div>
+
+                        <p className="text-[10px] text-slate-400">
+                          {versionInfo.install_mode === "git" ? (
+                            <>
+                              {versionInfo.branch ?? "detached"} ·{" "}
+                              <span className="font-mono">
+                                {versionInfo.commit_sha ?? "unknown"}
+                              </span>
+                              {versionInfo.commits_since_tag &&
+                              versionInfo.commits_since_tag > 0 ? (
+                                <span> (+{versionInfo.commits_since_tag} commits)</span>
+                              ) : null}
+                              {versionInfo.dirty ? (
+                                <span className="text-amber-300"> (dirty)</span>
+                              ) : null}
+                            </>
+                          ) : versionInfo.install_mode === "windows-installer" ? (
+                            <>
+                              Windows installer
+                              {versionInfo.commit_sha ? (
+                                <>
+                                  {" "}
+                                  · <span className="font-mono">{versionInfo.commit_sha}</span>
+                                </>
+                              ) : null}
+                            </>
+                          ) : (
+                            "Python package"
+                          )}
+                        </p>
+
+                        {versionInfo.git_error && (
+                          <p
+                            className="text-[10px] text-amber-300"
+                            title={versionInfo.git_error}
+                          >
+                            {versionInfo.git_error}
+                          </p>
+                        )}
+
+                        {versionError && (
+                          <p className="text-[10px] text-rose-300">{versionError}</p>
+                        )}
+
+                        <div className="pt-0.5">
+                          {checkingUpdates ? (
+                            <button
+                              type="button"
+                              disabled
+                              className="inline-flex w-full items-center justify-center gap-1.5 rounded border border-slate-700 bg-slate-800 px-2 py-1 text-[11px] font-medium text-slate-300 opacity-75"
+                            >
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                              <span>Checking…</span>
+                            </button>
+                          ) : updateCheckError ? (
+                            <div className="space-y-1">
+                              <p className="text-[10px] text-rose-300">{updateCheckError}</p>
+                              <button
+                                type="button"
+                                onClick={() => void handleCheckUpdates()}
+                                className="text-[11px] font-medium text-cyan-300 hover:text-cyan-200 hover:underline"
+                              >
+                                Retry
+                              </button>
+                            </div>
+                          ) : !versionInfo.last_update_check ? (
+                            <button
+                              type="button"
+                              onClick={() => void handleCheckUpdates()}
+                              className="inline-flex w-full items-center justify-center rounded border border-slate-700 bg-slate-800 px-2 py-1 text-[11px] font-medium text-slate-200 hover:bg-slate-700"
+                            >
+                              Check for updates
+                            </button>
+                          ) : !versionInfo.last_update_check.update_available ? (
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-medium text-emerald-300">Up to date</span>
+                              <button
+                                type="button"
+                                onClick={() => void handleCheckUpdates()}
+                                className="text-[10px] text-slate-400 hover:text-slate-200 hover:underline"
+                              >
+                                Re-check
+                              </button>
+                            </div>
+                          ) : versionInfo.install_mode === "git" ? (
+                            <div className="space-y-1">
+                              {versionInfo.last_update_check.can_apply_update && onApplyUpdate ? (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setPowerMenuOpen(false);
+                                    void onApplyUpdate();
+                                  }}
+                                  className="inline-flex w-full items-center justify-center rounded border border-cyan-500/40 bg-cyan-600/90 px-2 py-1 text-[11px] font-semibold text-white hover:bg-cyan-500"
+                                >
+                                  Update now ({versionInfo.last_update_check.behind_count} behind)
+                                </button>
+                              ) : (
+                                <p className="text-[10px] text-amber-300">
+                                  {versionInfo.last_update_check.behind_count} behind
+                                  {versionInfo.last_update_check.blocked_reason
+                                    ? ` — ${versionInfo.last_update_check.blocked_reason}`
+                                    : ""}
+                                </p>
+                              )}
+                              <div className="flex justify-end">
+                                <button
+                                  type="button"
+                                  onClick={() => void handleCheckUpdates()}
+                                  className="text-[10px] text-slate-400 hover:text-slate-200 hover:underline"
+                                >
+                                  Re-check
+                                </button>
+                              </div>
+                            </div>
+                          ) : (
+                            <div className="flex items-center justify-between gap-2">
+                              <a
+                                href={
+                                  versionInfo.last_update_check.release_url ||
+                                  versionInfo.last_update_check.asset_url ||
+                                  versionInfo.repo_url
+                                }
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="font-medium text-amber-300 hover:text-amber-200 hover:underline"
+                              >
+                                Update available: v{versionInfo.last_update_check.latest_version} ↗
+                              </a>
+                              <button
+                                type="button"
+                                onClick={() => void handleCheckUpdates()}
+                                className="shrink-0 text-[10px] text-slate-400 hover:text-slate-200 hover:underline"
+                              >
+                                Re-check
+                              </button>
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="border-t border-slate-800/80 pt-1.5">
+                          <a
+                            href={versionInfo.repo_url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-[10px] text-slate-400 hover:text-cyan-300 hover:underline"
+                          >
+                            GitHub Repository ↗
+                          </a>
+                        </div>
+                      </div>
+                    ) : null}
+                  </div>
                 </div>
               )}
             </div>
