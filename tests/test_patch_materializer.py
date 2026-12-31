@@ -754,3 +754,20 @@ def test_truncation_guards_and_file_tier_relpath(tmp_path: Path) -> None:
     assert exc_empty.value.status_code == 400
     assert "leg_empty" in exc_empty.value.reason
     assert exc_empty.value.blocking_relpath == "common/solar_system_initializers"
+
+
+def test_frontend_truncation_block_reason_matches_backend_advice() -> None:
+    import re
+
+    from stellaris_codex.index.rules import TRUNCATION_ADVICE
+
+    ts_path = Path(__file__).resolve().parent.parent / "web" / "src" / "utils" / "patchRules.ts"
+    text = ts_path.read_text(encoding="utf-8")
+    match = re.search(
+        r"export const TRUNCATION_BLOCK_REASON\s*=\s*(.*?);",
+        text,
+        re.DOTALL,
+    )
+    assert match is not None, "TRUNCATION_BLOCK_REASON not found in patchRules.ts"
+    parts = re.findall(r'"([^"]*)"', match.group(1))
+    assert "".join(parts) == TRUNCATION_ADVICE

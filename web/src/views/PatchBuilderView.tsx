@@ -22,7 +22,11 @@ import {
 import { api, ApiError } from "../api/client";
 import { appendLinkMovesSummary } from "../utils/modRecords";
 import { formatAutoDisabledPatchesWarning } from "../utils/autoDisable";
-import { NON_PATCHABLE_RULES } from "../utils/patchRules";
+import {
+  NON_PATCHABLE_RULES,
+  TRUNCATION_BLOCK_REASON,
+  isTruncationFolder,
+} from "../utils/patchRules";
 import { useLeavePrompt } from "../utils/useLeavePrompt";
 import type {
   AutoDisabledPatchDto,
@@ -1132,6 +1136,43 @@ export function PatchBuilderView({
                         className="w-full rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 font-mono text-xs text-slate-100"
                       />
                     )}
+                    {(() => {
+                      const cat = customCategory.trim().replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+                      const tgt = customTargetFilename.trim().replace(/\\/g, "/").replace(/^\/+/, "");
+                      const joinedPath = tgt
+                        ? cat && !tgt.toLowerCase().startsWith(`${cat.toLowerCase()}/`)
+                          ? `${cat}/${tgt}`
+                          : tgt
+                        : cat;
+                      if (
+                        customTier === "object" &&
+                        (isTruncationFolder(customCategory) || isTruncationFolder(joinedPath))
+                      ) {
+                        return (
+                          <div className="flex items-start gap-2 rounded border border-rose-500/35 bg-rose-950/30 px-3 py-2 text-[11px] text-rose-200">
+                            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-400" />
+                            <span>{TRUNCATION_BLOCK_REASON}</span>
+                          </div>
+                        );
+                      }
+                      if (customTier === "file" && isTruncationFolder(customCategory)) {
+                        return (
+                          <div className="flex items-start gap-2 rounded border border-amber-500/30 bg-amber-950/30 px-3 py-2 text-[11px] text-amber-200">
+                            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
+                            <span>
+                              Use a full relative path in{" "}
+                              <span className="font-mono font-semibold">target_filename</span> (for
+                              example{" "}
+                              <span className="font-mono">
+                                common/solar_system_initializers/~zz_restore.txt
+                              </span>
+                              ).
+                            </span>
+                          </div>
+                        );
+                      }
+                      return null;
+                    })()}
                     <textarea
                       aria-label="Entry content"
                       rows={6}

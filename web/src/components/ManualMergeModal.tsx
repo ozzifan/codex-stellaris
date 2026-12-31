@@ -238,7 +238,9 @@ export function ManualMergeModal({
   }, [open, initialSeedSide, leftText, rightText, conflict.conflict_id, leftLayer, rightLayer]);
 
   const nonVanillaLayerCount = useMemo(
-    () => conflict.timeline.filter((entry) => entry.layer_index !== 0).length,
+    () =>
+      conflict.timeline.filter((entry) => entry.layer_index !== 0 && entry.status !== "truncated")
+        .length,
     [conflict.timeline],
   );
 

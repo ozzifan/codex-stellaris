@@ -25,7 +25,11 @@ import type {
   ProvenanceEntryDto,
 } from "../api/types";
 import { ManualMergeModal } from "./ManualMergeModal";
-import { NON_PATCHABLE_RULES } from "../utils/patchRules";
+import {
+  TRUNCATION_BLOCK_REASON,
+  isNonPatchableObjectTarget,
+  isTruncationPatchTarget,
+} from "../utils/patchRules";
 
 interface ConflictDiffDrawerProps {
   conflict: ConflictRecordDto | null;
@@ -195,6 +199,11 @@ function statusBadge(status: ProvenanceEntryDto["status"]): { label: string; cls
     case "suppressed_by_replace_path":
       return {
         label: "suppressed_by_replace_path",
+        cls: "border-rose-500/40 bg-rose-500/15 text-rose-300",
+      };
+    case "truncated":
+      return {
+        label: "truncated",
         cls: "border-rose-500/40 bg-rose-500/15 text-rose-300",
       };
   }
@@ -385,7 +394,9 @@ export function ConflictDiffDrawer({
   const rightEntry = sortedTimeline.find((e) => e.layer_index === rightLayer) ?? null;
 
   const isUnsupportedObjectRule =
-    conflict.tier === "object" && NON_PATCHABLE_RULES.has(conflict.rule.toUpperCase());
+    conflict.tier === "object" && isNonPatchableObjectTarget(conflict.rule, conflict.category);
+  const isTruncationTarget =
+    conflict.tier === "object" && isTruncationPatchTarget(conflict.rule, conflict.category);
 
   const isBinaryTier1 =
     conflict.tier === "file" &&
@@ -660,9 +671,11 @@ export function ConflictDiffDrawer({
                 }
                 onClick={() => void handleQuickResolve("left")}
                 title={
-                  isUnsupportedObjectRule
-                    ? `Object-level new-file patching is not supported for ${conflict.rule}; use a Tier 1 full-file override instead.`
-                    : `Copy ${leftEntry?.mod_name ?? "Left"} into selected patch`
+                  isTruncationTarget
+                    ? TRUNCATION_BLOCK_REASON
+                    : isUnsupportedObjectRule
+                      ? `Object-level new-file patching is not supported for ${conflict.rule}; use a Tier 1 full-file override instead.`
+                      : `Copy ${leftEntry?.mod_name ?? "Left"} into selected patch`
                 }
                 className="inline-flex items-center gap-1.5 rounded-md border border-amber-500/40 bg-amber-500/15 px-2.5 py-1 text-[11px] font-semibold text-amber-200 hover:bg-amber-500/25 disabled:cursor-not-allowed disabled:opacity-40"
               >
@@ -684,9 +697,11 @@ export function ConflictDiffDrawer({
                 }
                 onClick={() => void handleQuickResolve("right")}
                 title={
-                  isUnsupportedObjectRule
-                    ? `Object-level new-file patching is not supported for ${conflict.rule}; use a Tier 1 full-file override instead.`
-                    : `Copy ${rightEntry?.mod_name ?? "Right"} into selected patch`
+                  isTruncationTarget
+                    ? TRUNCATION_BLOCK_REASON
+                    : isUnsupportedObjectRule
+                      ? `Object-level new-file patching is not supported for ${conflict.rule}; use a Tier 1 full-file override instead.`
+                      : `Copy ${rightEntry?.mod_name ?? "Right"} into selected patch`
                 }
                 className="inline-flex items-center gap-1.5 rounded-md border border-cyan-500/40 bg-cyan-500/15 px-2.5 py-1 text-[11px] font-semibold text-cyan-200 hover:bg-cyan-500/25 disabled:cursor-not-allowed disabled:opacity-40"
               >
@@ -711,11 +726,13 @@ export function ConflictDiffDrawer({
                 }
                 onClick={() => setManualMergeOpen(true)}
                 title={
-                  isUnsupportedObjectRule
-                    ? `Object-level new-file patching is not supported for ${conflict.rule}.`
-                    : isBinaryTier1
-                      ? "Text merge is disabled for binary assets."
-                      : "Open side-by-side manual merge editor"
+                  isTruncationTarget
+                    ? TRUNCATION_BLOCK_REASON
+                    : isUnsupportedObjectRule
+                      ? `Object-level new-file patching is not supported for ${conflict.rule}.`
+                      : isBinaryTier1
+                        ? "Text merge is disabled for binary assets."
+                        : "Open side-by-side manual merge editor"
                 }
                 className="inline-flex items-center gap-1.5 rounded-md border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-semibold text-emerald-200 hover:bg-emerald-500/25 disabled:cursor-not-allowed disabled:opacity-40"
               >
@@ -726,12 +743,28 @@ export function ConflictDiffDrawer({
           </div>
 
           {isUnsupportedObjectRule && (
-            <div className="flex items-center gap-2 rounded-md border border-amber-500/30 bg-amber-950/30 px-3 py-1.5 text-[11px] text-amber-200">
-              <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-amber-400" />
-              <span>
-                Object-level new-file patching is disabled for <span className="font-mono font-semibold">{conflict.rule}</span>{" "}
-                folders (creating a new file causes duplicate execution). Resolve via a Tier 1 full-file override instead.
-              </span>
+            <div
+              className={`flex items-center gap-2 rounded-md border px-3 py-1.5 text-[11px] ${
+                isTruncationTarget
+                  ? "border-rose-500/35 bg-rose-950/30 text-rose-200"
+                  : "border-amber-500/30 bg-amber-950/30 text-amber-200"
+              }`}
+            >
+              <ShieldAlert
+                className={`h-3.5 w-3.5 shrink-0 ${
+                  isTruncationTarget ? "text-rose-400" : "text-amber-400"
+                }`}
+              />
+              {isTruncationTarget ? (
+                <span>{TRUNCATION_BLOCK_REASON}</span>
+              ) : (
+                <span>
+                  Object-level new-file patching is disabled for{" "}
+                  <span className="font-mono font-semibold">{conflict.rule}</span> folders (creating
+                  a new file causes duplicate execution). Resolve via a Tier 1 full-file override
+                  instead.
+                </span>
+              )}
             </div>
           )}
 
@@ -778,6 +811,11 @@ export function ConflictDiffDrawer({
                 const badge = statusBadge(entry.status);
                 const isLeft = entry.layer_index === leftLayer;
                 const isRight = entry.layer_index === rightLayer;
+                const sharesLayer =
+                  entry.status === "truncated" &&
+                  sortedTimeline.some(
+                    (other) => other !== entry && other.layer_index === entry.layer_index,
+                  );
                 const spanText =
                   entry.start_line !== null && entry.end_line !== null
                     ? `L${entry.start_line}–${entry.end_line}`
@@ -818,28 +856,32 @@ export function ConflictDiffDrawer({
                     </div>
 
                     <div className="flex shrink-0 items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => setLeftLayer(entry.layer_index)}
-                        className={`rounded border px-2 py-1 text-[11px] font-medium transition ${
-                          isLeft
-                            ? "border-amber-400/60 bg-amber-500/20 text-amber-200"
-                            : "border-slate-700 bg-slate-800 text-slate-300 hover:bg-slate-700"
-                        }`}
-                      >
-                        {isLeft ? "Left ✓" : "Set Left"}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setRightLayer(entry.layer_index)}
-                        className={`rounded border px-2 py-1 text-[11px] font-medium transition ${
-                          isRight
-                            ? "border-cyan-400/60 bg-cyan-500/20 text-cyan-200"
-                            : "border-slate-700 bg-slate-800 text-slate-300 hover:bg-slate-700"
-                        }`}
-                      >
-                        {isRight ? "Right ✓" : "Set Right"}
-                      </button>
+                      {!sharesLayer && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => setLeftLayer(entry.layer_index)}
+                            className={`rounded border px-2 py-1 text-[11px] font-medium transition ${
+                              isLeft
+                                ? "border-amber-400/60 bg-amber-500/20 text-amber-200"
+                                : "border-slate-700 bg-slate-800 text-slate-300 hover:bg-slate-700"
+                            }`}
+                          >
+                            {isLeft ? "Left ✓" : "Set Left"}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setRightLayer(entry.layer_index)}
+                            className={`rounded border px-2 py-1 text-[11px] font-medium transition ${
+                              isRight
+                                ? "border-cyan-400/60 bg-cyan-500/20 text-cyan-200"
+                                : "border-slate-700 bg-slate-800 text-slate-300 hover:bg-slate-700"
+                            }`}
+                          >
+                            {isRight ? "Right ✓" : "Set Right"}
+                          </button>
+                        </>
+                      )}
                       {onDisableMod &&
                         entry.layer_index > 0 &&
                         entry.registry_id &&
@@ -877,7 +919,21 @@ export function ConflictDiffDrawer({
                     onChange={(e) => setLeftLayer(Number(e.target.value))}
                     className="max-w-[240px] rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-100 focus:border-cyan-500 focus:outline-none"
                   >
-                    {sortedTimeline.map((e) => (
+                    {Array.from(
+                      sortedTimeline
+                        .reduce((map, e) => {
+                          const prev = map.get(e.layer_index);
+                          if (
+                            !prev ||
+                            (e.status === "winner" && prev.status !== "winner") ||
+                            (prev.status === "truncated" && e.status !== "truncated")
+                          ) {
+                            map.set(e.layer_index, e);
+                          }
+                          return map;
+                        }, new Map<number, ProvenanceEntryDto>())
+                        .values(),
+                    ).map((e) => (
                       <option key={`l-${e.layer_index}`} value={e.layer_index}>
                         {formatLayerLabel(e)}
                       </option>
@@ -894,7 +950,21 @@ export function ConflictDiffDrawer({
                     onChange={(e) => setRightLayer(Number(e.target.value))}
                     className="max-w-[240px] rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-100 focus:border-cyan-500 focus:outline-none"
                   >
-                    {sortedTimeline.map((e) => (
+                    {Array.from(
+                      sortedTimeline
+                        .reduce((map, e) => {
+                          const prev = map.get(e.layer_index);
+                          if (
+                            !prev ||
+                            (e.status === "winner" && prev.status !== "winner") ||
+                            (prev.status === "truncated" && e.status !== "truncated")
+                          ) {
+                            map.set(e.layer_index, e);
+                          }
+                          return map;
+                        }, new Map<number, ProvenanceEntryDto>())
+                        .values(),
+                    ).map((e) => (
                       <option key={`r-${e.layer_index}`} value={e.layer_index}>
                         {formatLayerLabel(e)}
                       </option>

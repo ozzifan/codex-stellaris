@@ -169,3 +169,54 @@ def test_conflicts_router_ignores_truncated_entries_in_losers_and_expected():
     assert "mod/trunc.mod" not in loser_tokens
     # Winner declares dependency only on layer 2 (not truncated layer 3) -> still expected
     assert _is_expected(c, {1: {2}}) is True
+
+
+def test_entry_by_layer_prefers_winner_then_non_truncated():
+    from stellaris_codex.api.routers.conflicts import _entry_by_layer
+    from stellaris_codex.model.types import ConflictRecord, ProvenanceEntry
+
+    c = ConflictRecord(
+        conflict_id="c_same_layer",
+        tier="object",
+        scope="mod_conflict",
+        rule="FIOS_TRUNCATE",
+        category="common/solar_system_initializers",
+        key="sys_dup",
+        resolution_reason="FIOS_TRUNCATE",
+        identical=False,
+        winner_layer=1,
+        losing_layers=(2,),
+        timeline=[
+            ProvenanceEntry(
+                layer_index=1,
+                mod_name="Winner",
+                registry_id="mod/win.mod",
+                relpath="common/solar_system_initializers/00_w.txt",
+                start_line=1,
+                end_line=1,
+                status="winner",
+            ),
+            ProvenanceEntry(
+                layer_index=2,
+                mod_name="Loser",
+                registry_id="mod/lose.mod",
+                relpath="common/solar_system_initializers/01_truncated.txt",
+                start_line=5,
+                end_line=8,
+                status="truncated",
+            ),
+            ProvenanceEntry(
+                layer_index=2,
+                mod_name="Loser",
+                registry_id="mod/lose.mod",
+                relpath="common/solar_system_initializers/02_loaded.txt",
+                start_line=1,
+                end_line=4,
+                status="overridden",
+            ),
+        ],
+    )
+    by_layer = _entry_by_layer(c)
+    assert by_layer[1].status == "winner"
+    assert by_layer[2].status == "overridden"
+    assert by_layer[2].relpath == "common/solar_system_initializers/02_loaded.txt"

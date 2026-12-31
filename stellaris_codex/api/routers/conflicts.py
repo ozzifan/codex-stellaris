@@ -35,11 +35,15 @@ router = APIRouter()
 
 
 def _entry_by_layer(conflict: ConflictRecord) -> dict[int, ProvenanceEntry]:
-    """Map layer_index -> representative ProvenanceEntry, preferring the winning entry."""
+    """Map layer_index -> representative ProvenanceEntry, preferring winner then non-truncated."""
     by_layer: dict[int, ProvenanceEntry] = {}
     for e in conflict.timeline:
         prev = by_layer.get(e.layer_index)
-        if prev is None or (e.status == "winner" and prev.status != "winner"):
+        if (
+            prev is None
+            or (e.status == "winner" and prev.status != "winner")
+            or (prev.status == "truncated" and e.status != "truncated")
+        ):
             by_layer[e.layer_index] = e
     return by_layer
 

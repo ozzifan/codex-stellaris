@@ -564,3 +564,70 @@ describe("EntityInspectorDrawer inline Disable buttons", () => {
     expect(screen.queryByText("Stale entity disable failure")).not.toBeInTheDocument();
   });
 });
+
+describe("EntityInspectorDrawer FIOS_TRUNCATE handling", () => {
+  it("derives badges from entry.status, counts distinct non-truncated layers, and blocks Send to Patch", async () => {
+    const truncDetail: CatalogEntityDetail = {
+      ...sampleDetail,
+      category: "common/solar_system_initializers",
+      category_id: "solar_system_initializers",
+      object_id: "sys_sol",
+      name: "Sol",
+      rule: "FIOS_TRUNCATE",
+      winner_layer: 1,
+      winner_mod: "Winner Mod",
+      winner_registry_id: "mod/win.mod",
+      layer_count: 3,
+      timeline: [
+        {
+          layer_index: 1,
+          mod_name: "Winner Mod",
+          registry_id: "mod/win.mod",
+          relpath: "common/solar_system_initializers/00_a.txt",
+          start_line: 1,
+          end_line: 5,
+          status: "winner",
+        },
+        {
+          layer_index: 1,
+          mod_name: "Winner Mod (Truncated Copy)",
+          registry_id: "mod/win.mod",
+          relpath: "common/solar_system_initializers/01_b.txt",
+          start_line: 10,
+          end_line: 14,
+          status: "truncated",
+        },
+        {
+          layer_index: 2,
+          mod_name: "Other Mod",
+          registry_id: "mod/other.mod",
+          relpath: "common/solar_system_initializers/02_c.txt",
+          start_line: 1,
+          end_line: 5,
+          status: "overridden",
+        },
+      ],
+    };
+    vi.mocked(api.getCatalogEntity).mockResolvedValue(truncDetail);
+
+    render(
+      <EntityInspectorDrawer
+        target={{ category: "common/solar_system_initializers", object_id: "sys_sol" }}
+        patches={[makePatch("p1", "Patch 1")]}
+        onClose={vi.fn()}
+        onSentToPatch={vi.fn()}
+      />,
+    );
+
+    expect(await screen.findByText("2 layers")).toBeInTheDocument();
+    expect(screen.getByText("Winner")).toBeInTheDocument();
+    expect(screen.getByText("truncated")).toBeInTheDocument();
+    expect(screen.getByText("Overridden")).toBeInTheDocument();
+
+    const sendBtn = screen.getByRole("button", { name: /send to patch/i });
+    expect(sendBtn).toBeDisabled();
+    fireEvent.click(sendBtn);
+    expect(api.sendCatalogEntityToPatch).not.toHaveBeenCalled();
+    expect(screen.getByText(/~zz_restore\.txt/)).toBeInTheDocument();
+  });
+});

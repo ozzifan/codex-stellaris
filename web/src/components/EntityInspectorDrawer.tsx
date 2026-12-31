@@ -18,7 +18,11 @@ import {
 } from "lucide-react";
 import { api, ApiError } from "../api/client";
 import type { CatalogEntityDetail, DisableModResult, PatchSummary } from "../api/types";
-import { NON_PATCHABLE_RULES } from "../utils/patchRules";
+import {
+  TRUNCATION_BLOCK_REASON,
+  isNonPatchableObjectTarget,
+  isTruncationPatchTarget,
+} from "../utils/patchRules";
 
 export interface InspectedCatalogTarget {
   category: string;
@@ -208,7 +212,18 @@ export function EntityInspectorDrawer({
     }
   };
 
-  const nonPatchable = Boolean(detail && NON_PATCHABLE_RULES.has(detail.rule.toUpperCase()));
+  const isTruncationTarget = Boolean(
+    detail && isTruncationPatchTarget(detail.rule, detail.category),
+  );
+  const nonPatchable = Boolean(
+    detail && isNonPatchableObjectTarget(detail.rule, detail.category),
+  );
+  const displayLayerCount =
+    detail && detail.timeline.length > 0
+      ? new Set(
+          detail.timeline.filter((e) => e.status !== "truncated").map((e) => e.layer_index),
+        ).size
+      : (detail?.layer_count ?? 0);
 
   const statEntries = detail
     ? Object.entries(detail.stats ?? {}).filter(
@@ -237,9 +252,9 @@ export function EntityInspectorDrawer({
                   {detail.rule}
                 </span>
               )}
-              {detail && detail.layer_count > 1 && (
+              {detail && displayLayerCount > 1 && (
                 <span className="rounded border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-medium text-amber-300">
-                  {detail.layer_count} layers
+                  {displayLayerCount} layers
                 </span>
               )}
             </div>
@@ -369,7 +384,9 @@ export function EntityInspectorDrawer({
                 </div>
                 <div className="space-y-1.5">
                   {detail.timeline.map((entry) => {
-                    const isWinner = entry.layer_index === detail.winner_layer;
+                    const entryStatus =
+                      entry.status ??
+                      (entry.layer_index === detail.winner_layer ? "winner" : "overridden");
                     const isSelected = selectedLayer === entry.layer_index;
                     return (
                       <div
@@ -394,9 +411,13 @@ export function EntityInspectorDrawer({
                             >
                               {entry.mod_name}
                             </button>
-                            {isWinner ? (
+                            {entryStatus === "winner" ? (
                               <span className="rounded border border-emerald-500/40 bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300">
                                 Winner
+                              </span>
+                            ) : entryStatus === "truncated" ? (
+                              <span className="rounded border border-rose-500/40 bg-rose-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-rose-300">
+                                truncated
                               </span>
                             ) : (
                               <span className="rounded border border-slate-700 bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-400">
@@ -515,8 +536,14 @@ export function EntityInspectorDrawer({
                 </div>
 
                 {nonPatchable && (
-                  <p className="text-[11px] text-amber-200">
-                    {detail.rule} content cannot be patched one object at a time.
+                  <p
+                    className={`text-[11px] ${
+                      isTruncationTarget ? "text-rose-200" : "text-amber-200"
+                    }`}
+                  >
+                    {isTruncationTarget
+                      ? TRUNCATION_BLOCK_REASON
+                      : `${detail.rule} content cannot be patched one object at a time.`}
                   </p>
                 )}
 
