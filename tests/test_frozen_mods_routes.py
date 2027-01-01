@@ -1162,3 +1162,53 @@ def test_apply_and_resume_remove_unused_frozen_descriptors(tmp_path: Path, monke
     assert frozen_a.is_file()
     assert not frozen_b.exists()
     assert exe_path.is_file()
+
+
+def test_apply_ignores_unsubscribed_duplicate_launcher_rows(tmp_path: Path, monkeypatch):
+    from stellaris_codex.playsets.paradox_sync import apply_playset_to_paradox
+
+    user = tmp_path / "user"
+    user.mkdir(parents=True)
+    db_path = user / "launcher-v2.sqlite"
+    con = sqlite3.connect(db_path)
+    con.executescript(
+        """
+        CREATE TABLE playsets (id TEXT PRIMARY KEY, name TEXT, isActive INTEGER, loadOrder TEXT, createdOn INTEGER);
+        CREATE TABLE mods (id TEXT PRIMARY KEY, gameRegistryId TEXT, status TEXT);
+        CREATE TABLE playsets_mods (playsetId TEXT, modId TEXT, enabled INTEGER, position INTEGER);
+        """
+    )
+    reg_id = "mod/codex_frozen_111111111_abcdef123456.mod"
+    con.execute("INSERT INTO mods (id, gameRegistryId, status) VALUES (?, ?, ?)", ("old-row", reg_id, "unsubscribed"))
+    con.commit()
+    con.close()
+
+    ps = Playset(
+        slug="p",
+        name="Pinned",
+        source="manual",
+        updated_at="2027-01-01T00:00:00Z",
+        items=[PlaysetItem(type="mod", registry_id="mod/ugc_111111111.mod", enabled=True, frozen_ref="111111111/abcdef123456")],
+    )
+    _mock_paradox_status(monkeypatch)
+
+    # 1. Only stale unsubscribed row -> treated as skipped so Update Launcher guard fires
+    res1 = apply_playset_to_paradox(
+        ps, user, frozen_descriptor_ids={"mod/ugc_111111111.mod": reg_id}
+    )
+    assert reg_id in res1["skipped_unregistered_mods"]
+
+    # 2. Launcher rescans and creates a second ready_to_play row -> picks ready_to_play, not unsubscribed
+    con = sqlite3.connect(db_path)
+    con.execute("INSERT INTO mods (id, gameRegistryId, status) VALUES (?, ?, ?)", ("new-row", reg_id, "ready_to_play"))
+    con.commit()
+    con.close()
+
+    res2 = apply_playset_to_paradox(
+        ps, user, frozen_descriptor_ids={"mod/ugc_111111111.mod": reg_id}
+    )
+    assert res2["skipped_unregistered_mods"] == []
+    con = sqlite3.connect(db_path)
+    linked = [r[0] for r in con.execute("SELECT modId FROM playsets_mods WHERE enabled = 1").fetchall()]
+    con.close()
+    assert linked == ["new-row"]
