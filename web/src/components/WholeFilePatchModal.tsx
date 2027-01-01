@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Binary, Code2, FilePlus2, Loader2, Search, X } from "lucide-react";
 import { api, ApiError } from "../api/client";
 import type {
@@ -53,13 +53,17 @@ export function WholeFilePatchModal({
     detail: string;
   } | null>(null);
 
+  const wasOpenRef = useRef(false);
+
   const sortedMods = useMemo(
     () => [...allMods].sort((a, b) => a.name.localeCompare(b.name)),
     [allMods],
   );
 
   useEffect(() => {
-    if (!open) return;
+    const justOpened = open && !wasOpenRef.current;
+    wasOpenRef.current = open;
+    if (!justOpened) return;
     const defaultMod =
       initialSourceRegistryId || sortedMods[0]?.registry_id || "";
     const defaultPatch =
@@ -159,7 +163,6 @@ export function WholeFilePatchModal({
         const created = await api.createPatch({ name: newPatchName.trim() });
         const createdSlug = created.meta.slug;
         setTargetPatchSlug(createdSlug);
-        setSubmitting(false);
         await submitWithSlug(createdSlug, selectedRelpath, false);
       } catch (err) {
         setSubmitting(false);

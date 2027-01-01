@@ -538,5 +538,48 @@ describe("Q4b Phase 4 UI", () => {
       expect(await screen.findByText("Override Whole File in Patch")).toBeInTheDocument();
       expect(await screen.findByText("common/traits/00_t.txt")).toBeInTheDocument();
     });
+
+    it("preserves fileSearch and selectedRelpath when parent re-renders with new allMods and patches arrays", async () => {
+      vi.mocked(api.getModFiles).mockResolvedValue({
+        registry_id: "mod/ugc_12345.mod",
+        total_count: 1,
+        truncated: false,
+        files: [{ relpath: "common/buildings/00_b.txt", size: 1024, is_text: true }],
+      });
+
+      const { rerender } = render(
+        <WholeFilePatchModal
+          open
+          allMods={[makeMod()]}
+          patches={[SAMPLE_PATCH]}
+          initialSourceRegistryId="mod/ugc_12345.mod"
+          initialPatchSlug="my_patch"
+          onClose={vi.fn()}
+          onAdded={vi.fn()}
+        />,
+      );
+
+      expect(await screen.findByText("common/buildings/00_b.txt")).toBeInTheDocument();
+      const searchInput = screen.getByLabelText("Search mod files");
+      fireEvent.change(searchInput, { target: { value: "00_b" } });
+      fireEvent.click(await screen.findByText("common/buildings/00_b.txt"));
+      expect(screen.getByRole("button", { name: "Add Whole File to Patch" })).toBeEnabled();
+
+      // Re-render with fresh array references while modal stays open
+      rerender(
+        <WholeFilePatchModal
+          open
+          allMods={[makeMod()]}
+          patches={[{ ...SAMPLE_PATCH }]}
+          initialSourceRegistryId="mod/ugc_12345.mod"
+          initialPatchSlug="my_patch"
+          onClose={vi.fn()}
+          onAdded={vi.fn()}
+        />,
+      );
+
+      expect(screen.getByLabelText("Search mod files")).toHaveValue("00_b");
+      expect(screen.getByRole("button", { name: "Add Whole File to Patch" })).toBeEnabled();
+    });
   });
 });

@@ -250,7 +250,10 @@ export function TopBar({
       return;
     }
     let cancelled = false;
+    let inFlight = false;
     const poll = () => {
+      if (inFlight || cancelled) return;
+      inFlight = true;
       void api
         .getFinalizeProgress()
         .then((res) => {
@@ -258,6 +261,9 @@ export function TopBar({
         })
         .catch(() => {
           // Ignore poll errors silently and keep the last displayed progress.
+        })
+        .finally(() => {
+          inFlight = false;
         });
     };
     poll();
@@ -1104,62 +1110,48 @@ export function TopBar({
 
           {busyAction === "finalize" && (
             <div className="mt-3 space-y-1.5 rounded-lg border border-slate-800 bg-slate-950/70 p-3 text-xs">
-              {finalizeProgress?.active && finalizeProgress.total_bytes > 0 ? (
-                <>
-                  <div className="flex items-center justify-between gap-2 text-slate-200">
-                    <span>
-                      Freezing {finalizeProgress.done_mods}/{finalizeProgress.total_mods} ·{" "}
-                      {formatBytes(finalizeProgress.done_bytes)} /{" "}
-                      {formatBytes(finalizeProgress.total_bytes)}
-                    </span>
-                    <span className="font-mono text-[11px] text-emerald-300">
-                      {Math.max(
-                        0,
-                        Math.min(
-                          100,
-                          Math.round(
-                            (finalizeProgress.done_bytes / finalizeProgress.total_bytes) * 100,
-                          ),
-                        ),
-                      )}
-                      %
-                    </span>
-                  </div>
-                  <div
-                    role="progressbar"
-                    aria-valuemin={0}
-                    aria-valuemax={100}
-                    aria-valuenow={Math.max(
-                      0,
-                      Math.min(
-                        100,
-                        Math.round(
-                          (finalizeProgress.done_bytes / finalizeProgress.total_bytes) * 100,
-                        ),
-                      ),
-                    )}
-                    className="h-2 w-full overflow-hidden rounded-full bg-slate-800"
-                  >
+              {finalizeProgress?.active && finalizeProgress.total_bytes > 0 ? (() => {
+                const progressPct = Math.max(
+                  0,
+                  Math.min(
+                    100,
+                    Math.round(
+                      (finalizeProgress.done_bytes / finalizeProgress.total_bytes) * 100,
+                    ),
+                  ),
+                );
+                return (
+                  <>
+                    <div className="flex items-center justify-between gap-2 text-slate-200">
+                      <span>
+                        Freezing {finalizeProgress.done_mods}/{finalizeProgress.total_mods} ·{" "}
+                        {formatBytes(finalizeProgress.done_bytes)} /{" "}
+                        {formatBytes(finalizeProgress.total_bytes)}
+                      </span>
+                      <span className="font-mono text-[11px] text-emerald-300">
+                        {progressPct}%
+                      </span>
+                    </div>
                     <div
-                      className="h-full rounded-full bg-emerald-500 transition-all duration-200"
-                      style={{
-                        width: `${Math.max(
-                          0,
-                          Math.min(
-                            100,
-                            (finalizeProgress.done_bytes / finalizeProgress.total_bytes) * 100,
-                          ),
-                        )}%`,
-                      }}
-                    />
-                  </div>
-                  {finalizeProgress.current_mod && (
-                    <p className="truncate font-mono text-[11px] text-slate-400">
-                      {finalizeProgress.current_mod}
-                    </p>
-                  )}
-                </>
-              ) : (
+                      role="progressbar"
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                      aria-valuenow={progressPct}
+                      className="h-2 w-full overflow-hidden rounded-full bg-slate-800"
+                    >
+                      <div
+                        className="h-full rounded-full bg-emerald-500 transition-all duration-200"
+                        style={{ width: `${progressPct}%` }}
+                      />
+                    </div>
+                    {finalizeProgress.current_mod && (
+                      <p className="truncate font-mono text-[11px] text-slate-400">
+                        {finalizeProgress.current_mod}
+                      </p>
+                    )}
+                  </>
+                );
+              })() : (
                 <>
                   <div className="text-slate-300">Preparing snapshot…</div>
                   <div
