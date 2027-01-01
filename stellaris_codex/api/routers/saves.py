@@ -515,7 +515,7 @@ def resume_campaign(
             detail="Cannot resume campaign while Stellaris or Paradox Launcher is running.",
         )
 
-    capture_last_run_error_baseline(state)
+    capture_last_run_error_baseline(state, already_checked_idle=True)
 
     last_applied: LastAppliedRecord | None = None
     try:

@@ -54,6 +54,22 @@ _GAME_VERSION_LOG_RE = re.compile(
     r"Game Version:(?:.*\s)?(v?\d+\.\d+(?:\.\d+)?)", re.IGNORECASE
 )
 _MOD_FILE_RE = re.compile(r"(?:^|/)mod/[^/]+\.mod$", re.IGNORECASE)
+_FILE_MARKER_RE = re.compile(r"\bfile:\s*", re.IGNORECASE)
+_QUOTED_PATH_RE = re.compile(r'"([^"]+)"')
+_UNQUOTED_PATH_RE = re.compile(r'([^"\s,;]+)')
+_DRIVE_SPACED_PATH_RE: re.Pattern[str] | None = None
+
+
+def _get_drive_spaced_path_re() -> re.Pattern[str]:
+    global _DRIVE_SPACED_PATH_RE
+    if _DRIVE_SPACED_PATH_RE is None:
+        from stellaris_codex.validate.baseline import _BARE_EXTS
+
+        _DRIVE_SPACED_PATH_RE = re.compile(
+            rf'([a-zA-Z]:[\\/][^"\r\n]*?\.(?:{_BARE_EXTS}))(?=\s|$|[,:;])',
+            re.IGNORECASE,
+        )
+    return _DRIVE_SPACED_PATH_RE
 
 
 class ErrorBaselineSchemaError(RuntimeError):
@@ -170,17 +186,38 @@ def group_log_entries(text: str) -> list[str]:
 
 def extract_raw_path_and_line(text: str) -> tuple[str | None, int | None]:
     """Extract normalized path (preserving leading `/`) and optional line number."""
-    from stellaris_codex.validate.baseline import (
-        _ERROR_LOG_BARE_PATH_RE,
-        _ERROR_LOG_FILE_RE,
-    )
+    from stellaris_codex.validate.baseline import _ERROR_LOG_BARE_PATH_RE
 
+    drive_spaced_re = _get_drive_spaced_path_re()
+    raw = ""
+    end_pos = 0
     used_bare = False
-    match = _ERROR_LOG_FILE_RE.search(text)
-    if match:
-        raw = match.group(1) or match.group(2) or ""
-        end_pos = match.end()
-    else:
+
+    for marker in _FILE_MARKER_RE.finditer(text):
+        pos = marker.end()
+        quoted = _QUOTED_PATH_RE.match(text, pos)
+        if quoted:
+            candidate = quoted.group(1).strip()
+            if candidate and "file:" not in candidate.lower():
+                raw = candidate
+                end_pos = quoted.end()
+                break
+        drive = drive_spaced_re.match(text, pos)
+        if drive:
+            candidate = drive.group(1).strip()
+            if candidate and any(ch.isspace() for ch in candidate):
+                raw = candidate
+                end_pos = drive.end()
+                break
+        unquoted = _UNQUOTED_PATH_RE.match(text, pos)
+        if unquoted:
+            candidate = unquoted.group(1).strip()
+            if candidate:
+                raw = candidate
+                end_pos = unquoted.end()
+                break
+
+    if not raw:
         bare = _ERROR_LOG_BARE_PATH_RE.search(text)
         if not bare:
             return None, None

@@ -20,7 +20,7 @@ from stellaris_codex.patch.materializer import (
     validate_patch_entry,
 )
 from stellaris_codex.playsets.store import find_unreadable, validate_slug
-from stellaris_codex.runtime import bundled_git_path, is_frozen
+from stellaris_codex.runtime import resolve_git_executable
 from stellaris_codex.utils import atomic_write_json as _atomic_write_json
 from stellaris_codex.utils import slugify_name as _base_slugify_name
 
@@ -122,14 +122,7 @@ class PatchWorkspace:
         return self.root / ".deploy_state.json"
 
     def _require_git(self) -> str:
-        if is_frozen():
-            bundled = bundled_git_path()
-            git_exe = str(bundled) if bundled is not None else shutil.which("git")
-        else:
-            git_exe = shutil.which("git")
-            if not git_exe:
-                bundled = bundled_git_path()
-                git_exe = str(bundled) if bundled is not None else None
+        git_exe = resolve_git_executable()
         if not git_exe:
             raise GitUnavailableError(
                 "Git CLI ('git') is not installed or not found on PATH. "

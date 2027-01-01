@@ -545,3 +545,44 @@ class ErrorLogReportResponse(BaseModel):
     overridden_entries: list[ErrorLogOverriddenItem] = Field(default_factory=list)
 
 
+class PinErrorLogRequest(BaseModel):
+    force: bool = False
+
+
+class UpdateCheckResponse(BaseModel):
+    checked_at: str
+    update_available: bool
+    can_apply_update: bool
+    latest_version: str | None = None
+    latest_commit: str | None = None
+    ahead_count: int | None = None
+    behind_count: int | None = None
+    release_url: str | None = None
+    asset_name: str | None = None
+    asset_url: str | None = None
+    blocked_reason: str | None = None
+
+
+class VersionInfoResponse(BaseModel):
+    version: str
+    install_mode: Literal["windows-installer", "git", "package"]
+    repo_url: str
+    commit_sha: str | None = None
+    branch: str | None = None
+    tag: str | None = None
+    commits_since_tag: int | None = None
+    dirty: bool | None = None
+    built_at: str | None = None
+    git_error: str | None = None
+    last_update_check: UpdateCheckResponse | None = None
+
+
+class UpdateApplyResponse(BaseModel):
+    status: Literal["restarting", "updated", "already_up_to_date"]
+    instance_id: str | None = None
+    old_commit: str
+    new_commit: str
+    restart_required: bool
+
+
+

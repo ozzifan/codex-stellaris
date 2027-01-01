@@ -23,6 +23,7 @@ common_hiddenimports = [
     "uvicorn.lifespan",
     "uvicorn.lifespan.on",
     "pystray._win32",
+    "packaging.version",
 ]
 
 

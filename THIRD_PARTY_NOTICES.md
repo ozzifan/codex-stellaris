@@ -19,10 +19,11 @@
 | `uvicorn` | BSD-3-Clause | https://github.com/encode/uvicorn |
 | `httpx` | BSD-3-Clause | https://github.com/encode/httpx |
 | `psutil` | BSD-3-Clause | https://github.com/giampaolo/psutil |
+| `packaging` | Apache-2.0 OR BSD-2-Clause | https://github.com/pypa/packaging |
 
 ## Windows Installer Bundle
 
-The Windows installer (`Codex-Stellaris-<version>-Setup.exe`) bundles the following additional components and transitive runtime Python dependencies (computed from installed `importlib.metadata` for `fastapi`, `uvicorn`, `httpx`, and `psutil`, excluding optional extras):
+The Windows installer (`Codex-Stellaris-<version>-Setup.exe`) bundles the following additional components and transitive runtime Python dependencies (computed from installed `importlib.metadata` for `fastapi`, `uvicorn`, `httpx`, `psutil`, and `packaging`, excluding optional extras):
 
 | Component | License | Source / Notes |
 |---|---|---|
@@ -48,6 +49,7 @@ The Windows installer (`Codex-Stellaris-<version>-Setup.exe`) bundles the follow
 | `httpx` | BSD-3-Clause | https://github.com/encode/httpx |
 | `idna` | BSD-3-Clause | https://github.com/kjd/idna |
 | `opentelemetry-api` | Apache-2.0 | https://github.com/open-telemetry/opentelemetry-python/tree/main/opentelemetry-api |
+| `packaging` | Apache-2.0 OR BSD-2-Clause | https://github.com/pypa/packaging |
 | `psutil` | BSD-3-Clause | https://github.com/giampaolo/psutil |
 | `pydantic` | MIT | https://github.com/pydantic/pydantic |
 | `pydantic_core` | MIT | https://github.com/sponsors/samuelcolvin |

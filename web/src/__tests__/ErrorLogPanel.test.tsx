@@ -14,10 +14,12 @@ vi.mock("../api/client", () => {
   class ApiError extends Error {
     status: number;
     detail: string;
-    constructor(status: number, detail: string) {
+    code: string | null;
+    constructor(status: number, detail: string, code: string | null = null) {
       super(detail);
       this.status = status;
       this.detail = detail;
+      this.code = code;
     }
   }
   return {
@@ -1243,5 +1245,134 @@ describe("ErrorLogPanel", () => {
     await new Promise((r) => setTimeout(r, 20));
     expect(screen.getByText("Fresh Second Mod")).toBeInTheDocument();
     expect(screen.queryByText("Stale First Mod")).not.toBeInTheDocument();
+  });
+
+  it("confirms and retries with force=true on 409 stale_error_log", async () => {
+    const onRefreshBaseline = vi.fn();
+    vi.mocked(api.getErrorLogReport).mockResolvedValue(makeEmptyReport());
+    vi.mocked(api.pinErrorLogBaseline)
+      .mockRejectedValueOnce(new ApiError(409, "Log is older than active load order.", "stale_error_log"))
+      .mockResolvedValueOnce(makeEmptyReport({ compare_mode: "pinned" }));
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true);
+
+    render(
+      <ValidateView
+        activePlayset={makeSamplePlayset()}
+        mods={makeMods()}
+        baselineReport={makeBaselineReport()}
+        baselineLoading={false}
+        busyAction={null}
+        onRefreshBaseline={onRefreshBaseline}
+        onInspectMod={vi.fn()}
+        onJumpToConflicts={vi.fn()}
+        onJumpToPatchBuilder={vi.fn()}
+        onRefreshSteam={vi.fn().mockResolvedValue(undefined)}
+        onApplySimulatedOrder={vi.fn().mockResolvedValue(true)}
+        subTab="error-log"
+      />,
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: "Pin Current Log" }));
+    await waitFor(() => expect(confirmSpy).toHaveBeenCalledTimes(1));
+    expect(confirmSpy).toHaveBeenCalledWith(
+      "Log is older than active load order.\n\nPin this log anyway?",
+    );
+    await waitFor(() => expect(api.pinErrorLogBaseline).toHaveBeenNthCalledWith(1, false));
+    await waitFor(() => expect(api.pinErrorLogBaseline).toHaveBeenNthCalledWith(2, true));
+    expect(onRefreshBaseline).toHaveBeenCalledTimes(1);
+    confirmSpy.mockRestore();
+  });
+
+  it("cancels cleanly without error when user declines stale_error_log confirm", async () => {
+    vi.mocked(api.getErrorLogReport).mockResolvedValue(makeEmptyReport());
+    vi.mocked(api.pinErrorLogBaseline).mockRejectedValueOnce(
+      new ApiError(409, "Log is older than active load order.", "stale_error_log"),
+    );
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(false);
+
+    render(
+      <ValidateView
+        activePlayset={makeSamplePlayset()}
+        mods={makeMods()}
+        baselineReport={makeBaselineReport()}
+        baselineLoading={false}
+        busyAction={null}
+        onRefreshBaseline={vi.fn()}
+        onInspectMod={vi.fn()}
+        onJumpToConflicts={vi.fn()}
+        onJumpToPatchBuilder={vi.fn()}
+        onRefreshSteam={vi.fn().mockResolvedValue(undefined)}
+        onApplySimulatedOrder={vi.fn().mockResolvedValue(true)}
+        subTab="error-log"
+      />,
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: "Pin Current Log" }));
+    await waitFor(() => expect(confirmSpy).toHaveBeenCalledTimes(1));
+    expect(api.pinErrorLogBaseline).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText("Log is older than active load order.")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Pin Current Log" })).not.toBeDisabled();
+    confirmSpy.mockRestore();
+  });
+
+  it("shows inline error and clears spinner when forced retry rejects", async () => {
+    vi.mocked(api.getErrorLogReport).mockResolvedValue(makeEmptyReport());
+    vi.mocked(api.pinErrorLogBaseline)
+      .mockRejectedValueOnce(new ApiError(409, "Log is older than active load order.", "stale_error_log"))
+      .mockRejectedValueOnce(new ApiError(409, "Stellaris is now running."));
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true);
+
+    render(
+      <ValidateView
+        activePlayset={makeSamplePlayset()}
+        mods={makeMods()}
+        baselineReport={makeBaselineReport()}
+        baselineLoading={false}
+        busyAction={null}
+        onRefreshBaseline={vi.fn()}
+        onInspectMod={vi.fn()}
+        onJumpToConflicts={vi.fn()}
+        onJumpToPatchBuilder={vi.fn()}
+        onRefreshSteam={vi.fn().mockResolvedValue(undefined)}
+        onApplySimulatedOrder={vi.fn().mockResolvedValue(true)}
+        subTab="error-log"
+      />,
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: "Pin Current Log" }));
+    expect(await screen.findByText("Stellaris is now running.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Pin Current Log" })).not.toBeDisabled();
+    confirmSpy.mockRestore();
+  });
+
+  it("shows inline error without confirming or retrying on running-game 409", async () => {
+    vi.mocked(api.getErrorLogReport).mockResolvedValue(makeEmptyReport());
+    vi.mocked(api.pinErrorLogBaseline).mockRejectedValueOnce(
+      new ApiError(409, "Close Stellaris before pinning error.log."),
+    );
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true);
+
+    render(
+      <ValidateView
+        activePlayset={makeSamplePlayset()}
+        mods={makeMods()}
+        baselineReport={makeBaselineReport()}
+        baselineLoading={false}
+        busyAction={null}
+        onRefreshBaseline={vi.fn()}
+        onInspectMod={vi.fn()}
+        onJumpToConflicts={vi.fn()}
+        onJumpToPatchBuilder={vi.fn()}
+        onRefreshSteam={vi.fn().mockResolvedValue(undefined)}
+        onApplySimulatedOrder={vi.fn().mockResolvedValue(true)}
+        subTab="error-log"
+      />,
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: "Pin Current Log" }));
+    expect(await screen.findByText("Close Stellaris before pinning error.log.")).toBeInTheDocument();
+    expect(confirmSpy).not.toHaveBeenCalled();
+    expect(api.pinErrorLogBaseline).toHaveBeenCalledTimes(1);
+    confirmSpy.mockRestore();
   });
 });

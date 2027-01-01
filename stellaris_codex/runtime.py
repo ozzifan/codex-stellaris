@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import shutil
 import sys
 import threading
 from collections.abc import Iterator
@@ -41,6 +42,18 @@ def bundled_git_path() -> Path | None:
         if candidate.is_file():
             return candidate
     return None
+
+
+def resolve_git_executable() -> str | None:
+    """Return the path to a usable git executable, or None if unavailable."""
+    if is_frozen():
+        bundled = bundled_git_path()
+        return str(bundled) if bundled is not None else shutil.which("git")
+    git_exe = shutil.which("git")
+    if git_exe:
+        return git_exe
+    bundled = bundled_git_path()
+    return str(bundled) if bundled is not None else None
 
 
 def _set_dll_directory(path: str | None) -> None:
