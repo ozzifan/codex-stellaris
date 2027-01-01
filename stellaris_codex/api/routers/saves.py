@@ -684,12 +684,12 @@ def resume_campaign(
             write_continue_game(user_dir, meta)
             continue_written = True
 
-            # Step 4: launch Stellaris with -continuelastsave
+            # Step 4: launch Stellaris with --continuelastsave
             current_step = "launching Stellaris"
             try:
                 with system_dll_search():
                     subprocess.Popen(
-                        [str(exe_path), "-continuelastsave"],
+                        [str(exe_path), "--continuelastsave"],
                         cwd=str(game_dir),
                     )
             except Exception as exc:

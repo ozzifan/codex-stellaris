@@ -27,6 +27,7 @@ All notable changes to **Codex: Stellaris** will be documented in this file.
 - **Undo preserves finalized state (`playsets/store.py`):** Restoring a snapshot restores items and their pins while keeping the playset's current `finalized`, `finalized_at`, and `finalized_game_version`.
 
 ### Fixed
+- **Campaign Resume launch flag (`api/routers/saves.py`):** Launch Stellaris with `--continuelastsave` (double dash) instead of `-continuelastsave` so Stellaris loads straight into the save instead of stopping at the main menu.
 - **Missing frozen snapshots block Apply and Resume (`api/routers/playsets.py`, `api/routers/saves.py`):** **Apply to Paradox** and **Restore & Launch** now refuse (`409`) before writing anything when a pinned snapshot is missing on disk, never falling back silently to the live mod.
 - **Finalized playset saves skip mutating hooks (`api/routers/playsets.py`, `api/routers/mod_records.py`, `api/state.py`):** Automatic link enforcement and patch auto-disable are skipped on finalized playsets so saving notes or separators cannot trigger the finalized lock.
 - **Update now and version info (`stellaris_codex/version_info.py`, `cli.py`, `tray.py`, `web/src/components/TopBar.tsx`):**
