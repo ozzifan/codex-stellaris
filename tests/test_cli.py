@@ -254,6 +254,9 @@ def test_cli_check_and_validate_stay_synchronous(tmp_path: Path, monkeypatch, ca
         def effective_descriptors_for_playset(self, _ps):
             return self.descriptor_map, []
 
+        def active_fork_upstream_map_for_playset(self, _ps):
+            return {}
+
         def load_acyclic_links_safe(self):
             return {"mod/b.mod": ("mod/a.mod",)}, ["sample link warning"]
 
