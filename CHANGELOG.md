@@ -24,6 +24,11 @@ All notable changes to **Codex: Stellaris** will be documented in this file.
 ### Fixed
 - **Missing frozen snapshots block Apply and Resume (`api/routers/playsets.py`, `api/routers/saves.py`):** **Apply to Paradox** and **Restore & Launch** now refuse (`409`) before writing anything when a pinned snapshot is missing on disk, never falling back silently to the live mod.
 - **Finalized playset saves skip mutating hooks (`api/routers/playsets.py`, `api/routers/mod_records.py`, `api/state.py`):** Automatic link enforcement and patch auto-disable are skipped on finalized playsets so saving notes or separators cannot trigger the finalized lock.
+- **Update now and version info (`stellaris_codex/version_info.py`, `cli.py`, `tray.py`, `web/src/components/TopBar.tsx`):**
+  - A stalled `git fetch` no longer hangs far past its timeout on Windows: on timeout, Codex kills git's entire process tree, so network helpers cannot hold the pipes open.
+  - When git refuses the merge (for example, because an untracked file has the same name as an incoming one), Codex reports git's message and no longer suggests `git reset --hard origin/main`, which could overwrite that file.
+  - When git stops halfway through the merge (for example, because another program holds a Codex file open on Windows), Codex says that some files were already changed and how to finish the update.
+  - After a manual `git pull`, the Power menu shows a restart notice instead of **Up to date**. Codex remembers the commit it started from, and `GET /api/system/version` returns `restart_pending`.
 
 ## [0.1.0-beta.10] - 2027-01-01
 

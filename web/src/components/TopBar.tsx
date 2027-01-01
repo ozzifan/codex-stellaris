@@ -751,6 +751,12 @@ export function TopBar({
                           </p>
                         )}
 
+                        {versionInfo.install_mode === "git" && versionInfo.restart_pending && (
+                          <p className="text-[10px] font-medium text-amber-300">
+                            Codex files changed since it started. Restart to use them.
+                          </p>
+                        )}
+
                         {versionError && (
                           <p className="text-[10px] text-rose-300">{versionError}</p>
                         )}
@@ -786,7 +792,11 @@ export function TopBar({
                             </button>
                           ) : !versionInfo.last_update_check.update_available ? (
                             <div className="flex items-center justify-between gap-2">
-                              <span className="font-medium text-emerald-300">Up to date</span>
+                              {versionInfo.restart_pending ? (
+                                <span />
+                              ) : (
+                                <span className="font-medium text-emerald-300">Up to date</span>
+                              )}
                               <button
                                 type="button"
                                 onClick={() => void handleCheckUpdates()}

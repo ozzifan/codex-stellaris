@@ -455,6 +455,7 @@ def test_tray_restart_clears_runtime_and_releases_mutex_before_spawn(tmp_path: P
         spawned.append((cmd, kwargs))
 
     monkeypatch.setattr(tray.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr("stellaris_codex.version_info.get_head_commit", lambda: None)
 
     def fake_run_tray(_url, _data_root, _log_path, _on_quit):
         app.state.restart_fn()

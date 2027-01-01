@@ -4582,6 +4582,42 @@ describe("Simple/Advanced UI mode", () => {
       expect(powerBtn4).not.toBeDisabled();
       r4.unmount();
     });
+
+    it("shows restart notice and hides 'Up to date' when restart_pending is true", async () => {
+      vi.mocked(api.getSystemVersion).mockResolvedValueOnce({
+        version: "0.9.0",
+        install_mode: "git",
+        repo_url: "https://github.com/example/codex-stellaris",
+        commit_sha: "def5678",
+        branch: "main",
+        tag: "v0.9.0",
+        commits_since_tag: 1,
+        dirty: false,
+        built_at: null,
+        git_error: null,
+        restart_pending: true,
+        last_update_check: {
+          checked_at: "2027-01-01T00:00:00Z",
+          update_available: false,
+          can_apply_update: false,
+          latest_version: null,
+          latest_commit: "def5678",
+          ahead_count: 0,
+          behind_count: 0,
+          release_url: null,
+          asset_name: null,
+          asset_url: null,
+          blocked_reason: null,
+        },
+      });
+      render(<App />);
+      fireEvent.click(await screen.findByRole("button", { name: "Server power menu" }));
+      expect(
+        await screen.findByText("Codex files changed since it started. Restart to use them."),
+      ).toBeInTheDocument();
+      expect(screen.queryByText("Up to date")).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Re-check" })).toBeInTheDocument();
+    });
   });
 
   describe("Q4a finalize, launch guard, and frozen_ref preservation", () => {

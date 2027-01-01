@@ -423,8 +423,11 @@ def _run_cli(args: argparse.Namespace, paths) -> int:
         restart_requested.set()
         server.should_exit = True
 
+    from stellaris_codex.version_info import get_head_commit
+
     app.state.shutdown_fn = _request_shutdown
     app.state.restart_fn = _request_restart
+    app.state.started_commit_sha = get_head_commit()
     server.run()
 
     if restart_requested.is_set():
