@@ -217,7 +217,6 @@ def test_deploy_process_guard_and_undeploy_other_playsets(
     # Clear process guard and deploy
     _clear_process_status(monkeypatch)
     deploy_patch(ws, "ui-fix", user_dir, store, active_slug="active-pack")
-
     assert (user_dir / "mod" / "codex_patch_ui-fix").is_dir()
     assert (user_dir / "mod" / "codex_patch_ui-fix.mod").is_file()
     assert "ui-fix" in ws.get_deploy_state()
@@ -233,6 +232,106 @@ def test_deploy_process_guard_and_undeploy_other_playsets(
     assert [it.registry_id for it in store.get_playset("second-pack").items] == [
         "mod/codex_patch_ui-fix.mod"
     ]
+
+
+def test_deploy_patch_retries_temporary_permission_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ws = PatchWorkspace(tmp_path / "codex_patches")
+    ws.create_patch(name="Retry Patch", slug="retry-patch")
+    ws.upsert_entry(
+        "retry-patch",
+        PatchEntry(
+            entry_id="r1",
+            tier="file",
+            category="interface",
+            key="interface/top.gui",
+            rule="LOAD_ORDER",
+            source_mod="Mod A",
+            source_relpath="interface/top.gui",
+            target_filename="interface/top.gui",
+            content="guiTypes = {}\n",
+        ),
+    )
+    user_dir = tmp_path / "paradox_user"
+    store = PlaysetStore(tmp_path / "playsets")
+    _clear_process_status(monkeypatch)
+    monkeypatch.setattr("time.sleep", lambda s: None)
+
+    real_rename, calls = Path.rename, []
+
+    def rename(self: Path, target: Path) -> Path:
+        if "codex_patch_retry-patch" in target.name:
+            calls.append(self)
+            if len(calls) <= 2:
+                raise PermissionError(5, "Access is denied")
+        return real_rename(self, target)
+
+    monkeypatch.setattr(Path, "rename", rename)
+    res = deploy_patch(ws, "retry-patch", user_dir, store, active_slug=None)
+    assert res["deployed"] is True
+    assert len(calls) == 3
+    assert (user_dir / "mod" / "codex_patch_retry-patch" / "interface" / "top.gui").is_file()
+
+
+def test_deploy_patch_permanent_refusal_restores_old_folder(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ws = PatchWorkspace(tmp_path / "codex_patches")
+    ws.create_patch(name="Restore Patch", slug="restore-patch")
+    ws.upsert_entry(
+        "restore-patch",
+        PatchEntry(
+            entry_id="r1",
+            tier="file",
+            category="interface",
+            key="interface/top.gui",
+            rule="LOAD_ORDER",
+            source_mod="Mod A",
+            source_relpath="interface/top.gui",
+            target_filename="interface/top.gui",
+            content="guiTypes = { version = 1 }\n",
+        ),
+    )
+    user_dir = tmp_path / "paradox_user"
+    store = PlaysetStore(tmp_path / "playsets")
+    _clear_process_status(monkeypatch)
+    deploy_patch(ws, "restore-patch", user_dir, store, active_slug=None)
+
+    target_dir = user_dir / "mod" / "codex_patch_restore-patch"
+    ws.upsert_entry(
+        "restore-patch",
+        PatchEntry(
+            entry_id="r1",
+            tier="file",
+            category="interface",
+            key="interface/top.gui",
+            rule="LOAD_ORDER",
+            source_mod="Mod A",
+            source_relpath="interface/top.gui",
+            target_filename="interface/top.gui",
+            content="guiTypes = { version = 2 }\n",
+        ),
+    )
+
+    real_rename, staging_calls = Path.rename, []
+
+    def rename(self: Path, target: Path) -> Path:
+        if self.name.startswith(".codex_staging_restore-patch") and target == target_dir:
+            staging_calls.append(self)
+            raise PermissionError(5, "Access is denied")
+        return real_rename(self, target)
+
+    monkeypatch.setattr(Path, "rename", rename)
+    monkeypatch.setattr("time.sleep", lambda s: None)
+
+    with pytest.raises(PermissionError):
+        deploy_patch(ws, "restore-patch", user_dir, store, active_slug=None)
+
+    assert len(staging_calls) == 10
+    assert "version = 1" in (target_dir / "interface" / "top.gui").read_text(encoding="utf-8")
 
 
 def test_deployed_patch_wins_conflict_in_world_index(

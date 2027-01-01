@@ -292,6 +292,30 @@ def test_missing_content_or_archive_rejected_by_load_and_reuse(tmp_path: Path) -
         )
 
 
+def test_freeze_version_retries_temporary_permission_error(tmp_path: Path, monkeypatch) -> None:
+    store = tmp_path / "frozen"
+    src = _write_loose_mod(tmp_path / "ws" / "888", {"common/x.txt": "hello"})
+    desc = _make_descriptor("mod/ugc_888.mod", "Retry Mod", remote_file_id="888", path=src)
+    real_rename, calls = Path.rename, []
+
+    def rename(self: Path, target: Path) -> Path:
+        calls.append(self)
+        if len(calls) <= 2:
+            raise PermissionError(5, "Access is denied")
+        return real_rename(self, target)
+
+    monkeypatch.setattr(Path, "rename", rename)
+    monkeypatch.setattr("time.sleep", lambda s: None)
+
+    result = frozen_mods.freeze_version(
+        src, kind="workshop", store_key="888", base_descriptor=desc, store_root=store
+    )
+    assert result.reused is False
+    assert len(calls) == 3
+    assert result.version.snapshot_dir.is_dir()
+    assert not any(p.name.endswith(".partial") for p in (store / "888").iterdir())
+
+
 def test_descriptor_prefers_live_ugc_and_repoints_on_move(tmp_path: Path) -> None:
     user_dir = tmp_path / "user"
     mod_dir = user_dir / "mod"

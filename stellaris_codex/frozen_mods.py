@@ -42,7 +42,7 @@ from stellaris_codex.frozen_refs import (
 )
 from stellaris_codex.model.types import ModDescriptor, Playset
 from stellaris_codex.playsets.saves import CampaignRecordStore
-from stellaris_codex.utils import atomic_write_json, atomic_write_text
+from stellaris_codex.utils import atomic_write_json, atomic_write_text, rename_with_retry
 
 __all__ = [
     "DIGEST_RE",
@@ -842,7 +842,7 @@ def freeze_version(
         _write_json_lp(partial_dir / "meta.json", meta)
 
         try:
-            os.rename(_long_path(partial_dir), _long_path(final_dir))
+            rename_with_retry(Path(_long_path(partial_dir)), Path(_long_path(final_dir)))
         except FileExistsError:
             _rmtree_lp(partial_dir)
             existing = _load_valid_existing_version(final_dir, store_key, digest)

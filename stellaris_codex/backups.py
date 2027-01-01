@@ -28,7 +28,7 @@ from urllib.parse import quote
 
 from stellaris_codex import __version__
 from stellaris_codex.playsets.store import validate_slug
-from stellaris_codex.utils import atomic_write_json, atomic_write_text
+from stellaris_codex.utils import atomic_write_json, atomic_write_text, rename_with_retry
 
 logger = logging.getLogger(__name__)
 
@@ -314,7 +314,7 @@ def _finish_folder(parent: Path, base: str, name: str, partial: Path) -> tuple[s
         if final.exists():
             continue
         try:
-            partial.rename(final)
+            rename_with_retry(partial, final)
         except FileExistsError:
             continue
         except OSError:
