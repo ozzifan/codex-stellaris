@@ -382,3 +382,69 @@ def test_update_settings_keeps_other_keys(tmp_path: Path) -> None:
     backups.save_settings(data, {"backup_dir": "/x", "first_run_backup": {"path": "/y"}})
     backups.update_settings(data, lambda st: st.__setitem__("last_manual_backup", {"path": "/z"}))
     assert set(backups.load_settings(data)) == {"backup_dir", "first_run_backup", "last_manual_backup"}
+
+
+def test_recycle_playset_retries_temporary_permission_error(tmp_path: Path, monkeypatch) -> None:
+    data = _make_data_root(tmp_path)
+    bdir = data / "backups"
+    real_rename, calls = Path.rename, []
+
+    def rename(self: Path, target: Path) -> Path:
+        calls.append(self)
+        if len(calls) <= 2:
+            raise PermissionError(5, "Access is denied")
+        return real_rename(self, target)
+
+    monkeypatch.setattr(Path, "rename", rename)
+    monkeypatch.setattr("time.sleep", lambda s: None)
+
+    entry = backups.recycle_playset(
+        playsets_dir=data / "playsets", slug="main", backup_dir=bdir, name="Main", mod_count=1
+    )
+    folder = Path(entry["path"])
+    assert len(calls) == 3
+    assert (folder / "playsets" / "main.json").is_file()
+    assert not any(p.name.endswith(".partial") for p in (bdir / "recycle-bin").iterdir())
+
+
+def test_recycle_playset_permanent_permission_error_cleans_partial(tmp_path: Path, monkeypatch) -> None:
+    data = _make_data_root(tmp_path)
+    bdir = data / "backups"
+    calls: list[Path] = []
+
+    def rename(self: Path, target: Path) -> Path:
+        calls.append(self)
+        raise PermissionError(5, "Access is denied")
+
+    monkeypatch.setattr(Path, "rename", rename)
+    monkeypatch.setattr("time.sleep", lambda s: None)
+
+    with pytest.raises(PermissionError):
+        backups.recycle_playset(
+            playsets_dir=data / "playsets", slug="main", backup_dir=bdir, name="Main", mod_count=1
+        )
+    assert len(calls) == 10
+    assert (data / "playsets" / "main.json").is_file()
+    assert not any(p.name.endswith(".partial") for p in (bdir / "recycle-bin").iterdir())
+
+
+def test_recycle_playset_file_exists_not_retried_uses_suffix(tmp_path: Path, monkeypatch) -> None:
+    data = _make_data_root(tmp_path)
+    bdir = data / "backups"
+    real_rename, calls = Path.rename, []
+
+    def rename(self: Path, target: Path) -> Path:
+        calls.append((self, target))
+        if len(calls) == 1:
+            raise FileExistsError(17, "File exists")
+        return real_rename(self, target)
+
+    monkeypatch.setattr(Path, "rename", rename)
+    monkeypatch.setattr("time.sleep", lambda s: None)
+
+    entry = backups.recycle_playset(
+        playsets_dir=data / "playsets", slug="main", backup_dir=bdir, name="Main", mod_count=1
+    )
+    assert len(calls) == 2
+    assert Path(entry["path"]).name.endswith("-2")
+    assert (Path(entry["path"]) / "playsets" / "main.json").is_file()

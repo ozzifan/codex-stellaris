@@ -580,7 +580,7 @@ def test_existing_mod_tree_survives_rename_permission_error(tmp_path: Path, monk
         return real_rename(self, target)
 
     monkeypatch.setattr(Path, "rename", fail_staging_rename)
-    monkeypatch.setattr("stellaris_codex.patch.materializer.time.sleep", lambda _s: None)
+    monkeypatch.setattr("time.sleep", lambda _s: None)
 
     with pytest.raises(PermissionError):
         materialize_patch_tree(patch_dir, "p", [_file_entry("common/buildings/a.txt", "new = 2\n")])
@@ -609,7 +609,7 @@ def test_materialize_cleans_stale_old_backups_and_reports_failed_restore(
         return real_rename(self, target)
 
     monkeypatch.setattr(Path, "rename", fail_staging_and_restore)
-    monkeypatch.setattr("stellaris_codex.patch.materializer.time.sleep", lambda _s: None)
+    monkeypatch.setattr("time.sleep", lambda _s: None)
 
     with pytest.raises(RuntimeError, match=r"\.mod_tree\.old\."):
         materialize_patch_tree(patch_dir, "p", [_file_entry("common/buildings/a.txt", "new = 2\n")])

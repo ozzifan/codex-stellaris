@@ -717,9 +717,24 @@ def apply_playset(
             resolve_if_active=True,
         )
 
+        mod_dir = user_dir / "mod"
+        pre_existing_frozen = (
+            {p.name for p in mod_dir.glob("codex_frozen_*.mod")}
+            if mod_dir.is_dir()
+            else set()
+        )
         frozen_descriptor_ids = materialize_frozen_descriptors_for_playset(
             ps, user_dir, state.data_root
         )
+
+        def _cleanup_new_frozen_descriptors() -> None:
+            for mod_rel in frozen_descriptor_ids.values():
+                fname = Path(mod_rel).name
+                if fname not in pre_existing_frozen:
+                    try:
+                        (mod_dir / fname).unlink(missing_ok=True)
+                    except OSError:
+                        pass
 
         try:
             apply_result = apply_playset_to_paradox(
@@ -729,10 +744,13 @@ def apply_playset(
                 frozen_descriptor_ids=frozen_descriptor_ids,
             )
         except ParadoxRunningError as exc:
+            _cleanup_new_frozen_descriptors()
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except SchemaMismatchError as exc:
+            _cleanup_new_frozen_descriptors()
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         except FileNotFoundError as exc:
+            _cleanup_new_frozen_descriptors()
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         remember_launcher_playset(state, ps, apply_result)
 
@@ -855,7 +873,7 @@ def preview_fix_dependencies(
     if req.include_whatif and valid == state.active_slug and plan.moves:
         with state._lock:
             world_index = state.world_index
-            descriptors, _ = state.effective_descriptors_for_playset(ps)
+            descriptors = eff_descriptors
             cache_dir = state.cache_dir
             steam_items = state.steam_client.cached_items()
             game_version = state.effective_game_version()

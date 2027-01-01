@@ -24,6 +24,7 @@ from stellaris_codex.api.error_log_capture import capture_last_run_error_baselin
 from stellaris_codex.api.routers.mod_records import enforce_links_and_save
 from stellaris_codex.api.routers.playsets import materialize_frozen_descriptors_for_playset
 from stellaris_codex.frozen_mods import resolve_frozen_root, save_skipped_frozen_items
+from stellaris_codex.frozen_refs import expected_store_key_for_registry_id
 from stellaris_codex.api.schemas import (
     CampaignSavesListResponse,
     RestoreCampaignResponse,
@@ -311,6 +312,7 @@ def _restore_campaign_locked(
             lambda base: state._unique_slug(base),
             existing_binding=resolution.existing_campaign_playset_slug,
         )
+        source_ps: Playset | None = None
         if resolution.match_kind == "recorded_order":
             source_ps = (
                 by_slug.get(resolution.source_playset_slug)
@@ -327,14 +329,23 @@ def _restore_campaign_locked(
             items = _build_sav_fallback_items(resolution.target_enabled_ids, active_playset)
             triage_src_slug = prev_active_slug
 
-        has_pins = any(i.type == "mod" and i.enabled and i.frozen_ref for i in items)
-        installed_gv = state.paths.game_version
-        fin_at = _utc_now_iso() if has_pins else None
-        fin_gv = (
-            ((installed_gv.raw_version or installed_gv.version) if installed_gv else None)
-            if has_pins
-            else None
+        freezable_enabled = [
+            i
+            for i in items
+            if i.type == "mod"
+            and i.enabled
+            and i.registry_id
+            and expected_store_key_for_registry_id(i.registry_id) is not None
+        ]
+        all_freezable_pinned = bool(freezable_enabled) and all(
+            bool(i.frozen_ref) for i in freezable_enabled
         )
+        if all_freezable_pinned:
+            fin_at = source_ps.finalized_at if source_ps is not None else None
+            fin_gv = source_ps.finalized_game_version if source_ps is not None else None
+        else:
+            fin_at = None
+            fin_gv = None
 
         existing_ps = by_slug.get(target_slug)
         if existing_ps is not None and existing_ps.source == "campaign":
@@ -346,7 +357,7 @@ def _restore_campaign_locked(
             prev_active_slug = state.active_slug
             existing_ps.items = items
             existing_ps.updated_at = _utc_now_iso()
-            existing_ps.finalized = has_pins
+            existing_ps.finalized = all_freezable_pinned
             existing_ps.finalized_at = fin_at
             existing_ps.finalized_game_version = fin_gv
             try:
@@ -378,7 +389,7 @@ def _restore_campaign_locked(
                 source="campaign",
                 updated_at=_utc_now_iso(),
                 items=items,
-                finalized=has_pins,
+                finalized=all_freezable_pinned,
                 finalized_at=fin_at,
                 finalized_game_version=fin_gv,
             )
@@ -480,6 +491,7 @@ def list_campaign_saves(
     compat_version = state._compat_version()
     frozen_root = resolve_frozen_root(state.data_root)[0]
 
+    effective_cache: dict[str, tuple[dict[str, Any], list[str]]] = {}
     campaigns: list[dict[str, Any]] = []
     for meta in metas:
         res = resolve_campaign_match(
@@ -490,6 +502,7 @@ def list_campaign_saves(
             state.descriptor_map,
             compat_version=compat_version,
             frozen_root=frozen_root,
+            effective_cache=effective_cache,
         )
         campaigns.append(
             {

@@ -855,6 +855,7 @@ def resolve_campaign_match(
     *,
     compat_version: str | None = None,
     frozen_root: Path | None = None,
+    effective_cache: dict[str, tuple[dict[str, ModDescriptor], list[str]]] | None = None,
 ) -> CampaignResolution:
     """Resolve a save campaign against recorded state, existing playsets, and descriptors."""
     by_slug = {ps.slug: ps for ps in playsets}
@@ -864,11 +865,16 @@ def resolve_campaign_match(
     def _effective_for_playset(ps: Playset | None) -> tuple[dict[str, ModDescriptor], list[str]]:
         if frozen_root is None or ps is None:
             return descriptors, []
+        if effective_cache is not None and ps.slug in effective_cache:
+            return effective_cache[ps.slug]
         from stellaris_codex.frozen_mods import resolve_descriptors_for_playset
 
-        return resolve_descriptors_for_playset(
+        resolved = resolve_descriptors_for_playset(
             ps, descriptors, frozen_root, compat_version=compat_version
         )
+        if effective_cache is not None:
+            effective_cache[ps.slug] = resolved
+        return resolved
 
     record = records_data.campaigns.get(meta.campaign_dir)
     existing_binding = record.campaign_playset_slug if record is not None else None
@@ -878,6 +884,7 @@ def resolve_campaign_match(
             existing_binding
             and existing_binding in by_slug
             and by_slug[existing_binding].source == "campaign"
+            and not by_slug[existing_binding].finalized
         ):
             return by_slug[existing_binding].name
         return f"{meta.empire_name.strip() or meta.campaign_dir} (campaign)"

@@ -19,7 +19,7 @@ from stellaris_codex.playsets.paradox_sync import (
     get_paradox_process_status,
 )
 from stellaris_codex.playsets.store import PlaysetStore, validate_slug
-from stellaris_codex.utils import atomic_write_text as _atomic_write_text
+from stellaris_codex.utils import atomic_write_text as _atomic_write_text, rename_with_retry
 
 
 class UnmanagedModError(RuntimeError):
@@ -133,7 +133,7 @@ def deploy_patch(
         shutil.rmtree(staging_dir)
     if old_dir.exists():
         if not target_dir.exists() and (old_dir / ".codex_managed").is_file():
-            old_dir.rename(target_dir)
+            rename_with_retry(old_dir, target_dir)
         else:
             shutil.rmtree(old_dir)
 
@@ -166,12 +166,12 @@ def deploy_patch(
     # Windows-safe 3-step directory swap.
     try:
         if had_target:
-            target_dir.rename(old_dir)
+            rename_with_retry(target_dir, old_dir)
         try:
-            staging_dir.rename(target_dir)
+            rename_with_retry(staging_dir, target_dir)
         except Exception:
             if had_target and old_dir.exists() and not target_dir.exists():
-                old_dir.rename(target_dir)
+                rename_with_retry(old_dir, target_dir)
             raise
         if had_target and old_dir.exists():
             shutil.rmtree(old_dir)

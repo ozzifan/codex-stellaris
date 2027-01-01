@@ -5,7 +5,6 @@ from __future__ import annotations
 import ntpath
 import re
 import shutil
-import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -16,6 +15,7 @@ from stellaris_codex.index.rules import (
     TRUNCATION_ADVICE as TRUNCATION_BLOCK_REASON,
     is_truncation_folder,
 )
+from stellaris_codex.utils import rename_with_retry as _rename_with_retry
 
 _AT_VAR_RE = re.compile(r"@[A-Za-z0-9_]+")
 _TOP_VAR_DEF_RE = re.compile(r"^(@[A-Za-z0-9_]+)\s*=\s*(.+?)\s*$")
@@ -530,18 +530,6 @@ def validate_patch_entry(entry: PatchEntry, slug: str) -> str:
     if entry.content_kind == "binary" and entry.blob_path:
         _validate_safe_relpath(entry.blob_path)
     return relpath
-
-
-def _rename_with_retry(src: Path, dst: Path) -> None:
-    """Rename, waiting up to about two seconds while another program (often antivirus) has a file open."""
-    for attempt in range(10):
-        try:
-            src.rename(dst)
-            return
-        except PermissionError:
-            if attempt == 9:
-                raise
-            time.sleep(0.05 * (attempt + 1))
 
 
 def _shared_path_error(relpath: str) -> FilenameSelectionError:

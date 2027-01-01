@@ -251,6 +251,9 @@ def test_cli_check_and_validate_stay_synchronous(tmp_path: Path, monkeypatch, ca
         def get_active_playset(self):
             return SimpleNamespace(name="Test", slug="test")
 
+        def effective_descriptors_for_playset(self, _ps):
+            return self.descriptor_map, []
+
         def load_acyclic_links_safe(self):
             return {"mod/b.mod": ("mod/a.mod",)}, ["sample link warning"]
 
