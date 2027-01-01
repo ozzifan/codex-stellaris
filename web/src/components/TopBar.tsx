@@ -7,6 +7,7 @@ import {
   Download,
   History,
   Loader2,
+  Lock,
   Play,
   Plus,
   Power,
@@ -14,18 +15,21 @@ import {
   RotateCw,
   ShieldAlert,
   Trash2,
+  Unlock,
   Upload,
 } from "lucide-react";
 import { api, ApiError } from "../api/client";
 import type {
+  FinalizeDryRunResponse,
   ParadoxStatus,
+  PlaysetDetail,
   PlaysetSummary,
   StatusResponse,
   VersionInfoResponse,
 } from "../api/types";
 import type { UiMode } from "../App";
 import { conflictCounts } from "../utils/conflictCounts";
-import { BackupsModal } from "./BackupsModal";
+import { BackupsModal, formatBytes } from "./BackupsModal";
 import { ModalShell } from "./ModalShell";
 
 const PARADOX_IDLE: ParadoxStatus = {
@@ -39,6 +43,7 @@ interface TopBarProps {
   paradoxStatus?: ParadoxStatus;
   playsets: PlaysetSummary[];
   activeSlug: string | null;
+  activePlayset?: PlaysetDetail | null;
   busyAction: string | null;
   uiMode?: UiMode | null;
   modeChromeReady?: boolean;
@@ -51,6 +56,9 @@ interface TopBarProps {
   onReindex: (full: boolean) => Promise<void>;
   onApplyToParadox: (slug: string) => Promise<void>;
   onLaunch: (mode: "steam" | "direct") => Promise<void>;
+  onFinalizePlayset?: (slug: string) => Promise<void>;
+  onUnfinalizePlayset?: (slug: string) => Promise<void>;
+  onFrozenModsChanged?: () => void;
   onOpenResume?: () => void;
   onSetTargetVersion?: (targetVersion: string | null) => Promise<void>;
   onApplyUpdate?: () => Promise<void>;
@@ -63,6 +71,7 @@ export function TopBar({
   paradoxStatus = PARADOX_IDLE,
   playsets,
   activeSlug,
+  activePlayset = null,
   busyAction,
   uiMode,
   modeChromeReady,
@@ -74,6 +83,9 @@ export function TopBar({
   onReindex,
   onApplyToParadox,
   onLaunch,
+  onFinalizePlayset,
+  onUnfinalizePlayset,
+  onFrozenModsChanged,
   onOpenResume,
   onSetTargetVersion,
   onApplyUpdate,
@@ -92,6 +104,11 @@ export function TopBar({
   const [versionMenuOpen, setVersionMenuOpen] = useState(false);
   const [powerMenuOpen, setPowerMenuOpen] = useState(false);
   const [backupsOpen, setBackupsOpen] = useState(false);
+  const [finalizeDialogOpen, setFinalizeDialogOpen] = useState(false);
+  const [unfinalizeDialogOpen, setUnfinalizeDialogOpen] = useState(false);
+  const [finalizePreview, setFinalizePreview] = useState<FinalizeDryRunResponse | null>(null);
+  const [finalizePreviewLoading, setFinalizePreviewLoading] = useState(false);
+  const [finalizePreviewError, setFinalizePreviewError] = useState<string | null>(null);
   const [customVersionInput, setCustomVersionInput] = useState("");
   const [versionInfo, setVersionInfo] = useState<VersionInfoResponse | null>(null);
   const [versionLoading, setVersionLoading] = useState(false);
@@ -187,6 +204,42 @@ export function TopBar({
 
   const applyDisabled =
     !activeSlug || paradoxStatus.blocked_apply || busyAction !== null;
+
+  const isFinalized = activePlayset?.finalized === true;
+  const finalizedTooltip = [
+    activePlayset?.finalized_at ? `Finalized at ${activePlayset.finalized_at}` : "Finalized playset",
+    activePlayset?.finalized_game_version
+      ? `Stellaris ${activePlayset.finalized_game_version}`
+      : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
+  useEffect(() => {
+    if (!finalizeDialogOpen || !activeSlug) return;
+    let cancelled = false;
+    setFinalizePreview(null);
+    setFinalizePreviewError(null);
+    setFinalizePreviewLoading(true);
+    void api
+      .previewFinalizePlayset(activeSlug)
+      .then((res) => {
+        if (!cancelled) setFinalizePreview(res);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setFinalizePreviewError(
+            err instanceof ApiError ? err.detail : "Could not preview finalize changes.",
+          );
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setFinalizePreviewLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [finalizeDialogOpen, activeSlug]);
 
   const { unreviewed: unreviewedConflicts, title: conflictsTitle } = conflictCounts(status);
 
@@ -402,6 +455,33 @@ export function TopBar({
             >
               <Trash2 className="h-3.5 w-3.5" />
             </button>
+
+            {activeSlug && (onFinalizePlayset || onUnfinalizePlayset) && (
+              isFinalized ? (
+                <button
+                  type="button"
+                  title={finalizedTooltip}
+                  disabled={busyAction !== null || !onUnfinalizePlayset}
+                  onClick={() => setUnfinalizeDialogOpen(true)}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-full border border-emerald-500/45 bg-emerald-500/15 px-2.5 text-xs font-semibold text-emerald-300 transition hover:bg-emerald-500/25 disabled:opacity-50"
+                >
+                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                  <Lock className="h-3 w-3" />
+                  Finalized
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  title="Snapshot enabled Workshop mods and Codex patches and lock this playset"
+                  disabled={busyAction !== null || !onFinalizePlayset}
+                  onClick={() => setFinalizeDialogOpen(true)}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-full border border-amber-500/40 bg-slate-900 px-2.5 text-xs font-medium text-amber-200 transition hover:border-amber-400/70 hover:bg-amber-500/15 disabled:opacity-50"
+                >
+                  <Unlock className="h-3 w-3" />
+                  Finalize
+                </button>
+              )
+            )}
           </div>
         </div>
 
@@ -829,6 +909,40 @@ export function TopBar({
         </div>
       )}
 
+      {/* Game version drift warning banner */}
+      {status?.game_version_drift_warning && (
+        <div
+          role="alert"
+          className="border-t border-amber-500/40 bg-amber-950/40 px-4 py-1.5 text-xs text-amber-200"
+        >
+          <div className="mx-auto flex max-w-[1600px] flex-wrap items-center gap-2">
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+            <span>
+              {status.game_version_drift_warning}{" "}
+              <span className="text-amber-300/90">
+                To roll back: Steam → Library → Right-click Stellaris → Properties → Betas.
+              </span>
+            </span>
+          </div>
+        </div>
+      )}
+
+      {/* Frozen snapshot warnings banner */}
+      {status?.frozen_snapshot_warnings && status.frozen_snapshot_warnings.length > 0 && (
+        <div
+          role="alert"
+          className="border-t border-rose-500/40 bg-rose-950/40 px-4 py-1.5 text-xs text-rose-200"
+        >
+          <div className="mx-auto flex max-w-[1600px] items-start gap-2">
+            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-400" />
+            <span>
+              <strong>Frozen snapshot warning:</strong>{" "}
+              {status.frozen_snapshot_warnings.join(" ")}
+            </span>
+          </div>
+        </div>
+      )}
+
       {/* Create / Clone Playset Dialog */}
       {showCreateDialog && (
         <ModalShell
@@ -879,12 +993,154 @@ export function TopBar({
           </form>
         </ModalShell>
       )}
+      {/* Finalize Playset Confirmation Dialog */}
+      {finalizeDialogOpen && activeSlug && (
+        <ModalShell
+          ariaLabel="Finalize Playset"
+          onClose={() => setFinalizeDialogOpen(false)}
+          closeDisabled={busyAction === "finalize"}
+          backdropClassName="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm"
+          panelClassName="w-full max-w-md rounded-xl border border-slate-700 bg-slate-900 p-5 shadow-2xl"
+        >
+          <h2 className="text-sm font-semibold text-slate-100">
+            Finalize &ldquo;{activePlayset?.name ?? activeSlug}&rdquo;?
+          </h2>
+          <p className="mt-1 text-xs text-slate-400">
+            Freezes enabled Workshop mods and Codex patches in the deduplicated frozen store and locks this playset against accidental edits.
+          </p>
+
+          <div className="mt-3 space-y-2 rounded-lg border border-slate-800 bg-slate-950/60 p-3 text-xs">
+            {finalizePreviewLoading ? (
+              <div className="flex items-center gap-2 text-slate-400">
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-cyan-400" />
+                <span>Checking enabled mods and patches…</span>
+              </div>
+            ) : finalizePreviewError ? (
+              <p role="alert" className="text-rose-300">
+                {finalizePreviewError}
+              </p>
+            ) : finalizePreview ? (
+              <>
+                <div className="flex justify-between gap-2 text-slate-200">
+                  <span>{finalizePreview.mods_to_freeze} mods and patches to freeze</span>
+                  <span className="font-mono text-slate-400">
+                    ~{formatBytes(finalizePreview.estimated_bytes)}
+                  </span>
+                </div>
+                <div className="text-slate-400">
+                  {finalizePreview.already_frozen} already pinned
+                </div>
+                <div className="text-slate-400">
+                  Installed game version:{" "}
+                  <span className="font-mono text-slate-200">
+                    {status?.installed_game_version?.raw_version ??
+                      status?.installed_game_version?.version ??
+                      status?.game_version?.raw_version ??
+                      status?.game_version?.version ??
+                      "Unknown"}
+                  </span>
+                </div>
+                {finalizePreview.missing_mods.length > 0 && (
+                  <div
+                    role="alert"
+                    className="mt-2 space-y-1 rounded border border-rose-500/40 bg-rose-950/40 p-2 text-rose-200"
+                  >
+                    <p className="font-semibold">
+                      Cannot finalize — missing mod(s) or snapshot(s):
+                    </p>
+                    <ul className="list-disc pl-4 text-[11px]">
+                      {finalizePreview.missing_mods.map((m) => (
+                        <li key={m.registry_id}>
+                          <span className="font-medium">{m.name}</span>: {m.reason}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </>
+            ) : null}
+          </div>
+
+          <div className="mt-4 flex justify-end gap-2">
+            <button
+              type="button"
+              disabled={busyAction === "finalize"}
+              onClick={() => setFinalizeDialogOpen(false)}
+              className="rounded-md border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs text-slate-300 hover:bg-slate-700 disabled:opacity-50"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={
+                finalizePreviewLoading ||
+                Boolean(finalizePreviewError) ||
+                !finalizePreview ||
+                finalizePreview.missing_mods.length > 0 ||
+                busyAction !== null
+              }
+              onClick={() => {
+                if (!onFinalizePlayset) return;
+                void onFinalizePlayset(activeSlug).finally(() => {
+                  setFinalizeDialogOpen(false);
+                });
+              }}
+              className="rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+            >
+              {busyAction === "finalize" ? "Finalizing…" : "Finalize Playset"}
+            </button>
+          </div>
+        </ModalShell>
+      )}
+
+      {/* Un-finalize Playset Confirmation Dialog */}
+      {unfinalizeDialogOpen && activeSlug && (
+        <ModalShell
+          ariaLabel="Un-finalize Playset"
+          onClose={() => setUnfinalizeDialogOpen(false)}
+          closeDisabled={busyAction === "finalize"}
+          backdropClassName="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm"
+          panelClassName="w-full max-w-md rounded-xl border border-slate-700 bg-slate-900 p-5 shadow-2xl"
+        >
+          <h2 className="text-sm font-semibold text-slate-100">
+            Un-finalize &ldquo;{activePlayset?.name ?? activeSlug}&rdquo;?
+          </h2>
+          <p className="mt-2 text-xs text-slate-300">
+            Unlocks editing for this playset (reordering, enabling/disabling, adding/removing mods, and changing frozen version pins). All existing frozen pins and snapshots stay intact.
+          </p>
+          <div className="mt-4 flex justify-end gap-2">
+            <button
+              type="button"
+              disabled={busyAction === "finalize"}
+              onClick={() => setUnfinalizeDialogOpen(false)}
+              className="rounded-md border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs text-slate-300 hover:bg-slate-700 disabled:opacity-50"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={busyAction !== null}
+              onClick={() => {
+                if (!onUnfinalizePlayset) return;
+                void onUnfinalizePlayset(activeSlug).finally(() => {
+                  setUnfinalizeDialogOpen(false);
+                });
+              }}
+              className="rounded-md bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-500 disabled:opacity-50"
+            >
+              Un-finalize
+            </button>
+          </div>
+        </ModalShell>
+      )}
+
       {/* Portalled: the header's backdrop blur would otherwise pin a fixed overlay to the header. */}
       {backupsOpen &&
         createPortal(
           <BackupsModal
             onClose={() => setBackupsOpen(false)}
             indexing={status?.indexing?.state === "indexing"}
+            onFrozenModsChanged={onFrozenModsChanged}
           />,
           document.body,
         )}

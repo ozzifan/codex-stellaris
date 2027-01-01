@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { api } from "../api/client";
-import type { BackupsResponse } from "../api/types";
+import { api, ApiError } from "../api/client";
+import type { BackupsResponse, FrozenModsListResponse } from "../api/types";
 import { BackupsModal, formatBytes } from "../components/BackupsModal";
 
 vi.mock("../api/client", () => {
@@ -22,6 +22,10 @@ vi.mock("../api/client", () => {
       deleteRecycleBinEntry: vi.fn(),
       emptyRecycleBin: vi.fn(),
       deleteVanillaSnapshot: vi.fn(),
+      getFrozenMods: vi.fn(),
+      setFrozenModsLocation: vi.fn(),
+      openFrozenModsFolder: vi.fn(),
+      deleteFrozenMod: vi.fn(),
     },
   };
 });
@@ -74,8 +78,61 @@ function payload(overrides: Partial<BackupsResponse> = {}): BackupsResponse {
   };
 }
 
+function frozenPayload(overrides: Partial<FrozenModsListResponse> = {}): FrozenModsListResponse {
+  return {
+    location: "C:\\Data\\frozen_mods",
+    default_location: "C:\\Data\\frozen_mods",
+    is_custom: false,
+    notice: null,
+    total_uncompressed_bytes: 20 * 1024 * 1024,
+    total_unique_bytes: 12 * 1024 * 1024,
+    blocked_apply: false,
+    references_error: null,
+    versions: [
+      {
+        store_key: "12345",
+        kind: "workshop",
+        digest: "abcdef012345",
+        frozen_ref: "12345/abcdef012345",
+        mod_name: "Alpha Workshop Mod",
+        mod_version: "1.2.3",
+        supported_version: "3.14.*",
+        captured_at: "2027-01-01T00:00:00Z",
+        is_archive: false,
+        archive_name: null,
+        file_count: 10,
+        total_bytes: 10 * 1024 * 1024,
+        unique_bytes: 6 * 1024 * 1024,
+        snapshot_dir: "C:\\Data\\frozen_mods\\12345\\abcdef012345",
+        exists_on_disk: true,
+        references: ["playset:main"],
+      },
+      {
+        store_key: "patch_fix",
+        kind: "patch",
+        digest: "112233445566",
+        frozen_ref: "patch_fix/112233445566",
+        mod_name: "My Fix Patch",
+        mod_version: "1.0.0",
+        supported_version: "3.14.*",
+        captured_at: "2027-01-01T01:00:00Z",
+        is_archive: false,
+        archive_name: null,
+        file_count: 2,
+        total_bytes: 10 * 1024 * 1024,
+        unique_bytes: 6 * 1024 * 1024,
+        snapshot_dir: "C:\\Data\\frozen_mods\\patch_fix\\112233445566",
+        exists_on_disk: true,
+        references: [],
+      },
+    ],
+    ...overrides,
+  };
+}
+
 beforeEach(() => {
   mocked.getBackups.mockResolvedValue(payload());
+  mocked.getFrozenMods.mockResolvedValue(frozenPayload());
 });
 
 afterEach(() => {
@@ -451,5 +508,84 @@ describe("formatBytes", () => {
     expect(formatBytes(512)).toBe("512 B");
     expect(formatBytes(22 * 1024)).toBe("22 KB");
     expect(formatBytes(1.5 * 1024 * 1024)).toBe("1.5 MB");
+  });
+});
+
+describe("BackupsModal Frozen Mods tab", () => {
+  it("renders disk usage, hard-link warning, notice banner, and reference-gated delete buttons", async () => {
+    const onFrozenModsChanged = vi.fn();
+    mocked.getFrozenMods.mockResolvedValue(
+      frozenPayload({ notice: "Custom frozen folder unavailable; using default." }),
+    );
+    mocked.deleteFrozenMod.mockResolvedValue({ deleted: "patch_fix/112233445566" });
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+
+    render(<BackupsModal onClose={() => {}} onFrozenModsChanged={onFrozenModsChanged} />);
+    await screen.findByText("First run");
+    fireEvent.click(screen.getByRole("tab", { name: "Frozen Mods" }));
+
+    expect(await screen.findByText("Alpha Workshop Mod")).toBeInTheDocument();
+    expect(screen.getByText(/Unique disk usage:/i)).toHaveTextContent("12 MB");
+    expect(screen.getByText(/Uncompressed total:/i)).toHaveTextContent("20 MB");
+    expect(
+      screen.getByText(/Editing a frozen file in place affects all hard-linked snapshots/i),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("Custom frozen folder unavailable; using default."),
+    ).toBeInTheDocument();
+
+    const refDelete = screen.getByRole("button", {
+      name: "Delete frozen snapshot Alpha Workshop Mod abcdef012345",
+    });
+    const freeDelete = screen.getByRole("button", {
+      name: "Delete frozen snapshot My Fix Patch 112233445566",
+    });
+    expect(refDelete).toBeDisabled();
+    expect(freeDelete).not.toBeDisabled();
+
+    // Location input and Save disabled while snapshots exist
+    expect(screen.getByLabelText("Frozen mods folder")).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+
+    fireEvent.click(freeDelete);
+    await waitFor(() =>
+      expect(mocked.deleteFrozenMod).toHaveBeenCalledWith("patch_fix", "112233445566"),
+    );
+    expect(onFrozenModsChanged).toHaveBeenCalledTimes(1);
+  });
+
+  it("disables Delete when blocked_apply, readOnly, or references_error is set", async () => {
+    mocked.getBackups.mockResolvedValue(payload({ read_only: true }));
+    mocked.getFrozenMods.mockResolvedValue(
+      frozenPayload({ blocked_apply: true, references_error: "SQLite locked" }),
+    );
+    render(<BackupsModal onClose={() => {}} />);
+    await screen.findByText("First run");
+    fireEvent.click(screen.getByRole("tab", { name: "Frozen Mods" }));
+
+    expect(await screen.findByText(/Could not verify snapshot references/i)).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Delete frozen snapshot My Fix Patch 112233445566" }),
+    ).toBeDisabled();
+    expect(screen.getByLabelText("Frozen mods folder")).toBeDisabled();
+  });
+
+  it("handles 409 error when changing non-empty frozen mods location", async () => {
+    mocked.getFrozenMods.mockResolvedValue(frozenPayload({ versions: [] }));
+    mocked.setFrozenModsLocation.mockRejectedValue(
+      new (ApiError as unknown as new (detail: string) => Error)(
+        "Cannot change the frozen mods folder while it contains snapshots.",
+      ),
+    );
+    render(<BackupsModal onClose={() => {}} />);
+    await screen.findByText("First run");
+    fireEvent.click(screen.getByRole("tab", { name: "Frozen Mods" }));
+
+    const input = await screen.findByLabelText("Frozen mods folder");
+    fireEvent.change(input, { target: { value: "D:\\NewFrozen" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Cannot change the frozen mods folder while it contains snapshots.",
+    );
   });
 });

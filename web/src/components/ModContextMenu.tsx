@@ -63,6 +63,7 @@ export interface ModContextMenuProps {
   targetSepTitle: string | null;
   busyAction: string | null;
   blockedApply: boolean;
+  finalized?: boolean;
   canSyncWorkshop: boolean;
   canViewConflicts: boolean;
   hideViewConflicts?: boolean;
@@ -101,6 +102,7 @@ export function ModContextMenu({
   targetSepTitle,
   busyAction,
   blockedApply,
+  finalized = false,
   canSyncWorkshop,
   canViewConflicts,
   hideViewConflicts = false,
@@ -262,10 +264,11 @@ export function ModContextMenu({
   }, []);
 
   const workshopId = resolveSteamWorkshopId(registryId, mod);
+  const lockedTitle = finalized ? "Un-finalize playset to edit" : undefined;
   const syncDisabled = !canSyncWorkshop || busyAction !== null || blockedApply;
   const viewConflictsDisabled = !mod || !canViewConflicts;
-  const moveTopDisabled = index <= 0;
-  const moveBottomDisabled = index >= itemsLength - 1;
+  const moveTopDisabled = finalized || index <= 0;
+  const moveBottomDisabled = finalized || index >= itemsLength - 1;
 
   const menuContent = (
     <div
@@ -375,12 +378,16 @@ export function ModContextMenu({
         <button
           type="button"
           role="menuitem"
+          disabled={finalized}
+          aria-disabled={finalized}
+          title={lockedTitle}
           onClick={() => {
+            if (finalized) return;
             onClose();
             onToggleEnabled();
             restoreFocus();
           }}
-          className={ITEM_CLASS}
+          className={finalized ? DISABLED_CLASS : ITEM_CLASS}
         >
           <Power className="h-3.5 w-3.5 shrink-0 text-slate-400" />
           <span>{enabled ? "Disable Mod" : "Enable Mod"}</span>
@@ -454,6 +461,7 @@ export function ModContextMenu({
           role="menuitem"
           disabled={moveTopDisabled}
           aria-disabled={moveTopDisabled}
+          title={lockedTitle}
           onClick={() => {
             if (moveTopDisabled) return;
             onClose();
@@ -471,6 +479,7 @@ export function ModContextMenu({
           role="menuitem"
           disabled={moveBottomDisabled}
           aria-disabled={moveBottomDisabled}
+          title={lockedTitle}
           onClick={() => {
             if (moveBottomDisabled) return;
             onClose();
@@ -487,12 +496,16 @@ export function ModContextMenu({
           <button
             type="button"
             role="menuitem"
+            disabled={finalized}
+            aria-disabled={finalized}
+            title={lockedTitle}
             onClick={() => {
+              if (finalized) return;
               onClose();
               onSendToTargetSection();
               restoreFocus();
             }}
-            className={ITEM_CLASS}
+            className={finalized ? DISABLED_CLASS : ITEM_CLASS}
           >
             <FolderSymlink className="h-3.5 w-3.5 shrink-0 text-cyan-400" />
             <span className="truncate">{`Send to "${targetSepTitle}"`}</span>
@@ -503,11 +516,15 @@ export function ModContextMenu({
           <button
             type="button"
             role="menuitem"
+            disabled={finalized}
+            aria-disabled={finalized}
+            title={lockedTitle}
             onClick={() => {
+              if (finalized) return;
               onClose();
               onPickSection();
             }}
-            className={ITEM_CLASS}
+            className={finalized ? DISABLED_CLASS : ITEM_CLASS}
           >
             <FolderSymlink className="h-3.5 w-3.5 shrink-0 text-slate-400" />
             <span>Move to Section…</span>
@@ -519,11 +536,15 @@ export function ModContextMenu({
         <button
           type="button"
           role="menuitem"
+          disabled={finalized}
+          aria-disabled={finalized}
+          title={lockedTitle}
           onClick={() => {
+            if (finalized) return;
             onClose();
             onRemoveFromPlayset();
           }}
-          className={DANGER_CLASS}
+          className={finalized ? DISABLED_CLASS : DANGER_CLASS}
         >
           <Trash2 className="h-3.5 w-3.5 shrink-0" />
           <span>Remove from Playset</span>

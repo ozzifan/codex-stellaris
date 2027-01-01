@@ -301,4 +301,63 @@ describe("api client error handling (M7)", () => {
       }),
     );
   });
+
+  it("calls all 7 frozen-mods and finalize endpoints with proper encoding and dry_run query", async () => {
+    const fetchMock = vi.fn().mockImplementation(() =>
+      Promise.resolve(
+        new Response(JSON.stringify({}), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      ),
+    );
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    await api.getFrozenMods();
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      "/api/frozen-mods",
+      expect.objectContaining({
+        headers: expect.objectContaining({ "X-Codex-Request": "1" }),
+      }),
+    );
+
+    await api.setFrozenModsLocation("D:\\Frozen");
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      "/api/frozen-mods/location",
+      expect.objectContaining({
+        method: "PUT",
+        body: JSON.stringify({ path: "D:\\Frozen" }),
+      }),
+    );
+
+    await api.openFrozenModsFolder();
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      "/api/frozen-mods/open",
+      expect.objectContaining({ method: "POST" }),
+    );
+
+    await api.deleteFrozenMod("patch_my mod", "abc/def");
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      "/api/frozen-mods/patch_my%20mod/abc%2Fdef",
+      expect.objectContaining({ method: "DELETE" }),
+    );
+
+    await api.previewFinalizePlayset("main playset");
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      "/api/playsets/main%20playset/finalize?dry_run=true",
+      expect.objectContaining({ method: "POST" }),
+    );
+
+    await api.finalizePlayset("main playset");
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      "/api/playsets/main%20playset/finalize",
+      expect.objectContaining({ method: "POST" }),
+    );
+
+    await api.unfinalizePlayset("main playset");
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      "/api/playsets/main%20playset/unfinalize",
+      expect.objectContaining({ method: "POST" }),
+    );
+  });
 });

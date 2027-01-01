@@ -109,6 +109,14 @@ vi.mock("../api/client", () => {
       listCampaignSaves: vi.fn(),
       restoreCampaignSave: vi.fn(),
       resumeCampaignSave: vi.fn(),
+      launchStellaris: vi.fn(),
+      getFrozenMods: vi.fn(),
+      setFrozenModsLocation: vi.fn(),
+      openFrozenModsFolder: vi.fn(),
+      deleteFrozenMod: vi.fn(),
+      previewFinalizePlayset: vi.fn(),
+      finalizePlayset: vi.fn(),
+      unfinalizePlayset: vi.fn(),
     },
   };
 });
@@ -336,6 +344,17 @@ describe("App smoke tests", () => {
     vi.mocked(api.listCampaignSaves).mockResolvedValue({
       campaigns: [],
       warnings: [],
+    });
+    vi.mocked(api.getFrozenMods).mockResolvedValue({
+      location: "/data/frozen_mods",
+      default_location: "/data/frozen_mods",
+      is_custom: false,
+      notice: null,
+      total_uncompressed_bytes: 0,
+      total_unique_bytes: 0,
+      versions: [],
+      blocked_apply: false,
+      references_error: null,
     });
   });
 
@@ -2633,6 +2652,17 @@ describe("Simple/Advanced UI mode", () => {
       campaigns: [],
       warnings: [],
     });
+    vi.mocked(api.getFrozenMods).mockResolvedValue({
+      location: "/data/frozen_mods",
+      default_location: "/data/frozen_mods",
+      is_custom: false,
+      notice: null,
+      total_uncompressed_bytes: 0,
+      total_unique_bytes: 0,
+      versions: [],
+      blocked_apply: false,
+      references_error: null,
+    });
   });
 
   afterEach(() => {
@@ -4551,6 +4581,66 @@ describe("Simple/Advanced UI mode", () => {
       ).toBeInTheDocument();
       expect(powerBtn4).not.toBeDisabled();
       r4.unmount();
+    });
+  });
+
+  describe("Q4a finalize, launch guard, and frozen_ref preservation", () => {
+    it("surfaces Steam launch 409 error toast verbatim", async () => {
+      vi.mocked(api.launchStellaris).mockRejectedValueOnce(
+        new ApiError(409, "Open the Paradox launcher once, close it, then Apply again."),
+      );
+      render(<App />);
+      await screen.findByText("Alpha Mod");
+      fireEvent.click(screen.getByRole("button", { name: "Launch Stellaris" }));
+      fireEvent.click(await screen.findByRole("button", { name: /Launch via Steam/i }));
+      expect(
+        await screen.findByText("Open the Paradox launcher once, close it, then Apply again."),
+      ).toBeInTheDocument();
+    });
+
+    it("finalizes active playset and skips listPlaysets refresh while indexing", async () => {
+      vi.mocked(api.previewFinalizePlayset).mockResolvedValueOnce({
+        mods_to_freeze: 1,
+        already_frozen: 0,
+        estimated_bytes: 4096,
+        missing_mods: [],
+      });
+      vi.mocked(api.finalizePlayset).mockResolvedValueOnce({
+        ...SAMPLE_PLAYSET,
+        finalized: true,
+        finalized_at: "2027-01-01T00:00:00Z",
+        finalized_game_version: "4.6.2",
+        reused_count: 0,
+        frozen_count: 1,
+        hardlinked_files: 0,
+        copied_files: 2,
+      });
+      vi.mocked(api.getStatus).mockResolvedValue(
+        makeStatus({
+          indexing: {
+            state: "indexing",
+            phase: "mods",
+            completed_layers: 0,
+            total_layers: 1,
+            current_layer_name: "mod",
+            elapsed_ms: 10,
+            error: null,
+          },
+        }),
+      );
+      // Initial mount needs ready status so MainApp mounts
+      vi.mocked(api.getStatus).mockResolvedValueOnce(makeStatus());
+
+      render(<App />);
+      await screen.findByText("Alpha Mod");
+      const listCallsBefore = vi.mocked(api.listPlaysets).mock.calls.length;
+
+      fireEvent.click(screen.getByRole("button", { name: "Finalize" }));
+      await screen.findByText("1 mods and patches to freeze");
+      fireEvent.click(screen.getByRole("button", { name: "Finalize Playset" }));
+
+      expect(await screen.findByRole("button", { name: "Finalized" })).toBeInTheDocument();
+      expect(api.listPlaysets).toHaveBeenCalledTimes(listCallsBefore);
     });
   });
 });

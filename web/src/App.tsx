@@ -19,6 +19,7 @@ import type {
   BaselineReport,
   ConflictRecordDto,
   DisableModResult,
+  FrozenModVersionDto,
   LauncherPlaysetMatch,
   ModRecordDto,
   ModRecordsResponse,
@@ -359,6 +360,9 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
   const lastWarnedRecordsKeyRef = useRef<string>("");
   const [modSuggestions, setModSuggestions] = useState<Record<string, ModSuggestionsBundleDto>>({});
   const suggestionsReqSeqRef = useRef(0);
+  const [frozenVersions, setFrozenVersions] = useState<FrozenModVersionDto[]>([]);
+  const [frozenModsLoaded, setFrozenModsLoaded] = useState(false);
+  const frozenModsReqSeqRef = useRef(0);
   const lastReadyEpochRef = useRef(readyEpoch);
   const [syncReindexEpoch, setSyncReindexEpoch] = useState(0);
   const [patches, setPatches] = useState<PatchSummary[]>([]);
@@ -700,18 +704,46 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
     return { ok: true, autoDisabledPatches: [] };
   }, [refreshAll]);
 
+  const fetchFrozenMods = useCallback(async () => {
+    const seq = ++frozenModsReqSeqRef.current;
+    try {
+      const res = await api.getFrozenMods();
+      if (seq === frozenModsReqSeqRef.current) {
+        setFrozenVersions(res.versions);
+        setFrozenModsLoaded(true);
+      }
+    } catch {
+      // Leave frozenModsLoaded as-is so "Snapshot missing" does not flash on error.
+    }
+  }, []);
+
+  const frozenVersionsByKey = useMemo(() => {
+    const map = new Map<string, FrozenModVersionDto[]>();
+    for (const v of frozenVersions) {
+      const existing = map.get(v.store_key);
+      if (existing) {
+        existing.push(v);
+      } else {
+        map.set(v.store_key, [v]);
+      }
+    }
+    return map;
+  }, [frozenVersions]);
+
   useEffect(() => {
     void refreshAll();
     void fetchModSuggestions();
-  }, [refreshAll, fetchModSuggestions]);
+    void fetchFrozenMods();
+  }, [refreshAll, fetchModSuggestions, fetchFrozenMods]);
 
   useEffect(() => {
     if (readyEpoch > lastReadyEpochRef.current) {
       lastReadyEpochRef.current = readyEpoch;
       void refreshAll();
       void fetchModSuggestions();
+      void fetchFrozenMods();
     }
-  }, [readyEpoch, refreshAll, fetchModSuggestions]);
+  }, [readyEpoch, refreshAll, fetchModSuggestions, fetchFrozenMods]);
 
   useEffect(() => {
     const sync = status?.last_workshop_sync;
@@ -899,6 +931,7 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
       if (res && res.indexing?.state !== "indexing") {
         await refreshAll();
         void fetchModSuggestions();
+        void fetchFrozenMods();
         setSyncReindexEpoch((n) => n + 1);
         showToast("ok", "WorldIndex refreshed.");
       }
@@ -969,6 +1002,60 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
       showToast("ok", `Launched Stellaris (${mode}).`);
     } catch (err) {
       showToast("err", err instanceof ApiError ? err.detail : "Launch failed.");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleFinalizePlayset = async (slug: string) => {
+    setBusyAction("finalize");
+    try {
+      const res = await api.finalizePlayset(slug);
+      activePlaysetRef.current = res;
+      setActivePlayset(res);
+      let nextStatus: StatusResponse | null = null;
+      try {
+        nextStatus = await api.getStatus();
+        setStatus(nextStatus);
+      } catch {
+        // Keep current status if status refresh fails.
+      }
+      await fetchFrozenMods();
+      if (nextStatus?.indexing?.state !== "indexing") {
+        await refreshAll();
+      }
+      showToast(
+        "ok",
+        `Finalized "${res.name}" (${res.frozen_count} newly frozen, ${res.reused_count} reused).`,
+      );
+    } catch (err) {
+      await fetchFrozenMods();
+      showToast(
+        "err",
+        err instanceof ApiError ? err.detail : "Failed to finalize playset.",
+      );
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleUnfinalizePlayset = async (slug: string) => {
+    setBusyAction("finalize");
+    try {
+      const res = await api.unfinalizePlayset(slug);
+      activePlaysetRef.current = res;
+      setActivePlayset(res);
+      await refreshAll();
+      await fetchFrozenMods();
+      showToast(
+        "ok",
+        `Un-finalized "${res.name}". Edits unlocked; existing frozen pins and snapshots remain intact.`,
+      );
+    } catch (err) {
+      showToast(
+        "err",
+        err instanceof ApiError ? err.detail : "Failed to un-finalize playset.",
+      );
     } finally {
       setBusyAction(null);
     }
@@ -1499,6 +1586,7 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
         title: null,
         collapsed: false,
         color: null,
+        frozen_ref: prev?.frozen_ref ?? null,
       };
     };
 
@@ -1594,6 +1682,20 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
     }
   };
 
+  const handleChangeFrozenRef = useCallback(
+    async (registryId: string, frozenRef: string | null) => {
+      const current = activePlaysetRef.current;
+      if (!current) return;
+      const nextItems = current.items.map((item) =>
+        item.type === "mod" && item.registry_id === registryId
+          ? { ...item, frozen_ref: frozenRef }
+          : item,
+      );
+      await handleUpdateItems(nextItems);
+    },
+    [handleUpdateItems],
+  );
+
   const inspectedFallbackMod = useMemo(
     () => (inspectedModId ? mods.find((m) => m.registry_id === inspectedModId) ?? null : null),
     [mods, inspectedModId],
@@ -1617,6 +1719,7 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
         paradoxStatus={paradoxStatus ?? undefined}
         playsets={playsets}
         activeSlug={status?.active_playset_slug ?? null}
+        activePlayset={activePlayset}
         busyAction={busyAction}
         uiMode={effectiveUiMode}
         modeChromeReady={modeChromeReady}
@@ -1628,6 +1731,9 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
         onReindex={handleReindex}
         onApplyToParadox={(slug) => handleApplyToParadox(slug)}
         onLaunch={handleLaunch}
+        onFinalizePlayset={handleFinalizePlayset}
+        onUnfinalizePlayset={handleUnfinalizePlayset}
+        onFrozenModsChanged={() => void fetchFrozenMods()}
         onOpenResume={() => setResumeOpen(true)}
         onSetTargetVersion={handleSetTargetVersion}
         onApplyUpdate={handleApplyUpdate}
@@ -1856,6 +1962,10 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
             }}
             onNotify={showToast}
             simpleMode={simpleMode}
+            finalized={activePlayset?.finalized === true}
+            frozenVersionsByKey={frozenVersionsByKey}
+            frozenModsLoaded={frozenModsLoaded}
+            onChangeFrozenRef={handleChangeFrozenRef}
           />
         ) : activeTab === "conflicts" ? (
           <ConflictsView
@@ -1876,6 +1986,7 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
             patches={patches}
             enabledModIds={enabledModIds}
             activePlaysetSlug={activePlayset?.slug ?? null}
+            playsets={playsets}
             paradoxStatus={paradoxStatus}
             onRefresh={handlePatchBuilderRefresh}
             onToast={showToast}
