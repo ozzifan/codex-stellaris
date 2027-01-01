@@ -133,11 +133,15 @@ export default function App() {
 
   return (
     <ReadinessGate>
-      {(onTriggerReindex, readyEpoch) =>
+      {(onTriggerReindex, readyEpoch, onWaitForReindex) =>
         isTechWhiteboard ? (
           <TechWhiteboardView />
         ) : (
-          <MainApp onTriggerReindex={onTriggerReindex} readyEpoch={readyEpoch} />
+          <MainApp
+            onTriggerReindex={onTriggerReindex}
+            readyEpoch={readyEpoch}
+            onWaitForReindex={onWaitForReindex}
+          />
         )
       }
     </ReadinessGate>
@@ -148,6 +152,7 @@ interface ReadinessGateProps {
   children: (
     onTriggerReindex: (full: boolean) => Promise<StatusResponse | null>,
     readyEpoch: number,
+    onWaitForReindex: () => void,
   ) => ReactNode;
 }
 
@@ -238,6 +243,11 @@ function ReadinessGate({ children }: ReadinessGateProps) {
     }
   }, []);
 
+  const handleWaitForReindex = useCallback(() => {
+    setFetchError(null);
+    setReindexing(true);
+  }, []);
+
   const isReady =
     status !== null &&
     !reindexing &&
@@ -267,7 +277,7 @@ function ReadinessGate({ children }: ReadinessGateProps) {
     if (hasBeenReady) {
       return (
         <>
-          {children(handleTriggerReindex, readyEpoch)}
+          {children(handleTriggerReindex, readyEpoch, handleWaitForReindex)}
           <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-xs">
             {progressCard}
           </div>
@@ -277,7 +287,7 @@ function ReadinessGate({ children }: ReadinessGateProps) {
     return progressCard;
   }
 
-  return <>{children(handleTriggerReindex, readyEpoch)}</>;
+  return <>{children(handleTriggerReindex, readyEpoch, handleWaitForReindex)}</>;
 }
 
 // The full text is remembered, so the notice returns when a different folder is involved.
@@ -326,9 +336,10 @@ type RefreshResult =
 interface MainAppProps {
   onTriggerReindex: (full: boolean) => Promise<StatusResponse | null>;
   readyEpoch?: number;
+  onWaitForReindex?: () => void;
 }
 
-function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
+function MainApp({ onTriggerReindex, readyEpoch = 0, onWaitForReindex }: MainAppProps) {
   const [activeTab, setActiveTab] = useState<ActiveTab>("load-order");
   const [returnTab, setReturnTab] = useState<ActiveTab | null>(null);
   const [validateSubTab, setValidateSubTab] = useState<ValidateSubTab>("baseline");
@@ -681,6 +692,14 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
     await refreshAll();
   }, [refreshAll]);
 
+  const handleModForked = useCallback(async () => {
+    if (onWaitForReindex) {
+      onWaitForReindex();
+    } else {
+      await refreshAll();
+    }
+  }, [onWaitForReindex, refreshAll]);
+
   const handlePatchBuilderRefresh = useCallback(async (): Promise<{
     ok: boolean;
     autoDisabledPatches?: AutoDisabledPatchDto[];
@@ -995,10 +1014,10 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
     }
   };
 
-  const handleLaunch = async (mode: "steam" | "direct") => {
+  const handleLaunch = async (mode: "steam" | "direct", force?: boolean) => {
     setBusyAction("launch");
     try {
-      await api.launchStellaris(mode);
+      await api.launchStellaris(mode, force);
       showToast("ok", `Launched Stellaris (${mode}).`);
     } catch (err) {
       showToast("err", err instanceof ApiError ? err.detail : "Launch failed.");
@@ -1984,6 +2003,7 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
         ) : activeTab === "patches" ? (
           <PatchBuilderView
             patches={patches}
+            allMods={mods}
             enabledModIds={enabledModIds}
             activePlaysetSlug={activePlayset?.slug ?? null}
             playsets={playsets}
@@ -2050,10 +2070,13 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
         registryId={inspectedModId}
         fallbackMod={inspectedFallbackMod}
         allMods={mods}
+        patches={patches}
+        finalized={activePlayset?.finalized === true}
         modRecord={inspectedModId ? (modRecords[inspectedModId] ?? null) : null}
         modSuggestions={inspectedModId ? (modSuggestions[inspectedModId] ?? null) : null}
         onModRecordsChanged={handleModRecordsChanged}
         onRefreshAll={refreshAllVoid}
+        onForked={handleModForked}
         onClose={() => setInspectedModId(null)}
         onViewConflicts={(regId) => {
           if (jumpToTab("conflicts")) {

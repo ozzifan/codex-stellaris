@@ -964,3 +964,101 @@ def test_finalize_warning_token_match_and_apply_cleans_up_on_refusal(tmp_path: P
     res = client.post("/api/playsets/cleanup/apply", json={})
     assert res.status_code == 409
     assert list((user / "mod").glob("codex_frozen_*.mod")) == []
+
+
+def test_frozen_mods_progress_endpoint_and_readiness_exemption(tmp_path: Path, monkeypatch):
+    _mock_paradox_status(monkeypatch)
+    game, user, data, _exe, _roots = _setup_env(tmp_path)
+    app, client = _make_client(game, user, data)
+    state = app.state.codex
+    monkeypatch.setattr(state, "start_background_reindex", lambda full=False: True)
+
+    idle = client.get("/api/frozen-mods/progress")
+    assert idle.status_code == 200
+    assert idle.json() == {
+        "active": False,
+        "slug": None,
+        "done_mods": 0,
+        "total_mods": 0,
+        "done_bytes": 0,
+        "total_bytes": 0,
+        "current_mod": None,
+    }
+
+    # Exempt from _readiness_gate while indexing
+    monkeypatch.setattr(state, "is_indexing", lambda: True)
+    while_idx = client.get("/api/frozen-mods/progress")
+    assert while_idx.status_code == 200
+    assert while_idx.json()["active"] is False
+    monkeypatch.setattr(state, "is_indexing", lambda: False)
+
+    _create_playset(client, "prog", ["mod/ugc_111111111.mod", "mod/ugc_222222222.mod"])
+    orig_freeze = frozen_router.freeze_version
+    seen_snapshots: list[dict[str, Any]] = []
+
+    def _spy_freeze(*args, on_progress=None, **kwargs):
+        if on_progress is not None:
+            on_progress(10, "common/test.txt")
+        snap = client.get("/api/frozen-mods/progress").json()
+        seen_snapshots.append(snap)
+        return orig_freeze(*args, on_progress=on_progress, **kwargs)
+
+    monkeypatch.setattr(frozen_router, "freeze_version", _spy_freeze)
+    fin = client.post("/api/playsets/prog/finalize")
+    assert fin.status_code == 200, fin.text
+    assert len(seen_snapshots) == 2
+    assert seen_snapshots[0]["active"] is True
+    assert seen_snapshots[0]["slug"] == "prog"
+    assert seen_snapshots[0]["total_mods"] == 2
+    assert seen_snapshots[0]["done_mods"] == 0
+    assert seen_snapshots[0]["current_mod"] == "Mod Alpha"
+    assert seen_snapshots[0]["done_bytes"] >= 10
+    assert seen_snapshots[1]["done_mods"] == 1
+    assert seen_snapshots[1]["current_mod"] == "Mod Beta"
+
+    after = client.get("/api/frozen-mods/progress").json()
+    assert after["active"] is False
+    assert after["slug"] is None
+    assert after["done_mods"] == 0
+    assert after["done_bytes"] == 0
+    assert after["current_mod"] is None
+
+    # Error path also resets progress to active=False
+    _create_playset(client, "prog-err", ["mod/ugc_333333333.mod"])
+
+    def _boom_freeze(*args, on_progress=None, **kwargs):
+        if on_progress is not None:
+            on_progress(5, "x.txt")
+        raise FrozenModError("boom")
+
+    monkeypatch.setattr(frozen_router, "freeze_version", _boom_freeze)
+    err_res = client.post("/api/playsets/prog-err/finalize")
+    assert err_res.status_code == 409
+    after_err = client.get("/api/frozen-mods/progress").json()
+    assert after_err["active"] is False
+    assert after_err["slug"] is None
+    assert after_err["done_bytes"] == 0
+
+
+def test_steam_launch_force_override_bypasses_guard(tmp_path: Path, monkeypatch):
+    _mock_paradox_status(monkeypatch)
+    game, user, data, _exe, _roots = _setup_env(tmp_path)
+    _app, client = _make_client(game, user, data)
+    save_skipped_frozen_items(data, ["mod/ugc_111111111.mod"])
+
+    opened_uris: list[str] = []
+    if sys.platform == "win32":
+        monkeypatch.setattr(os, "startfile", lambda uri: opened_uris.append(uri))
+    else:
+        import webbrowser
+
+        monkeypatch.setattr(webbrowser, "open", lambda uri: opened_uris.append(uri) or True)
+
+    blocked = client.post("/api/launch", json={"mode": "steam"})
+    assert blocked.status_code == 409
+    assert opened_uris == []
+
+    forced = client.post("/api/launch", json={"mode": "steam", "force": True})
+    assert forced.status_code == 200
+    assert forced.json() == {"status": "launched", "mode": "steam"}
+    assert len(opened_uris) == 1

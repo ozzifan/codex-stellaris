@@ -4,6 +4,8 @@
 /backups/
 /vanilla_snapshots/
 /backup_settings.json
+/frozen_mods/
+/frozen_launch_guard.json
 /config.json
 /mod_records.json
 /mod_records.json.lock

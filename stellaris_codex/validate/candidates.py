@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import posixpath
 from collections import defaultdict
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -12,6 +13,7 @@ from stellaris_codex.index.cache import LayerManifest, build_or_load_layer_manif
 from stellaris_codex.index.resolver import WorldIndex
 from stellaris_codex.index.rules import lookup_folder_rule
 from stellaris_codex.model.types import GameVersionInfo, ModDescriptor, Playset
+from stellaris_codex.validate.baseline import _strip_fork_suffix
 from stellaris_codex.validate.rules import (
     RiskTier,
     VersionDetail,
@@ -184,6 +186,7 @@ def score_candidates_from_manifests(
     user_dir: Path | None = None,
     acf_installed_times: dict[str, int] | None = None,
     acf_latest_times: dict[str, int] | None = None,
+    fork_upstream_map: Mapping[str, str] | None = None,
 ) -> CandidatesReport:
     """Score candidate (disabled or unlisted) mods against pre-built `ActiveLookupMaps` and manifests."""
     steam_map = steam_items or {}
@@ -192,6 +195,19 @@ def score_candidates_from_manifests(
     installed_names: dict[str, list[str]] = defaultdict(list)
     for desc in descriptors.values():
         installed_names[desc.name].append(desc.registry_id)
+
+    if fork_upstream_map:
+        for upstream_id, fork_id in fork_upstream_map.items():
+            if fork_id not in enabled_ids:
+                continue
+            up_desc = descriptors.get(upstream_id)
+            if up_desc is not None and fork_id not in installed_names[up_desc.name]:
+                installed_names[up_desc.name].append(fork_id)
+            fork_desc = descriptors.get(fork_id)
+            if fork_desc is not None:
+                base = _strip_fork_suffix(fork_desc.name)
+                if base and fork_id not in installed_names[base]:
+                    installed_names[base].append(fork_id)
 
     scored: list[CandidateScore] = []
     tier_counts = {"Blocked": 0, "Conflict": 0, "Caution": 0, "Clean": 0}
@@ -255,7 +271,14 @@ def score_candidates_from_manifests(
             match_kind, matched_ids = match_dependency_name(dep_name, installed_names)
             if match_kind == "missing" or not matched_ids:
                 missing_deps.append(dep_name)
-            elif not any(tid in enabled_ids for tid in matched_ids):
+            elif not any(
+                tid in enabled_ids
+                or (
+                    fork_upstream_map is not None
+                    and fork_upstream_map.get(tid) in enabled_ids
+                )
+                for tid in matched_ids
+            ):
                 disabled_deps.append(dep_name)
 
         steam_entry = steam_map.get(desc.remote_file_id) if desc.remote_file_id else None
@@ -370,6 +393,7 @@ def scan_candidates(
     acf_latest_times: dict[str, int] | None = None,
     manifests: dict[str, LayerManifest] | None = None,
     write_cache: bool = True,
+    fork_upstream_map: Mapping[str, str] | None = None,
 ) -> CandidatesReport:
     """Build/load cached manifests for candidate mods and score them against `WorldIndex`."""
     compat_version = game_version.mods_compatibility_version if game_version else None
@@ -401,4 +425,5 @@ def scan_candidates(
         user_dir=user_dir,
         acf_installed_times=acf_installed_times,
         acf_latest_times=acf_latest_times,
+        fork_upstream_map=fork_upstream_map,
     )

@@ -111,12 +111,17 @@ vi.mock("../api/client", () => {
       resumeCampaignSave: vi.fn(),
       launchStellaris: vi.fn(),
       getFrozenMods: vi.fn(),
+      getFinalizeProgress: vi.fn(),
       setFrozenModsLocation: vi.fn(),
       openFrozenModsFolder: vi.fn(),
       deleteFrozenMod: vi.fn(),
       previewFinalizePlayset: vi.fn(),
       finalizePlayset: vi.fn(),
       unfinalizePlayset: vi.fn(),
+      forkMod: vi.fn(),
+      markUpstreamChecked: vi.fn(),
+      getModFiles: vi.fn(),
+      createPatchEntryFromMod: vi.fn(),
     },
   };
 });
@@ -355,6 +360,15 @@ describe("App smoke tests", () => {
       versions: [],
       blocked_apply: false,
       references_error: null,
+    });
+    vi.mocked(api.getFinalizeProgress).mockResolvedValue({
+      active: false,
+      slug: null,
+      done_mods: 0,
+      total_mods: 0,
+      done_bytes: 0,
+      total_bytes: 0,
+      current_mod: null,
     });
   });
 
@@ -2663,6 +2677,15 @@ describe("Simple/Advanced UI mode", () => {
       blocked_apply: false,
       references_error: null,
     });
+    vi.mocked(api.getFinalizeProgress).mockResolvedValue({
+      active: false,
+      slug: null,
+      done_mods: 0,
+      total_mods: 0,
+      done_bytes: 0,
+      total_bytes: 0,
+      current_mod: null,
+    });
   });
 
   afterEach(() => {
@@ -4628,7 +4651,7 @@ describe("Simple/Advanced UI mode", () => {
       render(<App />);
       await screen.findByText("Alpha Mod");
       fireEvent.click(screen.getByRole("button", { name: "Launch Stellaris" }));
-      fireEvent.click(await screen.findByRole("button", { name: /Launch via Steam/i }));
+      fireEvent.click(await screen.findByRole("button", { name: /Update Launcher/i }));
       expect(
         await screen.findByText("Open the Paradox launcher once, close it, then Apply again."),
       ).toBeInTheDocument();

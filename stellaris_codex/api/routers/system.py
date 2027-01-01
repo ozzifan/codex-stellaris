@@ -118,7 +118,7 @@ def post_launch(
 ) -> dict[str, str]:
     mode = req.mode.strip().lower()
     if mode == "steam":
-        if load_skipped_frozen_items(state.data_root):
+        if not req.force and load_skipped_frozen_items(state.data_root):
             raise HTTPException(
                 status_code=409,
                 detail="Open the Paradox launcher once, close it, then Apply again.",

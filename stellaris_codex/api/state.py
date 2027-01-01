@@ -41,12 +41,13 @@ from stellaris_codex.index.cache import (
 from stellaris_codex.index.resolver import VfsLayerInput, WorldIndex, resolve_world_index
 from stellaris_codex.index.vfs import DigestCache
 from stellaris_codex.model.types import GameVersionInfo, ModDescriptor, Playset, StellarisPaths
+from stellaris_codex.mod_fork import sweep_stale_fork_partials
 from stellaris_codex.patch.staleness import (
     auto_disable_patches_with_missing_sources,
     reconcile_missing_dep_overrides,
 )
 from stellaris_codex.patch.workspace import PatchWorkspace
-from stellaris_codex.playsets.mod_records import ModRecordStore
+from stellaris_codex.playsets.mod_records import ModRecordStore, active_fork_upstream_map
 from stellaris_codex.playsets.paradox_sync import (
     LauncherDatabaseError,
     SchemaMismatchError,
@@ -133,6 +134,9 @@ class CodexState:
 
         self.progress = IndexingProgress()
         self._has_ready_index: bool = False
+        self._pending_reindex: bool = False
+        self._pending_reindex_full: bool = False
+        self._pending_reindex_sync_workshop: bool = False
         self._index_pause_event: threading.Event | None = index_pause_event
 
         self.descriptors: list[ModDescriptor] = []
@@ -197,6 +201,8 @@ class CodexState:
                     tmp_file.unlink(missing_ok=True)
                 except OSError:
                     pass
+        if self.paths.user_dir is not None:
+            sweep_stale_fork_partials(self.paths.user_dir / "mod")
         if not self.cache_dir.is_dir():
             return
         for tmp_file in self.cache_dir.glob("*.tmp"):
@@ -207,6 +213,15 @@ class CodexState:
 
     def load_acyclic_links_safe(self) -> tuple[dict[str, tuple[str, ...]], list[str]]:
         return self.record_store.load_acyclic_links_safe()
+
+    def active_fork_upstream_map_for_playset(self, playset: Playset | None) -> dict[str, str]:
+        if playset is None:
+            return {}
+        try:
+            loaded = self.record_store.load()
+        except Exception:
+            return {}
+        return active_fork_upstream_map(playset, loaded.records)
 
     def is_indexing(self) -> bool:
         with self._progress_lock:
@@ -234,7 +249,13 @@ class CodexState:
     def start_background_reindex(self, full: bool = False, *, sync_workshop: bool = True) -> bool:
         with self._progress_lock:
             if self.progress.state == "indexing":
+                self._pending_reindex = True
+                self._pending_reindex_full = self._pending_reindex_full or bool(full)
+                self._pending_reindex_sync_workshop = self._pending_reindex_sync_workshop or bool(sync_workshop)
                 return False
+            self._pending_reindex = False
+            self._pending_reindex_full = False
+            self._pending_reindex_sync_workshop = False
             self.progress = IndexingProgress(
                 state="indexing",
                 phase="descriptors",
@@ -291,12 +312,33 @@ class CodexState:
             logger.warning("Background vanilla snapshot capture failed: %s", exc, exc_info=True)
 
     def _background_reindex_worker(self, full: bool, sync_workshop: bool = True) -> None:
-        try:
-            self.reindex(full=full, log_stderr=False, sync_workshop=sync_workshop)
-        except Exception:
-            # Error state and message are already recorded in self.progress by reindex().
-            logger.exception("Background index build failed")
-            return
+        cur_full = full
+        cur_sync = sync_workshop
+        while True:
+            try:
+                self.reindex(full=cur_full, log_stderr=False, sync_workshop=cur_sync)
+            except Exception:
+                # Error state and message are already recorded in self.progress by reindex().
+                logger.exception("Background index build failed")
+                return
+            with self._progress_lock:
+                if not self._pending_reindex:
+                    break
+                cur_full = self._pending_reindex_full
+                cur_sync = self._pending_reindex_sync_workshop
+                self._pending_reindex = False
+                self._pending_reindex_full = False
+                self._pending_reindex_sync_workshop = False
+                self.progress = IndexingProgress(
+                    state="indexing",
+                    phase="descriptors",
+                    completed_layers=0,
+                    total_layers=0,
+                    current_layer_name="Discovering mods",
+                    started_at=time.monotonic(),
+                    elapsed_ms=0,
+                    error=None,
+                )
         self.start_background_vanilla_snapshot()
 
     def effective_game_version(self) -> GameVersionInfo | None:
@@ -585,6 +627,7 @@ class CodexState:
             except Exception:
                 steam_items = None
             prev_overrides = list(ps.missing_dep_override_patch_ids)
+            fork_upstream_map = self.active_fork_upstream_map_for_playset(ps)
             disabled = auto_disable_patches_with_missing_sources(
                 ps.items,
                 effective_descriptors,
@@ -592,6 +635,7 @@ class CodexState:
                 user_dir=self.paths.user_dir,
                 explicitly_enabled_patch_ids=prev_overrides,
                 steam_items_cache=steam_items,
+                fork_upstream_map=fork_upstream_map,
             )
             new_overrides = reconcile_missing_dep_overrides(
                 ps.items,
@@ -599,6 +643,7 @@ class CodexState:
                 self.workspace,
                 prev_overrides,
                 user_dir=self.paths.user_dir,
+                fork_upstream_map=fork_upstream_map,
             )
             overrides_changed = new_overrides != prev_overrides
             if overrides_changed:

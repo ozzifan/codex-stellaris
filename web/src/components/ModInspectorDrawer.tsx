@@ -4,8 +4,10 @@ import {
   AlertTriangle,
   Check,
   ExternalLink,
+  FilePlus2,
   FolderArchive,
   FolderOpen,
+  GitFork,
   Globe,
   Lightbulb,
   Link2,
@@ -16,14 +18,18 @@ import {
 } from "lucide-react";
 import { api, ApiError } from "../api/client";
 import type {
+  ForkModResponse,
   ModDetail,
   ModRecordDto,
   ModRecordsResponse,
   ModSuggestionsBundleDto,
   ModSummary,
+  PatchSummary,
   SteamLinkSuggestionDto,
   VersionStatus,
 } from "../api/types";
+import { ForkModModal } from "./ForkModModal";
+import { WholeFilePatchModal } from "./WholeFilePatchModal";
 import { formatPairOutcomeToast } from "../utils/modRecords";
 import {
   resolveSteamWorkshopId,
@@ -36,13 +42,16 @@ interface ModInspectorDrawerProps {
   registryId: string | null;
   fallbackMod: ModSummary | null;
   allMods?: ModSummary[];
+  patches?: PatchSummary[];
+  finalized?: boolean;
   modRecord?: ModRecordDto | null;
   modSuggestions?: ModSuggestionsBundleDto | null;
   onModRecordsChanged?: (res: ModRecordsResponse) => void;
   onRefreshAll?: () => Promise<void> | void;
+  onForked?: (res: ForkModResponse) => Promise<void> | void;
   onClose: () => void;
   onViewConflicts: (registryId: string) => void;
-  onNotify?: (kind: "ok" | "err", text: string) => void;
+  onNotify?: (kind: "ok" | "err" | "warn", text: string) => void;
   simpleMode?: boolean;
 }
 
@@ -87,10 +96,13 @@ export function ModInspectorDrawer({
   registryId,
   fallbackMod,
   allMods = [],
+  patches = [],
+  finalized = false,
   modRecord = null,
   modSuggestions = null,
   onModRecordsChanged,
   onRefreshAll,
+  onForked,
   onClose,
   onViewConflicts,
   onNotify,
@@ -108,6 +120,8 @@ export function ModInspectorDrawer({
   const [recordError, setRecordError] = useState<string | null>(null);
   const [linkSearch, setLinkSearch] = useState("");
   const [selectedTargetId, setSelectedTargetId] = useState("");
+  const [forkModalOpen, setForkModalOpen] = useState(false);
+  const [wholeFileModalOpen, setWholeFileModalOpen] = useState(false);
 
   const incomingNotes = modRecord?.notes ?? "";
   useEffect(() => {
@@ -268,6 +282,19 @@ export function ModInspectorDrawer({
       onModRecordsChanged?.(res);
     } catch (err) {
       setRecordError(err instanceof ApiError ? err.detail : "Failed to mark link checked.");
+    } finally {
+      setRecordBusy(null);
+    }
+  };
+
+  const handleMarkUpstreamChecked = async () => {
+    setRecordBusy("upstream-checked");
+    setRecordError(null);
+    try {
+      const res = await api.markUpstreamChecked(registryId);
+      onModRecordsChanged?.(res);
+    } catch (err) {
+      setRecordError(err instanceof ApiError ? err.detail : "Failed to mark upstream checked.");
     } finally {
       setRecordBusy(null);
     }
@@ -715,6 +742,19 @@ export function ModInspectorDrawer({
                     Stale Download
                   </span>
                 )}
+                {modRecord?.upstream_update_available && (
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/40 bg-amber-500/15 px-2.5 py-0.5 font-medium text-amber-300">
+                    Upstream updated
+                    <button
+                      type="button"
+                      disabled={recordBusy !== null}
+                      onClick={() => void handleMarkUpstreamChecked()}
+                      className="rounded border border-amber-400/50 bg-amber-500/20 px-1.5 py-0.2 text-[10px] font-semibold text-amber-100 hover:bg-amber-500/35 disabled:opacity-50"
+                    >
+                      Mark checked
+                    </button>
+                  </span>
+                )}
                 {mod.is_archive ? (
                   <span className="inline-flex items-center gap-1 rounded-full border border-slate-700 bg-slate-800 px-2.5 py-0.5 text-slate-300">
                     <FolderArchive className="h-3 w-3" />
@@ -742,6 +782,24 @@ export function ModInspectorDrawer({
                     View Mod Conflicts ({mod.win_count + mod.loss_count})
                   </button>
                 )}
+                {workshopId && !modRecord?.upstream_workshop_id && (
+                  <button
+                    type="button"
+                    onClick={() => setForkModalOpen(true)}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-cyan-500/40 bg-cyan-500/15 px-3 py-1.5 text-xs font-medium text-cyan-200 hover:bg-cyan-500/25"
+                  >
+                    <GitFork className="h-3.5 w-3.5" />
+                    Fork Locally…
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setWholeFileModalOpen(true)}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
+                >
+                  <FilePlus2 className="h-3.5 w-3.5" />
+                  Override Whole File…
+                </button>
                 {workshopId && (
                   <>
                     <a
@@ -883,6 +941,33 @@ export function ModInspectorDrawer({
             </>
           )}
         </div>
+      <ForkModModal
+        open={forkModalOpen && Boolean(mod && workshopId)}
+        registryId={registryId}
+        modName={mod?.name ?? registryId}
+        workshopId={workshopId ?? ""}
+        finalized={finalized}
+        onClose={() => setForkModalOpen(false)}
+        onForked={async (res) => {
+          if (onForked) {
+            await onForked(res);
+          } else {
+            await onRefreshAll?.();
+          }
+        }}
+        onNotify={onNotify}
+      />
+      <WholeFilePatchModal
+        open={wholeFileModalOpen && Boolean(mod)}
+        allMods={allMods.length > 0 ? allMods : mod ? [mod] : []}
+        patches={patches}
+        initialSourceRegistryId={registryId}
+        onClose={() => setWholeFileModalOpen(false)}
+        onAdded={async () => {
+          await onRefreshAll?.();
+        }}
+        onNotify={onNotify}
+      />
     </ModalShell>
   );
 }

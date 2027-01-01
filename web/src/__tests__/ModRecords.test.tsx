@@ -70,7 +70,11 @@ vi.mock("../api/client", () => {
       createModLink: vi.fn(),
       deleteModLink: vi.fn(),
       markModLinkChecked: vi.fn(),
+      markUpstreamChecked: vi.fn(),
       updateModNotes: vi.fn(),
+      forkMod: vi.fn(),
+      getModFiles: vi.fn(),
+      createPatchEntryFromMod: vi.fn(),
     },
   };
 });

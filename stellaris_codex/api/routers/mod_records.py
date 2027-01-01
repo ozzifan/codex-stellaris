@@ -16,6 +16,7 @@ from stellaris_codex.api.schemas import (
     UpdateModNotesRequest,
 )
 from stellaris_codex.api.state import CodexState
+from stellaris_codex.mod_fork import read_fresh_acf_timestamps
 from stellaris_codex.model.types import Playset
 from stellaris_codex.playsets.mod_records import (
     MAX_NOTES_LENGTH,
@@ -68,11 +69,49 @@ def _current_steam_updated(
     return None
 
 
+def _max_upstream_timestamp(
+    workshop_id: str | None,
+    steam_items: Mapping[str, Any],
+    acf_latest: Mapping[str, int],
+    acf_installed: Mapping[str, int],
+) -> int | None:
+    if not workshop_id:
+        return None
+    wid = str(workshop_id)
+    candidates: list[int] = []
+    item = steam_items.get(wid)
+    if isinstance(item, Mapping):
+        raw_ts = item.get("time_updated")
+        if raw_ts is not None:
+            try:
+                candidates.append(int(raw_ts))
+            except (TypeError, ValueError):
+                pass
+    latest = acf_latest.get(wid)
+    if latest is not None:
+        try:
+            candidates.append(int(latest))
+        except (TypeError, ValueError):
+            pass
+    installed = acf_installed.get(wid)
+    if installed is not None:
+        try:
+            candidates.append(int(installed))
+        except (TypeError, ValueError):
+            pass
+    return max(candidates) if candidates else None
+
+
 def _build_records_payload(
     state: CodexState,
     loaded: LoadedModRecords,
     steam_items: Mapping[str, Any],
+    *,
+    acf_installed: Mapping[str, int] | None = None,
+    acf_latest: Mapping[str, int] | None = None,
 ) -> dict[str, Any]:
+    installed_map = state.acf_installed_times if acf_installed is None else acf_installed
+    latest_map = state.acf_latest_times if acf_latest is None else acf_latest
     load_after_by_mod: dict[str, list[dict[str, Any]]] = {}
     load_before_by_mod: dict[str, list[dict[str, Any]]] = {}
 
@@ -130,6 +169,19 @@ def _build_records_payload(
         in_cycle = any(lnk["in_cycle"] for lnk in outgoing) or any(
             lnk["in_cycle"] for lnk in incoming
         )
+        upstream_workshop_id = rec.upstream_workshop_id if rec is not None else None
+        upstream_registry_id = rec.upstream_registry_id if rec is not None else None
+        upstream_updated = rec.upstream_updated if rec is not None else None
+        forked_at = rec.forked_at if rec is not None else None
+        upstream_current_updated = _max_upstream_timestamp(
+            upstream_workshop_id, steam_items, latest_map, installed_map
+        )
+        upstream_update_available = bool(
+            upstream_workshop_id
+            and upstream_updated is not None
+            and upstream_current_updated is not None
+            and upstream_current_updated > upstream_updated
+        )
         records_out[mod_id] = {
             "registry_id": mod_id,
             "notes": notes,
@@ -137,6 +189,12 @@ def _build_records_payload(
             "load_before": incoming,
             "check_again_count": check_again_count,
             "in_cycle": in_cycle,
+            "upstream_workshop_id": upstream_workshop_id,
+            "upstream_registry_id": upstream_registry_id,
+            "upstream_updated": upstream_updated,
+            "forked_at": forked_at,
+            "upstream_update_available": upstream_update_available,
+            "upstream_current_updated": upstream_current_updated,
         }
 
     return {"records": records_out, "warnings": list(loaded.warnings)}
@@ -533,3 +591,59 @@ def dismiss_mod_suggestion(
 
     steam_items = state.steam_client.cached_items()
     return _build_records_payload(state, loaded, steam_items)
+
+
+@router.post("/api/mod-records/{registry_id:path}/upstream-checked")
+def mark_upstream_checked(
+    registry_id: str,
+    state: CodexState = Depends(get_codex_state),
+) -> dict[str, Any]:
+    if state.read_only:
+        raise HTTPException(
+            status_code=403,
+            detail="Cannot update fork upstream timestamps in read-only mode.",
+        )
+    mod_id = registry_id.strip()
+    try:
+        loaded = state.record_store.load()
+    except (ModRecordsUnavailableError, ModRecordsSchemaError) as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    rec = loaded.records.get(mod_id)
+    if rec is None or not rec.upstream_workshop_id:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Mod record '{mod_id}' is not a tracked Workshop fork.",
+        )
+    fresh_installed, fresh_latest = read_fresh_acf_timestamps(
+        state.paths.appworkshop_acf or state.paths.workshop_dir
+    )
+    steam_items = state.steam_client.cached_items()
+    current_ts = _max_upstream_timestamp(
+        rec.upstream_workshop_id, steam_items, fresh_latest, fresh_installed
+    )
+    if current_ts is None:
+        raise HTTPException(
+            status_code=409,
+            detail=f"No current upstream timestamp is known for Workshop mod {rec.upstream_workshop_id}.",
+        )
+    try:
+        updated_loaded = state.record_store.upsert_fork_record(
+            mod_id,
+            upstream_workshop_id=rec.upstream_workshop_id,
+            upstream_registry_id=rec.upstream_registry_id,
+            upstream_updated=current_ts,
+            forked_at=rec.forked_at,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except (ModRecordsUnavailableError, ModRecordsSchemaError) as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return _build_records_payload(
+        state,
+        updated_loaded,
+        steam_items,
+        acf_installed=fresh_installed,
+        acf_latest=fresh_latest,
+    )

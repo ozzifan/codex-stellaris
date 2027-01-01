@@ -106,8 +106,19 @@ def _winner_and_loser_tokens(
     return winner_reg, winner_tokens, loser_tokens
 
 
+def _strip_fork_suffix(name: str) -> str | None:
+    stripped = name.strip()
+    if stripped.lower().endswith("(fork)"):
+        base = stripped[:-6].strip()
+        if base:
+            return base
+    return None
+
+
 def _declared_dependency_layers(
-    world_index: WorldIndex, descriptors: dict[str, ModDescriptor]
+    world_index: WorldIndex,
+    descriptors: dict[str, ModDescriptor],
+    fork_upstream_map: dict[str, str] | None = None,
 ) -> dict[int, set[int]]:
     """Map each mod layer to the active layers its descriptor names as dependencies.
 
@@ -116,9 +127,29 @@ def _declared_dependency_layers(
     """
     layer_by_reg = {str(l.registry_id): int(l.layer_index) for l in world_index.layers if int(l.layer_index) > 0}
     names: dict[str, list[str]] = {}
+    alias_display_names: dict[tuple[str, str], str] = {}
     for reg_id in layer_by_reg:
         if reg_id in descriptors:
             names.setdefault(descriptors[reg_id].name, []).append(reg_id)
+
+    if fork_upstream_map:
+        for upstream_id, fork_id in fork_upstream_map.items():
+            if fork_id not in layer_by_reg:
+                continue
+            up_desc = descriptors.get(upstream_id)
+            if up_desc is not None:
+                bucket = names.setdefault(up_desc.name, [])
+                if fork_id not in bucket:
+                    bucket.append(fork_id)
+                    alias_display_names[(up_desc.name, fork_id)] = up_desc.name
+            fork_desc = descriptors.get(fork_id)
+            if fork_desc is not None:
+                base = _strip_fork_suffix(fork_desc.name)
+                if base:
+                    bucket = names.setdefault(base, [])
+                    if fork_id not in bucket:
+                        bucket.append(fork_id)
+                        alias_display_names[(base, fork_id)] = base
 
     result: dict[int, set[int]] = {}
     for reg_id, layer_index in layer_by_reg.items():
@@ -126,9 +157,21 @@ def _declared_dependency_layers(
         for dep_name in descriptor.dependencies if descriptor else ():
             kind, matched = match_dependency_name(dep_name, names)
             if kind in ("exact", "normalized"):
-                result.setdefault(layer_index, set()).update(
-                    layer_by_reg[m] for m in matched if same_bracket_words(dep_name, descriptors[m].name)
-                )
+                matched_layers: list[int] = []
+                for m in matched:
+                    candidates: list[str] = []
+                    if m in descriptors:
+                        candidates.append(descriptors[m].name)
+                        base = _strip_fork_suffix(descriptors[m].name)
+                        if base and fork_upstream_map and m in fork_upstream_map.values():
+                            candidates.append(base)
+                    alias_name = alias_display_names.get((dep_name, m))
+                    if alias_name and alias_name not in candidates:
+                        candidates.append(alias_name)
+                    if any(same_bracket_words(dep_name, cand) for cand in candidates):
+                        matched_layers.append(layer_by_reg[m])
+                if matched_layers:
+                    result.setdefault(layer_index, set()).update(matched_layers)
     return result
 
 
@@ -326,7 +369,10 @@ def list_conflicts(
             if active_ps is not None
             else state.descriptor_map
         )
-        dependency_layers = _declared_dependency_layers(world_index, eff_descriptors)
+        fork_upstream_map = state.active_fork_upstream_map_for_playset(active_ps)
+        dependency_layers = _declared_dependency_layers(
+            world_index, eff_descriptors, fork_upstream_map
+        )
 
     filters = ConflictFilterPayload(
         scope=scope,
@@ -428,7 +474,11 @@ def accept_conflicts_endpoint(
                 patched_map,
                 accepted_map,
                 layer_reg_map,
-                _declared_dependency_layers(world_index, eff_descriptors),
+                _declared_dependency_layers(
+                    world_index,
+                    eff_descriptors,
+                    state.active_fork_upstream_map_for_playset(active_ps),
+                ),
                 req.filters,
                 include_accepted=False,
             )
@@ -536,7 +586,11 @@ def unaccept_conflicts_endpoint(
                 patched_map,
                 accepted_map,
                 layer_reg_map,
-                _declared_dependency_layers(world_index, eff_descriptors),
+                _declared_dependency_layers(
+                    world_index,
+                    eff_descriptors,
+                    state.active_fork_upstream_map_for_playset(target_ps),
+                ),
                 req.filters,
                 include_accepted=True,
             )

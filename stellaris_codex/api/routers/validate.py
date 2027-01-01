@@ -64,6 +64,7 @@ def _audit_baseline_locked(state: CodexState, playset: Any) -> Any:
         state.error_baseline_store, playset, state.paths.user_dir
     )
     effective_descriptors, _ = state.effective_descriptors_for_playset(playset)
+    fork_upstream_map = state.active_fork_upstream_map_for_playset(playset)
     report, updated_cache = audit_baseline(
         playset=playset,
         world_index=state.world_index,
@@ -79,6 +80,7 @@ def _audit_baseline_locked(state: CodexState, playset: Any) -> Any:
         error_baseline=baseline_slot,
         error_baseline_source=baseline_source,
         game_dir=state.paths.game_dir,
+        fork_upstream_map=fork_upstream_map,
     )
     state.error_log_cache = updated_cache
     return report
@@ -343,6 +345,7 @@ def validate_candidates_scan(state: CodexState = Depends(get_codex_state)) -> di
             user_dir=user_dir,
             acf_installed_times=acf_installed_times,
             acf_latest_times=acf_latest_times,
+            fork_upstream_map=state.active_fork_upstream_map_for_playset(active_ps),
         )
         if state._candidates_epoch == scan_epoch:
             state.candidates_report = report

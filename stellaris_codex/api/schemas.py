@@ -21,6 +21,13 @@ class UpdatePlaysetRequest(BaseModel):
     explicitly_enabled_patch_ids: list[str] = Field(default_factory=list)
 
 
+class ForkModRequest(BaseModel):
+    registry_id: str
+    custom_name: str | None = None
+    slug: str | None = None
+    swap_in_active_playset: bool = True
+
+
 class ImportParadoxRequest(BaseModel):
     source: str = "sqlite"
     playset_id: str | None = None
@@ -38,6 +45,7 @@ class ImportCollectionRequest(BaseModel):
 
 class LaunchRequest(BaseModel):
     mode: str = "steam"
+    force: bool = False
 
 
 class OpenSteamWorkshopRequest(BaseModel):
@@ -122,6 +130,25 @@ class CreatePatchEntryRequest(BaseModel):
     source_mod: str = "Custom"
     source_relpath: str = ""
     local_vars: dict[str, str] = Field(default_factory=dict)
+
+
+class CreatePatchEntryFromModRequest(BaseModel):
+    source_registry_id: str
+    source_relpath: str
+    replace: bool = False
+
+
+class ModFileItemDto(BaseModel):
+    relpath: str
+    size: int
+    is_text: bool
+
+
+class ModFilesResponse(BaseModel):
+    registry_id: str
+    total_count: int
+    truncated: bool
+    files: list[ModFileItemDto]
 
 
 class UpdatePatchEntryRequest(BaseModel):
