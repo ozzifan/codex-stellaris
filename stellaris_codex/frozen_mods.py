@@ -785,16 +785,20 @@ def freeze_version(
         digest = _compute_digest12(files_manifest)
         final_dir = key_dir / digest
         if _is_file_lp(final_dir / "meta.json"):
-            _rmtree_lp(partial_dir)
-            existing = _load_version_from_meta(final_dir)
-            if existing is None:
-                raise FrozenModError(f"Existing snapshot metadata is unreadable: {final_dir}")
-            return FreezeResult(
-                version=existing,
-                reused=True,
-                hardlinked_files=0,
-                copied_files=0,
-            )
+            try:
+                existing = _load_valid_existing_version(final_dir, store_key, digest)
+            except FrozenModError:
+                existing = None
+            if existing is not None:
+                _rmtree_lp(partial_dir)
+                return FreezeResult(
+                    version=existing,
+                    reused=True,
+                    hardlinked_files=0,
+                    copied_files=0,
+                )
+            # Damaged snapshot: replace it with the copy just made from the live mod.
+            _rmtree_lp(final_dir)
 
         # Verify every manifest entry exists in .partial/content with expected size
         # right before writing metadata (protects against concurrent sweep during long copies).

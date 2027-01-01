@@ -841,6 +841,17 @@ def test_apply_and_finalize_refuse_snapshot_with_deleted_content(tmp_path: Path,
     assert dry.status_code == 200, dry.text
     assert [m["registry_id"] for m in dry.json()["missing_mods"]] == ["mod/ugc_111111111.mod"]
 
+    # Finalizing a second playset q with the same live mod repairs the damaged snapshot
+    _create_playset(client, "repair", ["mod/ugc_111111111.mod"])
+    fin_q = client.post("/api/playsets/repair/finalize")
+    assert fin_q.status_code == 200, fin_q.text
+    assert fin_q.json()["frozen_count"] == 1
+    assert (default_frozen_root(data) / sk / dg / "content").is_dir()
+
+    # Apply now succeeds for both p (broken) and q (repair)
+    assert client.post("/api/playsets/broken/apply", json={}).status_code == 200
+    assert client.post("/api/playsets/repair/apply", json={}).status_code == 200
+
 
 def test_restore_campaign_inherits_version_and_requires_all_freezable_pinned(
     tmp_path: Path, monkeypatch
