@@ -464,7 +464,10 @@ def test_fork_live_mod_copies_links_swaps_and_preserves_accepted_conflicts(
     assert body["swap_skipped_reason"] is None
     assert body["failed_step"] is None
     assert body["copied_links_count"] == 1
-    assert "launcher" in body["launcher_notice"].lower()
+    assert (
+        body["launcher_notice"]
+        == "Open the Paradox Launcher once, close it, then click Apply to Paradox again so the launcher registers this new fork."
+    )
 
     # True copy (not hard-linked) and descriptor has no remote_file_id
     src_file = ws_content / "683230077" / "common" / "buildings" / "zz_b.txt"
@@ -512,15 +515,14 @@ def test_fork_live_mod_copies_links_swaps_and_preserves_accepted_conflicts(
 def test_fork_frozen_snapshot_and_upstream_checked_and_steam_ids(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import json
-
     from fastapi.testclient import TestClient
 
     from stellaris_codex.api import routers as api_routers
     from stellaris_codex.api import state as api_state
     from stellaris_codex.api.app import create_app
     from stellaris_codex.env import discover_paths
-    from stellaris_codex.frozen_mods import resolve_frozen_root
+    from stellaris_codex.frozen_mods import freeze_version, resolve_frozen_root
+    from stellaris_codex.mod_fork import parse_iso_utc_epoch
 
     monkeypatch.setattr(
         api_routers.playsets,
@@ -541,24 +543,32 @@ def test_fork_frozen_snapshot_and_upstream_checked_and_steam_ids(
     monkeypatch.setattr(state, "start_background_reindex", lambda *a, **kw: True)
     client = TestClient(app, base_url="http://127.0.0.1:8765", headers={"X-Codex-Request": "1"})
 
-    # Create a fake frozen snapshot pinned in active playset
+    # Create a real frozen snapshot using freeze_version(...)
     frozen_root, _ = resolve_frozen_root(data)
-    digest = "a" * 12
-    snap_content = frozen_root / "683230077" / digest / "content"
-    (snap_content / "common" / "buildings").mkdir(parents=True)
-    (snap_content / "common" / "buildings" / "zz_b.txt").write_text(
+    upstream_desc = state.descriptor_map["mod/ugc_683230077.mod"]
+    snap_src = tmp_path / "frozen_src_683230077"
+    (snap_src / "common" / "buildings").mkdir(parents=True)
+    (snap_src / "common" / "buildings" / "zz_b.txt").write_text(
         "b_1 = { cost = 222 }\n", encoding="utf-8"
     )
-    (snap_content / "descriptor.mod").write_text(
+    (snap_src / "descriptor.mod").write_text(
         'name="NSC3"\nversion="1.1"\nsupported_version="v4.5.*"\n', encoding="utf-8"
     )
-    captured_at = "2025-01-01T00:00:00Z"  # epoch 1735689600
-    (frozen_root / "683230077" / digest / "manifest.json").write_text(
-        json.dumps({"captured_at": captured_at, "name": "NSC3"}), encoding="utf-8"
+    freeze_res = freeze_version(
+        snap_src,
+        kind="workshop",
+        store_key="683230077",
+        base_descriptor=upstream_desc,
+        store_root=frozen_root,
+        user_dir=user,
     )
+    frozen_ref = f"683230077/{freeze_res.version.digest}"
+    expected_epoch = parse_iso_utc_epoch(freeze_res.version.captured_at)
+    assert expected_epoch is not None
+
     ps = state.get_active_playset()
     assert ps is not None
-    ps.items[0].frozen_ref = f"683230077/{digest}"
+    ps.items[0].frozen_ref = frozen_ref
     state.store.save_playset(ps, create_auto_snapshot=False)
 
     resp = client.post(
@@ -572,17 +582,18 @@ def test_fork_frozen_snapshot_and_upstream_checked_and_steam_ids(
     assert state.store.get_playset(ps.slug).items[0].frozen_ref is None
     dst_file = user / "mod" / "nsc3-frozen-fork" / "common" / "buildings" / "zz_b.txt"
     assert "222" in dst_file.read_text(encoding="utf-8")
-    assert os.stat(snap_content / "common" / "buildings" / "zz_b.txt").st_ino != os.stat(dst_file).st_ino
+    snap_file = frozen_root / "683230077" / freeze_res.version.digest / "content" / "common" / "buildings" / "zz_b.txt"
+    assert os.stat(snap_file).st_ino != os.stat(dst_file).st_ino
 
-    # upstream_updated comes from snapshot captured_at
+    # upstream_updated comes from snapshot meta.json captured_at
     rec_resp = client.get("/api/mod-records")
     assert rec_resp.status_code == 200
     fork_dto = rec_resp.json()["records"]["mod/nsc3-frozen-fork.mod"]
-    assert fork_dto["upstream_updated"] == 1735689600
+    assert fork_dto["upstream_updated"] == expected_epoch
     assert fork_dto["upstream_update_available"] is False
 
     # Newer Steam time_updated triggers upstream_update_available
-    newer_ts = 1740000000
+    newer_ts = expected_epoch + 100_000
     monkeypatch.setattr(
         state.steam_client,
         "cached_items",
@@ -959,3 +970,254 @@ def test_active_fork_standins_staleness_deps_and_expected_conflicts(tmp_path: Pa
     # _declared_dependency_layers matches fork2's stripped base name "Base Mod"
     dep_layers = _declared_dependency_layers(wi, descriptors, fork_map)
     assert dep_layers == {2: {1}}
+
+
+# --- PR #69 backend review regression tests ---
+
+
+def test_resolve_fork_slug_windows_reserved_name_falls_back_when_derived(tmp_path: Path) -> None:
+    mod_dir = tmp_path / "mod"
+    mod_dir.mkdir()
+    assert resolve_fork_slug("CON", "12345", None, mod_dir) == "fork-12345"
+    assert resolve_fork_slug("aux", "67890", "", mod_dir) == "fork-67890"
+    with pytest.raises(ForkValidationError, match="reserved Windows device name"):
+        resolve_fork_slug("Normal Name", "12345", "con", mod_dir)
+
+
+def test_sweep_stale_fork_partials_skips_active_partial(tmp_path: Path) -> None:
+    mod_dir = tmp_path / "mod"
+    mod_dir.mkdir()
+    active_partial = mod_dir / ".codex_fork_busy_deadbeef.partial"
+    active_partial.mkdir()
+    now = time.time()
+    os.utime(active_partial, (now - STALE_PARTIAL_SECONDS - 60, now - STALE_PARTIAL_SECONDS - 60))
+
+    key = mod_fork._partial_key(active_partial)
+    with mod_fork._ACTIVE_FORK_PARTIALS_LOCK:
+        mod_fork._ACTIVE_FORK_PARTIALS.add(key)
+    try:
+        removed = sweep_stale_fork_partials(mod_dir, now=now)
+        assert removed == []
+        assert active_partial.exists()
+    finally:
+        with mod_fork._ACTIVE_FORK_PARTIALS_LOCK:
+            mod_fork._ACTIVE_FORK_PARTIALS.discard(key)
+
+    removed_after = sweep_stale_fork_partials(mod_dir, now=now)
+    assert len(removed_after) == 1
+    assert not active_partial.exists()
+
+
+def test_upsert_fork_record_preserves_existing_fields_when_none(tmp_path: Path) -> None:
+    store = ModRecordStore(tmp_path)
+    store.upsert_fork_record(
+        "mod/my-fork.mod",
+        upstream_workshop_id="12345",
+        upstream_registry_id="mod/ugc_12345.mod",
+        upstream_updated=1700000100,
+        forked_at="2025-01-01T00:00:00Z",
+    )
+    loaded = store.upsert_fork_record(
+        "mod/my-fork.mod",
+        upstream_updated=1700000999,
+    )
+    rec = loaded.records["mod/my-fork.mod"]
+    assert rec.upstream_workshop_id == "12345"
+    assert rec.upstream_registry_id == "mod/ugc_12345.mod"
+    assert rec.upstream_updated == 1700000999
+    assert rec.forked_at == "2025-01-01T00:00:00Z"
+
+
+def test_fork_api_oserror_during_stage_returns_500_and_race_returns_409(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fastapi.testclient import TestClient
+
+    from stellaris_codex.api import routers as api_routers
+    from stellaris_codex.api.app import create_app
+    from stellaris_codex.env import discover_paths
+
+    monkeypatch.setattr(
+        api_routers.playsets,
+        "resolve_paradox_status_fn",
+        lambda: (lambda: {"stellaris_running": False, "launcher_running": False, "blocked_apply": False}),
+    )
+    game, user, data, ws_content = _setup_fork_api_env(tmp_path)
+    paths = discover_paths(game_dir=game, user_dir=user, workshop_dir=ws_content)
+    app = create_app(paths=paths, data_root=data)
+    state = app.state.codex
+    monkeypatch.setattr(state, "start_background_reindex", lambda *a, **kw: True)
+    client = TestClient(app, base_url="http://127.0.0.1:8765", headers={"X-Codex-Request": "1"})
+
+    # #3: OSError from stage_fork_folder -> 500
+    orig_stage = api_routers.playsets.stage_fork_folder
+
+    def stage_oserror(*_a: object, **_kw: object) -> tuple[Path, str]:
+        raise OSError("simulated disk error")
+
+    monkeypatch.setattr(api_routers.playsets, "stage_fork_folder", stage_oserror)
+    r500 = client.post(
+        "/api/mods/fork",
+        json={"registry_id": "mod/ugc_683230077.mod", "slug": "err-fork"},
+    )
+    assert r500.status_code == 500
+    assert "Failed to copy mod files" in r500.json()["detail"]
+
+    # #6: Concurrent slug created between staging and commit -> 409 & partial removed
+    created_partials: list[Path] = []
+
+    def stage_with_race(*args: object, **kwargs: object) -> tuple[Path, str]:
+        partial_dir, rendered = orig_stage(*args, **kwargs)
+        created_partials.append(partial_dir)
+        (user / "mod" / "race-fork").mkdir(exist_ok=True)
+        return partial_dir, rendered
+
+    monkeypatch.setattr(api_routers.playsets, "stage_fork_folder", stage_with_race)
+    r409 = client.post(
+        "/api/mods/fork",
+        json={"registry_id": "mod/ugc_683230077.mod", "slug": "race-fork"},
+    )
+    assert r409.status_code == 409
+    assert created_partials and not created_partials[0].exists()
+
+
+def test_background_reindex_queues_pending_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    from stellaris_codex.api.state import CodexState
+    from stellaris_codex.env import discover_paths
+
+    game, user, data, ws_content = _setup_fork_api_env(tmp_path)
+    paths = discover_paths(game_dir=game, user_dir=user, workshop_dir=ws_content)
+    state = CodexState(paths=paths, data_root=data)
+
+    entered = threading.Event()
+    release = threading.Event()
+    calls: list[bool] = []
+
+    def fake_reindex(*, full: bool = False, log_stderr: bool = False, sync_workshop: bool = True) -> None:
+        calls.append(sync_workshop)
+        if len(calls) == 1:
+            entered.set()
+            release.wait(timeout=5)
+
+    monkeypatch.setattr(state, "reindex", fake_reindex)
+    monkeypatch.setattr(state, "start_background_vanilla_snapshot", lambda: False)
+
+    assert state.start_background_reindex(full=False, sync_workshop=False) is True
+    assert entered.wait(timeout=5)
+    assert state.start_background_reindex(full=False, sync_workshop=True) is False
+    release.set()
+
+    deadline = time.time() + 5
+    while len(calls) < 2 and time.time() < deadline:
+        time.sleep(0.02)
+    assert len(calls) == 2
+    assert calls == [False, True]
+
+
+def test_sorter_and_candidates_match_custom_named_fork(tmp_path: Path) -> None:
+    from stellaris_codex.index.cache import LayerManifest
+    from stellaris_codex.index.resolver import WorldIndex
+    from stellaris_codex.model.types import ModDescriptor, Playset, PlaysetItem
+    from stellaris_codex.playsets.sorter import plan_dependency_fix
+    from stellaris_codex.validate.candidates import (
+        build_active_lookup_maps,
+        score_candidates_from_manifests,
+    )
+
+    upstream_id = "mod/ugc_100.mod"
+    fork_id = "mod/custom-fork.mod"
+    dep_id = "mod/ugc_200.mod"
+
+    descriptors = {
+        upstream_id: ModDescriptor(
+            registry_id=upstream_id,
+            name="Base Mod",
+            supported_version="v4.5.*",
+            remote_file_id="100",
+            tags=(),
+            picture=None,
+            version="1.0",
+            path=tmp_path / "u",
+            archive=None,
+            replace_path=(),
+            dependencies=(),
+        ),
+        fork_id: ModDescriptor(
+            registry_id=fork_id,
+            name="My Totally Custom Name",
+            supported_version="v4.5.*",
+            remote_file_id=None,
+            tags=(),
+            picture=None,
+            version="1.0",
+            path=tmp_path / "f",
+            archive=None,
+            replace_path=(),
+            dependencies=(),
+        ),
+        dep_id: ModDescriptor(
+            registry_id=dep_id,
+            name="Dependent Mod",
+            supported_version="v4.5.*",
+            remote_file_id="200",
+            tags=(),
+            picture=None,
+            version="1.0",
+            path=tmp_path / "d",
+            archive=None,
+            replace_path=(),
+            dependencies=("Base Mod",),
+        ),
+    }
+    (tmp_path / "d").mkdir()
+    fork_map = {upstream_id: fork_id}
+
+    # Sorter: dependent loaded before fork -> detected as late and fixed
+    ps_sort = Playset(
+        slug="s",
+        name="S",
+        source="local",
+        updated_at="2025-01-01T00:00:00Z",
+        items=[
+            PlaysetItem(type="mod", registry_id=dep_id, enabled=True),
+            PlaysetItem(type="mod", registry_id=fork_id, enabled=True),
+        ],
+    )
+    plan = plan_dependency_fix(ps_sort, descriptors, fork_upstream_map=fork_map)
+    assert plan.initial_late_count == 1
+    assert plan.remaining_late_count == 0
+    assert plan.plan_enabled_order == [fork_id, dep_id]
+
+    # Candidates: dep_id is candidate while custom-named fork is enabled -> no disabled_dependencies
+    ps_cand = Playset(
+        slug="c",
+        name="C",
+        source="local",
+        updated_at="2025-01-01T00:00:00Z",
+        items=[PlaysetItem(type="mod", registry_id=fork_id, enabled=True)],
+    )
+    wi = WorldIndex(layers=[], active_files={}, conflicts=[])
+    lookup = build_active_lookup_maps(wi, compat_version="4.5")
+    report = score_candidates_from_manifests(
+        playset=ps_cand,
+        lookup_maps=lookup,
+        descriptors=descriptors,
+        manifests={
+            dep_id: LayerManifest(
+                layer_key=dep_id,
+                source_kind="dir",
+                cache_version=1,
+                archive_size=0,
+                archive_mtime_ns=0,
+                files={},
+            )
+        },
+        fork_upstream_map=fork_map,
+    )
+    dep_score = next(item for item in report.items if item.registry_id == dep_id)
+    assert dep_score.disabled_dependencies == []
+    assert dep_score.missing_dependencies == []

@@ -899,6 +899,7 @@ def preview_fix_dependencies(
         eff_descriptors,
         strategy=req.strategy,
         acyclic_links=acyclic_links,
+        fork_upstream_map=state.active_fork_upstream_map_for_playset(ps),
     )
     whatif_summary: dict[str, int] | None = None
     simulated_enabled_order: list[str] | None = None
@@ -966,6 +967,7 @@ def apply_fix_dependencies(
             eff_descriptors,
             strategy=req.strategy,
             acyclic_links=acyclic_links,
+            fork_upstream_map=state.active_fork_upstream_map_for_playset(ps),
         )
         if not plan.moves:
             return {
@@ -1681,12 +1683,8 @@ def _list_mod_files_from_disk(desc: ModDescriptor) -> list[tuple[str, int]]:
         ]
         for fname in filenames:
             full_path = os.path.join(dirpath, fname)
-            if os.path.islink(full_path):
-                if not _is_within_real_root(os.path.realpath(full_path), root_real):
-                    continue
-            else:
-                if not _is_within_real_root(os.path.realpath(full_path), root_real):
-                    continue
+            if not _is_within_real_root(os.path.realpath(full_path), root_real):
+                continue
             rel_raw = os.path.relpath(full_path, root_lp).replace("\\", "/")
             try:
                 safe_rel = _validate_safe_relpath(rel_raw)
@@ -1802,23 +1800,23 @@ def _resolve_frozen_fork_source(
 
     snap_dir = frozen_root / store_key / digest
     content_dir = snap_dir / "content"
-    manifest_path = snap_dir / "manifest.json"
-    if not content_dir.is_dir() or not manifest_path.is_file():
+    meta_path = snap_dir / "meta.json"
+    if not content_dir.is_dir() or not meta_path.is_file():
         raise HTTPException(
             status_code=409,
             detail=f"Pinned frozen snapshot '{frozen_ref}' is missing from disk.",
         )
 
     try:
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         raise HTTPException(
             status_code=409,
-            detail=f"Pinned frozen snapshot manifest is unreadable: {exc}",
+            detail=f"Pinned frozen snapshot metadata is unreadable: {exc}",
         ) from exc
 
     captured_epoch = parse_iso_utc_epoch(
-        manifest.get("captured_at") if isinstance(manifest, dict) else None
+        meta.get("captured_at") if isinstance(meta, dict) else None
     )
     entries = list(content_dir.iterdir())
     if len(entries) == 1 and entries[0].is_file() and entries[0].suffix.lower() in (".zip", ".bin"):
@@ -1911,7 +1909,7 @@ def fork_workshop_mod(
         source_kind = "live"
         is_archive = bool(desc.archive)
         raw_src = desc.archive if is_archive else desc.path
-        if raw_src is None or not Path(raw_src).exists():
+        if raw_src is None or not os.path.exists(_long_path(Path(raw_src))):
             raise HTTPException(
                 status_code=404,
                 detail=f"Workshop mod files for '{upstream_reg_id}' are missing on disk.",
@@ -1953,6 +1951,8 @@ def fork_workshop_mod(
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ForkValidationError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"Failed to copy mod files: {exc}") from exc
 
     sweep_stale_fork_partials(mod_dir)
 
@@ -1968,6 +1968,8 @@ def fork_workshop_mod(
         )
     except ForkValidationError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"Failed to copy mod files: {exc}") from exc
 
     fork_reg_id = f"mod/{slug}.mod"
     target_dir = mod_dir / slug
@@ -2015,6 +2017,13 @@ def fork_workshop_mod(
                 swap_skipped_reason = "frozen_ref_changed"
             else:
                 eligible_to_swap = True
+
+        if os.path.exists(_long_path(target_dir)) or os.path.exists(_long_path(mod_dir / f"{slug}.mod")):
+            _rmtree_lp(partial_dir)
+            raise HTTPException(
+                status_code=409,
+                detail=f"Fork '{slug}' already exists in {mod_dir}.",
+            )
 
         try:
             commit_fork_folder(partial_dir, target_dir)
@@ -2079,7 +2088,7 @@ def fork_workshop_mod(
 
     if not state.start_background_reindex():
         warnings.append(
-            "A reindex is already running; the new fork will appear after the current reindex finishes."
+            "A reindex is already running; another pass has been queued so the new fork will appear shortly."
         )
 
     return {
@@ -2098,7 +2107,7 @@ def fork_workshop_mod(
         "warnings": warnings,
         "active_playset": active_slug_out,
         "launcher_notice": (
-            "Re-apply this playset to Paradox Launcher before launching the game so it sees the new local fork mod."
+            "Open the Paradox Launcher once, close it, then click Apply to Paradox again so the launcher registers this new fork."
         ),
     }
 

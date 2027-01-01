@@ -298,7 +298,8 @@ def test_from_mod_text_binary_disabled_source_and_duplicates(tmp_path: Path) -> 
     assert r_rep.json()["replaced"] is True
     assert "200" in r_rep.json()["entry"]["content"]
 
-    # 5. Same-path collision with a conflict-derived tier="file" entry -> 409 entry_exists
+    # 5. Same-path collision with a conflict-derived tier="file" entry -> 409 entry_exists;
+    #    replace=True preserves conflict_id
     conflict_entry = PatchEntry(
         entry_id="deadbeef12345678",
         tier="file",
@@ -323,6 +324,30 @@ def test_from_mod_text_binary_disabled_source_and_duplicates(tmp_path: Path) -> 
     assert r_col.status_code == 409
     assert r_col.json()["code"] == "entry_exists"
     assert r_col.json()["existing_entry_id"] == "deadbeef12345678"
+
+    r_col_rep = client.post(
+        "/api/patches/wf-patch/entries/from-mod",
+        json={
+            "source_registry_id": "mod/ugc_333.mod",
+            "source_relpath": "common/edicts/e_zip.txt",
+            "replace": True,
+        },
+    )
+    assert r_col_rep.status_code == 200
+    assert r_col_rep.json()["entry"]["conflict_id"] == "c_fake"
+
+    # 6. Valid UTF-8 bytes containing NUL byte are stored as binary
+    nul_file = mod1_root / "common" / "with_nul.txt"
+    nul_file.write_bytes(b"hello\x00world")
+    r_nul = client.post(
+        "/api/patches/wf-patch/entries/from-mod",
+        json={
+            "source_registry_id": "mod/ugc_111.mod",
+            "source_relpath": "common/with_nul.txt",
+        },
+    )
+    assert r_nul.status_code == 200
+    assert r_nul.json()["entry"]["content_kind"] == "binary"
 
 
 def test_from_mod_guards_and_size_caps(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -356,8 +381,18 @@ def test_from_mod_guards_and_size_caps(tmp_path: Path, monkeypatch: pytest.Monke
     assert r_ro.status_code == 403
     state.read_only = False
 
-    # Oversized text (>32 MB mocked) -> 400
+    # Oversized text (>32 MB mocked) -> 400 before reading file bytes
     monkeypatch.setattr(api_routers.patches, "_MAX_WHOLE_FILE_TEXT_BYTES", 5)
+    orig_open = open
+    read_paths: list[str] = []
+
+    def tracking_open(file: object, *args: object, **kwargs: object) -> object:
+        s = str(file)
+        if s.endswith("01_active.txt"):
+            read_paths.append(s)
+        return orig_open(file, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr("builtins.open", tracking_open)
     r_big_txt = client.post(
         "/api/patches/guards/entries/from-mod",
         json={
@@ -366,6 +401,8 @@ def test_from_mod_guards_and_size_caps(tmp_path: Path, monkeypatch: pytest.Monke
         },
     )
     assert r_big_txt.status_code == 400
+    assert read_paths == []
+    monkeypatch.setattr("builtins.open", orig_open)
 
     # Oversized binary (>256 MB mocked) -> 400
     monkeypatch.setattr(api_routers.patches, "_MAX_WHOLE_FILE_BINARY_BYTES", 5)
@@ -373,7 +410,7 @@ def test_from_mod_guards_and_size_caps(tmp_path: Path, monkeypatch: pytest.Monke
         "/api/patches/guards/entries/from-mod",
         json={
             "source_registry_id": "mod/ugc_111.mod",
-            "source_relpath": "common/cp1252.txt",
+            "source_relpath": "gfx/interface/icon.dds",
         },
     )
     assert r_big_bin.status_code == 400

@@ -9,6 +9,7 @@ from typing import Literal
 
 from stellaris_codex.model.types import ModDescriptor, Playset, PlaysetItem
 from stellaris_codex.playsets.mod_records import build_link_reachability, enforce_links
+from stellaris_codex.validate.baseline import _strip_fork_suffix
 from stellaris_codex.validate.rules import match_dependency_name
 from stellaris_codex.validate.whatif import WhatIfReorder
 
@@ -400,6 +401,7 @@ def plan_dependency_fix(
     strategy: FixStrategy = "minimal",
     *,
     acyclic_links: Mapping[str, Sequence[str]] | None = None,
+    fork_upstream_map: Mapping[str, str] | None = None,
 ) -> DependencyFixPlan:
     """Compute a fixpoint minimal-movement dependency fix plan for a playset."""
     enabled_order = [
@@ -422,6 +424,34 @@ def plan_dependency_fix(
         if desc is not None:
             enabled_names[desc.name].append(rid)
 
+    if fork_upstream_map:
+        for upstream_id, fork_id in fork_upstream_map.items():
+            if fork_id not in enabled_set:
+                continue
+            up_desc = descriptors.get(upstream_id)
+            if up_desc is not None and fork_id not in enabled_names[up_desc.name]:
+                enabled_names[up_desc.name].append(fork_id)
+            fork_desc = descriptors.get(fork_id)
+            if fork_desc is not None:
+                base = _strip_fork_suffix(fork_desc.name)
+                if base and fork_id not in enabled_names[base]:
+                    enabled_names[base].append(fork_id)
+
+    def _expand_with_active_forks(reg_ids: Sequence[str]) -> list[str]:
+        if not fork_upstream_map:
+            return list(reg_ids)
+        expanded: list[str] = []
+        seen: set[str] = set()
+        for rid in reg_ids:
+            if rid not in seen:
+                expanded.append(rid)
+                seen.add(rid)
+            fork_id = fork_upstream_map.get(rid)
+            if fork_id and fork_id in enabled_set and fork_id not in seen:
+                expanded.append(fork_id)
+                seen.add(fork_id)
+        return expanded
+
     all_deps: list[_ResolvedDep] = []
     adj: dict[str, list[str]] = defaultdict(list)
     for dep_rid in enabled_order:
@@ -432,9 +462,10 @@ def plan_dependency_fix(
             match_kind, matched_ids = match_dependency_name(dep_name, enabled_names)
             if match_kind == "missing" or not matched_ids:
                 continue
+            expanded_ids = _expand_with_active_forks(matched_ids)
             active_matches = tuple(
                 tid
-                for tid in matched_ids
+                for tid in expanded_ids
                 if tid in enabled_set and tid != dep_rid and dep_rid not in reachable.get(tid, ())
             )
             if not active_matches:

@@ -313,6 +313,7 @@ def _run_cli(args: argparse.Namespace, paths) -> int:
             acf_installed_times=state.acf_installed_times,
             acf_latest_times=state.acf_latest_times,
             write_cache=False,
+            fork_upstream_map=state.active_fork_upstream_map_for_playset(active_ps),
         )
 
         ignored_map = (

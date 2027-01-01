@@ -345,6 +345,7 @@ def validate_candidates_scan(state: CodexState = Depends(get_codex_state)) -> di
             user_dir=user_dir,
             acf_installed_times=acf_installed_times,
             acf_latest_times=acf_latest_times,
+            fork_upstream_map=state.active_fork_upstream_map_for_playset(active_ps),
         )
         if state._candidates_epoch == scan_epoch:
             state.candidates_report = report

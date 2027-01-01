@@ -14,6 +14,7 @@ import os
 import re
 import shutil
 import stat
+import threading
 import time
 import uuid
 import zipfile
@@ -63,6 +64,13 @@ _WINDOWS_RESERVED_SLUGS = frozenset(
     | {f"com{i}" for i in range(1, 10)}
     | {f"lpt{i}" for i in range(1, 10)}
 )
+
+_ACTIVE_FORK_PARTIALS_LOCK = threading.Lock()
+_ACTIVE_FORK_PARTIALS: set[str] = set()
+
+
+def _partial_key(path: Path) -> str:
+    return os.path.normcase(os.path.abspath(_strip_long_prefix(Path(path))))
 
 
 class ForkValidationError(ValueError):
@@ -121,6 +129,8 @@ def resolve_fork_slug(
             candidate = derived[:MAX_FORK_SLUG_LENGTH].rstrip("-_")
             if not candidate:
                 candidate = fallback_slug[:MAX_FORK_SLUG_LENGTH]
+            elif candidate.lower().split(".", 1)[0] in _WINDOWS_RESERVED_SLUGS:
+                candidate = fallback_slug[:MAX_FORK_SLUG_LENGTH]
         candidate = _validate_fork_slug_value(candidate)
 
     folder_path = Path(mod_dir) / candidate
@@ -157,6 +167,10 @@ def sweep_stale_fork_partials(mod_dir: Path, *, now: float | None = None) -> lis
     for entry in entries:
         if not _FORK_PARTIAL_RE.match(entry.name):
             continue
+        entry_path = Path(entry.path)
+        with _ACTIVE_FORK_PARTIALS_LOCK:
+            if _partial_key(entry_path) in _ACTIVE_FORK_PARTIALS:
+                continue
         try:
             if not entry.is_dir(follow_symlinks=False):
                 continue
@@ -164,7 +178,6 @@ def sweep_stale_fork_partials(mod_dir: Path, *, now: float | None = None) -> lis
         except OSError:
             continue
         if age >= STALE_PARTIAL_SECONDS:
-            entry_path = Path(entry.path)
             _rmtree_lp(entry_path)
             removed.append(Path(_strip_long_prefix(entry_path)))
     return removed
@@ -283,7 +296,15 @@ def stage_fork_folder(
     dst_root = Path(mod_dir)
     os.makedirs(_long_path(dst_root), exist_ok=True)
     partial_dir = dst_root / f"{_FORK_PARTIAL_PREFIX}{slug}_{uuid.uuid4().hex[:8]}{_FORK_PARTIAL_SUFFIX}"
-    os.mkdir(_long_path(partial_dir))
+    partial_key = _partial_key(partial_dir)
+    with _ACTIVE_FORK_PARTIALS_LOCK:
+        _ACTIVE_FORK_PARTIALS.add(partial_key)
+    try:
+        os.mkdir(_long_path(partial_dir))
+    except Exception:
+        with _ACTIVE_FORK_PARTIALS_LOCK:
+            _ACTIVE_FORK_PARTIALS.discard(partial_key)
+        raise
 
     try:
         if is_archive:
@@ -369,6 +390,9 @@ def stage_fork_folder(
     except Exception:
         _rmtree_lp(partial_dir)
         raise
+    finally:
+        with _ACTIVE_FORK_PARTIALS_LOCK:
+            _ACTIVE_FORK_PARTIALS.discard(partial_key)
 
 
 def commit_fork_folder(partial_dir: Path, target_dir: Path) -> None:

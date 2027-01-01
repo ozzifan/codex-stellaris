@@ -995,10 +995,14 @@ class ModRecordStore:
             if rec is None:
                 rec = ModRecordData()
                 records[clean_mod] = rec
-            rec.upstream_workshop_id = clean_uw
-            rec.upstream_registry_id = clean_ur
-            rec.upstream_updated = upstream_updated
-            rec.forked_at = clean_fa
+            if upstream_workshop_id is not None:
+                rec.upstream_workshop_id = clean_uw
+            if upstream_registry_id is not None:
+                rec.upstream_registry_id = clean_ur
+            if upstream_updated is not None:
+                rec.upstream_updated = upstream_updated
+            if forked_at is not None:
+                rec.forked_at = clean_fa
             if not _has_record_data(rec):
                 records.pop(clean_mod, None)
             self._write_records_locked(records)

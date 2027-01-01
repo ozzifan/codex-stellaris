@@ -14,6 +14,7 @@ from fastapi.responses import JSONResponse
 
 from stellaris_codex.api.deps import _patch_http_errors, _validate_slug_or_400, get_codex_state
 from stellaris_codex.api.routers.playsets import (
+    _is_text_relpath,
     _is_within_real_root,
     _resolve_mod_descriptor_fail_closed,
 )
@@ -341,6 +342,8 @@ _MAX_WHOLE_FILE_BINARY_BYTES = 256 * 1024 * 1024
 def _read_mod_file_bytes(desc: ModDescriptor, relpath: str) -> bytes:
     """Read raw bytes of ``relpath`` from a mod's loose directory or archive, rejecting escapes."""
     rel_lower = relpath.lower()
+    size_limit = _MAX_WHOLE_FILE_TEXT_BYTES if _is_text_relpath(relpath) else _MAX_WHOLE_FILE_BINARY_BYTES
+    limit_label = "text" if _is_text_relpath(relpath) else "binary"
     if desc.archive:
         try:
             with zipfile.ZipFile(_long_path(desc.archive), "r") as zf:
@@ -363,12 +366,12 @@ def _read_mod_file_bytes(desc: ModDescriptor, relpath: str) -> bytes:
                         status_code=400,
                         detail=f"Refusing to read symlink entry '{relpath}' from archive.",
                     )
-                if match.file_size > _MAX_WHOLE_FILE_BINARY_BYTES:
+                if match.file_size > size_limit:
                     raise HTTPException(
                         status_code=400,
                         detail=(
                             f"File '{relpath}' is {match.file_size} bytes, which exceeds the "
-                            f"{_MAX_WHOLE_FILE_BINARY_BYTES // (1024 * 1024)} MB binary limit."
+                            f"{size_limit // (1024 * 1024)} MB {limit_label} limit."
                         ),
                     )
                 return zf.read(match)
@@ -395,11 +398,6 @@ def _read_mod_file_bytes(desc: ModDescriptor, relpath: str) -> bytes:
             status_code=400,
             detail=f"Refusing to read '{relpath}': path resolves outside mod root.",
         )
-    if os.path.islink(target_lp) and not _is_within_real_root(target_real, root_real):
-        raise HTTPException(
-            status_code=400,
-            detail=f"Refusing to read symlink '{relpath}' escaping mod root.",
-        )
     if not os.path.isfile(target_lp):
         raise HTTPException(
             status_code=404,
@@ -412,12 +410,12 @@ def _read_mod_file_bytes(desc: ModDescriptor, relpath: str) -> bytes:
             status_code=500,
             detail=f"Failed to stat '{relpath}' in mod '{desc.registry_id}': {exc}",
         ) from exc
-    if file_size > _MAX_WHOLE_FILE_BINARY_BYTES:
+    if file_size > size_limit:
         raise HTTPException(
             status_code=400,
             detail=(
                 f"File '{relpath}' is {file_size} bytes, which exceeds the "
-                f"{_MAX_WHOLE_FILE_BINARY_BYTES // (1024 * 1024)} MB binary limit."
+                f"{size_limit // (1024 * 1024)} MB {limit_label} limit."
             ),
         )
     try:
@@ -456,13 +454,17 @@ def create_patch_entry_from_mod(
     desc, is_active_layer = _resolve_mod_descriptor_fail_closed(state, source_reg_id)
     raw_bytes = _read_mod_file_bytes(desc, relpath)
 
-    # Strict UTF-8 check (no CP1252 fallback); anything invalid is stored verbatim as binary.
-    try:
-        decoded_text = raw_bytes.decode("utf-8", errors="strict")
-        content_kind: Literal["text", "binary"] = "text"
-    except UnicodeDecodeError:
+    # Strict UTF-8 check (no CP1252 fallback); NUL bytes or invalid UTF-8 are stored verbatim as binary.
+    if b"\x00" in raw_bytes:
         decoded_text = ""
-        content_kind = "binary"
+        content_kind: Literal["text", "binary"] = "binary"
+    else:
+        try:
+            decoded_text = raw_bytes.decode("utf-8", errors="strict")
+            content_kind = "text"
+        except UnicodeDecodeError:
+            decoded_text = ""
+            content_kind = "binary"
 
     if content_kind == "text" and len(raw_bytes) > _MAX_WHOLE_FILE_TEXT_BYTES:
         raise HTTPException(
@@ -519,7 +521,7 @@ def create_patch_entry_from_mod(
             category=category,
             key=key,
             rule="LOAD_ORDER",
-            conflict_id=None,
+            conflict_id=match.conflict_id if match is not None else None,
             source_mod=desc.name,
             source_relpath=relpath,
             target_filename=relpath,

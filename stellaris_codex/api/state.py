@@ -134,6 +134,9 @@ class CodexState:
 
         self.progress = IndexingProgress()
         self._has_ready_index: bool = False
+        self._pending_reindex: bool = False
+        self._pending_reindex_full: bool = False
+        self._pending_reindex_sync_workshop: bool = False
         self._index_pause_event: threading.Event | None = index_pause_event
 
         self.descriptors: list[ModDescriptor] = []
@@ -246,7 +249,13 @@ class CodexState:
     def start_background_reindex(self, full: bool = False, *, sync_workshop: bool = True) -> bool:
         with self._progress_lock:
             if self.progress.state == "indexing":
+                self._pending_reindex = True
+                self._pending_reindex_full = self._pending_reindex_full or bool(full)
+                self._pending_reindex_sync_workshop = self._pending_reindex_sync_workshop or bool(sync_workshop)
                 return False
+            self._pending_reindex = False
+            self._pending_reindex_full = False
+            self._pending_reindex_sync_workshop = False
             self.progress = IndexingProgress(
                 state="indexing",
                 phase="descriptors",
@@ -303,12 +312,33 @@ class CodexState:
             logger.warning("Background vanilla snapshot capture failed: %s", exc, exc_info=True)
 
     def _background_reindex_worker(self, full: bool, sync_workshop: bool = True) -> None:
-        try:
-            self.reindex(full=full, log_stderr=False, sync_workshop=sync_workshop)
-        except Exception:
-            # Error state and message are already recorded in self.progress by reindex().
-            logger.exception("Background index build failed")
-            return
+        cur_full = full
+        cur_sync = sync_workshop
+        while True:
+            try:
+                self.reindex(full=cur_full, log_stderr=False, sync_workshop=cur_sync)
+            except Exception:
+                # Error state and message are already recorded in self.progress by reindex().
+                logger.exception("Background index build failed")
+                return
+            with self._progress_lock:
+                if not self._pending_reindex:
+                    break
+                cur_full = self._pending_reindex_full
+                cur_sync = self._pending_reindex_sync_workshop
+                self._pending_reindex = False
+                self._pending_reindex_full = False
+                self._pending_reindex_sync_workshop = False
+                self.progress = IndexingProgress(
+                    state="indexing",
+                    phase="descriptors",
+                    completed_layers=0,
+                    total_layers=0,
+                    current_layer_name="Discovering mods",
+                    started_at=time.monotonic(),
+                    elapsed_ms=0,
+                    error=None,
+                )
         self.start_background_vanilla_snapshot()
 
     def effective_game_version(self) -> GameVersionInfo | None:
