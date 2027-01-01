@@ -321,7 +321,7 @@ def _iter_pack_files(directory: Path) -> list[Path]:
     for candidate in sorted(directory.iterdir(), key=lambda p: p.name.lower()):
         if not _PACK_FILENAME_RE.match(candidate.name):
             continue
-        if not candidate.is_file(follow_symlinks=False):
+        if candidate.is_symlink() or not candidate.is_file():
             continue
         entries.append(candidate)
     return entries
