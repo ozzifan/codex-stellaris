@@ -120,10 +120,10 @@ export function BackupsModal({
   }, []);
 
   useEffect(() => {
-    if (activeTab === "frozen" && frozenData === null && !frozenLoading) {
+    if (activeTab === "frozen" && frozenData === null && !frozenLoading && !frozenError) {
       void loadFrozen();
     }
-  }, [activeTab, frozenData, frozenLoading, loadFrozen]);
+  }, [activeTab, frozenData, frozenLoading, frozenError, loadFrozen]);
 
   const saveFrozenLocation = async (path: string | null) => {
     setFrozenBusy("location");
@@ -640,9 +640,21 @@ export function BackupsModal({
         ) : (
           <div className="space-y-4">
             {frozenError && (
-              <div role="alert" className="flex items-start gap-2 rounded-md border border-rose-500/40 bg-rose-500/10 p-2.5 text-rose-200">
-                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
-                <span>{frozenError}</span>
+              <div role="alert" className="flex items-start justify-between gap-2 rounded-md border border-rose-500/40 bg-rose-500/10 p-2.5 text-rose-200">
+                <div className="flex items-start gap-2">
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+                  <span>{frozenError}</span>
+                </div>
+                {!frozenData && (
+                  <button
+                    type="button"
+                    disabled={frozenLoading}
+                    onClick={() => void loadFrozen()}
+                    className="shrink-0 rounded border border-rose-400/50 bg-rose-950/60 px-2 py-0.5 text-[11px] font-medium text-rose-100 hover:bg-rose-900/60 disabled:opacity-50"
+                  >
+                    Retry
+                  </button>
+                )}
               </div>
             )}
             {frozenMessage && (

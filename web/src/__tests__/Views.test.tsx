@@ -2966,6 +2966,15 @@ describe("Views smoke tests", () => {
       expect(screen.getByRole("button", { name: "Finalize Playset" })).toBeDisabled();
       fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
 
+      // Preview error disables confirm
+      vi.mocked(api.previewFinalizePlayset).mockRejectedValueOnce(
+        new ApiError(503, "Indexing in progress"),
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Finalize" }));
+      expect(await screen.findByText("Indexing in progress")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Finalize Playset" })).toBeDisabled();
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
       // Finalized state opens Un-finalize dialog
       rerender(
         <TopBar

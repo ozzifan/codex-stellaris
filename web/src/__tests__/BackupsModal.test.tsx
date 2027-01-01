@@ -6,9 +6,12 @@ import { BackupsModal, formatBytes } from "../components/BackupsModal";
 
 vi.mock("../api/client", () => {
   class ApiError extends Error {
+    status: number;
     detail: string;
-    constructor(detail: string) {
+    constructor(status: number, detail: string) {
       super(detail);
+      this.name = "ApiError";
+      this.status = status;
       this.detail = detail;
     }
   }
@@ -573,9 +576,7 @@ describe("BackupsModal Frozen Mods tab", () => {
   it("handles 409 error when changing non-empty frozen mods location", async () => {
     mocked.getFrozenMods.mockResolvedValue(frozenPayload({ versions: [] }));
     mocked.setFrozenModsLocation.mockRejectedValue(
-      new (ApiError as unknown as new (detail: string) => Error)(
-        "Cannot change the frozen mods folder while it contains snapshots.",
-      ),
+      new ApiError(409, "Cannot change the frozen mods folder while it contains snapshots."),
     );
     render(<BackupsModal onClose={() => {}} />);
     await screen.findByText("First run");
@@ -587,5 +588,23 @@ describe("BackupsModal Frozen Mods tab", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Cannot change the frozen mods folder while it contains snapshots.",
     );
+  });
+
+  it("does not loop infinitely when getFrozenMods fails and supports manual Retry", async () => {
+    mocked.getFrozenMods
+      .mockRejectedValueOnce(new ApiError(500, "Frozen store unavailable"))
+      .mockResolvedValueOnce(frozenPayload());
+
+    render(<BackupsModal onClose={() => {}} />);
+    await screen.findByText("First run");
+    fireEvent.click(screen.getByRole("tab", { name: "Frozen Mods" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Frozen store unavailable");
+    await new Promise((r) => setTimeout(r, 30));
+    expect(mocked.getFrozenMods).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText("Alpha Workshop Mod")).toBeInTheDocument();
+    expect(mocked.getFrozenMods).toHaveBeenCalledTimes(2);
   });
 });

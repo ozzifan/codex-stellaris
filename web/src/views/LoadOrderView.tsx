@@ -255,6 +255,13 @@ export function LoadOrderView({
   const [movingPosKey, setMovingPosKey] = useState<string | null>(null);
   const [movingPosValue, setMovingPosValue] = useState("");
 
+  useEffect(() => {
+    if (finalized) {
+      setPickingSepForKey(null);
+      setMovingPosKey(null);
+    }
+  }, [finalized]);
+
   const [contextMenu, setContextMenu] = useState<{
     index: number;
     registryId: string;
@@ -445,6 +452,7 @@ export function LoadOrderView({
 
   const moveItem = (fromIdx: number, toIdx: number) => {
     if (
+      finalized ||
       fromIdx < 0 ||
       toIdx < 0 ||
       fromIdx >= items.length ||
@@ -461,8 +469,9 @@ export function LoadOrderView({
   };
 
   const moveToTargetPosition = (fromIdx: number, rawPos: string) => {
-    const targetPos = Number.parseInt(rawPos.trim(), 10);
     setMovingPosKey(null);
+    if (finalized) return;
+    const targetPos = Number.parseInt(rawPos.trim(), 10);
     if (Number.isNaN(targetPos) || targetPos < 1 || items.length === 0) {
       return;
     }
@@ -483,6 +492,7 @@ export function LoadOrderView({
 
   const moveToSeparatorBottom = (fromIdx: number, sepKey: string) => {
     setPickingSepForKey(null);
+    if (finalized) return;
     const sepEntry = separators.find((s) => s.key === sepKey);
     if (!sepEntry) return;
 
@@ -1684,9 +1694,11 @@ export function LoadOrderView({
                             <select
                               autoFocus
                               defaultValue=""
+                              disabled={finalized}
                               aria-label="Choose target separator"
+                              title={lockedTitle}
                               onChange={(e) => {
-                                if (e.target.value) {
+                                if (!finalized && e.target.value) {
                                   moveToSeparatorBottom(index, e.target.value);
                                 }
                               }}
@@ -1754,6 +1766,8 @@ export function LoadOrderView({
                             min={1}
                             max={items.length}
                             value={movingPosValue}
+                            disabled={finalized}
+                            title={lockedTitle}
                             autoFocus
                             onChange={(e) => setMovingPosValue(e.target.value)}
                             onKeyDown={(e) => {
@@ -1762,12 +1776,13 @@ export function LoadOrderView({
                               }
                             }}
                             aria-label="Target priority position"
-                            className="h-6 w-14 rounded border border-cyan-500/60 bg-slate-950 px-1.5 text-center font-mono text-[11px] text-slate-100 focus:outline-none"
+                            className="h-6 w-14 rounded border border-cyan-500/60 bg-slate-950 px-1.5 text-center font-mono text-[11px] text-slate-100 focus:outline-none disabled:opacity-50"
                           />
                           <button
                             type="submit"
-                            title="Confirm Move"
-                            className="rounded p-1 text-emerald-400 hover:bg-slate-800"
+                            disabled={finalized}
+                            title={lockedTitle ?? "Confirm Move"}
+                            className="rounded p-1 text-emerald-400 hover:bg-slate-800 disabled:opacity-30"
                           >
                             <Check className="h-3.5 w-3.5" />
                           </button>

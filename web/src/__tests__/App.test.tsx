@@ -4642,5 +4642,158 @@ describe("Simple/Advanced UI mode", () => {
       expect(await screen.findByRole("button", { name: "Finalized" })).toBeInTheDocument();
       expect(api.listPlaysets).toHaveBeenCalledTimes(listCallsBefore);
     });
+
+    it("surfaces finalizePlayset error toast (409/500) and still refreshes frozen mods", async () => {
+      vi.mocked(api.previewFinalizePlayset).mockResolvedValueOnce({
+        mods_to_freeze: 1,
+        already_frozen: 0,
+        estimated_bytes: 1024,
+        missing_mods: [],
+      });
+      vi.mocked(api.finalizePlayset).mockRejectedValueOnce(
+        new ApiError(409, "Playset changed while finalizing. Please retry."),
+      );
+
+      render(<App />);
+      await screen.findByText("Alpha Mod");
+      const frozenCallsBefore = vi.mocked(api.getFrozenMods).mock.calls.length;
+
+      fireEvent.click(screen.getByRole("button", { name: "Finalize" }));
+      await screen.findByText("1 mods and patches to freeze");
+      fireEvent.click(screen.getByRole("button", { name: "Finalize Playset" }));
+
+      expect(
+        await screen.findByText("Playset changed while finalizing. Please retry."),
+      ).toBeInTheDocument();
+      await waitFor(() =>
+        expect(vi.mocked(api.getFrozenMods).mock.calls.length).toBeGreaterThan(frozenCallsBefore),
+      );
+    });
+
+    it("reverts frozen-version picker cleanly when updatePlayset fails", async () => {
+      const pinnedPlayset: PlaysetDetail = {
+        ...SAMPLE_PLAYSET,
+        items: [
+          {
+            type: "mod",
+            registry_id: "mod/ugc_12345.mod",
+            enabled: true,
+            note: "",
+            id: null,
+            title: null,
+            collapsed: false,
+            color: null,
+            frozen_ref: "12345/abcdef012345",
+          },
+        ],
+      };
+      vi.mocked(api.listMods).mockResolvedValue({
+        mods: [{ ...SAMPLE_MOD, registry_id: "mod/ugc_12345.mod" }],
+      });
+      vi.mocked(api.getPlayset).mockResolvedValue(pinnedPlayset);
+      vi.mocked(api.getFrozenMods).mockResolvedValue({
+        location: "/data/frozen_mods",
+        default_location: "/data/frozen_mods",
+        is_custom: false,
+        notice: null,
+        total_uncompressed_bytes: 1024,
+        total_unique_bytes: 1024,
+        blocked_apply: false,
+        references_error: null,
+        versions: [
+          {
+            store_key: "12345",
+            kind: "workshop",
+            digest: "abcdef012345",
+            frozen_ref: "12345/abcdef012345",
+            mod_name: "Alpha Mod",
+            mod_version: "1.0.0",
+            supported_version: "3.14.*",
+            captured_at: "2027-01-01T00:00:00Z",
+            is_archive: false,
+            archive_name: null,
+            file_count: 1,
+            total_bytes: 1024,
+            unique_bytes: 1024,
+            snapshot_dir: "/data/frozen_mods/12345/abcdef012345",
+            exists_on_disk: true,
+            references: ["playset:default"],
+          },
+        ],
+      });
+      vi.mocked(api.updatePlayset).mockRejectedValueOnce(
+        new ApiError(500, "Failed to update frozen pin"),
+      );
+
+      render(<App />);
+      const picker = (await screen.findByLabelText(
+        "Frozen version for Alpha Mod",
+      )) as HTMLSelectElement;
+      expect(picker.value).toBe("12345/abcdef012345");
+
+      fireEvent.change(picker, { target: { value: "" } });
+      expect(await screen.findByText("Failed to update frozen pin")).toBeInTheDocument();
+      await waitFor(() => expect(picker.value).toBe("12345/abcdef012345"));
+    });
+
+    it("preserves frozen_ref when applying simulated load order (toEnabledItem)", async () => {
+      window.localStorage.setItem("codex.uiMode", "advanced");
+      const pinnedPlayset: PlaysetDetail = {
+        ...SAMPLE_PLAYSET,
+        items: [
+          {
+            type: "mod",
+            registry_id: "mod_1",
+            enabled: true,
+            note: "keep note",
+            id: null,
+            title: null,
+            collapsed: false,
+            color: null,
+            frozen_ref: "12345/abcdef012345",
+          },
+        ],
+      };
+      vi.mocked(api.getPlayset).mockResolvedValue(pinnedPlayset);
+      vi.mocked(api.runWhatIfSimulation).mockResolvedValue({
+        summary: {
+          baseline_mod_conflicts: 0,
+          simulated_mod_conflicts: 0,
+          delta_mod_conflicts: 0,
+          new_conflicts_count: 0,
+          resolved_conflicts_count: 0,
+          winner_changed_count: 0,
+          new_audit_errors: 0,
+          resolved_audit_errors: 0,
+        },
+        new_conflicts: [],
+        resolved_conflicts: [],
+        winner_changed: [],
+        audit_delta: { new_findings: [], resolved_findings: [] },
+        simulated_enabled_order: ["mod_1"],
+      });
+      vi.mocked(api.updatePlayset).mockResolvedValue(pinnedPlayset);
+
+      render(<App />);
+      await screen.findByText("Alpha Mod");
+      fireEvent.click(screen.getByRole("tab", { name: /Validate/i }));
+      fireEvent.click(await screen.findByRole("button", { name: /What-If Sandbox/i }));
+      fireEvent.click(await screen.findByRole("button", { name: /Run Simulation/i }));
+      fireEvent.click(await screen.findByRole("button", { name: /Apply Simulation to Playset/i }));
+
+      await waitFor(() => expect(api.updatePlayset).toHaveBeenCalled());
+      expect(api.updatePlayset).toHaveBeenCalledWith(
+        "default",
+        expect.objectContaining({
+          items: [
+            expect.objectContaining({
+              registry_id: "mod_1",
+              note: "keep note",
+              frozen_ref: "12345/abcdef012345",
+            }),
+          ],
+        }),
+      );
+    });
   });
 });
