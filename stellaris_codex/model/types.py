@@ -55,6 +55,7 @@ class PlaysetItem:
     title: str | None = None
     collapsed: bool = False
     color: str | None = None
+    frozen_ref: str | None = None
 
 
 @dataclass
@@ -68,6 +69,9 @@ class Playset:
     items: list[PlaysetItem] = field(default_factory=list)
     missing_dep_override_patch_ids: list[str] = field(default_factory=list)
     launcher_playset_id: str | None = None  # the row in launcher-v2.sqlite this playset is applied to
+    finalized: bool = False
+    finalized_at: str | None = None
+    finalized_game_version: str | None = None
 
 
 @dataclass(frozen=True)

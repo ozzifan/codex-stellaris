@@ -276,15 +276,19 @@ def parse_descriptor_file(
     return desc
 
 
+FROZEN_DESCRIPTOR_PREFIX = "codex_frozen_"
+
+
 def discover_descriptors(
     user_dir: Path,
     compat_version: str | None = None,
 ) -> list[ModDescriptor]:
-    """Discover and parse all `<user_dir>/mod/*.mod` descriptors."""
+    """Discover and parse all `<user_dir>/mod/*.mod` descriptors, skipping frozen descriptors."""
     mod_dir = user_dir / "mod"
     if not mod_dir.is_dir():
         return []
     return [
         parse_descriptor_file(mod_file, user_dir=user_dir, compat_version=compat_version)
         for mod_file in sorted(mod_dir.glob("*.mod"))
+        if not mod_file.name.lower().startswith(FROZEN_DESCRIPTOR_PREFIX)
     ]
