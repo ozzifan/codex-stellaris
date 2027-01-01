@@ -7,7 +7,7 @@ import shutil
 import sqlite3
 import time
 import uuid
-from collections.abc import Collection, Iterator
+from collections.abc import Collection, Iterator, Mapping
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -376,14 +376,22 @@ def import_from_dlc_load(
     )
 
 
-def _extract_ordered_mods(playset: Playset) -> tuple[list[str], list[str]]:
+def _extract_ordered_mods(
+    playset: Playset,
+    frozen_descriptor_ids: Mapping[str, str] | None = None,
+) -> tuple[list[str], list[str]]:
     enabled: list[str] = []
     disabled: list[str] = []
     for item in playset.items:
         if item.type != "mod" or not item.registry_id:
             continue
         if item.enabled:
-            enabled.append(item.registry_id)
+            target_id = (
+                frozen_descriptor_ids[item.registry_id]
+                if frozen_descriptor_ids and item.registry_id in frozen_descriptor_ids
+                else item.registry_id
+            )
+            enabled.append(target_id)
         else:
             disabled.append(item.registry_id)
     return enabled, disabled
@@ -427,6 +435,7 @@ def apply_playset_to_paradox(
     force_check_processes: bool = True,
     *,
     launcher_playset_id: str | None = None,
+    frozen_descriptor_ids: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """Safely apply a playset to dlc_load.json and launcher-v2.sqlite with process & schema guards.
 
@@ -455,7 +464,9 @@ def apply_playset_to_paradox(
     if db_path.is_file():
         _create_file_backups(db_path, backups, is_sqlite=True)
 
-    enabled_mods, disabled_mods = _extract_ordered_mods(playset)
+    enabled_mods, disabled_mods = _extract_ordered_mods(
+        playset, frozen_descriptor_ids=frozen_descriptor_ids
+    )
 
     warnings: list[str] = []
     disabled_dlcs: list[Any] = []

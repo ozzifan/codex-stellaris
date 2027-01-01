@@ -235,6 +235,8 @@ def enforce_links_and_save(
     resolve_if_active: bool = True,
 ) -> tuple[Playset, list[dict[str, Any]], list[str]]:
     """Enforce load-after links on `ps`, snapshotting and saving only if at least one mod moved."""
+    if ps.finalized:
+        return ps, [], []
     if acyclic_links is None:
         links_map, link_warnings = state.load_acyclic_links_safe()
     else:

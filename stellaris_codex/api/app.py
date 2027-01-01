@@ -15,6 +15,7 @@ from stellaris_codex.api.routers import (
     backups,
     catalog,
     conflicts,
+    frozen_mods,
     mod_records,
     patches,
     playsets,
@@ -25,7 +26,7 @@ from stellaris_codex.api.routers import (
 from stellaris_codex.api.state import CodexState, IndexingProgress
 from stellaris_codex.model.types import StellarisPaths
 from stellaris_codex.playsets.paradox_sync import get_paradox_process_status
-from stellaris_codex.playsets.store import DamagedPlaysetFileError
+from stellaris_codex.playsets.store import DamagedPlaysetFileError, PlaysetFinalizedError
 from stellaris_codex.runtime import bundle_dir, is_frozen
 
 __all__ = [
@@ -79,6 +80,10 @@ def create_app(
     async def damaged_playset_file(_request: Request, exc: DamagedPlaysetFileError) -> JSONResponse:
         return JSONResponse({"detail": str(exc)}, status_code=500)
 
+    @app.exception_handler(PlaysetFinalizedError)
+    async def playset_finalized(_request: Request, exc: PlaysetFinalizedError) -> JSONResponse:
+        return JSONResponse({"detail": str(exc)}, status_code=409)
+
     @app.middleware("http")
     async def _readiness_gate(request: Request, call_next):
         path = request.url.path
@@ -95,6 +100,11 @@ def create_app(
                 # Backups only read playsets under the state lock, so they work while indexing.
                 or path == "/api/backups"
                 or path.startswith("/api/backups/")
+                # Frozen mod management endpoints do not take state._lock.
+                or (request.method == "GET" and path == "/api/frozen-mods")
+                or (request.method == "PUT" and path == "/api/frozen-mods/location")
+                or (request.method == "POST" and path == "/api/frozen-mods/open")
+                or (request.method == "DELETE" and path.startswith("/api/frozen-mods/"))
             )
             if not exempt:
                 if state.is_indexing():
@@ -147,6 +157,7 @@ def create_app(
     _mount_router(app, mod_records.router)
     _mount_router(app, saves.router)
     _mount_router(app, backups.router)
+    _mount_router(app, frozen_mods.router)
 
     static_dir = (
         bundle_dir() / "stellaris_codex" / "static"

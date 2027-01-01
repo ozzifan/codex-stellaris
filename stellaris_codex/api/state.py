@@ -938,6 +938,7 @@ class CodexState:
         game_version_drift_warning: str | None = None
         if (
             active_ps is not None
+            and active_ps.finalized
             and active_ps.finalized_game_version
             and installed_version is not None
         ):

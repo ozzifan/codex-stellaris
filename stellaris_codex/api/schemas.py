@@ -585,4 +585,60 @@ class UpdateApplyResponse(BaseModel):
     restart_required: bool
 
 
+class FrozenModsLocationRequest(BaseModel):
+    path: str | None = None
+
+
+class FrozenModVersionDto(BaseModel):
+    store_key: str
+    kind: Literal["workshop", "patch"]
+    digest: str
+    frozen_ref: str
+    mod_name: str
+    mod_version: str
+    supported_version: str
+    captured_at: str
+    is_archive: bool
+    archive_name: str | None = None
+    file_count: int
+    total_bytes: int
+    unique_bytes: int
+    snapshot_dir: str
+    exists_on_disk: bool = True
+    references: list[str] = Field(default_factory=list)
+
+
+class FrozenModsListResponse(BaseModel):
+    location: str
+    default_location: str
+    is_custom: bool
+    notice: str | None = None
+    total_uncompressed_bytes: int = 0
+    total_unique_bytes: int = 0
+    versions: list[FrozenModVersionDto] = Field(default_factory=list)
+    blocked_apply: bool = False
+    references_error: str | None = None
+
+
+class FinalizeDryRunResponse(BaseModel):
+    mods_to_freeze: int
+    already_frozen: int
+    estimated_bytes: int
+    missing_mods: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class FinalizePlaysetResponse(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    slug: str
+    name: str
+    finalized: bool
+    finalized_at: str | None = None
+    finalized_game_version: str | None = None
+    reused_count: int = 0
+    frozen_count: int = 0
+    hardlinked_files: int = 0
+    copied_files: int = 0
+
+
+
 
