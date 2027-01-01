@@ -15,6 +15,7 @@ from typing import Any
 
 import psutil
 
+from stellaris_codex.frozen_refs import map_dlc_or_launcher_id
 from stellaris_codex.model.types import Playset, PlaysetItem
 from stellaris_codex.playsets.store import _atomic_write_json, _slugify_name, drop_duplicate_mods, validate_slug
 from stellaris_codex.utils import atomic_write_bytes
@@ -316,11 +317,19 @@ def import_from_sqlite(
             (target_id,),
         ).fetchall()
 
-    items = [
-        PlaysetItem(type="mod", registry_id=str(reg_id), enabled=bool(enabled))
-        for reg_id, enabled in mod_rows
-        if reg_id
-    ]
+    items: list[PlaysetItem] = []
+    for reg_id, enabled in mod_rows:
+        if not reg_id:
+            continue
+        base_reg_id, frozen_ref = map_dlc_or_launcher_id(str(reg_id))
+        items.append(
+            PlaysetItem(
+                type="mod",
+                registry_id=base_reg_id,
+                enabled=bool(enabled),
+                frozen_ref=frozen_ref,
+            )
+        )
     resolved_slug = validate_slug(slug) if slug is not None else validate_slug(_slugify_name(name))
     updated_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     return Playset(
@@ -346,7 +355,17 @@ def import_from_dlc_load(
 
     data = json.loads(dlc_path.read_text(encoding="utf-8"))
     enabled_mods = [str(m) for m in data.get("enabled_mods", []) if m]
-    items = [PlaysetItem(type="mod", registry_id=reg_id, enabled=True) for reg_id in enabled_mods]
+    items: list[PlaysetItem] = []
+    for reg_id in enabled_mods:
+        base_reg_id, frozen_ref = map_dlc_or_launcher_id(reg_id)
+        items.append(
+            PlaysetItem(
+                type="mod",
+                registry_id=base_reg_id,
+                enabled=True,
+                frozen_ref=frozen_ref,
+            )
+        )
     updated_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     return Playset(
         slug=resolved_slug,
@@ -371,17 +390,21 @@ def _extract_ordered_mods(playset: Playset) -> tuple[list[str], list[str]]:
 
 
 def has_unapplied_changes(playset: Playset, user_dir: Path) -> bool:
-    """Compare playset's ordered enabled mods against dlc_load.json."""
-    enabled_mods, _ = _extract_ordered_mods(playset)
+    """Compare playset's ordered enabled mods and frozen pins against dlc_load.json."""
+    expected = [
+        (item.registry_id, item.frozen_ref)
+        for item in playset.items
+        if item.type == "mod" and item.registry_id and item.enabled
+    ]
     dlc_path = Path(user_dir) / "dlc_load.json"
     if not dlc_path.is_file():
-        return bool(enabled_mods)
+        return bool(expected)
     try:
         data = json.loads(dlc_path.read_text(encoding="utf-8"))
-        current = [str(m) for m in data.get("enabled_mods", [])]
+        current = [map_dlc_or_launcher_id(str(m)) for m in data.get("enabled_mods", [])]
     except (OSError, ValueError, TypeError):
         return True
-    return enabled_mods != current
+    return expected != current
 
 
 def _put_back(path: Path, previous: bytes | None) -> None:

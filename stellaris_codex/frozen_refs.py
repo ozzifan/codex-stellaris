@@ -81,3 +81,11 @@ def parse_frozen_descriptor_id(registry_id: str) -> tuple[str, str] | None:
         slug, digest = match.group(1), match.group(2)
         return (f"mod/codex_patch_{slug}.mod", f"patch_{slug}/{digest}")
     return None
+
+
+def map_dlc_or_launcher_id(registry_id: str) -> tuple[str, str | None]:
+    """Map a ``dlc_load.json`` or launcher registry ID to ``(base_registry_id, frozen_ref)``."""
+    parsed = parse_frozen_descriptor_id(registry_id)
+    if parsed is not None:
+        return parsed
+    return (registry_id, None)

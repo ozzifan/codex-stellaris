@@ -18,6 +18,7 @@ import shutil
 import sys
 import time
 import uuid
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -39,12 +40,13 @@ from stellaris_codex.frozen_refs import (
     validate_frozen_ref,
     validate_store_key,
 )
-from stellaris_codex.model.types import ModDescriptor
+from stellaris_codex.model.types import ModDescriptor, Playset
 from stellaris_codex.playsets.saves import CampaignRecordStore
 from stellaris_codex.utils import atomic_write_json, atomic_write_text
 
 __all__ = [
     "DIGEST_RE",
+    "FROZEN_LAUNCH_GUARD_FILENAME",
     "FROZEN_MODS_DIRNAME",
     "FROZEN_PATCH_DESC_RE",
     "FROZEN_SETTINGS_FILENAME",
@@ -71,10 +73,13 @@ __all__ = [
     "list_frozen_versions",
     "load_frozen_descriptor",
     "load_frozen_settings",
+    "load_skipped_frozen_items",
     "materialize_frozen_descriptor",
     "parse_frozen_descriptor_id",
+    "resolve_descriptors_for_playset",
     "resolve_frozen_root",
     "save_frozen_settings",
+    "save_skipped_frozen_items",
     "store_has_snapshots",
     "validate_digest",
     "validate_frozen_ref",
@@ -83,6 +88,7 @@ __all__ = [
 
 FROZEN_MODS_DIRNAME = "frozen_mods"
 FROZEN_SETTINGS_FILENAME = "frozen_mods_settings.json"
+FROZEN_LAUNCH_GUARD_FILENAME = "frozen_launch_guard.json"
 STAGING_PARTIAL_RE = re.compile(r"^staging-[0-9a-f]{32}\.partial\Z")
 STALE_PARTIAL_SECONDS = 3600.0
 _COPY_CHUNK_SIZE = 1 << 20
@@ -1281,3 +1287,85 @@ def load_frozen_descriptor(
         compat_version=compat_version,
         check_targets_on_disk=True,
     )
+
+
+def resolve_descriptors_for_playset(
+    playset: Playset | None,
+    live_descriptors: Mapping[str, ModDescriptor],
+    store_root: Path,
+    *,
+    compat_version: str | None = None,
+) -> tuple[dict[str, ModDescriptor], list[str]]:
+    """Resolve effective descriptors for ``playset``, substituting frozen snapshots for pinned items.
+
+    When a pinned item fails validation or its snapshot is missing or unreadable, it is
+    removed from the returned map (never falling back to the live mod) and a warning
+    string is returned.
+    """
+    resolved = dict(live_descriptors)
+    if playset is None:
+        return resolved, []
+    warnings: list[str] = []
+    for item in playset.items:
+        if item.type != "mod" or not item.registry_id or not item.frozen_ref:
+            continue
+        reg_id = item.registry_id
+        frozen_ref = item.frozen_ref
+        try:
+            store_key, digest = validate_frozen_ref(frozen_ref)
+            expected_key = expected_store_key_for_registry_id(reg_id)
+            if expected_key is None or store_key != expected_key:
+                raise ValueError(
+                    f"frozen_ref store key '{store_key}' does not match '{reg_id}' (expected '{expected_key}')"
+                )
+            frozen_desc = load_frozen_descriptor(
+                store_root,
+                store_key,
+                digest,
+                reg_id,
+                compat_version=compat_version,
+            )
+        except (ValueError, FrozenModError, OSError) as exc:
+            resolved.pop(reg_id, None)
+            warnings.append(
+                f"Frozen snapshot missing or invalid for {reg_id} ({frozen_ref}): {exc}"
+            )
+            continue
+        resolved[reg_id] = frozen_desc
+        warnings.extend(frozen_desc.parse_warnings)
+    return resolved, warnings
+
+
+# ---------------------------------------------------------------- Steam launch guard persistence
+
+
+def load_skipped_frozen_items(data_root: Path) -> list[str]:
+    """Load persisted skipped-frozen items from ``<data_root>/frozen_launch_guard.json``.
+
+    Returns ``[]`` only when the file is absent. If the file exists but cannot be
+    read or parsed, fails closed with a non-empty list so Steam launch stays blocked
+    until Apply rewrites it.
+    """
+    guard_path = Path(data_root) / FROZEN_LAUNCH_GUARD_FILENAME
+    if not guard_path.exists():
+        return []
+    try:
+        raw = json.loads(guard_path.read_text(encoding="utf-8-sig"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return ["(unreadable frozen launch guard — re-run Apply to clear)"]
+    if not isinstance(raw, dict):
+        return ["(unreadable frozen launch guard — re-run Apply to clear)"]
+    skipped = raw.get("skipped")
+    if not isinstance(skipped, list) or not all(isinstance(entry, str) for entry in skipped):
+        return ["(unreadable frozen launch guard — re-run Apply to clear)"]
+    return list(skipped)
+
+
+def save_skipped_frozen_items(data_root: Path, skipped: Sequence[str]) -> None:
+    """Persist ``skipped`` atomically to ``<data_root>/frozen_launch_guard.json`` (or remove when empty)."""
+    guard_path = Path(data_root) / FROZEN_LAUNCH_GUARD_FILENAME
+    cleaned = [str(entry) for entry in skipped]
+    if not cleaned:
+        guard_path.unlink(missing_ok=True)
+        return
+    atomic_write_json(guard_path, {"skipped": cleaned})
