@@ -4,6 +4,27 @@ All notable changes to **Codex: Stellaris** will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+- **Finalize Playset & deduplicated frozen mod store (`frozen_refs.py`, `frozen_mods.py`, `api/routers/frozen_mods.py`, `web/src/`):**
+  - Added a **Finalize / Un-finalize** toggle pill next to the playset selector in the top bar (green **Finalized** with timestamp and game-version tooltip, amber/slate **Finalize** when unlocked) backed by `POST /api/playsets/{slug}/finalize` (with `?dry_run=true` preview showing mods/patches to freeze, already-pinned count, estimated disk size, missing mods, and installed game version) and `POST /api/playsets/{slug}/unfinalize`.
+  - Freezes enabled Steam Workshop mods (`ugc_<wid>/<digest12>`) and deployed Codex patches (`patch_<slug>/<digest12>`) into `<data_root>/frozen_mods/` with single-pass SHA-256 hashing, stat-signature verification, Windows long-path support, hard-link deduplication for identical files across snapshots, and atomic staging cleanup.
+  - Enforces a storage-level finalized lock in `PlaysetStore.save_playset` (`PlaysetFinalizedError` mapped to HTTP `409`): mods added/removed, order, enabled state, and `frozen_ref` pins stay locked while finalized; separators, notes, and playset renaming remain editable. Un-finalizing unlocks edits while keeping existing pins and snapshots intact.
+  - Added per-mod **Live Workshop / Live Patch** ↔ **Frozen** version pickers on Load Order rows (displaying snapshot version/name and hiding **Not Installed** when a live copy is gone, and showing **Snapshot missing** only after the frozen list finishes loading).
+  - Added a **Frozen Mods** tab inside **Backups…** (`GET /api/frozen-mods`, `PUT /api/frozen-mods/location`, `POST /api/frozen-mods/open`, `DELETE /api/frozen-mods/{store_key}/{digest}`): shows unique vs. uncompressed disk usage, a hard-link in-place edit warning beside **Open folder**, custom store folder configuration (disabled while non-empty or read-only), and fail-closed deletion blocked whenever any playset, Undo snapshot, recycle-bin entry, campaign record, or `dlc_load.json` references the snapshot (or while Stellaris/Launcher runs or a reference check fails).
+  - Added `frozen_refs` tracking to `LastAppliedRecord`, `CampaignRecord`, and `PlaysetSnapshot` so **Campaign Resume** restores exact pinned versions without overwriting finalized campaign playsets (creating a new slug when pins/order differ).
+  - Added `game_version_drift_warning` and `frozen_snapshot_warnings` top-bar banners (with Steam Beta rollback steps when the installed Stellaris version drifts from a finalized playset).
+  - Added a persisted Steam launch guard (`frozen_launch_guard.json`): when **Apply to Paradox** writes `codex_frozen_*.mod` entries to `dlc_load.json` that Paradox Launcher has not yet registered in `launcher-v2.sqlite`, **Launch via Steam** returns HTTP `409` (`"Open the Paradox launcher once, close it, then Apply again."`). Direct launch and campaign resume remain allowed.
+
+### Changed
+- **Patch deploy, undeploy, and delete respect finalized playsets (`patch/deploy.py`, `api/routers/patches.py`, `web/src/views/PatchBuilderView.tsx`):** Deploying or undeploying a patch updates only the live `<user_dir>/mod` copy and never mutates finalized playsets or their frozen pins, returning `finalized_playsets_keeping_frozen` (shown as a toast notice in Patch Builder). Deleting a patch is refused (`409`) if referenced by a finalized playset or campaign record.
+- **Playset-aware descriptor lookup and cache keys (`index/cache.py`, `api/state.py`, `playsets/paradox_sync.py`, `api/error_log_capture.py`, `validate/error_log.py`):** Descriptor scans skip `codex_frozen_*.mod` so snapshots never duplicate live mods. Effective-descriptor resolution substitutes each pinned item's snapshot descriptor under its base `registry_id`, `layer_cache_key` includes `frozen_ref` so Live ↔ Frozen switches never return stale manifests, and `has_unapplied_changes`, launcher/dlc_load imports, and `error.log` baseline capture reverse-map `codex_frozen_*` IDs back to base `registry_id` and compare pins.
+- **Playset staging & What-If simulation preserve pins (`web/src/utils/playsetStaging.ts`, `web/src/App.tsx`):** `makeModItemDto`, Compare/Merge staging helpers, and `toEnabledItem` now preserve `frozen_ref`.
+- **Undo preserves finalized state (`playsets/store.py`):** Restoring a snapshot restores items and their pins while keeping the playset's current `finalized`, `finalized_at`, and `finalized_game_version`.
+
+### Fixed
+- **Missing frozen snapshots block Apply and Resume (`api/routers/playsets.py`, `api/routers/saves.py`):** **Apply to Paradox** and **Restore & Launch** now refuse (`409`) before writing anything when a pinned snapshot is missing on disk, never falling back silently to the live mod.
+- **Finalized playset saves skip mutating hooks (`api/routers/playsets.py`, `api/routers/mod_records.py`, `api/state.py`):** Automatic link enforcement and patch auto-disable are skipped on finalized playsets so saving notes or separators cannot trigger the finalized lock.
+
 ## [0.1.0-beta.10] - 2027-01-01
 
 Tenth public pre-release, for testing. Python package version `0.1.0b10`.
