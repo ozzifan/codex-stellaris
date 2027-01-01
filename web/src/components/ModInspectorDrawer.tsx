@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { api, ApiError } from "../api/client";
 import type {
+  ForkModResponse,
   ModDetail,
   ModRecordDto,
   ModRecordsResponse,
@@ -47,6 +48,7 @@ interface ModInspectorDrawerProps {
   modSuggestions?: ModSuggestionsBundleDto | null;
   onModRecordsChanged?: (res: ModRecordsResponse) => void;
   onRefreshAll?: () => Promise<void> | void;
+  onForked?: (res: ForkModResponse) => Promise<void> | void;
   onClose: () => void;
   onViewConflicts: (registryId: string) => void;
   onNotify?: (kind: "ok" | "err" | "warn", text: string) => void;
@@ -100,6 +102,7 @@ export function ModInspectorDrawer({
   modSuggestions = null,
   onModRecordsChanged,
   onRefreshAll,
+  onForked,
   onClose,
   onViewConflicts,
   onNotify,
@@ -945,8 +948,12 @@ export function ModInspectorDrawer({
         workshopId={workshopId ?? ""}
         finalized={finalized}
         onClose={() => setForkModalOpen(false)}
-        onForked={async () => {
-          await onRefreshAll?.();
+        onForked={async (res) => {
+          if (onForked) {
+            await onForked(res);
+          } else {
+            await onRefreshAll?.();
+          }
         }}
         onNotify={onNotify}
       />

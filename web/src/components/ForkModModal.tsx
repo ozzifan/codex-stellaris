@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { GitFork, Loader2, X } from "lucide-react";
 import { api, ApiError } from "../api/client";
 import type { ForkModResponse } from "../api/types";
@@ -20,7 +20,8 @@ function defaultForkSlug(modName: string, workshopId: string): string {
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "_")
     .replace(/^_+|_+$/g, "")
-    .slice(0, 40);
+    .slice(0, 40)
+    .replace(/[_-]+$/g, "");
   const safeBase = base || `mod_${workshopId || "local"}`;
   return `${safeBase}_fork`;
 }
@@ -75,8 +76,12 @@ export function ForkModModal({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const wasOpenRef = useRef(false);
+
   useEffect(() => {
-    if (!open) return;
+    const justOpened = open && !wasOpenRef.current;
+    wasOpenRef.current = open;
+    if (!justOpened) return;
     setDisplayName(`${modName} (Fork)`);
     setCustomSlug("");
     setSwapInPlayset(!finalized);
@@ -98,23 +103,34 @@ export function ForkModModal({
     if (submitting) return;
     setSubmitting(true);
     setError(null);
+    let res: ForkModResponse;
     try {
       const trimmedName = displayName.trim();
-      const trimmedSlug = customSlug.trim();
-      const res = await api.forkMod({
+      res = await api.forkMod({
         registry_id: registryId,
         custom_name: trimmedName || undefined,
-        slug: trimmedSlug || undefined,
+        slug: effectiveSlug,
         swap_in_active_playset: effectiveSwap,
       });
-      const toast = formatForkSummaryToast(res);
-      onNotify?.(toast.kind, toast.text);
-      await onForked(res);
-      onClose();
     } catch (err) {
       setError(err instanceof ApiError ? err.detail : "Failed to fork mod.");
-    } finally {
       setSubmitting(false);
+      return;
+    }
+
+    const toast = formatForkSummaryToast(res);
+    onNotify?.(toast.kind, toast.text);
+    setSubmitting(false);
+    onClose();
+    try {
+      await onForked(res);
+    } catch (err) {
+      onNotify?.(
+        "warn",
+        err instanceof Error
+          ? `Fork created, but refresh failed: ${err.message}`
+          : "Fork created, but failed to refresh view.",
+      );
     }
   };
 

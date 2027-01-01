@@ -44,6 +44,7 @@ export function WholeFilePatchModal({
 
   const [targetPatchSlug, setTargetPatchSlug] = useState("");
   const [newPatchName, setNewPatchName] = useState("");
+  const [createdPatches, setCreatedPatches] = useState<Array<{ slug: string; name: string }>>([]);
 
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -60,6 +61,15 @@ export function WholeFilePatchModal({
     [allMods],
   );
 
+  const patchOptions = useMemo(() => {
+    const seen = new Set(patches.map((p) => p.slug));
+    const extras = createdPatches.filter((p) => !seen.has(p.slug));
+    return [
+      ...patches.map((p) => ({ slug: p.slug, name: p.name })),
+      ...extras,
+    ];
+  }, [patches, createdPatches]);
+
   useEffect(() => {
     const justOpened = open && !wasOpenRef.current;
     wasOpenRef.current = open;
@@ -75,6 +85,7 @@ export function WholeFilePatchModal({
     setSelectedRelpath("");
     setTargetPatchSlug(defaultPatch);
     setNewPatchName("");
+    setCreatedPatches([]);
     setSubmitError(null);
     setConfirmReplace(null);
   }, [open, initialSourceRegistryId, initialPatchSlug, sortedMods, patches]);
@@ -96,12 +107,16 @@ export function WholeFilePatchModal({
         setFiles(res.files);
         setTotalCount(res.total_count);
         setTruncated(res.truncated);
+        setSelectedRelpath((prev) =>
+          prev && res.files.some((f) => f.relpath === prev) ? prev : "",
+        );
       })
       .catch((err) => {
         if (cancelled) return;
         setFiles([]);
         setTotalCount(0);
         setTruncated(false);
+        setSelectedRelpath("");
         setFilesError(err instanceof ApiError ? err.detail : "Failed to load mod files.");
       })
       .finally(() => {
@@ -162,6 +177,11 @@ export function WholeFilePatchModal({
       try {
         const created = await api.createPatch({ name: newPatchName.trim() });
         const createdSlug = created.meta.slug;
+        setCreatedPatches((prev) =>
+          prev.some((p) => p.slug === createdSlug)
+            ? prev
+            : [...prev, { slug: createdSlug, name: created.meta.name }],
+        );
         setTargetPatchSlug(createdSlug);
         await submitWithSlug(createdSlug, selectedRelpath, false);
       } catch (err) {
@@ -245,7 +265,7 @@ export function WholeFilePatchModal({
               }}
               className="w-full rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-100 focus:border-cyan-500 focus:outline-none"
             >
-              {patches.map((p) => (
+              {patchOptions.map((p) => (
                 <option key={p.slug} value={p.slug}>
                   {p.name} ({p.slug})
                 </option>

@@ -1074,7 +1074,11 @@ export function PatchBuilderView({
                   <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
-                      onClick={() => setWholeFileModalOpen(true)}
+                      onClick={() => {
+                        if (!confirmDiscardEdits()) return;
+                        setEditorDirty(false);
+                        setWholeFileModalOpen(true);
+                      }}
                       className="inline-flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
                     >
                       <FilePlus2 className="h-3.5 w-3.5" />
