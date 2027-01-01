@@ -114,6 +114,7 @@ export interface ErrorLogPanelProps {
   onClearFocusedMod: () => void;
   cameFromBaseline: boolean;
   onBackToBaseline: () => void;
+  backLabel?: string;
 }
 
 function formatShortTimestamp(isoOrEpoch: string | number | null | undefined): string {
@@ -186,6 +187,7 @@ export function ErrorLogPanel({
   onClearFocusedMod,
   cameFromBaseline,
   onBackToBaseline,
+  backLabel,
 }: ErrorLogPanelProps) {
   const [localDeduped, setLocalDeduped] = useState(true);
   const isDeduped = deduped ?? localDeduped;
@@ -374,7 +376,7 @@ export function ErrorLogPanel({
             className="inline-flex items-center gap-1.5 rounded-full border border-cyan-500/40 bg-cyan-500/10 px-3 py-1 text-xs font-medium text-cyan-200 transition hover:bg-cyan-500/20"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
-            Back to Baseline Health
+            {backLabel ?? "Back to Baseline Health"}
           </button>
           {focusedModId && (
             <button

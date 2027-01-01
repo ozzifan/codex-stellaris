@@ -910,6 +910,9 @@ export function ValidateView({
           onClearFocusedMod={() => setFocusedErrorModId(null)}
           cameFromBaseline={cameFromBaseline}
           onBackToBaseline={() => setSubTab(errorLogBackTarget ?? "baseline")}
+          backLabel={
+            errorLogBackTarget === "game-update" ? "Back to Game Update" : undefined
+          }
         />
       )}
 

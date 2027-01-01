@@ -531,4 +531,35 @@ describe("GameUpdatePanel", () => {
     });
     expect(api.getGameUpdate).toHaveBeenCalledTimes(2);
   });
+
+  it("warns and disables scan when From and To snapshots are identical, and warns when reversed", async () => {
+    vi.mocked(api.getGameUpdate).mockResolvedValue(makeResponse());
+
+    render(
+      <GameUpdatePanel
+        activePlaysetSlug="main"
+        onInspectMod={vi.fn()}
+        onJumpToScriptDocs={vi.fn()}
+        onJumpToErrorLog={vi.fn()}
+      />,
+    );
+
+    const fromSelect = await screen.findByLabelText("From (Old Vanilla)");
+    const toSelect = screen.getByLabelText("To (New Vanilla)");
+    const scanBtn = screen.getByRole("button", { name: /Run Game Update Scan/i });
+
+    // Identical snapshots -> warning + disabled scan
+    fireEvent.change(fromSelect, { target: { value: "4.6.2-200" } });
+    expect(
+      screen.getByText(/must be different to compare game versions/i),
+    ).toBeInTheDocument();
+    expect(scanBtn).toBeDisabled();
+
+    // Reversed snapshots (old > new) -> warning, scan enabled
+    fireEvent.change(toSelect, { target: { value: "4.5.0-100" } });
+    expect(
+      screen.getByText(/added\/removed labels will be inverted/i),
+    ).toBeInTheDocument();
+    expect(scanBtn).not.toBeDisabled();
+  });
 });

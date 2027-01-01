@@ -48,6 +48,25 @@ const CHANGE_BADGE_CLS: Record<"modified" | "removed" | "added", string> = {
   added: "border-emerald-500/40 bg-emerald-500/15 text-emerald-200",
 };
 
+function parseSnapshotVersion(snapshotId: string): number[] | null {
+  const match = /^(\d+(?:\.\d+)*)/.exec(snapshotId.trim());
+  if (!match) return null;
+  return match[1].split(".").map((n) => Number.parseInt(n, 10));
+}
+
+function compareSnapshotVersions(a: string, b: string): number {
+  const va = parseSnapshotVersion(a);
+  const vb = parseSnapshotVersion(b);
+  if (!va || !vb) return 0;
+  const len = Math.max(va.length, vb.length);
+  for (let i = 0; i < len; i += 1) {
+    const da = va[i] ?? 0;
+    const db = vb[i] ?? 0;
+    if (da !== db) return da - db;
+  }
+  return 0;
+}
+
 function LoggedBadge({ logged }: { logged: boolean | null }) {
   if (logged === false) {
     return (
@@ -104,12 +123,28 @@ function UnifiedDiffBlock({ diffText }: { diffText: string }) {
 
 function CopyPathButton({ path, label }: { path: string; label?: string }) {
   const [copied, setCopied] = useState(false);
+  const timerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+    };
+  }, []);
 
   const handleCopy = async () => {
     try {
       await navigator.clipboard?.writeText(path);
       setCopied(true);
-      window.setTimeout(() => setCopied(false), 1500);
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+      }
+      timerRef.current = window.setTimeout(() => {
+        setCopied(false);
+        timerRef.current = null;
+      }, 1500);
     } catch {
       // Clipboard API unavailable in some environments.
     }
@@ -150,6 +185,7 @@ function OverlapDiffModal({
 
   useEffect(() => {
     let cancelled = false;
+    setDiff(null);
     setLoading(true);
     setError(null);
     api
@@ -478,15 +514,27 @@ export function GameUpdatePanel({
   useEffect(() => {
     scanSeqRef.current += 1;
     setScanning(false);
+    setDiffTarget(null);
+    setExpandedMods(new Set());
     void loadGameUpdate();
   }, [loadGameUpdate, activePlaysetSlug, activePlaysetKey, refreshToken]);
 
   useEffect(() => {
     if (!data?.vanilla_snapshot_capturing) return;
+    let cancelled = false;
     const timer = window.setInterval(() => {
+      const loadSeq = loadSeqRef.current;
+      const scanSeq = scanSeqRef.current;
       void api
         .getGameUpdate()
         .then((res) => {
+          if (
+            cancelled ||
+            loadSeq !== loadSeqRef.current ||
+            scanSeq !== scanSeqRef.current
+          ) {
+            return;
+          }
           setData(res);
           applyResponseDefaults(res);
         })
@@ -494,7 +542,10 @@ export function GameUpdatePanel({
           // Transient polling errors will retry on the next tick.
         });
     }, 3000);
-    return () => window.clearInterval(timer);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
   }, [data?.vanilla_snapshot_capturing, applyResponseDefaults]);
 
   const handleScan = async () => {
@@ -614,9 +665,20 @@ export function GameUpdatePanel({
     Boolean(newSnapshotId) &&
     currentId !== null &&
     newSnapshotId !== currentId;
+  const snapshotsIdentical =
+    hasTwoSnapshots &&
+    Boolean(oldSnapshotId) &&
+    Boolean(newSnapshotId) &&
+    oldSnapshotId === newSnapshotId;
+  const snapshotsReversed =
+    hasTwoSnapshots &&
+    Boolean(oldSnapshotId) &&
+    Boolean(newSnapshotId) &&
+    oldSnapshotId !== newSnapshotId &&
+    compareSnapshotVersions(oldSnapshotId, newSnapshotId) > 0;
   const overlap = data?.report?.overlap ?? null;
   const migration = data?.report?.migration ?? null;
-  const scanDisabled = scanning || selectedPackIds.length === 0;
+  const scanDisabled = scanning || selectedPackIds.length === 0 || snapshotsIdentical;
 
   return (
     <div className="space-y-4">
@@ -761,6 +823,28 @@ export function GameUpdatePanel({
               Selected <strong>To (New Vanilla)</strong> snapshot (
               <span className="font-mono">{newSnapshotId}</span>) is not the currently
               installed build (<span className="font-mono">{currentId}</span>).
+            </span>
+          </div>
+        )}
+
+        {snapshotsIdentical && (
+          <div className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-950/35 px-3 py-2 text-xs text-amber-200">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+            <span>
+              <strong>From</strong> and <strong>To</strong> snapshots must be different
+              to compare game versions.
+            </span>
+          </div>
+        )}
+
+        {snapshotsReversed && (
+          <div className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-950/35 px-3 py-2 text-xs text-amber-200">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+            <span>
+              Selected <strong>From</strong> snapshot (
+              <span className="font-mono">{oldSnapshotId}</span>) is newer than{" "}
+              <strong>To</strong> (<span className="font-mono">{newSnapshotId}</span>);
+              added/removed labels will be inverted.
             </span>
           </div>
         )}
