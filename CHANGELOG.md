@@ -4,6 +4,12 @@ All notable changes to **Codex: Stellaris** will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- **Update now and version info (`stellaris_codex/version_info.py`, `cli.py`, `tray.py`, `web/src/components/TopBar.tsx`):**
+  - A stalled `git fetch` no longer hangs far past its timeout on Windows: on timeout, Codex kills git's entire process tree, so network helpers cannot hold the pipes open.
+  - When git refuses the merge (for example, because an untracked file has the same name as an incoming one), Codex reports git's message and no longer suggests `git reset --hard origin/main`, which could overwrite that file.
+  - After a manual `git pull`, the Power menu shows a restart notice instead of **Up to date**. Codex remembers the commit it started from, and `GET /api/system/version` returns `restart_pending`.
+
 ## [0.1.0-beta.10] - 2027-01-01
 
 Tenth public pre-release, for testing. Python package version `0.1.0b10`.
@@ -23,7 +29,7 @@ Tenth public pre-release, for testing. Python package version `0.1.0b10`.
 - **Power menu version info, GitHub link, manual update check & self-update (`stellaris_codex/version_info.py`, `runtime.py`, `api/routers/system.py`, `api/app.py`, `tray.py`, `tools/packaging/build_windows_installer.py`, `web/src/components/TopBar.tsx`, `App.tsx`):**
   - Shows running version (consistent SemVer-style display format), install mode (`windows-installer`, `git` with branch/commit/commits-since-tag/dirty status, or `package`), and a **GitHub Repository** link in the TopBar Power menu via local-only `GET /api/system/version` (refreshed on every menu open, exempt from the indexing readiness gate).
   - Adds a manual, offline-by-default **Check for updates** button (`POST /api/system/update/check`, localhost-only, session-cached, exempt from the indexing readiness gate): checks GitHub Releases (including beta pre-releases, excluding drafts, matching `Codex-Stellaris-*-Setup.exe`) for installer/package builds, or `git fetch origin main` against `origin/main` for git checkouts.
-  - Adds one-click **Update now** (`POST /api/system/update/apply`, localhost-only, single-flight lock, `git fetch` -> guards -> `git merge --ff-only origin/main` + automatic restart) for clean `main` git checkouts with no `pyproject.toml` dependency/requires-python changes, wrapped in a full-page `"Updating Codex: Stellaris…"` overlay. On timeout, Codex kills git's entire process tree so network helpers cannot hang the pipe; on refused merge or `OSError` (such as an untracked file conflict), Codex reports git's message without suggesting `git reset --hard`. Tracks the server's startup `HEAD` commit (`cli.py`, `tray.py`) and exposes `restart_pending` so the Power menu shows a restart notice instead of **Up to date** after a manual `git pull`. Windows installer and package builds display a link-only **Update available** badge.
+  - Adds one-click **Update now** (`POST /api/system/update/apply`, localhost-only, single-flight lock, `git fetch` -> guards -> `git merge --ff-only origin/main` + automatic restart) for clean `main` git checkouts with no `pyproject.toml` dependency/requires-python changes, wrapped in a full-page `"Updating Codex: Stellaris…"` overlay with `old_commit` recovery guidance on merge failure or restart timeout. Windows installer and package builds display a link-only **Update available** badge.
   - Promotes `packaging>=23` to runtime dependencies (lazily imported in release checks, included in `codex-stellaris.spec` `common_hiddenimports`, and verified in `tray.py` smoke checks).
   - Stamps `install_meta.json` (`version`, `commit_sha`, `channel: "windows-installer"`, `built_at`) into the Windows bundle and verifies it during smoke and installer round-trip tests.
 
