@@ -956,6 +956,11 @@ describe("Q4b Phase 4 UI", () => {
       expect(confirmSpy).toHaveBeenCalledTimes(2);
       expect(await screen.findByText("Override Whole File in Patch")).toBeInTheDocument();
       await waitFor(() => expect(onDirtyChange).toHaveBeenLastCalledWith(false));
+
+      // Cancel the dialog and verify discarded edits were reverted to selectedEntry.
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      expect(screen.queryByText("Override Whole File in Patch")).not.toBeInTheDocument();
+      expect(screen.getByLabelText("Entry content")).toHaveValue("b1 = {}");
       confirmSpy.mockRestore();
     });
   });

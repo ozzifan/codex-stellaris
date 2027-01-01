@@ -1076,6 +1076,10 @@ export function PatchBuilderView({
                       type="button"
                       onClick={() => {
                         if (!confirmDiscardEdits()) return;
+                        if (selectedEntry) {
+                          setEditorContent(selectedEntry.content);
+                          setEditorTargetFilename(selectedEntry.target_filename);
+                        }
                         setEditorDirty(false);
                         setWholeFileModalOpen(true);
                       }}
