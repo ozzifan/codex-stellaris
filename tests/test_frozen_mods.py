@@ -398,7 +398,7 @@ def test_collect_frozen_references_all_five_sources(tmp_path: Path) -> None:
                         "recorded_at": 2.0,
                         "enabled_mod_ids": ["mod/ugc_1006.mod"],
                         "mod_names": {"mod/ugc_1006.mod": "Mod 1006"},
-                        "frozen_refs": [r6],
+                        "frozen_refs": {"mod/ugc_1006.mod": r6},
                     }
                 },
             }
