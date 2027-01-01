@@ -609,6 +609,7 @@ def test_cli_restart_spawns_after_server_stop_and_waits_for_child(tmp_path: Path
 
     monkeypatch.setattr(cli.uvicorn, "Server", FakeServer)
     monkeypatch.setattr(cli.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr("stellaris_codex.version_info.get_head_commit", lambda: None)
     monkeypatch.setattr(cli.sys, "argv", ["codex-stellaris", "--port", "8775"])
 
     rc = cli_main(["--no-open", "--port", "8775"])
@@ -659,6 +660,7 @@ def test_cli_restart_keyboard_interrupt_waits_without_terminate_on_windows(
 
     monkeypatch.setattr(cli.uvicorn, "Server", FakeServer)
     monkeypatch.setattr(cli.subprocess, "Popen", lambda cmd, **kwargs: FakeProc())
+    monkeypatch.setattr("stellaris_codex.version_info.get_head_commit", lambda: None)
 
     rc = cli_main(["--no-open", "--port", "8776"])
     assert rc == 0
