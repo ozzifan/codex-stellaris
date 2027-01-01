@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import threading
 from dataclasses import asdict
 from pathlib import Path
@@ -264,6 +265,13 @@ def delete_frozen_mod_version(
         _frozen_op_lock.release()
 
 
+def _warning_mentions_token(warning: str, token: str) -> bool:
+    if not token:
+        return False
+    pattern = rf"(?<![A-Za-z0-9_./-]){re.escape(token)}(?![A-Za-z0-9_./-])"
+    return re.search(pattern, warning) is not None
+
+
 @router.post("/api/playsets/{slug}/finalize")
 def finalize_playset(
     slug: str,
@@ -319,7 +327,12 @@ def finalize_playset(
             continue
 
         if item.frozen_ref:
-            item_warnings = [w for w in frozen_warnings if reg_id in w or item.frozen_ref in w]
+            item_warnings = [
+                w
+                for w in frozen_warnings
+                if _warning_mentions_token(w, reg_id)
+                or _warning_mentions_token(w, item.frozen_ref)
+            ]
             if reg_id not in resolved_map or item_warnings:
                 reason = (
                     item_warnings[0]

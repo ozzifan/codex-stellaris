@@ -808,3 +808,148 @@ def test_saves_resume_restore_frozen_helpers_and_guards(tmp_path: Path, monkeypa
     )
     assert miss_resume.status_code == 409
     assert state.active_slug == "active-other"
+
+
+def test_apply_and_finalize_refuse_snapshot_with_deleted_content(tmp_path: Path, monkeypatch):
+    _mock_paradox_status(monkeypatch)
+    game, user, data, _exe, _roots = _setup_env(tmp_path)
+    app, client = _make_client(game, user, data)
+    state = app.state.codex
+    monkeypatch.setattr(state, "start_background_reindex", lambda full=False: True)
+
+    _create_playset(client, "broken", ["mod/ugc_111111111.mod"])
+    fin = client.post("/api/playsets/broken/finalize")
+    assert fin.status_code == 200, fin.text
+    pin_a = state.store.get_playset("broken").items[0].frozen_ref
+    assert pin_a is not None
+    sk, dg = pin_a.split("/")
+
+    # Delete content/ while leaving meta.json in place
+    shutil.rmtree(default_frozen_root(data) / sk / dg / "content")
+    assert (default_frozen_root(data) / sk / dg / "meta.json").is_file()
+
+    # Apply must refuse (409) and write nothing to dlc_load.json
+    dlc_path = user / "dlc_load.json"
+    dlc_before = dlc_path.read_text(encoding="utf-8") if dlc_path.exists() else None
+    app_res = client.post("/api/playsets/broken/apply", json={})
+    assert app_res.status_code == 409
+    dlc_after = dlc_path.read_text(encoding="utf-8") if dlc_path.exists() else None
+    assert dlc_after == dlc_before
+
+    # Finalize dry run must report the broken snapshot in missing_mods
+    dry = client.post("/api/playsets/broken/finalize?dry_run=true")
+    assert dry.status_code == 200, dry.text
+    assert [m["registry_id"] for m in dry.json()["missing_mods"]] == ["mod/ugc_111111111.mod"]
+
+
+def test_restore_campaign_inherits_version_and_requires_all_freezable_pinned(
+    tmp_path: Path, monkeypatch
+):
+    _mock_paradox_status(monkeypatch)
+    game, user, data, _exe, _roots = _setup_env(tmp_path)
+    app, client = _make_client(game, user, data)
+    state = app.state.codex
+    monkeypatch.setattr(state, "start_background_reindex", lambda full=False: True)
+
+    _create_playset(client, "src-camp", ["mod/ugc_111111111.mod", "mod/ugc_222222222.mod"])
+    assert client.post("/api/playsets/src-camp/finalize").status_code == 200
+    src_ps = state.store.get_playset("src-camp")
+    pin_a = src_ps.items[0].frozen_ref
+    pin_b = src_ps.items[1].frozen_ref
+    assert pin_a and pin_b
+
+    # Rewrite source playset metadata to an older version v4.6.2 while game_version is newer
+    from dataclasses import replace as dc_replace
+
+    src_ps.finalized_at = "2026-06-01T00:00:00Z"
+    src_ps.finalized_game_version = "v4.6.2"
+    state.store.save_playset(src_ps, create_auto_snapshot=False, allow_finalized_mutation=True)
+    state.paths = dc_replace(
+        state.paths,
+        game_version=dc_replace(state.paths.game_version, raw_version="v4.9.9", version="4.9.9"),
+    )
+
+    # 1. Fully pinned campaign inherits finalized_at & finalized_game_version (v4.6.2)
+    _write_sav(user, "emp_full", "s.sav", mod_names=["Mod Alpha", "Mod Beta"], mtime=5000.0)
+    state.campaign_store.save(
+        CampaignRecordsData(
+            campaigns={
+                "emp_full": CampaignRecord(
+                    playset_slug="src-camp",
+                    campaign_playset_slug=None,
+                    applied_at=4000.0,
+                    recorded_at=4000.0,
+                    enabled_mod_ids=["mod/ugc_111111111.mod", "mod/ugc_222222222.mod"],
+                    mod_names={
+                        "mod/ugc_111111111.mod": "Mod Alpha",
+                        "mod/ugc_222222222.mod": "Mod Beta",
+                    },
+                    frozen_refs={
+                        "mod/ugc_111111111.mod": pin_a,
+                        "mod/ugc_222222222.mod": pin_b,
+                    },
+                )
+            }
+        )
+    )
+    res_full = client.post(
+        "/api/saves/restore", json={"campaign_dir": "emp_full", "save_filename": "s.sav"}
+    )
+    assert res_full.status_code == 200, res_full.text
+    restored_full = state.store.get_playset(res_full.json()["active_slug"])
+    assert restored_full.finalized is True
+    assert restored_full.finalized_at == "2026-06-01T00:00:00Z"
+    assert restored_full.finalized_game_version == "v4.6.2"
+
+    # 2. Partially pinned campaign (1 pinned, 1 live Workshop mod) must NOT be finalized
+    _write_sav(user, "emp_part", "s.sav", mod_names=["Mod Alpha", "Mod Beta"], mtime=6000.0)
+    recs = state.campaign_store.load()
+    recs.campaigns["emp_part"] = CampaignRecord(
+        playset_slug="unpinned-src",
+        campaign_playset_slug=None,
+        applied_at=5500.0,
+        recorded_at=5500.0,
+        enabled_mod_ids=["mod/ugc_111111111.mod", "mod/ugc_222222222.mod"],
+        mod_names={
+            "mod/ugc_111111111.mod": "Mod Alpha",
+            "mod/ugc_222222222.mod": "Mod Beta",
+        },
+        frozen_refs={"mod/ugc_111111111.mod": pin_a},
+    )
+    state.campaign_store.save(recs)
+    res_part = client.post(
+        "/api/saves/restore", json={"campaign_dir": "emp_part", "save_filename": "s.sav"}
+    )
+    assert res_part.status_code == 200, res_part.text
+    restored_part = state.store.get_playset(res_part.json()["active_slug"])
+    assert restored_part.finalized is False
+    assert restored_part.finalized_at is None
+    assert restored_part.finalized_game_version is None
+
+
+def test_finalize_warning_token_match_and_apply_cleans_up_on_refusal(tmp_path: Path, monkeypatch):
+    from stellaris_codex.api.routers import frozen_mods as frozen_router
+
+    assert frozen_router._warning_mentions_token(
+        "Missing snapshot for mod/ugc_1234.mod (1234/abcdef123456)", "mod/ugc_123.mod"
+    ) is False
+    assert frozen_router._warning_mentions_token(
+        "Missing snapshot for mod/ugc_123.mod (123/abcdef123456)", "mod/ugc_123.mod"
+    ) is True
+
+    _mock_paradox_status(monkeypatch)
+    game, user, data, _exe, _roots = _setup_env(tmp_path)
+    app, client = _make_client(game, user, data)
+    state = app.state.codex
+    monkeypatch.setattr(state, "start_background_reindex", lambda full=False: True)
+
+    _create_playset(client, "cleanup", ["mod/ugc_111111111.mod"])
+    assert client.post("/api/playsets/cleanup/finalize").status_code == 200
+
+    def _refuse(*_a, **_k):
+        raise playsets_router.ParadoxRunningError("Game started mid-apply")
+
+    monkeypatch.setattr(playsets_router, "apply_playset_to_paradox", _refuse)
+    res = client.post("/api/playsets/cleanup/apply", json={})
+    assert res.status_code == 409
+    assert list((user / "mod").glob("codex_frozen_*.mod")) == []

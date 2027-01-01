@@ -273,6 +273,11 @@ def _run_cli(args: argparse.Namespace, paths) -> int:
             read_only=True,
         )
         active_ps = state.get_active_playset()
+        eff_descriptors = (
+            state.effective_descriptors_for_playset(active_ps)[0]
+            if active_ps is not None
+            else state.descriptor_map
+        )
         steam_items = state.steam_client.cached_items()
 
         game_version = state.effective_game_version()
@@ -285,7 +290,7 @@ def _run_cli(args: argparse.Namespace, paths) -> int:
         report, _ = audit_baseline(
             playset=active_ps,
             world_index=state.world_index,
-            descriptors=state.descriptor_map,
+            descriptors=eff_descriptors,
             steam_items=steam_items,
             game_version=game_version,
             user_dir=state.paths.user_dir,
@@ -299,7 +304,7 @@ def _run_cli(args: argparse.Namespace, paths) -> int:
         candidates_report = scan_candidates(
             playset=active_ps,
             world_index=state.world_index,
-            descriptors=state.descriptor_map,
+            descriptors=eff_descriptors,
             cache_dir=state.cache_dir,
             steam_items=steam_items,
             game_version=game_version,

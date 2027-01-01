@@ -607,4 +607,23 @@ describe("BackupsModal Frozen Mods tab", () => {
     expect(await screen.findByText("Alpha Workshop Mod")).toBeInTheDocument();
     expect(mocked.getFrozenMods).toHaveBeenCalledTimes(2);
   });
+
+  it("shows Retry button when refreshing frozen mods fails after a delete", async () => {
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    mocked.getFrozenMods
+      .mockResolvedValueOnce(frozenPayload())
+      .mockRejectedValueOnce(new ApiError(500, "Refresh failed"));
+    mocked.deleteFrozenMod.mockResolvedValue({ deleted: "patch_fix/112233445566" });
+
+    render(<BackupsModal onClose={() => {}} />);
+    await screen.findByText("First run");
+    fireEvent.click(screen.getByRole("tab", { name: "Frozen Mods" }));
+
+    const freeDelete = await screen.findByRole("button", {
+      name: "Delete frozen snapshot My Fix Patch 112233445566",
+    });
+    fireEvent.click(freeDelete);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Refresh failed");
+    expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+  });
 });

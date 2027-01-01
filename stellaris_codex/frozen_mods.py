@@ -640,6 +640,33 @@ def _compute_digest12(files_manifest: dict[str, list[Any]]) -> str:
     return h.hexdigest()[:12]
 
 
+def _snapshot_content_present(snapshot_dir: Path, meta: Mapping[str, Any]) -> bool:
+    """Return True if a snapshot's ``content/`` directory (and archive file, if any) exists."""
+    content_dir = snapshot_dir / "content"
+    if not os.path.isdir(_long_path(content_dir)):
+        return False
+    if meta.get("is_archive"):
+        archive_name = meta.get("archive_name")
+        if isinstance(archive_name, str) and archive_name:
+            return _is_file_lp(content_dir / archive_name)
+    return True
+
+
+def _load_valid_existing_version(snapshot_dir: Path, store_key: str, digest: str) -> FrozenModVersion | None:
+    meta_path = snapshot_dir / "meta.json"
+    if not _is_file_lp(meta_path):
+        return None
+    try:
+        meta = _read_json_lp(meta_path)
+    except (OSError, ValueError) as exc:
+        raise FrozenModError(f"Could not read metadata for {store_key}/{digest}: {exc}") from exc
+    if not isinstance(meta, dict):
+        raise FrozenModError(f"Invalid metadata for {store_key}/{digest}.")
+    if not _snapshot_content_present(snapshot_dir, meta):
+        raise FrozenModError(f"Frozen snapshot files missing: {store_key}/{digest}")
+    return _load_version_from_meta(snapshot_dir)
+
+
 # ---------------------------------------------------------------- freeze_version
 
 
@@ -670,15 +697,14 @@ def freeze_version(
     if known_digest is not None:
         validate_digest(known_digest)
         existing_dir = key_dir / known_digest
-        if _is_file_lp(existing_dir / "meta.json"):
-            existing = _load_version_from_meta(existing_dir)
-            if existing is not None:
-                return FreezeResult(
-                    version=existing,
-                    reused=True,
-                    hardlinked_files=0,
-                    copied_files=0,
-                )
+        existing = _load_valid_existing_version(existing_dir, store_key, known_digest)
+        if existing is not None:
+            return FreezeResult(
+                version=existing,
+                reused=True,
+                hardlinked_files=0,
+                copied_files=0,
+            )
 
     _sweep_store_key_dir(key_dir, now=time.time())
 
@@ -690,10 +716,10 @@ def freeze_version(
     os.makedirs(_long_path(key_dir), exist_ok=True)
     partial_dir = key_dir / f"staging-{uuid.uuid4().hex}.partial"
     partial_content = partial_dir / "content"
-    os.mkdir(_long_path(partial_dir))
-    os.mkdir(_long_path(partial_content))
 
     try:
+        os.mkdir(_long_path(partial_dir))
+        os.mkdir(_long_path(partial_content))
         source_files = _collect_source_files(plain_source, is_archive)
         pre_sig = _stat_signature(source_files)
         existing_content_dir, existing_files = _find_newest_snapshot_files(key_dir)
@@ -815,15 +841,14 @@ def freeze_version(
             os.rename(_long_path(partial_dir), _long_path(final_dir))
         except FileExistsError:
             _rmtree_lp(partial_dir)
-            if _is_file_lp(final_dir / "meta.json"):
-                existing = _load_version_from_meta(final_dir)
-                if existing is not None:
-                    return FreezeResult(
-                        version=existing,
-                        reused=True,
-                        hardlinked_files=0,
-                        copied_files=0,
-                    )
+            existing = _load_valid_existing_version(final_dir, store_key, digest)
+            if existing is not None:
+                return FreezeResult(
+                    version=existing,
+                    reused=True,
+                    hardlinked_files=0,
+                    copied_files=0,
+                )
             raise FrozenModError(f"Snapshot directory already exists without metadata: {final_dir}")
 
         version = _load_version_from_meta(final_dir)
@@ -1230,6 +1255,8 @@ def materialize_frozen_descriptor(
         raise FrozenModError(f"Could not read metadata for {store_key}/{digest}: {exc}") from exc
     if not isinstance(meta, dict):
         raise FrozenModError(f"Invalid metadata for {store_key}/{digest}.")
+    if not _snapshot_content_present(snapshot_dir, meta):
+        raise FrozenModError(f"Frozen snapshot files missing: {store_key}/{digest}")
     raw_desc = str(meta.get("descriptor", ""))
     is_archive = bool(meta.get("is_archive", False))
     archive_name = meta.get("archive_name") if isinstance(meta.get("archive_name"), str) else None
@@ -1269,6 +1296,8 @@ def load_frozen_descriptor(
         raise FrozenModError(f"Could not read metadata for {store_key}/{digest}: {exc}") from exc
     if not isinstance(meta, dict):
         raise FrozenModError(f"Invalid metadata for {store_key}/{digest}.")
+    if not _snapshot_content_present(snapshot_dir, meta):
+        raise FrozenModError(f"Frozen snapshot files missing: {store_key}/{digest}")
     raw_desc = str(meta.get("descriptor", ""))
     is_archive = bool(meta.get("is_archive", False))
     archive_name = meta.get("archive_name") if isinstance(meta.get("archive_name"), str) else None

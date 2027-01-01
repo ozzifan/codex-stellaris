@@ -252,6 +252,46 @@ def test_sweep_stale_partial_and_incomplete_digest(tmp_path: Path) -> None:
     assert not incomplete_digest.exists()
 
 
+def test_missing_content_or_archive_rejected_by_load_and_reuse(tmp_path: Path) -> None:
+    store = tmp_path / "frozen"
+    src = _write_loose_mod(tmp_path / "ws" / "901", {"common/x.txt": "x"})
+    desc = _make_descriptor("mod/ugc_901.mod", "Loose Mod", remote_file_id="901", path=src)
+    res = frozen_mods.freeze_version(
+        src, kind="workshop", store_key="901", base_descriptor=desc, store_root=store
+    )
+    shutil.rmtree(res.version.snapshot_dir / "content")
+    assert (res.version.snapshot_dir / "meta.json").is_file()
+
+    with pytest.raises(frozen_mods.FrozenModError, match="files missing"):
+        frozen_mods.load_frozen_descriptor(
+            store, "901", res.version.digest, "mod/ugc_901.mod"
+        )
+    with pytest.raises(frozen_mods.FrozenModError, match="files missing"):
+        frozen_mods.freeze_version(
+            src,
+            kind="workshop",
+            store_key="901",
+            base_descriptor=desc,
+            store_root=store,
+            known_digest=res.version.digest,
+        )
+
+    # Archive mod missing its archive file inside content/
+    arch_file = tmp_path / "ws" / "902" / "mod.zip"
+    arch_file.parent.mkdir(parents=True)
+    arch_file.write_bytes(b"PK\x03\x04fakezip")
+    arch_desc = _make_descriptor("mod/ugc_902.mod", "Arch Mod", remote_file_id="902", archive=arch_file)
+    arch_res = frozen_mods.freeze_version(
+        arch_file, kind="workshop", store_key="902", base_descriptor=arch_desc, store_root=store
+    )
+    (arch_res.version.snapshot_dir / "content" / "mod.zip").unlink()
+
+    with pytest.raises(frozen_mods.FrozenModError, match="files missing"):
+        frozen_mods.load_frozen_descriptor(
+            store, "902", arch_res.version.digest, "mod/ugc_902.mod"
+        )
+
+
 def test_descriptor_prefers_live_ugc_and_repoints_on_move(tmp_path: Path) -> None:
     user_dir = tmp_path / "user"
     mod_dir = user_dir / "mod"

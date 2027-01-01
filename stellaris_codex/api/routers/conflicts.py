@@ -320,7 +320,13 @@ def list_conflicts(
             else {}
         )
         layer_reg_map = build_layer_reg_map(world_index.layers)
-        dependency_layers = _declared_dependency_layers(world_index, state.descriptor_map)
+        active_ps = state.get_active_playset()
+        eff_descriptors = (
+            state.effective_descriptors_for_playset(active_ps)[0]
+            if active_ps is not None
+            else state.descriptor_map
+        )
+        dependency_layers = _declared_dependency_layers(world_index, eff_descriptors)
 
     filters = ConflictFilterPayload(
         scope=scope,
@@ -411,12 +417,18 @@ def accept_conflicts_endpoint(
             assert req.filters is not None
             patched_map = state.workspace.resolve_patched_conflicts()
             accepted_map = state.triage_store.accepted_conflicts_map(active_slug)
+            active_ps = state.get_active_playset()
+            eff_descriptors = (
+                state.effective_descriptors_for_playset(active_ps)[0]
+                if active_ps is not None
+                else state.descriptor_map
+            )
             unaccepted_rows, _, _, _ = _evaluate_conflicts(
                 world_index,
                 patched_map,
                 accepted_map,
                 layer_reg_map,
-                _declared_dependency_layers(world_index, state.descriptor_map),
+                _declared_dependency_layers(world_index, eff_descriptors),
                 req.filters,
                 include_accepted=False,
             )
@@ -513,12 +525,18 @@ def unaccept_conflicts_endpoint(
             assert req.filters is not None
             patched_map = state.workspace.resolve_patched_conflicts()
             accepted_map = state.triage_store.accepted_conflicts_map(target_slug)
+            target_ps = state.get_active_playset()
+            eff_descriptors = (
+                state.effective_descriptors_for_playset(target_ps)[0]
+                if target_ps is not None
+                else state.descriptor_map
+            )
             all_rows, _, _, _ = _evaluate_conflicts(
                 world_index,
                 patched_map,
                 accepted_map,
                 layer_reg_map,
-                _declared_dependency_layers(world_index, state.descriptor_map),
+                _declared_dependency_layers(world_index, eff_descriptors),
                 req.filters,
                 include_accepted=True,
             )
