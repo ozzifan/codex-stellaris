@@ -867,3 +867,47 @@ def test_new_vanilla_object_lost_to_same_path_mod_file_emits_file_row(
     assert len(obj_rows) == 1
     assert len(file_rows) == 1
     assert file_rows[0].vanilla_change == "modified"
+
+
+def test_moved_into_file_vanilla_object_lost_to_same_path_mod_file_emits_file_row(
+    tmp_path: Path,
+) -> None:
+    store = VanillaSnapshotStore(tmp_path)
+    old_files = {
+        "common/buildings/a.txt": "x = {\n\tcost = 100\n}\n",
+        "common/buildings/b.txt": "z = {\n\tcost = 50\n}\n",
+    }
+    new_files = {
+        "common/buildings/a.txt": (
+            "x = {\n\tcost = 200\n}\n"
+            "z = {\n\tcost = 50\n}\n"
+        ),
+        "common/buildings/b.txt": "",
+    }
+    _write_snapshot_zip(store, "4.6.1-1000", old_files)
+    _write_snapshot_zip(store, "4.6.2-2000", new_files)
+
+    vanilla = _make_layer(tmp_path, 0, "vanilla", "Vanilla", new_files)
+    mod = _make_layer(
+        tmp_path,
+        1,
+        "mod_one",
+        "Mod One",
+        {"common/buildings/a.txt": "x = {\n\tcost = 150\n}\n"},
+    )
+    world_index = resolve_world_index([vanilla, mod])
+    report = analyze_vanilla_overlap(store, world_index, "4.6.1-1000", "4.6.2-2000")
+
+    obj_rows = [
+        i
+        for i in report.items
+        if i.overlap_scope == "object" and i.object_id == "x"
+    ]
+    file_rows = [
+        i
+        for i in report.items
+        if i.overlap_scope == "file" and i.mod_relpath == "common/buildings/a.txt"
+    ]
+    assert len(obj_rows) == 1
+    assert len(file_rows) == 1
+    assert file_rows[0].vanilla_change == "modified"

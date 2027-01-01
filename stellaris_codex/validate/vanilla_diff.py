@@ -462,15 +462,25 @@ def analyze_vanilla_overlap(
 
             if fe.relpath in file_changes:
                 vchange = file_changes[fe.relpath]
-                has_missing_added_object = False
+                has_missing_new_to_file_object = False
                 if (
                     vchange == "modified"
                     and rule_spec.rule != "FILE_ONLY"
                     and emitted_object_overlap
                 ):
                     mod_object_keys = {
-                        (group_cat, obj.object_id, obj.kind) for obj in fe.objects
+                        (obj.object_id, obj.kind) for obj in fe.objects
                     }
+                    old_entry = old_text.get(fe.relpath)
+                    old_file_keys: set[tuple[str, str]] = set()
+                    if isinstance(old_entry, dict):
+                        for obj in old_entry.get("objects") or ():
+                            if not isinstance(obj, dict):
+                                continue
+                            obj_id = obj.get("object_id")
+                            kind = obj.get("kind")
+                            if isinstance(obj_id, str) and isinstance(kind, str):
+                                old_file_keys.add((obj_id, kind))
                     new_entry = new_text.get(fe.relpath)
                     if isinstance(new_entry, dict):
                         for obj in new_entry.get("objects") or ():
@@ -480,20 +490,18 @@ def analyze_vanilla_overlap(
                             kind = obj.get("kind")
                             if not isinstance(obj_id, str) or not isinstance(kind, str):
                                 continue
-                            obj_key = (group_cat, obj_id, kind)
-                            changed_obj = changed_objects.get(obj_key)
+                            key_pair = (obj_id, kind)
                             if (
-                                changed_obj is not None
-                                and changed_obj.change == "added"
-                                and obj_key not in mod_object_keys
+                                key_pair not in old_file_keys
+                                and key_pair not in mod_object_keys
                             ):
-                                has_missing_added_object = True
+                                has_missing_new_to_file_object = True
                                 break
                 if (
                     rule_spec.rule == "FILE_ONLY"
                     or vchange in ("removed", "added")
                     or not emitted_object_overlap
-                    or has_missing_added_object
+                    or has_missing_new_to_file_object
                 ):
                     is_winner, overridden_by = classify_hit_winner(
                         world_index,
