@@ -159,22 +159,16 @@ def _declared_dependency_layers(
             if kind in ("exact", "normalized"):
                 matched_layers: list[int] = []
                 for m in matched:
-                    cand_name = (
-                        descriptors[m].name
-                        if m in descriptors and not (
-                            _strip_fork_suffix(descriptors[m].name) is not None
-                            and fork_upstream_map
-                            and m in fork_upstream_map.values()
-                        )
-                        else alias_display_names.get((dep_name, m))
-                        or (
-                            _strip_fork_suffix(descriptors[m].name)
-                            if m in descriptors and fork_upstream_map and m in fork_upstream_map.values()
-                            else None
-                        )
-                        or descriptors[m].name
-                    )
-                    if same_bracket_words(dep_name, cand_name):
+                    candidates: list[str] = []
+                    if m in descriptors:
+                        candidates.append(descriptors[m].name)
+                        base = _strip_fork_suffix(descriptors[m].name)
+                        if base and fork_upstream_map and m in fork_upstream_map.values():
+                            candidates.append(base)
+                    alias_name = alias_display_names.get((dep_name, m))
+                    if alias_name and alias_name not in candidates:
+                        candidates.append(alias_name)
+                    if any(same_bracket_words(dep_name, cand) for cand in candidates):
                         matched_layers.append(layer_by_reg[m])
                 if matched_layers:
                     result.setdefault(layer_index, set()).update(matched_layers)

@@ -719,14 +719,15 @@ def test_fork_swap_skip_reasons_read_only_running_and_post_rename_failure(
 
 
 def test_record_fork_and_copy_links_cycle_and_limit_skips(tmp_path: Path) -> None:
-    from stellaris_codex.playsets.mod_records import MAX_LINKS_PER_MOD
+    from stellaris_codex.playsets.mod_records import MAX_LINKS_PER_MOD, ModRecordStore
 
     store = ModRecordStore(tmp_path)
-    # Create cycle if other -> fork were copied: fork will inherit upstream -> other
-    store.add_link("mod/ugc_1.mod", "mod/other.mod")
-    store.add_link("mod/other.mod", "mod/ugc_1.mod") if False else None
-    # Directly write a cycle-free setup where upstream -> other and other -> upstream is absent
-    # Use a manual record where another mod hits MAX_LINKS_PER_MOD
+    # Seed an acyclic graph where copying inbound link `mod/other.mod -> mod/ugc_1.mod`
+    # to `mod/fork-1.mod` would create a cycle because `mod/fork-1.mod -> mod/other.mod`
+    # already exists.
+    store.add_link("mod/ugc_1.mod", "mod/extra.mod")
+    store.add_link("mod/other.mod", "mod/ugc_1.mod")
+    store.add_link("mod/fork-1.mod", "mod/other.mod")
     for i in range(MAX_LINKS_PER_MOD - 1):
         store.add_link("mod/full.mod", f"mod/t_{i}.mod")
     store.add_link("mod/full.mod", "mod/ugc_1.mod")
@@ -738,9 +739,9 @@ def test_record_fork_and_copy_links_cycle_and_limit_skips(tmp_path: Path) -> Non
         upstream_updated=100,
         forked_at="2025-01-01T00:00:00Z",
     )
-    assert copied == 1  # copied upstream -> mod/other.mod to fork
-    assert skipped_cycle == 0
-    assert skipped_limit == 1
+    assert copied == 1  # copied upstream -> mod/extra.mod to fork
+    assert skipped_cycle == 1  # other -> fork-1 skipped because fork-1 -> other exists
+    assert skipped_limit == 1  # full -> fork-1 skipped at MAX_LINKS_PER_MOD
 
 
 def test_active_fork_standins_staleness_deps_and_expected_conflicts(tmp_path: Path) -> None:

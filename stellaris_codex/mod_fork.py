@@ -164,8 +164,9 @@ def sweep_stale_fork_partials(mod_dir: Path, *, now: float | None = None) -> lis
         except OSError:
             continue
         if age >= STALE_PARTIAL_SECONDS:
-            shutil.rmtree(entry.path, ignore_errors=True)
-            removed.append(Path(entry.path))
+            entry_path = Path(entry.path)
+            _rmtree_lp(entry_path)
+            removed.append(Path(_strip_long_prefix(entry_path)))
     return removed
 
 

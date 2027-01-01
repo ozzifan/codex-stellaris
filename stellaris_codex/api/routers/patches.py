@@ -3,13 +3,22 @@
 from __future__ import annotations
 
 import hashlib
+import os
+import stat
+import zipfile
 from dataclasses import asdict
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import JSONResponse
 
 from stellaris_codex.api.deps import _patch_http_errors, _validate_slug_or_400, get_codex_state
+from stellaris_codex.api.routers.playsets import (
+    _is_within_real_root,
+    _resolve_mod_descriptor_fail_closed,
+)
 from stellaris_codex.api.schemas import (
+    CreatePatchEntryFromModRequest,
     CreatePatchEntryRequest,
     CreatePatchRequest,
     PatchesListResponse,
@@ -21,7 +30,11 @@ from stellaris_codex.api.schemas import (
 )
 from stellaris_codex.api.state import CodexState
 from stellaris_codex.catalog import detect_cycle_from_nodes, rewrite_tech_block
+from stellaris_codex.formats.workshop_sync import _normalize_zip_entry_name
+from stellaris_codex.frozen_mods import _long_path
+from stellaris_codex.index.cache import is_non_mod_relpath
 from stellaris_codex.index.rules import lookup_folder_rule
+from stellaris_codex.model.types import ModDescriptor
 from stellaris_codex.patch.deploy import deploy_patch, undeploy_patch
 from stellaris_codex.patch.entry_builder import (
     build_patch_entry,
@@ -29,8 +42,10 @@ from stellaris_codex.patch.entry_builder import (
     target_filename_for,
 )
 from stellaris_codex.patch.materializer import (
+    FilenameSelectionError,
     PatchEntry,
     _resolve_entry_relpath,
+    _validate_safe_relpath,
     choose_target_filename,
     reject_blocked_object_rule,
 )
@@ -317,6 +332,209 @@ def create_patch_entry(
             saved = state.workspace.upsert_entry(valid, entry)
             patch_detail = state.workspace.get_patch(valid)
             return {"entry": asdict(saved), "patch": patch_detail}
+
+
+_MAX_WHOLE_FILE_TEXT_BYTES = 32 * 1024 * 1024
+_MAX_WHOLE_FILE_BINARY_BYTES = 256 * 1024 * 1024
+
+
+def _read_mod_file_bytes(desc: ModDescriptor, relpath: str) -> bytes:
+    """Read raw bytes of ``relpath`` from a mod's loose directory or archive, rejecting escapes."""
+    rel_lower = relpath.lower()
+    if desc.archive:
+        try:
+            with zipfile.ZipFile(_long_path(desc.archive), "r") as zf:
+                match = next(
+                    (
+                        info
+                        for info in zf.infolist()
+                        if not info.is_dir()
+                        and _normalize_zip_entry_name(info.filename).lower() == rel_lower
+                    ),
+                    None,
+                )
+                if match is None:
+                    raise HTTPException(
+                        status_code=404,
+                        detail=f"File '{relpath}' not found in archive '{desc.archive}'.",
+                    )
+                if stat.S_ISLNK(match.external_attr >> 16):
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Refusing to read symlink entry '{relpath}' from archive.",
+                    )
+                if match.file_size > _MAX_WHOLE_FILE_BINARY_BYTES:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=(
+                            f"File '{relpath}' is {match.file_size} bytes, which exceeds the "
+                            f"{_MAX_WHOLE_FILE_BINARY_BYTES // (1024 * 1024)} MB binary limit."
+                        ),
+                    )
+                return zf.read(match)
+        except HTTPException:
+            raise
+        except (zipfile.BadZipFile, OSError, RuntimeError, EOFError) as exc:
+            raise HTTPException(
+                status_code=500,
+                detail=f"Failed to read '{relpath}' from archive '{desc.archive}': {exc}",
+            ) from exc
+
+    if desc.path is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Mod '{desc.registry_id}' has no readable directory or archive.",
+        )
+    root_lp = _long_path(desc.path)
+    root_real = os.path.realpath(root_lp)
+    target_path = desc.path.joinpath(*relpath.split("/"))
+    target_lp = _long_path(target_path)
+    target_real = os.path.realpath(target_lp)
+    if not _is_within_real_root(target_real, root_real):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Refusing to read '{relpath}': path resolves outside mod root.",
+        )
+    if os.path.islink(target_lp) and not _is_within_real_root(target_real, root_real):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Refusing to read symlink '{relpath}' escaping mod root.",
+        )
+    if not os.path.isfile(target_lp):
+        raise HTTPException(
+            status_code=404,
+            detail=f"File '{relpath}' not found in mod '{desc.registry_id}'.",
+        )
+    try:
+        file_size = os.stat(target_lp).st_size
+    except OSError as exc:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Failed to stat '{relpath}' in mod '{desc.registry_id}': {exc}",
+        ) from exc
+    if file_size > _MAX_WHOLE_FILE_BINARY_BYTES:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"File '{relpath}' is {file_size} bytes, which exceeds the "
+                f"{_MAX_WHOLE_FILE_BINARY_BYTES // (1024 * 1024)} MB binary limit."
+            ),
+        )
+    try:
+        with open(target_lp, "rb") as fh:
+            return fh.read()
+    except OSError as exc:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Failed to read '{relpath}' in mod '{desc.registry_id}': {exc}",
+        ) from exc
+
+
+@router.post("/api/patches/{slug}/entries/from-mod")
+def create_patch_entry_from_mod(
+    slug: str,
+    req: CreatePatchEntryFromModRequest,
+    state: CodexState = Depends(get_codex_state),
+) -> Any:
+    if state.read_only:
+        raise HTTPException(
+            status_code=403,
+            detail="Creating patch entries is disabled in read-only mode.",
+        )
+    valid = _validate_slug_or_400(slug)
+    try:
+        relpath = _validate_safe_relpath(req.source_relpath)
+    except FilenameSelectionError as exc:
+        raise HTTPException(status_code=400, detail=exc.reason) from exc
+    if is_non_mod_relpath(relpath):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Path '{relpath}' is outside the Stellaris mod VFS and cannot be copied into a patch.",
+        )
+
+    source_reg_id = req.source_registry_id.strip()
+    desc, is_active_layer = _resolve_mod_descriptor_fail_closed(state, source_reg_id)
+    raw_bytes = _read_mod_file_bytes(desc, relpath)
+
+    # Strict UTF-8 check (no CP1252 fallback); anything invalid is stored verbatim as binary.
+    try:
+        decoded_text = raw_bytes.decode("utf-8", errors="strict")
+        content_kind: Literal["text", "binary"] = "text"
+    except UnicodeDecodeError:
+        decoded_text = ""
+        content_kind = "binary"
+
+    if content_kind == "text" and len(raw_bytes) > _MAX_WHOLE_FILE_TEXT_BYTES:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Text file '{relpath}' is {len(raw_bytes)} bytes, which exceeds the "
+                f"{_MAX_WHOLE_FILE_TEXT_BYTES // (1024 * 1024)} MB limit."
+            ),
+        )
+    if content_kind == "binary" and len(raw_bytes) > _MAX_WHOLE_FILE_BINARY_BYTES:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Binary file '{relpath}' is {len(raw_bytes)} bytes, which exceeds the "
+                f"{_MAX_WHOLE_FILE_BINARY_BYTES // (1024 * 1024)} MB limit."
+            ),
+        )
+
+    category = relpath.rsplit("/", 1)[0].lower() if "/" in relpath else ""
+    key = relpath.lower()
+    entry_id = hashlib.sha256(f"file:{category}:{key}".encode("utf-8")).hexdigest()[:16]
+
+    tracked_source_reg = source_reg_id if is_active_layer else ""
+    tracked_source_hash = hashlib.sha256(raw_bytes).hexdigest() if is_active_layer else ""
+
+    with _patch_http_errors(), state._lock:
+        existing_entries = state.workspace.load_entries(valid)
+        rel_lower = relpath.lower()
+        match = next(
+            (
+                e
+                for e in existing_entries
+                if e.tier == "file" and _resolve_entry_relpath(e, valid).lower() == rel_lower
+            ),
+            None,
+        )
+        if match is not None and not req.replace:
+            return JSONResponse(
+                status_code=409,
+                content={
+                    "detail": (
+                        f"File '{relpath}' is already in patch '{valid}'. "
+                        "Pass replace=true to overwrite existing edits."
+                    ),
+                    "code": "entry_exists",
+                    "existing_entry_id": match.entry_id,
+                },
+            )
+
+        effective_entry_id = match.entry_id if match is not None else entry_id
+        entry = PatchEntry(
+            entry_id=effective_entry_id,
+            tier="file",
+            category=category,
+            key=key,
+            rule="LOAD_ORDER",
+            conflict_id=None,
+            source_mod=desc.name,
+            source_relpath=relpath,
+            target_filename=relpath,
+            content_kind=content_kind,
+            content=decoded_text if content_kind == "text" else "",
+            source_registry_id=tracked_source_reg,
+            source_hash=tracked_source_hash,
+        )
+        saved = state.workspace.upsert_entry(
+            valid,
+            entry,
+            blob_bytes=raw_bytes if content_kind == "binary" else None,
+        )
+        patch_detail = state.workspace.get_patch(valid)
+        return {"entry": asdict(saved), "patch": patch_detail, "replaced": match is not None}
 
 
 @router.put("/api/patches/{slug}/entries/{entry_id}")

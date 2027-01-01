@@ -614,7 +614,9 @@ def mark_upstream_checked(
             status_code=404,
             detail=f"Mod record '{mod_id}' is not a tracked Workshop fork.",
         )
-    fresh_installed, fresh_latest = read_fresh_acf_timestamps(state.paths.workshop_dir)
+    fresh_installed, fresh_latest = read_fresh_acf_timestamps(
+        state.paths.appworkshop_acf or state.paths.workshop_dir
+    )
     steam_items = state.steam_client.cached_items()
     current_ts = _max_upstream_timestamp(
         rec.upstream_workshop_id, steam_items, fresh_latest, fresh_installed

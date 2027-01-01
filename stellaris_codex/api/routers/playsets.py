@@ -5,10 +5,13 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass
 import json
 import logging
+import os
 from pathlib import Path
 import shutil
+import stat
 import time
 from typing import Any
+import zipfile
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
 
@@ -32,6 +35,8 @@ from stellaris_codex.api.schemas import (
     ForkModRequest,
     ImportCollectionRequest,
     ImportParadoxRequest,
+    ModFileItemDto,
+    ModFilesResponse,
     PlaysetsListResponse,
     RelativeReorderRequest,
     SyncWorkshopResponse,
@@ -39,8 +44,10 @@ from stellaris_codex.api.schemas import (
 )
 from stellaris_codex.api.state import CodexState
 from stellaris_codex.formats.descriptor import parse_descriptor_text
+from stellaris_codex.formats.workshop_sync import _normalize_zip_entry_name
 from stellaris_codex.frozen_mods import (
     FrozenModError,
+    _long_path,
     _rmtree_lp,
     materialize_frozen_descriptor,
     resolve_frozen_root,
@@ -60,10 +67,16 @@ from stellaris_codex.mod_fork import (
     sweep_stale_fork_partials,
     write_fork_descriptor,
 )
-from stellaris_codex.index.cache import LayerManifest, build_or_load_layer_manifest, layer_cache_key
+from stellaris_codex.index.cache import (
+    LayerManifest,
+    build_or_load_layer_manifest,
+    is_non_mod_relpath,
+    layer_cache_key,
+)
 from stellaris_codex.index.resolver import VfsLayerInput, WorldIndex, resolve_world_index
 from stellaris_codex.index.vfs import DigestCache
 from stellaris_codex.model.types import ConflictRecord, ModDescriptor, Playset, PlaysetItem
+from stellaris_codex.patch.materializer import FilenameSelectionError, _validate_safe_relpath
 from stellaris_codex.patch.staleness import (
     auto_disable_patches_with_missing_sources,
     reconcile_missing_dep_overrides,
@@ -1548,6 +1561,200 @@ def get_mod_detail(
     )
 
 
+_TEXT_EXTENSIONS = frozenset(
+    {
+        ".txt",
+        ".yml",
+        ".yaml",
+        ".gui",
+        ".gfx",
+        ".asset",
+        ".mod",
+        ".lua",
+        ".shader",
+        ".fxh",
+        ".json",
+        ".csv",
+        ".md",
+        ".ini",
+        ".cfg",
+        ".xml",
+        ".log",
+    }
+)
+
+
+def _is_text_relpath(relpath: str) -> bool:
+    return Path(relpath).suffix.lower() in _TEXT_EXTENSIONS
+
+
+def _resolve_mod_descriptor_fail_closed(
+    state: CodexState,
+    registry_id: str,
+) -> tuple[ModDescriptor, bool]:
+    """Resolve a mod descriptor, failing closed (409) when a pinned frozen snapshot is invalid."""
+    active_ps = state.get_active_playset()
+    active_item = (
+        next(
+            (
+                item
+                for item in active_ps.items
+                if item.type == "mod" and item.enabled and item.registry_id == registry_id
+            ),
+            None,
+        )
+        if active_ps is not None
+        else None
+    )
+    if active_item is not None and active_item.frozen_ref:
+        eff_map, frozen_warnings = state.effective_descriptors_for_playset(active_ps)
+        if registry_id not in eff_map:
+            detail = next(
+                (
+                    w
+                    for w in frozen_warnings
+                    if registry_id in w or active_item.frozen_ref in w
+                ),
+                (
+                    f"Pinned frozen snapshot '{active_item.frozen_ref}' for "
+                    f"'{registry_id}' is missing or invalid."
+                ),
+            )
+            raise HTTPException(status_code=409, detail=detail)
+        return eff_map[registry_id], True
+
+    desc = state.descriptor_map.get(registry_id)
+    if desc is None:
+        raise HTTPException(status_code=404, detail=f"Mod not found: {registry_id}")
+    is_active_layer = bool(
+        state.world_index is not None
+        and any(
+            int(layer.layer_index) > 0 and layer.registry_id == registry_id
+            for layer in state.world_index.layers
+        )
+    )
+    return desc, is_active_layer
+
+
+def _is_within_real_root(candidate_real: str, root_real: str) -> bool:
+    try:
+        return os.path.commonpath([candidate_real, root_real]) == root_real
+    except ValueError:
+        return False
+
+
+def _list_mod_files_from_disk(desc: ModDescriptor) -> list[tuple[str, int]]:
+    entries: list[tuple[str, int]] = []
+    if desc.archive:
+        try:
+            with zipfile.ZipFile(_long_path(desc.archive), "r") as zf:
+                for info in zf.infolist():
+                    if info.is_dir():
+                        continue
+                    if stat.S_ISLNK(info.external_attr >> 16):
+                        continue
+                    raw_name = _normalize_zip_entry_name(info.filename)
+                    try:
+                        safe_rel = _validate_safe_relpath(raw_name)
+                    except FilenameSelectionError:
+                        continue
+                    entries.append((safe_rel, int(info.file_size)))
+        except (zipfile.BadZipFile, OSError, RuntimeError, EOFError) as exc:
+            raise HTTPException(
+                status_code=500,
+                detail=f"Failed to read archive '{desc.archive}': {exc}",
+            ) from exc
+        return entries
+
+    if desc.path is None:
+        return entries
+    root_lp = _long_path(desc.path)
+    if not os.path.isdir(root_lp):
+        return entries
+    root_real = os.path.realpath(root_lp)
+    for dirpath, dirnames, filenames in os.walk(root_lp, followlinks=False):
+        dirnames[:] = [
+            d
+            for d in dirnames
+            if not os.path.islink(os.path.join(dirpath, d))
+            and _is_within_real_root(os.path.realpath(os.path.join(dirpath, d)), root_real)
+        ]
+        for fname in filenames:
+            full_path = os.path.join(dirpath, fname)
+            if os.path.islink(full_path):
+                if not _is_within_real_root(os.path.realpath(full_path), root_real):
+                    continue
+            else:
+                if not _is_within_real_root(os.path.realpath(full_path), root_real):
+                    continue
+            rel_raw = os.path.relpath(full_path, root_lp).replace("\\", "/")
+            try:
+                safe_rel = _validate_safe_relpath(rel_raw)
+            except FilenameSelectionError:
+                continue
+            try:
+                size = int(os.stat(full_path, follow_symlinks=False).st_size)
+            except OSError:
+                continue
+            entries.append((safe_rel, size))
+    return entries
+
+
+@router.get("/api/mods/files", response_model=ModFilesResponse)
+def list_mod_files(
+    registry_id: str = Query(...),
+    search: str = Query(default=""),
+    limit: int = Query(default=500, ge=1, le=5000),
+    state: CodexState = Depends(get_codex_state),
+) -> dict[str, Any]:
+    reg_id = registry_id.strip()
+    desc, is_active_layer = _resolve_mod_descriptor_fail_closed(state, reg_id)
+    active_ps = state.get_active_playset()
+    active_item = (
+        next(
+            (
+                item
+                for item in active_ps.items
+                if item.type == "mod" and item.enabled and item.registry_id == reg_id
+            ),
+            None,
+        )
+        if active_ps is not None
+        else None
+    )
+    frozen_ref = active_item.frozen_ref if active_item is not None else None
+    cache_key = layer_cache_key(reg_id, frozen_ref)
+
+    raw_files: list[tuple[str, int]]
+    if is_active_layer and cache_key in state.mod_manifests:
+        manifest = state.mod_manifests[cache_key]
+        raw_files = [
+            (fe.display_path or fe.relpath, int(fe.size))
+            for fe in manifest.files.values()
+        ]
+    else:
+        raw_files = _list_mod_files_from_disk(desc)
+
+    search_l = search.strip().lower()
+    filtered = [
+        (rel, size)
+        for rel, size in raw_files
+        if not is_non_mod_relpath(rel) and (not search_l or search_l in rel.lower())
+    ]
+    filtered.sort(key=lambda pair: pair[0].lower())
+    total_count = len(filtered)
+    sliced = filtered[:limit]
+    return {
+        "registry_id": reg_id,
+        "total_count": total_count,
+        "truncated": total_count > len(sliced),
+        "files": [
+            ModFileItemDto(relpath=rel, size=size, is_text=_is_text_relpath(rel)).model_dump()
+            for rel, size in sliced
+        ],
+    }
+
+
 def _collect_workshop_ids_with_forks(state: CodexState) -> list[str]:
     seen: set[str] = set()
     ids: list[str] = []
@@ -1711,7 +1918,9 @@ def fork_workshop_mod(
             )
         source_path = Path(raw_src)
         live_ugc_path = mod_dir / f"ugc_{wid}.mod"
-        fresh_installed, fresh_latest = read_fresh_acf_timestamps(state.paths.workshop_dir)
+        fresh_installed, fresh_latest = read_fresh_acf_timestamps(
+            state.paths.appworkshop_acf or state.paths.workshop_dir
+        )
         steam_items = state.steam_client.cached_items()
         steam_entry = steam_items.get(wid)
         steam_ts: int | None = None

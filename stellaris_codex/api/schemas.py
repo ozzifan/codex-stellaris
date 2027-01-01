@@ -132,6 +132,25 @@ class CreatePatchEntryRequest(BaseModel):
     local_vars: dict[str, str] = Field(default_factory=dict)
 
 
+class CreatePatchEntryFromModRequest(BaseModel):
+    source_registry_id: str
+    source_relpath: str
+    replace: bool = False
+
+
+class ModFileItemDto(BaseModel):
+    relpath: str
+    size: int
+    is_text: bool
+
+
+class ModFilesResponse(BaseModel):
+    registry_id: str
+    total_count: int
+    truncated: bool
+    files: list[ModFileItemDto]
+
+
 class UpdatePatchEntryRequest(BaseModel):
     content: str | None = None
     target_filename: str | None = None
