@@ -1212,3 +1212,43 @@ def test_apply_ignores_unsubscribed_duplicate_launcher_rows(tmp_path: Path, monk
     linked = [r[0] for r in con.execute("SELECT modId FROM playsets_mods WHERE enabled = 1").fetchall()]
     con.close()
     assert linked == ["new-row"]
+
+
+def test_apply_keeps_mods_whose_only_launcher_row_is_not_ready(tmp_path: Path, monkeypatch):
+    """A mod mid-update (status other than ``ready_to_play``/``unsubscribed``) stays linked."""
+    from stellaris_codex.playsets.paradox_sync import apply_playset_to_paradox
+
+    user = tmp_path / "user"
+    user.mkdir(parents=True)
+    db_path = user / "launcher-v2.sqlite"
+    con = sqlite3.connect(db_path)
+    con.executescript(
+        """
+        CREATE TABLE playsets (id TEXT PRIMARY KEY, name TEXT, isActive INTEGER, loadOrder TEXT, createdOn INTEGER);
+        CREATE TABLE mods (id TEXT PRIMARY KEY, gameRegistryId TEXT, status TEXT);
+        CREATE TABLE playsets_mods (playsetId TEXT, modId TEXT, enabled INTEGER, position INTEGER);
+        """
+    )
+    reg_id = "mod/ugc_222222222.mod"
+    con.execute(
+        "INSERT INTO mods (id, gameRegistryId, status) VALUES (?, ?, ?)",
+        ("updating-row", reg_id, "downloading"),
+    )
+    con.commit()
+    con.close()
+
+    ps = Playset(
+        slug="p",
+        name="Live",
+        source="manual",
+        updated_at="2027-01-01T00:00:00Z",
+        items=[PlaysetItem(type="mod", registry_id=reg_id, enabled=True)],
+    )
+    _mock_paradox_status(monkeypatch)
+
+    res = apply_playset_to_paradox(ps, user)
+    assert res["skipped_unregistered_mods"] == []
+    con = sqlite3.connect(db_path)
+    linked = [r[0] for r in con.execute("SELECT modId FROM playsets_mods WHERE enabled = 1").fetchall()]
+    con.close()
+    assert linked == ["updating-row"]
