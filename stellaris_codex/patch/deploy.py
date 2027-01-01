@@ -114,10 +114,17 @@ def deploy_patch(
     staging_dir = mod_root / f".codex_staging_{slug}"
     old_dir = mod_root / f".codex_old_{slug}"
 
-    # Load patch metadata & entries before touching disk.
+    # Load patch metadata, entries, and active playset before touching disk.
     meta = workspace._load_meta(slug)
     entries = workspace._load_entries(slug, strict=True)
     patch_dir = workspace._patch_dir(slug)
+
+    playset = None
+    if active_slug is not None:
+        try:
+            playset = playset_store.get_playset(active_slug)
+        except FileNotFoundError:
+            playset = None
 
     mod_root.mkdir(parents=True, exist_ok=True)
 
@@ -190,38 +197,41 @@ def deploy_patch(
         workspace.set_deploy_state(slug, latest_sha, now_iso)
 
     # Update active playset: preserve position if present, otherwise insert after lowest enabled target or append.
+    # Finalized playsets are never mutated by deploy_patch.
     link_moves_out: list[dict[str, Any]] = []
-    if active_slug is not None:
-        try:
-            playset = playset_store.get_playset(active_slug)
-        except FileNotFoundError:
-            playset = None
-        if playset is not None:
-            found = False
-            for item in playset.items:
-                if item.type == "mod" and item.registry_id == registry_id:
-                    item.enabled = True
-                    found = True
-                    break
-            if not found:
-                targets = set((acyclic_links or {}).get(registry_id, ()))
-                lowest_target_idx: int | None = None
-                if targets:
-                    for idx, item in enumerate(playset.items):
-                        if item.type == "mod" and item.enabled and item.registry_id in targets:
-                            lowest_target_idx = idx
-                new_item = PlaysetItem(type="mod", registry_id=registry_id, enabled=True)
-                if lowest_target_idx is not None:
-                    playset.items.insert(lowest_target_idx + 1, new_item)
-                else:
-                    playset.items.append(new_item)
-            enforced_items, raw_link_moves = calculate_link_enforcement(
-                playset.items, acyclic_links, descriptors
-            )
-            playset.items = enforced_items
-            link_moves_out = [asdict(m) for m in raw_link_moves]
-            playset.updated_at = now_iso
-            playset_store.save_playset(playset)
+    if playset is not None and not playset.finalized:
+        found = False
+        for item in playset.items:
+            if item.type == "mod" and item.registry_id == registry_id:
+                item.enabled = True
+                found = True
+                break
+        if not found:
+            targets = set((acyclic_links or {}).get(registry_id, ()))
+            lowest_target_idx: int | None = None
+            if targets:
+                for idx, item in enumerate(playset.items):
+                    if item.type == "mod" and item.enabled and item.registry_id in targets:
+                        lowest_target_idx = idx
+            new_item = PlaysetItem(type="mod", registry_id=registry_id, enabled=True)
+            if lowest_target_idx is not None:
+                playset.items.insert(lowest_target_idx + 1, new_item)
+            else:
+                playset.items.append(new_item)
+        enforced_items, raw_link_moves = calculate_link_enforcement(
+            playset.items, acyclic_links, descriptors
+        )
+        playset.items = enforced_items
+        link_moves_out = [asdict(m) for m in raw_link_moves]
+        playset.updated_at = now_iso
+        playset_store.save_playset(playset)
+
+    finalized_playsets_keeping_frozen = [
+        ps.slug
+        for ps in playset_store.list_playsets()
+        if ps.finalized
+        and any(item.type == "mod" and item.registry_id == registry_id for item in ps.items)
+    ]
 
     return {
         "deployed": True,
@@ -232,6 +242,7 @@ def deploy_patch(
         "last_deployed_sha": latest_sha,
         "last_deployed_at": now_iso,
         "link_moves": link_moves_out,
+        "finalized_playsets_keeping_frozen": finalized_playsets_keeping_frozen,
     }
 
 
@@ -252,6 +263,14 @@ def undeploy_patch(
     mod_file = mod_root / f"codex_patch_{slug}.mod"
     registry_id = f"mod/codex_patch_{slug}.mod"
 
+    # Load active playset before touching disk.
+    playset = None
+    if active_slug is not None:
+        try:
+            playset = playset_store.get_playset(active_slug)
+        except FileNotFoundError:
+            playset = None
+
     if _verify_managed_target(target_dir, slug):
         shutil.rmtree(target_dir)
 
@@ -260,32 +279,33 @@ def undeploy_patch(
 
     workspace.set_deploy_state(slug, None)
 
-    if active_slug is not None:
-        try:
-            playset = playset_store.get_playset(active_slug)
-        except FileNotFoundError:
-            playset = None
-        if playset is not None:
-            filtered = [
-                item
-                for item in playset.items
-                if not (item.type == "mod" and item.registry_id == registry_id)
-            ]
-            if len(filtered) != len(playset.items):
-                playset.items = filtered
-                playset.updated_at = _utc_now_iso()
-                playset_store.save_playset(playset)
+    if playset is not None and not playset.finalized:
+        filtered = [
+            item
+            for item in playset.items
+            if not (item.type == "mod" and item.registry_id == registry_id)
+        ]
+        if len(filtered) != len(playset.items):
+            playset.items = filtered
+            playset.updated_at = _utc_now_iso()
+            playset_store.save_playset(playset)
 
     other_playsets_referencing: list[str] = []
+    finalized_playsets_keeping_frozen: list[str] = []
     for ps in playset_store.list_playsets():
+        has_item = any(item.type == "mod" and item.registry_id == registry_id for item in ps.items)
+        if not has_item:
+            continue
+        if ps.finalized:
+            finalized_playsets_keeping_frozen.append(ps.slug)
         if active_slug is not None and ps.slug == active_slug:
             continue
-        if any(item.type == "mod" and item.registry_id == registry_id for item in ps.items):
-            other_playsets_referencing.append(ps.slug)
+        other_playsets_referencing.append(ps.slug)
 
     return {
         "undeployed": True,
         "slug": slug,
         "registry_id": registry_id,
         "other_playsets_referencing": other_playsets_referencing,
+        "finalized_playsets_keeping_frozen": finalized_playsets_keeping_frozen,
     }

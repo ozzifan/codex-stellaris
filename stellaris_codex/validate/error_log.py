@@ -887,18 +887,19 @@ def compute_staleness_warnings(
         )
 
     enabled_reg_set: set[str] = set()
+    frozen_reg_set: set[str] = set()
     if playset is not None:
-        enabled_reg_set = {
-            item.registry_id
-            for item in playset.items
-            if item.type == "mod" and item.enabled and item.registry_id
-        }
+        for item in playset.items:
+            if item.type == "mod" and item.enabled and item.registry_id:
+                enabled_reg_set.add(item.registry_id)
+                if item.frozen_ref:
+                    frozen_reg_set.add(item.registry_id)
 
     if patches and enabled_reg_set:
         for patch in patches:
             slug = str(patch.get("slug") or "")
             reg_id = str(patch.get("registry_id") or f"mod/codex_patch_{slug}.mod")
-            if reg_id not in enabled_reg_set:
+            if reg_id not in enabled_reg_set or reg_id in frozen_reg_set:
                 continue
             patch_name = str(patch.get("name") or slug)
             entry_count = int(patch.get("entry_count") or 0)

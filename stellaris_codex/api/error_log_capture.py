@@ -13,6 +13,7 @@ from fastapi import HTTPException
 
 from stellaris_codex.api.deps import resolve_paradox_status_fn
 from stellaris_codex.api.state import CodexState
+from stellaris_codex.frozen_refs import map_dlc_or_launcher_id
 from stellaris_codex.model.types import ModDescriptor, Playset
 from stellaris_codex.patch.workspace import GitUnavailableError
 from stellaris_codex.validate.baseline import ErrorLogCache, parse_error_log_cached
@@ -40,6 +41,28 @@ def _enabled_mod_ids(playset: Playset) -> list[str]:
         for item in playset.items
         if item.type == "mod" and item.enabled and item.registry_id
     ]
+
+
+def _enabled_mod_pins(playset: Playset) -> dict[str, str]:
+    return {
+        item.registry_id: item.frozen_ref
+        for item in playset.items
+        if item.type == "mod" and item.enabled and item.registry_id and item.frozen_ref
+    }
+
+
+def _parse_dlc_enabled_with_pins(
+    dlc_enabled: list[str],
+) -> tuple[list[str], dict[str, str]]:
+    """Reverse-map ``dlc_load.json`` entries into ``(base_ids, frozen_refs)``."""
+    base_ids: list[str] = []
+    pins: dict[str, str] = {}
+    for raw_id in dlc_enabled:
+        base_id, frozen_ref = map_dlc_or_launcher_id(raw_id)
+        base_ids.append(base_id)
+        if frozen_ref is not None:
+            pins[base_id] = frozen_ref
+    return base_ids, pins
 
 
 def _stat_file_sig(path: Path) -> tuple[int, int, float] | None:
@@ -146,7 +169,8 @@ def capture_last_run_error_baseline(
             user_dir = state.paths.user_dir
             game_dir = state.paths.game_dir
             active_slug = state.active_slug
-            descriptors = dict(state.descriptor_map)
+            active_ps = state.get_active_playset()
+            active_descriptors, _ = state.effective_descriptors_for_playset(active_ps)
             cache = state.error_log_cache
             effective_gv = state.effective_game_version()
             fallback_gv = (
@@ -184,12 +208,15 @@ def capture_last_run_error_baseline(
         if not isinstance(dlc_enabled, list) or not all(isinstance(x, str) for x in dlc_enabled):
             return None
 
+        dlc_base_ids, dlc_pins = _parse_dlc_enabled_with_pins(dlc_enabled)
+
         owner_slug: str | None = None
         owner_enabled: list[str] = []
         if (
             last_applied is not None
             and (state.playsets_dir / f"{last_applied.playset_slug}.json").is_file()
-            and dlc_enabled == list(last_applied.enabled_mod_ids)
+            and dlc_base_ids == list(last_applied.enabled_mod_ids)
+            and dlc_pins == dict(last_applied.frozen_refs)
         ):
             owner_slug = last_applied.playset_slug
             owner_enabled = list(last_applied.enabled_mod_ids)
@@ -198,13 +225,26 @@ def capture_last_run_error_baseline(
                 active_ps = state.store.get_playset(active_slug)
             except (FileNotFoundError, OSError, ValueError):
                 return None
-            if dlc_enabled == _enabled_mod_ids(active_ps):
+            if (
+                dlc_base_ids == _enabled_mod_ids(active_ps)
+                and dlc_pins == _enabled_mod_pins(active_ps)
+            ):
                 owner_slug = active_slug
-                owner_enabled = list(dlc_enabled)
+                owner_enabled = list(dlc_base_ids)
             else:
                 return None
         else:
             return None
+
+        if owner_slug == active_slug:
+            descriptors = active_descriptors
+        else:
+            with state._lock:
+                try:
+                    owner_ps = state.store.get_playset(owner_slug)
+                except (FileNotFoundError, OSError, ValueError):
+                    owner_ps = None
+                descriptors, _ = state.effective_descriptors_for_playset(owner_ps)
 
         existing = state.error_baseline_store.load(owner_slug)
         if (
@@ -261,7 +301,7 @@ def build_error_log_report(
         user_dir = state.paths.user_dir
         game_dir = state.paths.game_dir
         world_index = state.world_index
-        descriptors = dict(state.descriptor_map)
+        descriptors, _ = state.effective_descriptors_for_playset(playset)
         compat_version = state._compat_version()
         effective_gv = state.effective_game_version()
         error_log_cache = state.error_log_cache
