@@ -55,11 +55,13 @@ describe("playsetStaging utilities", () => {
         title: null,
         collapsed: false,
         color: null,
+        frozen_ref: null,
       });
       expect(Object.keys(modDto).sort()).toEqual([
         "collapsed",
         "color",
         "enabled",
+        "frozen_ref",
         "id",
         "note",
         "registry_id",
@@ -165,6 +167,7 @@ describe("playsetStaging utilities", () => {
         title: null,
         collapsed: false,
         color: null,
+        frozen_ref: null,
       });
       expect(modItems[1].registry_id).toBe("mod/b.mod");
 
@@ -1135,6 +1138,33 @@ describe("playsetStaging utilities", () => {
       ];
       expect(suggestMergedPlaysetName("Codex Collection", withMerged2)).toBe(
         "Codex Collection (Merged 3)",
+      );
+    });
+
+    it("preserves frozen_ref through sanitizeStageItems and insertOrMoveModsIntoStage", () => {
+      const pinned = makeModItemDto("mod/ugc_12345.mod", true, "note", "12345/abcdef012345");
+      const other = makeModItemDto("mod/ugc_67890.mod", true, "", null);
+      const sanitized = sanitizeStageItems([pinned, other]);
+      expect(sanitized[0].frozen_ref).toBe("12345/abcdef012345");
+      expect(sanitized[1].frozen_ref).toBeNull();
+
+      const moved = insertOrMoveModsIntoStage(
+        sanitized,
+        [{ registry_id: "mod/ugc_12345.mod" }],
+        { kind: "after", itemIndex: 1 },
+      );
+      expect(moved.find((i) => i.registry_id === "mod/ugc_12345.mod")?.frozen_ref).toBe(
+        "12345/abcdef012345",
+      );
+
+      const staged = stageSingleLeftMod({
+        leftItems: [makeModItemDto("mod/ugc_11111.mod", true, "pin", "11111/001122334455")],
+        stagedItems: sanitized,
+        registryId: "mod/ugc_11111.mod",
+        targetSeparatorId: null,
+      });
+      expect(staged.find((i) => i.registry_id === "mod/ugc_11111.mod")?.frozen_ref).toBe(
+        "11111/001122334455",
       );
     });
   });

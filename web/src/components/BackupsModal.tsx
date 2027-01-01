@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AlertCircle, AlertTriangle, Archive, FolderOpen, Save, Trash2, X } from "lucide-react";
 import { api, ApiError } from "../api/client";
-import type { BackupsResponse } from "../api/types";
+import type { BackupsResponse, FrozenModsListResponse, FrozenModVersionDto } from "../api/types";
 import { ModalShell } from "./ModalShell";
 
 interface BackupsModalProps {
   onClose: () => void;
   indexing?: boolean;
+  onFrozenModsChanged?: () => void;
 }
 
 function emptyVanillaSnapshotsMessage(status: string | null): string {
@@ -55,13 +56,25 @@ function errorText(err: unknown, fallback: string): string {
   return err instanceof ApiError ? err.detail : fallback;
 }
 
-export function BackupsModal({ onClose, indexing = false }: BackupsModalProps) {
+export function BackupsModal({
+  onClose,
+  indexing = false,
+  onFrozenModsChanged,
+}: BackupsModalProps) {
+  const [activeTab, setActiveTab] = useState<"backups" | "frozen">("backups");
   const [data, setData] = useState<BackupsResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [pathInput, setPathInput] = useState("");
+
+  const [frozenData, setFrozenData] = useState<FrozenModsListResponse | null>(null);
+  const [frozenLoading, setFrozenLoading] = useState(false);
+  const [frozenError, setFrozenError] = useState<string | null>(null);
+  const [frozenMessage, setFrozenMessage] = useState<string | null>(null);
+  const [frozenBusy, setFrozenBusy] = useState<string | null>(null);
+  const [frozenPathInput, setFrozenPathInput] = useState("");
 
   const reqSeqRef = useRef(0);
   const appliedSeqRef = useRef(0);
@@ -91,6 +104,74 @@ export function BackupsModal({ onClose, indexing = false }: BackupsModalProps) {
   useEffect(() => {
     void load();
   }, [load]);
+
+  const loadFrozen = useCallback(async () => {
+    setFrozenLoading(true);
+    setFrozenError(null);
+    try {
+      const res = await api.getFrozenMods();
+      setFrozenData(res);
+      setFrozenPathInput(res.location);
+    } catch (err) {
+      setFrozenError(errorText(err, "Could not load frozen mods."));
+    } finally {
+      setFrozenLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (activeTab === "frozen" && frozenData === null && !frozenLoading && !frozenError) {
+      void loadFrozen();
+    }
+  }, [activeTab, frozenData, frozenLoading, frozenError, loadFrozen]);
+
+  const saveFrozenLocation = async (path: string | null) => {
+    setFrozenBusy("location");
+    setFrozenError(null);
+    setFrozenMessage(null);
+    try {
+      const res = await api.setFrozenModsLocation(path);
+      setFrozenPathInput(res.location);
+      setFrozenMessage(`Frozen mods folder set to ${res.location}.`);
+      await loadFrozen();
+    } catch (err) {
+      setFrozenError(errorText(err, "Could not update frozen mods folder."));
+    } finally {
+      setFrozenBusy(null);
+    }
+  };
+
+  const openFrozenFolder = async () => {
+    setFrozenError(null);
+    try {
+      await api.openFrozenModsFolder();
+    } catch (err) {
+      setFrozenError(errorText(err, "Could not open the frozen mods folder."));
+    }
+  };
+
+  const deleteFrozenVersion = async (version: FrozenModVersionDto) => {
+    if (
+      !window.confirm(
+        `Delete frozen snapshot "${version.mod_name}" (${version.digest})? This can't be undone.`,
+      )
+    ) {
+      return;
+    }
+    setFrozenBusy(`delete:${version.frozen_ref}`);
+    setFrozenError(null);
+    setFrozenMessage(null);
+    try {
+      await api.deleteFrozenMod(version.store_key, version.digest);
+      setFrozenMessage(`Deleted frozen snapshot "${version.mod_name}" (${version.digest}).`);
+      await loadFrozen();
+      onFrozenModsChanged?.();
+    } catch (err) {
+      setFrozenError(errorText(err, "Could not delete frozen snapshot."));
+    } finally {
+      setFrozenBusy(null);
+    }
+  };
 
   const isCapturing = data?.vanilla_snapshot_capturing ?? false;
   const isIndexing = Boolean(indexing || data?.indexing_in_progress);
@@ -240,7 +321,38 @@ export function BackupsModal({ onClose, indexing = false }: BackupsModalProps) {
         </button>
       </div>
 
+      <div className="flex items-center gap-1 border-b border-slate-800 px-5" role="tablist" aria-label="Backups and frozen mods">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "backups"}
+          onClick={() => setActiveTab("backups")}
+          className={`border-b-2 px-3 py-2 text-xs font-semibold transition ${
+            activeTab === "backups"
+              ? "border-cyan-400 text-cyan-300"
+              : "border-transparent text-slate-400 hover:text-slate-200"
+          }`}
+        >
+          Backups
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "frozen"}
+          onClick={() => setActiveTab("frozen")}
+          className={`border-b-2 px-3 py-2 text-xs font-semibold transition ${
+            activeTab === "frozen"
+              ? "border-cyan-400 text-cyan-300"
+              : "border-transparent text-slate-400 hover:text-slate-200"
+          }`}
+        >
+          Frozen Mods
+        </button>
+      </div>
+
       <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4 text-xs text-slate-300">
+        {activeTab === "backups" ? (
+          <>
         {error && (
           <div role="alert" className="flex items-start gap-2 rounded-md border border-rose-500/40 bg-rose-500/10 p-2.5 text-rose-200">
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
@@ -524,6 +636,201 @@ export function BackupsModal({ onClose, indexing = false }: BackupsModalProps) {
             </section>
           </>
         ) : null}
+          </>
+        ) : (
+          <div className="space-y-4">
+            {frozenError && (
+              <div role="alert" className="flex items-start justify-between gap-2 rounded-md border border-rose-500/40 bg-rose-500/10 p-2.5 text-rose-200">
+                <div className="flex items-start gap-2">
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+                  <span>{frozenError}</span>
+                </div>
+                {!frozenData && (
+                  <button
+                    type="button"
+                    disabled={frozenLoading}
+                    onClick={() => void loadFrozen()}
+                    className="shrink-0 rounded border border-rose-400/50 bg-rose-950/60 px-2 py-0.5 text-[11px] font-medium text-rose-100 hover:bg-rose-900/60 disabled:opacity-50"
+                  >
+                    Retry
+                  </button>
+                )}
+              </div>
+            )}
+            {frozenMessage && (
+              <div role="status" className="rounded-md border border-emerald-500/40 bg-emerald-500/10 p-2.5 text-emerald-200">
+                {frozenMessage}
+              </div>
+            )}
+
+            {frozenLoading && !frozenData ? (
+              <div className="py-10 text-center text-slate-400">Loading frozen mods...</div>
+            ) : frozenData ? (
+              <>
+                {frozenData.notice && (
+                  <div className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-2.5 text-amber-200">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+                    <span>{frozenData.notice}</span>
+                  </div>
+                )}
+                {frozenData.references_error && (
+                  <div role="alert" className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-2.5 text-amber-200">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+                    <span>
+                      Could not verify snapshot references ({frozenData.references_error}). Deletions are locked for safety.
+                    </span>
+                  </div>
+                )}
+
+                <section className="space-y-2">
+                  <h3 className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+                    Frozen mods folder
+                  </h3>
+                  <form
+                    className="flex flex-wrap items-center gap-2"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      void saveFrozenLocation(frozenPathInput.trim() || null);
+                    }}
+                  >
+                    <input
+                      aria-label="Frozen mods folder"
+                      type="text"
+                      value={frozenPathInput}
+                      onChange={(e) => setFrozenPathInput(e.target.value)}
+                      disabled={readOnly || frozenBusy !== null || frozenData.versions.length > 0}
+                      placeholder={frozenData.default_location}
+                      className="h-8 min-w-0 flex-1 rounded-md border border-slate-700 bg-slate-950 px-3 font-mono text-[11px] text-slate-100 placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none disabled:opacity-50"
+                    />
+                    <button
+                      type="submit"
+                      disabled={readOnly || frozenBusy !== null || frozenData.versions.length > 0}
+                      title={
+                        readOnly
+                          ? "Read-only mode"
+                          : frozenData.versions.length > 0
+                            ? "Cannot change folder while it contains frozen snapshots"
+                            : "Save frozen mods folder"
+                      }
+                      className="inline-flex h-8 items-center gap-1.5 rounded-md border border-slate-700 bg-slate-800 px-3 font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-50"
+                    >
+                      <Save className="h-3.5 w-3.5" />
+                      Save
+                    </button>
+                  </form>
+                  {frozenData.versions.length > 0 && (
+                    <p className="text-[11px] text-slate-400">
+                      Cannot change the frozen mods folder while it contains snapshots.
+                    </p>
+                  )}
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => void openFrozenFolder()}
+                      className="inline-flex h-8 items-center gap-1.5 rounded-md border border-slate-700 bg-slate-800 px-3 font-medium text-slate-200 hover:bg-slate-700"
+                    >
+                      <FolderOpen className="h-3.5 w-3.5" />
+                      Open folder
+                    </button>
+                    <span className="inline-flex items-center gap-1.5 rounded border border-amber-500/35 bg-amber-500/10 px-2 py-1 text-[11px] text-amber-200">
+                      <AlertTriangle className="h-3 w-3 shrink-0 text-amber-400" />
+                      Editing a frozen file in place affects all hard-linked snapshots of that mod.
+                    </span>
+                  </div>
+                </section>
+
+                <section className="space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+                      Frozen snapshots ({frozenData.versions.length})
+                    </h3>
+                    <span className="font-mono text-[11px] text-slate-400">
+                      Unique disk usage: <strong className="text-slate-200">{formatBytes(frozenData.total_unique_bytes)}</strong>
+                      {" · "}
+                      Uncompressed total: <strong className="text-slate-200">{formatBytes(frozenData.total_uncompressed_bytes)}</strong>
+                    </span>
+                  </div>
+
+                  {frozenData.versions.length === 0 ? (
+                    <div className="rounded-lg border border-dashed border-slate-800 py-6 text-center text-slate-400">
+                      No frozen mod snapshots yet. Finalize a playset to pin its mods and patches here.
+                    </div>
+                  ) : (
+                    <ul className="space-y-1.5">
+                      {frozenData.versions.map((v) => {
+                        const deleteDisabled =
+                          readOnly ||
+                          frozenBusy !== null ||
+                          frozenData.blocked_apply ||
+                          Boolean(frozenData.references_error) ||
+                          v.references.length > 0;
+                        const deleteTooltip = readOnly
+                          ? "Codex is running read-only"
+                          : frozenData.blocked_apply
+                            ? "Close Stellaris and Paradox Launcher before deleting snapshots"
+                            : frozenData.references_error
+                              ? "Cannot delete while snapshot references cannot be verified"
+                              : v.references.length > 0
+                                ? `Referenced by: ${v.references.join(", ")}`
+                                : `Delete frozen snapshot ${v.mod_name}`;
+                        return (
+                          <li
+                            key={v.frozen_ref}
+                            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2"
+                          >
+                            <div className="min-w-0 space-y-0.5">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span
+                                  className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${
+                                    v.kind === "patch"
+                                      ? "border-violet-500/40 bg-violet-500/15 text-violet-300"
+                                      : "border-cyan-500/40 bg-cyan-500/15 text-cyan-300"
+                                  }`}
+                                >
+                                  {v.kind === "patch" ? "Patch" : "Workshop"}
+                                </span>
+                                <span className="truncate font-medium text-slate-100">
+                                  {v.mod_name}
+                                </span>
+                                {v.mod_version && (
+                                  <span className="font-mono text-[11px] text-slate-400">
+                                    {v.mod_version}
+                                  </span>
+                                )}
+                                {!v.exists_on_disk && (
+                                  <span className="rounded border border-rose-500/40 bg-rose-950/50 px-1.5 py-0.5 text-[10px] text-rose-300">
+                                    Missing on disk
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[11px] text-slate-400">
+                                Captured {formatWhen(v.captured_at)} · {formatBytes(v.total_bytes)}
+                                {v.references.length > 0
+                                  ? ` · Refs: ${v.references.join(", ")}`
+                                  : " · Unreferenced"}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => void deleteFrozenVersion(v)}
+                              disabled={deleteDisabled}
+                              title={deleteTooltip}
+                              aria-label={`Delete frozen snapshot ${v.mod_name} ${v.digest}`}
+                              className="inline-flex h-7 items-center gap-1 rounded border border-slate-700 bg-slate-800 px-2.5 text-[11px] font-medium text-slate-200 hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                              <Trash2 className="h-3 w-3 text-rose-400" />
+                              Delete
+                            </button>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+                </section>
+              </>
+            ) : null}
+          </div>
+        )}
       </div>
     </ModalShell>
   );

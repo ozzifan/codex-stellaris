@@ -107,10 +107,12 @@ def get_patch(slug: str, state: CodexState = Depends(get_codex_state)) -> dict[s
     with _patch_http_errors():
         detail = state.workspace.get_patch(valid)
         with state._lock:
-            ready = state.has_ready_index() and state.get_active_playset() is not None
+            active_ps = state.get_active_playset()
+            ready = state.has_ready_index() and active_ps is not None
             if ready:
                 world_index = state.world_index
-                installed_ids = set(state.descriptor_map.keys())
+                effective_descriptors, _ = state.effective_descriptors_for_playset(active_ps)
+                installed_ids = set(effective_descriptors.keys())
                 compat_version = state._compat_version()
                 digest_cache = state._digest_cache
         entry_dicts = detail.get("entries", [])
@@ -161,6 +163,34 @@ def delete_patch(
     valid = _validate_slug_or_400(slug)
     patch_reg_id = f"mod/codex_patch_{valid}.mod"
     with _patch_http_errors(), state._lock:
+        pinning_playsets = [
+            ps.slug
+            for ps in state.store.list_playsets()
+            if ps.finalized
+            and any(
+                item.type == "mod" and item.registry_id == patch_reg_id
+                for item in ps.items
+            )
+        ]
+        pinning_campaigns: list[str] = []
+        campaign_data = state.campaign_store.load()
+        for campaign_dir, rec in campaign_data.campaigns.items():
+            if patch_reg_id in rec.frozen_refs:
+                pinning_campaigns.append(campaign_dir)
+        if pinning_playsets or pinning_campaigns:
+            parts: list[str] = []
+            if pinning_playsets:
+                parts.append(f"finalized playset(s): {', '.join(sorted(pinning_playsets))}")
+            if pinning_campaigns:
+                parts.append(f"campaign record(s): {', '.join(sorted(pinning_campaigns))}")
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"Cannot delete patch '{valid}' because '{patch_reg_id}' is pinned by "
+                    + " and ".join(parts)
+                    + "."
+                ),
+            )
         if undeploy:
             if state.paths.user_dir is None:
                 raise HTTPException(status_code=400, detail="Stellaris user_dir is not configured.")

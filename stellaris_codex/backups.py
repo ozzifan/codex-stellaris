@@ -367,6 +367,9 @@ codex/            copies of Codex's own data from:
                   {data_root}
 manifest.json     every file's size and SHA-256 checksum
 
+Note: Full backups exclude frozen_mods/ (frozen mod snapshots are stored
+separately under <data_root>/frozen_mods/ or the configured frozen mods folder).
+
 How to restore by hand
 ----------------------
 First close Codex: Stellaris, the Paradox Launcher and Stellaris.

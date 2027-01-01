@@ -74,6 +74,10 @@ export interface StatusResponse {
   instance_id?: string;
   auto_disabled_patches?: AutoDisabledPatchDto[];
   auto_disable_at?: string | null;
+  frozen_snapshot_warnings?: string[];
+  frozen_root_notice?: string | null;
+  game_version_drift_warning?: string | null;
+  last_apply_skipped_frozen?: string[];
 }
 
 export interface ParadoxStatus {
@@ -106,6 +110,7 @@ export interface PlaysetItemDto {
   title: string | null;
   collapsed: boolean;
   color: string | null;
+  frozen_ref?: string | null;
 }
 
 export interface PlaysetDetail {
@@ -114,6 +119,9 @@ export interface PlaysetDetail {
   source: string;
   updated_at: string;
   items: PlaysetItemDto[];
+  finalized?: boolean;
+  finalized_at?: string | null;
+  finalized_game_version?: string | null;
   link_moves?: LinkMoveDto[];
   link_warnings?: string[];
   auto_disabled_patches?: AutoDisabledPatchDto[];
@@ -544,6 +552,7 @@ export interface DeployPatchResponse {
   last_deployed_at: string;
   link_moves?: LinkMoveDto[];
   link_warnings?: string[];
+  finalized_playsets_keeping_frozen?: string[];
 }
 
 export interface UndeployPatchResponse {
@@ -551,6 +560,7 @@ export interface UndeployPatchResponse {
   slug?: string;
   registry_id?: string;
   other_playsets_referencing?: string[];
+  finalized_playsets_keeping_frozen?: string[];
   [key: string]: unknown;
 }
 
@@ -1136,6 +1146,9 @@ export interface PlaysetSnapshotDto {
   mod_count: number;
   enabled_count: number;
   items: PlaysetItemDto[];
+  finalized?: boolean;
+  finalized_at?: string | null;
+  finalized_game_version?: string | null;
 }
 
 export interface PlaysetSnapshotsResponse {
@@ -1473,4 +1486,66 @@ export interface UpdateApplyResponse {
   old_commit: string;
   new_commit: string;
   restart_required: boolean;
+}
+
+export interface FrozenModVersionDto {
+  store_key: string;
+  kind: "workshop" | "patch";
+  digest: string;
+  frozen_ref: string;
+  mod_name: string;
+  mod_version: string;
+  supported_version: string;
+  captured_at: string;
+  is_archive: boolean;
+  archive_name: string | null;
+  file_count: number;
+  total_bytes: number;
+  unique_bytes: number;
+  snapshot_dir: string;
+  exists_on_disk: boolean;
+  references: string[];
+}
+
+export interface FrozenModsListResponse {
+  location: string;
+  default_location: string;
+  is_custom: boolean;
+  notice: string | null;
+  total_uncompressed_bytes: number;
+  total_unique_bytes: number;
+  versions: FrozenModVersionDto[];
+  blocked_apply: boolean;
+  references_error: string | null;
+}
+
+export interface FrozenModsLocationResponse {
+  location: string;
+  default_location: string;
+  is_custom: boolean;
+  notice: string | null;
+}
+
+export interface FinalizeMissingModDto {
+  registry_id: string;
+  name: string;
+  frozen_ref?: string;
+  reason: string;
+}
+
+export interface FinalizeDryRunResponse {
+  mods_to_freeze: number;
+  already_frozen: number;
+  estimated_bytes: number;
+  missing_mods: FinalizeMissingModDto[];
+}
+
+export interface FinalizePlaysetResponse extends PlaysetDetail {
+  finalized: boolean;
+  finalized_at: string | null;
+  finalized_game_version: string | null;
+  reused_count: number;
+  frozen_count: number;
+  hardlinked_files: number;
+  copied_files: number;
 }

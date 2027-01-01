@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import re
+import sys
 import threading
 import zipfile
 from dataclasses import dataclass, field
@@ -105,6 +106,46 @@ class LayerManifest:
 def default_cache_dir(data_root: Path) -> Path:
     """Return the manifest cache folder inside a data folder."""
     return data_root / ".stellariscodex_cache"
+
+
+def layer_cache_key(registry_id: str, frozen_ref: str | None) -> str:
+    """Return the cache key for a mod layer, distinguishing frozen snapshots from live mods."""
+    if frozen_ref is None:
+        return registry_id
+    return f"{registry_id}@frozen:{frozen_ref}"
+
+
+def _long_path(path: Path | str) -> str:
+    """Convert an absolute path to Windows ``\\\\?\\`` extended-length form for filesystem I/O."""
+    raw = os.fspath(path)
+    if sys.platform != "win32" or raw.startswith("\\\\?\\"):
+        return raw
+    abs_str = os.path.abspath(raw)
+    if abs_str.startswith("\\\\"):
+        return "\\\\?\\UNC\\" + abs_str[2:]
+    return "\\\\?\\" + abs_str
+
+
+def _walk_dir_files(root_path: Path) -> list[tuple[str, str]]:
+    """Return sorted ``(display_path_posix, fs_path)`` pairs, handling Windows long paths."""
+    root_lp = _long_path(root_path)
+    results: list[tuple[str, str]] = []
+
+    def _walk(dir_lp: str, rel_prefix: str) -> None:
+        with os.scandir(dir_lp) as it:
+            for entry in it:
+                rel = f"{rel_prefix}/{entry.name}" if rel_prefix else entry.name
+                try:
+                    if entry.is_dir(follow_symlinks=False):
+                        _walk(entry.path, rel)
+                    elif entry.is_file(follow_symlinks=True):
+                        results.append((rel, entry.path))
+                except OSError:
+                    continue
+
+    _walk(root_lp, "")
+    results.sort(key=lambda item: item[0])
+    return results
 
 
 def cache_filename(layer_key: str) -> str:
@@ -215,11 +256,12 @@ def build_or_load_layer_manifest(
     warnings: list[str] = []
 
     if archive_path is not None:
-        if not archive_path.is_file():
+        archive_lp = _long_path(archive_path)
+        if not os.path.isfile(archive_lp):
             warnings.append(f"Archive not found for {layer_key}: {archive_path}")
             return LayerManifest(layer_key=layer_key, source_kind="zip"), warnings
 
-        st = archive_path.stat()
+        st = os.stat(archive_lp)
         if (
             cached is not None
             and cached.source_kind == "zip"
@@ -232,7 +274,7 @@ def build_or_load_layer_manifest(
 
         files: dict[str, FileEntry] = {}
         try:
-            with zipfile.ZipFile(archive_path, "r") as zf:
+            with zipfile.ZipFile(archive_lp, "r") as zf:
                 for info in zf.infolist():
                     if info.is_dir():
                         continue
@@ -274,7 +316,7 @@ def build_or_load_layer_manifest(
             save_manifest(cache_file, manifest)
         return manifest, warnings
 
-    if root_path is None or not root_path.is_dir():
+    if root_path is None or not os.path.isdir(_long_path(root_path)):
         warnings.append(f"Directory not found for {layer_key}: {root_path}")
         return LayerManifest(layer_key=layer_key, source_kind="dir"), warnings
 
@@ -282,18 +324,15 @@ def build_or_load_layer_manifest(
     dirty = cached is None or cached.source_kind != "dir"
     files = {}
 
-    for path in sorted(root_path.rglob("*")):
-        if not path.is_file():
-            continue
-        display_path = path.relative_to(root_path).as_posix()
+    for display_path, fs_path in _walk_dir_files(root_path):
         relpath = display_path.lower()
         if _should_skip_relpath(relpath):
             continue
 
         try:
-            st = path.stat()
+            st = os.stat(fs_path)
         except OSError as exc:
-            warnings.append(f"Failed to stat {path}: {exc}")
+            warnings.append(f"Failed to stat {fs_path}: {exc}")
             continue
 
         prev = cached_files.get(relpath)
@@ -310,9 +349,10 @@ def build_or_load_layer_manifest(
         dirty = True
         if _needs_parse(relpath):
             try:
-                raw = path.read_bytes()
+                with open(fs_path, "rb") as fh:
+                    raw = fh.read()
             except OSError as exc:
-                warnings.append(f"Failed to read {path}: {exc}")
+                warnings.append(f"Failed to read {fs_path}: {exc}")
                 continue
             sha256 = hashlib.sha256(raw).hexdigest()
             objs, file_warns = _parse_file_objects(raw, relpath)

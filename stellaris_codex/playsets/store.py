@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, Literal, TypeVar
 from uuid import uuid4
 
+from stellaris_codex.frozen_refs import expected_store_key_for_registry_id, validate_frozen_ref
 from stellaris_codex.model.types import ModDescriptor, Playset, PlaysetItem
 from stellaris_codex.utils import atomic_write_json as _atomic_write_json
 from stellaris_codex.utils import slugify_name as _base_slugify_name
@@ -33,6 +34,10 @@ SnapshotReason = Literal[
 ]
 
 
+class PlaysetFinalizedError(Exception):
+    """Raised when attempting to mutate mods, load order, or pins of a finalized playset."""
+
+
 @dataclass
 class PlaysetSnapshot:
     snapshot_id: str
@@ -44,6 +49,9 @@ class PlaysetSnapshot:
     mod_count: int = 0
     enabled_count: int = 0
     items: list[PlaysetItem] = field(default_factory=list)
+    finalized: bool = False
+    finalized_at: str | None = None
+    finalized_game_version: str | None = None
 
 
 def validate_slug(slug: str) -> str:
@@ -74,11 +82,14 @@ def _item_from_dict(raw: dict[str, Any]) -> PlaysetItem:
             collapsed=bool(raw.get("collapsed", False)),
             color=raw.get("color"),
         )
+    raw_frozen = raw.get("frozen_ref")
+    frozen_ref = raw_frozen if isinstance(raw_frozen, str) and raw_frozen else None
     return PlaysetItem(
         type="mod",
         registry_id=raw.get("registry_id"),
         enabled=bool(raw.get("enabled", True)),
         note=str(raw.get("note", "")),
+        frozen_ref=frozen_ref,
     )
 
 
@@ -92,6 +103,8 @@ def _playset_from_dict(raw: dict[str, Any]) -> Playset:
         else []
     )
     launcher_id = raw.get("launcher_playset_id")
+    raw_fin_at = raw.get("finalized_at")
+    raw_fin_ver = raw.get("finalized_game_version")
     return Playset(
         slug=slug,
         name=str(raw.get("name", slug)),
@@ -100,6 +113,9 @@ def _playset_from_dict(raw: dict[str, Any]) -> Playset:
         items=items,
         missing_dep_override_patch_ids=overrides,
         launcher_playset_id=launcher_id if isinstance(launcher_id, str) and launcher_id else None,
+        finalized=bool(raw.get("finalized", False)),
+        finalized_at=raw_fin_at if isinstance(raw_fin_at, str) and raw_fin_at else None,
+        finalized_game_version=raw_fin_ver if isinstance(raw_fin_ver, str) and raw_fin_ver else None,
     )
 
 
@@ -109,6 +125,8 @@ def _snapshot_from_dict(raw: dict[str, Any]) -> PlaysetSnapshot:
     items = [_item_from_dict(item) for item in raw.get("items", [])]
     mod_count = sum(1 for item in items if item.type == "mod")
     enabled_count = sum(1 for item in items if item.type == "mod" and item.enabled)
+    raw_fin_at = raw.get("finalized_at")
+    raw_fin_ver = raw.get("finalized_game_version")
     return PlaysetSnapshot(
         snapshot_id=snapshot_id,
         slug=slug,
@@ -119,6 +137,9 @@ def _snapshot_from_dict(raw: dict[str, Any]) -> PlaysetSnapshot:
         mod_count=int(raw.get("mod_count", mod_count)),
         enabled_count=int(raw.get("enabled_count", enabled_count)),
         items=items,
+        finalized=bool(raw.get("finalized", False)),
+        finalized_at=raw_fin_at if isinstance(raw_fin_at, str) and raw_fin_at else None,
+        finalized_game_version=raw_fin_ver if isinstance(raw_fin_ver, str) and raw_fin_ver else None,
     )
 
 
@@ -169,10 +190,27 @@ def drop_duplicate_mods(items: Sequence[PlaysetItem]) -> list[PlaysetItem]:
     return kept
 
 
-def parse_and_validate_playset_items(raw_items: Sequence[Any]) -> list[PlaysetItem]:
+def _finalized_mod_signature(items: Sequence[PlaysetItem]) -> tuple[tuple[str, bool, str | None], ...]:
+    return tuple(
+        (item.registry_id or "", item.enabled, item.frozen_ref)
+        for item in items
+        if item.type == "mod"
+    )
+
+
+def parse_and_validate_playset_items(
+    raw_items: Sequence[Any],
+    existing_items: Sequence[PlaysetItem] | None = None,
+) -> list[PlaysetItem]:
     """Strictly parse and validate an incoming playset items sequence before persisting."""
     if isinstance(raw_items, (str, bytes, bytearray)) or not isinstance(raw_items, Sequence):
         raise ValueError("Playset items must be a list of item objects.")
+
+    existing_frozen_by_reg: dict[str, str | None] = {}
+    if existing_items is not None:
+        for existing in existing_items:
+            if existing.type == "mod" and existing.registry_id:
+                existing_frozen_by_reg[existing.registry_id] = existing.frozen_ref
 
     items: list[PlaysetItem] = []
     seen_sep_ids: set[str] = set()
@@ -217,12 +255,37 @@ def parse_and_validate_playset_items(raw_items: Sequence[Any]) -> list[PlaysetIt
                     f"Mod item at index {idx} requires string note, got {type(raw_note).__name__}."
                 )
 
+            if "frozen_ref" not in raw:
+                frozen_ref = existing_frozen_by_reg.get(reg_id)
+            else:
+                raw_frozen = raw.get("frozen_ref")
+                if raw_frozen is None:
+                    frozen_ref = None
+                elif not isinstance(raw_frozen, str):
+                    raise ValueError(
+                        f"Mod item at index {idx} requires string or null frozen_ref, got {type(raw_frozen).__name__}."
+                    )
+                else:
+                    store_key, _digest = validate_frozen_ref(raw_frozen)
+                    expected_key = expected_store_key_for_registry_id(reg_id)
+                    if expected_key is None:
+                        raise ValueError(
+                            f"Mod item at index {idx} ({reg_id}) cannot be pinned to a frozen version."
+                        )
+                    if store_key != expected_key:
+                        raise ValueError(
+                            f"Mod item at index {idx} ({reg_id}) frozen_ref store key "
+                            f"{store_key!r} does not match expected {expected_key!r}."
+                        )
+                    frozen_ref = raw_frozen
+
             items.append(
                 PlaysetItem(
                     type="mod",
                     registry_id=reg_id,
                     enabled=enabled,
                     note=note,
+                    frozen_ref=frozen_ref,
                 )
             )
         else:
@@ -368,11 +431,25 @@ class PlaysetStore:
             raise FileNotFoundError(f"Playset not found: {slug}")
         return _load_file(path, _playset_from_dict)
 
-    def save_playset(self, playset: Playset, create_auto_snapshot: bool = True) -> Path:
+    def save_playset(
+        self,
+        playset: Playset,
+        create_auto_snapshot: bool = True,
+        *,
+        allow_finalized_mutation: bool = False,
+    ) -> Path:
         validate_slug(playset.slug)
         path = self.root / f"{playset.slug}.json"
         if path.is_file():
             existing = _load_file(path, _playset_from_dict)
+            if existing.finalized and not allow_finalized_mutation:
+                if playset.finalized != existing.finalized or (
+                    _finalized_mod_signature(playset.items) != _finalized_mod_signature(existing.items)
+                ):
+                    raise PlaysetFinalizedError(
+                        f"Playset '{playset.slug}' is finalized. Un-finalize it before editing "
+                        "its mods, load order, or frozen versions."
+                    )
             if create_auto_snapshot and (
                 existing.name != playset.name or not _items_equal(existing.items, playset.items)
             ):
@@ -425,6 +502,9 @@ class PlaysetStore:
             mod_count=mod_count,
             enabled_count=enabled_count,
             items=[PlaysetItem(**asdict(item)) for item in playset.items],
+            finalized=playset.finalized,
+            finalized_at=playset.finalized_at,
+            finalized_game_version=playset.finalized_game_version,
         )
         snap_path = self._snapshots_dir(slug) / f"{snapshot_id}.json"
         _atomic_write_json(snap_path, asdict(snap))
@@ -490,6 +570,13 @@ class PlaysetStore:
         snapshot_id = validate_snapshot_id(snapshot_id)
         target = self.get_snapshot(slug, snapshot_id)
         current = self.get_playset(slug)
+        if current.finalized and (
+            _finalized_mod_signature(target.items) != _finalized_mod_signature(current.items)
+        ):
+            raise PlaysetFinalizedError(
+                f"Playset '{current.slug}' is finalized. Un-finalize it before editing "
+                "its mods, load order, or frozen versions."
+            )
         self.create_snapshot(
             slug,
             reason="pre_restore",
@@ -504,6 +591,9 @@ class PlaysetStore:
             items=[PlaysetItem(**asdict(item)) for item in target.items],
             missing_dep_override_patch_ids=list(current.missing_dep_override_patch_ids),
             launcher_playset_id=current.launcher_playset_id,
+            finalized=current.finalized,
+            finalized_at=current.finalized_at,
+            finalized_game_version=current.finalized_game_version,
         )
         self.save_playset(restored, create_auto_snapshot=False)
         return restored

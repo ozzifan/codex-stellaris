@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from stellaris_codex.model.types import ModDescriptor, Playset
+from stellaris_codex.model.types import ModDescriptor, Playset, PlaysetItem
 from stellaris_codex.utils import atomic_write_json, slugify_name
 
 CAMPAIGN_RECORDS_FILENAME = "campaign_records.json"
@@ -64,6 +64,7 @@ class LastAppliedRecord:
     applied_at: float
     enabled_mod_ids: list[str]
     mod_names: dict[str, str]
+    frozen_refs: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -76,6 +77,7 @@ class CampaignRecord:
     recorded_at: float
     enabled_mod_ids: list[str]
     mod_names: dict[str, str]
+    frozen_refs: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -134,6 +136,9 @@ class CampaignResolution:
     source_playset_slug: str | None
     recorded_mod_names: dict[str, str]
     existing_campaign_playset_slug: str | None
+    target_frozen_refs: dict[str, str] = field(default_factory=dict)
+    adopt_playset_pins: bool = False
+    missing_snapshot_refs: list[str] = field(default_factory=list)
 
 
 def _unescape_quoted(text: str) -> str:
@@ -528,11 +533,13 @@ def _parse_last_applied(raw: Any, warnings: list[str]) -> LastAppliedRecord | No
     applied_at = raw.get("applied_at")
     enabled_mod_ids = raw.get("enabled_mod_ids")
     mod_names = raw.get("mod_names")
+    raw_frozen_refs = raw.get("frozen_refs")
     if (
         not isinstance(playset_slug, str)
         or not _is_number(applied_at)
         or not _is_str_list(enabled_mod_ids)
         or not _is_str_dict(mod_names)
+        or (raw_frozen_refs is not None and not _is_str_dict(raw_frozen_refs))
     ):
         warnings.append("Ignored malformed 'last_applied' fields in campaign_records.json.")
         return None
@@ -541,6 +548,7 @@ def _parse_last_applied(raw: Any, warnings: list[str]) -> LastAppliedRecord | No
         applied_at=float(applied_at),
         enabled_mod_ids=list(enabled_mod_ids),
         mod_names=dict(mod_names),
+        frozen_refs=dict(raw_frozen_refs) if raw_frozen_refs is not None else {},
     )
 
 
@@ -554,6 +562,7 @@ def _parse_campaign_record(key: str, raw: Any, warnings: list[str]) -> CampaignR
     recorded_at = raw.get("recorded_at")
     enabled_mod_ids = raw.get("enabled_mod_ids")
     mod_names = raw.get("mod_names")
+    raw_frozen_refs = raw.get("frozen_refs")
     if (
         not isinstance(playset_slug, str)
         or (campaign_playset_slug is not None and not isinstance(campaign_playset_slug, str))
@@ -561,6 +570,7 @@ def _parse_campaign_record(key: str, raw: Any, warnings: list[str]) -> CampaignR
         or not _is_number(recorded_at)
         or not _is_str_list(enabled_mod_ids)
         or not _is_str_dict(mod_names)
+        or (raw_frozen_refs is not None and not _is_str_dict(raw_frozen_refs))
     ):
         warnings.append(f"Ignored malformed campaign record fields for '{key}'.")
         return None
@@ -571,6 +581,7 @@ def _parse_campaign_record(key: str, raw: Any, warnings: list[str]) -> CampaignR
         recorded_at=float(recorded_at),
         enabled_mod_ids=list(enabled_mod_ids),
         mod_names=dict(mod_names),
+        frozen_refs=dict(raw_frozen_refs) if raw_frozen_refs is not None else {},
     )
 
 
@@ -708,6 +719,7 @@ class CampaignRecordStore:
                     "applied_at": data.last_applied.applied_at,
                     "enabled_mod_ids": list(data.last_applied.enabled_mod_ids),
                     "mod_names": dict(data.last_applied.mod_names),
+                    "frozen_refs": dict(data.last_applied.frozen_refs),
                 }
                 if data.last_applied is not None
                 else None
@@ -720,6 +732,7 @@ class CampaignRecordStore:
                     "recorded_at": rec.recorded_at,
                     "enabled_mod_ids": list(rec.enabled_mod_ids),
                     "mod_names": dict(rec.mod_names),
+                    "frozen_refs": dict(rec.frozen_refs),
                 }
                 for key, rec in data.campaigns.items()
             },
@@ -798,7 +811,12 @@ def build_campaign_playset_slug_and_name(
 ) -> tuple[str, str]:
     """Return `(slug, display_name)` for a reusable campaign playset."""
     by_slug = {ps.slug: ps for ps in existing_playsets}
-    if existing_binding and existing_binding in by_slug and by_slug[existing_binding].source == "campaign":
+    if (
+        existing_binding
+        and existing_binding in by_slug
+        and by_slug[existing_binding].source == "campaign"
+        and not by_slug[existing_binding].finalized
+    ):
         return existing_binding, by_slug[existing_binding].name
 
     base_slug = f"campaign-{slugify_name(campaign_dir, fallback='save')}"
@@ -820,6 +838,14 @@ def build_campaign_playset_slug_and_name(
     return slug, f"{candidate} #{index}"
 
 
+def _enabled_mod_pins(playset: Playset) -> dict[str, str]:
+    return {
+        item.registry_id: item.frozen_ref
+        for item in playset.items
+        if item.type == "mod" and item.enabled and item.registry_id and item.frozen_ref
+    }
+
+
 def resolve_campaign_match(
     meta: SaveMeta,
     records_data: CampaignRecordsData,
@@ -828,12 +854,21 @@ def resolve_campaign_match(
     descriptors: dict[str, ModDescriptor],
     *,
     compat_version: str | None = None,
+    frozen_root: Path | None = None,
 ) -> CampaignResolution:
     """Resolve a save campaign against recorded state, existing playsets, and descriptors."""
-    del compat_version  # Reserved for caller convenience; version check uses is_version_mismatch.
     by_slug = {ps.slug: ps for ps in playsets}
     active_enabled_ids = _enabled_mod_ids(active_playset) if active_playset is not None else []
     active_enabled_set = set(active_enabled_ids)
+
+    def _effective_for_playset(ps: Playset | None) -> tuple[dict[str, ModDescriptor], list[str]]:
+        if frozen_root is None or ps is None:
+            return descriptors, []
+        from stellaris_codex.frozen_mods import resolve_descriptors_for_playset
+
+        return resolve_descriptors_for_playset(
+            ps, descriptors, frozen_root, compat_version=compat_version
+        )
 
     record = records_data.campaigns.get(meta.campaign_dir)
     existing_binding = record.campaign_playset_slug if record is not None else None
@@ -860,11 +895,78 @@ def resolve_campaign_match(
         candidate = records_data.last_applied
 
     if candidate is not None:
-        installed_target_ids = [rid for rid in candidate.enabled_mod_ids if rid in descriptors]
+        cand_frozen_refs = {
+            rid: candidate.frozen_refs[rid]
+            for rid in candidate.enabled_mod_ids
+            if rid in candidate.frozen_refs
+        }
+        matched_ps = by_slug.get(candidate.playset_slug)
+        if matched_ps is not None and _enabled_mod_ids(matched_ps) == candidate.enabled_mod_ids:
+            ps_pins = _enabled_mod_pins(matched_ps)
+            conflicting_pin = any(
+                rid in cand_frozen_refs and cand_frozen_refs[rid] != ps_pins.get(rid)
+                for rid in candidate.enabled_mod_ids
+            )
+            if not conflicting_pin:
+                eff_desc, missing_snaps = _effective_for_playset(matched_ps)
+                installed_target_ids = [rid for rid in candidate.enabled_mod_ids if rid in eff_desc]
+                missing_mod_names = [
+                    candidate.mod_names.get(rid, rid)
+                    for rid in candidate.enabled_mod_ids
+                    if rid not in eff_desc
+                ]
+                diff = compute_diff_vs_current(
+                    installed_target_ids,
+                    active_enabled_ids,
+                    ordered=True,
+                    missing_count=len(missing_mod_names),
+                )
+                adopt_pins = any(
+                    rid not in cand_frozen_refs and rid in ps_pins
+                    for rid in candidate.enabled_mod_ids
+                )
+                return CampaignResolution(
+                    match_kind="recorded_playset",
+                    matched_playset_slug=matched_ps.slug,
+                    matched_playset_name=matched_ps.name,
+                    target_playset_name=matched_ps.name,
+                    target_enabled_ids=installed_target_ids,
+                    missing_mod_names=missing_mod_names,
+                    ambiguous_mod_names=[],
+                    probably_renamed=[],
+                    diff_vs_current=diff,
+                    source_playset_slug=candidate.playset_slug,
+                    recorded_mod_names=dict(candidate.mod_names),
+                    existing_campaign_playset_slug=existing_binding,
+                    target_frozen_refs=dict(ps_pins),
+                    adopt_playset_pins=adopt_pins,
+                    missing_snapshot_refs=list(missing_snaps),
+                )
+
+        if frozen_root is not None and cand_frozen_refs:
+            synth_ps = Playset(
+                slug="__candidate__",
+                name="__candidate__",
+                source="campaign",
+                updated_at="",
+                items=[
+                    PlaysetItem(
+                        type="mod",
+                        registry_id=rid,
+                        enabled=True,
+                        frozen_ref=cand_frozen_refs.get(rid),
+                    )
+                    for rid in candidate.enabled_mod_ids
+                ],
+            )
+            eff_desc, missing_snaps = _effective_for_playset(synth_ps)
+        else:
+            eff_desc, missing_snaps = descriptors, []
+        installed_target_ids = [rid for rid in candidate.enabled_mod_ids if rid in eff_desc]
         missing_mod_names = [
             candidate.mod_names.get(rid, rid)
             for rid in candidate.enabled_mod_ids
-            if rid not in descriptors
+            if rid not in eff_desc
         ]
         diff = compute_diff_vs_current(
             installed_target_ids,
@@ -872,22 +974,6 @@ def resolve_campaign_match(
             ordered=True,
             missing_count=len(missing_mod_names),
         )
-        matched_ps = by_slug.get(candidate.playset_slug)
-        if matched_ps is not None and _enabled_mod_ids(matched_ps) == candidate.enabled_mod_ids:
-            return CampaignResolution(
-                match_kind="recorded_playset",
-                matched_playset_slug=matched_ps.slug,
-                matched_playset_name=matched_ps.name,
-                target_playset_name=matched_ps.name,
-                target_enabled_ids=installed_target_ids,
-                missing_mod_names=missing_mod_names,
-                ambiguous_mod_names=[],
-                probably_renamed=[],
-                diff_vs_current=diff,
-                source_playset_slug=candidate.playset_slug,
-                recorded_mod_names=dict(candidate.mod_names),
-                existing_campaign_playset_slug=existing_binding,
-            )
         return CampaignResolution(
             match_kind="recorded_order",
             matched_playset_slug=None,
@@ -901,6 +987,9 @@ def resolve_campaign_match(
             source_playset_slug=candidate.playset_slug,
             recorded_mod_names=dict(candidate.mod_names),
             existing_campaign_playset_slug=existing_binding,
+            target_frozen_refs=dict(cand_frozen_refs),
+            adopt_playset_pins=False,
+            missing_snapshot_refs=list(missing_snaps),
         )
 
     # Step 2: Exact playset match (only when every enabled mod exists in descriptors).
@@ -908,9 +997,10 @@ def resolve_campaign_match(
     exact_matches: list[Playset] = []
     for ps in playsets:
         enabled_ids = _enabled_mod_ids(ps)
-        if not all(rid in descriptors for rid in enabled_ids):
+        eff_desc, _ = _effective_for_playset(ps)
+        if not all(rid in eff_desc for rid in enabled_ids):
             continue
-        ps_names_cf = {descriptors[rid].name.strip().casefold() for rid in enabled_ids}
+        ps_names_cf = {eff_desc[rid].name.strip().casefold() for rid in enabled_ids}
         if ps_names_cf == save_names_cf:
             exact_matches.append(ps)
 
@@ -924,6 +1014,7 @@ def resolve_campaign_match(
         if chosen is None:
             chosen = max(exact_matches, key=lambda ps: (ps.updated_at or "", ps.slug))
         enabled_ids = _enabled_mod_ids(chosen)
+        chosen_desc, chosen_missing = _effective_for_playset(chosen)
         diff = compute_diff_vs_current(
             enabled_ids,
             active_enabled_ids,
@@ -941,8 +1032,10 @@ def resolve_campaign_match(
             probably_renamed=[],
             diff_vs_current=diff,
             source_playset_slug=chosen.slug,
-            recorded_mod_names={rid: descriptors[rid].name for rid in enabled_ids},
+            recorded_mod_names={rid: chosen_desc[rid].name for rid in enabled_ids},
             existing_campaign_playset_slug=existing_binding,
+            target_frozen_refs=_enabled_mod_pins(chosen),
+            missing_snapshot_refs=list(chosen_missing),
         )
 
     # Step 3: sav_fallback with exact name matching, ambiguity handling, and renamed-mod fallback.
@@ -1073,6 +1166,7 @@ def apply_auto_link_candidates(
                 recorded_at=now_ts,
                 enabled_mod_ids=list(src.enabled_mod_ids),
                 mod_names=dict(src.mod_names),
+                frozen_refs=dict(src.frozen_refs),
             )
             changed = True
 

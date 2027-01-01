@@ -27,7 +27,17 @@ from stellaris_codex.catalog import LocaStore, TechGraph, build_loca_store, buil
 from stellaris_codex.env import classify_supported_version, discover_paths, read_game_version, resolve_data_root
 from stellaris_codex.formats.descriptor import discover_descriptors
 from stellaris_codex.formats.workshop_sync import WorkshopSyncResult, sync_workshop_descriptors
-from stellaris_codex.index.cache import LayerManifest, build_or_load_layer_manifest, default_cache_dir
+from stellaris_codex.frozen_mods import (
+    load_skipped_frozen_items,
+    resolve_descriptors_for_playset,
+    resolve_frozen_root,
+)
+from stellaris_codex.index.cache import (
+    LayerManifest,
+    build_or_load_layer_manifest,
+    default_cache_dir,
+    layer_cache_key,
+)
 from stellaris_codex.index.resolver import VfsLayerInput, WorldIndex, resolve_world_index
 from stellaris_codex.index.vfs import DigestCache
 from stellaris_codex.model.types import GameVersionInfo, ModDescriptor, Playset, StellarisPaths
@@ -133,6 +143,8 @@ class CodexState:
         self._vanilla_manifest_warnings: list[str] = []
         self.last_workshop_sync: WorkshopSyncResult | None = None
         self.workshop_sync_warnings: list[str] = []
+        self.frozen_snapshot_warnings: list[str] = []
+        self.frozen_root_notice: str | None = None
         self.acf_installed_times: dict[str, int] = {}
         self.acf_latest_times: dict[str, int] = {}
 
@@ -546,16 +558,28 @@ class CodexState:
                 return self.tech_graph
         return built
 
+    def effective_descriptors_for_playset(
+        self, playset: Playset | None
+    ) -> tuple[dict[str, ModDescriptor], list[str]]:
+        store_root, notice = resolve_frozen_root(self.data_root)
+        self.frozen_root_notice = notice
+        return resolve_descriptors_for_playset(
+            playset,
+            self.descriptor_map,
+            store_root,
+            compat_version=self._compat_version(),
+        )
+
     def _maybe_auto_disable_missing_dep_patches(self) -> list[dict[str, Any]]:
-        if (
-            self.read_only
-            or self.active_slug is None
-            or self.paths.user_dir is None
-            or not self.descriptor_map
-        ):
+        if self.read_only or self.active_slug is None or self.paths.user_dir is None:
             return []
         try:
             ps = self.store.get_playset(self.active_slug)
+            if ps.finalized:
+                return []
+            effective_descriptors, _ = self.effective_descriptors_for_playset(ps)
+            if not effective_descriptors:
+                return []
             try:
                 steam_items = self.steam_client.cached_items()
             except Exception:
@@ -563,7 +587,7 @@ class CodexState:
             prev_overrides = list(ps.missing_dep_override_patch_ids)
             disabled = auto_disable_patches_with_missing_sources(
                 ps.items,
-                self.descriptor_map,
+                effective_descriptors,
                 self.workspace,
                 user_dir=self.paths.user_dir,
                 explicitly_enabled_patch_ids=prev_overrides,
@@ -571,7 +595,7 @@ class CodexState:
             )
             new_overrides = reconcile_missing_dep_overrides(
                 ps.items,
-                self.descriptor_map,
+                effective_descriptors,
                 self.workspace,
                 prev_overrides,
                 user_dir=self.paths.user_dir,
@@ -642,6 +666,9 @@ class CodexState:
             else:
                 for reg_id in invalidate_set:
                     self.mod_manifests.pop(reg_id, None)
+                    prefix = f"{reg_id}@frozen:"
+                    for cached_key in [k for k in self.mod_manifests if k.startswith(prefix)]:
+                        self.mod_manifests.pop(cached_key, None)
 
             if full or invalidate_set is None or self.vanilla_manifest is None:
                 self._vanilla_manifest_warnings = []
@@ -748,24 +775,31 @@ class CodexState:
             ]
 
             active_ps = self.get_active_playset()
-            resolve_warnings: list[str] = []
-            enabled_descs: list[ModDescriptor] = []
+            effective_map, frozen_warnings = self.effective_descriptors_for_playset(active_ps)
+            self.frozen_snapshot_warnings = list(frozen_warnings)
+            resolve_warnings: list[str] = list(frozen_warnings)
+            enabled_entries: list[tuple[ModDescriptor, str]] = []
             if active_ps is not None:
                 for item in active_ps.items:
                     if item.type != "mod" or not item.enabled or not item.registry_id:
                         continue
-                    desc = self.descriptor_map.get(item.registry_id)
+                    desc = effective_map.get(item.registry_id)
                     if desc is None:
-                        resolve_warnings.append(f"Missing descriptor for enabled mod: {item.registry_id}")
+                        if not item.frozen_ref:
+                            resolve_warnings.append(
+                                f"Missing descriptor for enabled mod: {item.registry_id}"
+                            )
                         continue
-                    enabled_descs.append(desc)
+                    cache_key = layer_cache_key(item.registry_id, item.frozen_ref)
+                    enabled_entries.append((desc, cache_key))
 
             needed_mods = [
                 desc
-                for desc in enabled_descs
+                for desc, cache_key in enabled_entries
                 if force_rebuild
                 or desc.registry_id in force_rebuild_mods
-                or desc.registry_id not in self.mod_manifests
+                or cache_key in force_rebuild_mods
+                or cache_key not in self.mod_manifests
             ]
             if report_progress:
                 with self._progress_lock:
@@ -776,27 +810,31 @@ class CodexState:
                 if log_stderr and needed_mods:
                     print(f"[codex] Indexing {len(needed_mods)} mod(s)...", file=sys.stderr)
 
-            for layer_idx, desc in enumerate(enabled_descs, start=1):
-                mod_force = force_rebuild or desc.registry_id in force_rebuild_mods
-                if mod_force or desc.registry_id not in self.mod_manifests:
+            for layer_idx, (desc, cache_key) in enumerate(enabled_entries, start=1):
+                mod_force = (
+                    force_rebuild
+                    or desc.registry_id in force_rebuild_mods
+                    or cache_key in force_rebuild_mods
+                )
+                if mod_force or cache_key not in self.mod_manifests:
                     if report_progress:
                         with self._progress_lock:
                             self.progress.current_layer_name = desc.name
                     manifest, warns = build_or_load_layer_manifest(
                         self.cache_dir,
-                        layer_key=desc.registry_id,
+                        layer_key=cache_key,
                         root_path=desc.path,
                         archive_path=desc.archive,
                         force_rebuild=mod_force,
                         **({"write_cache": False} if self.read_only else {}),
                     )
-                    self.mod_manifests[desc.registry_id] = manifest
+                    self.mod_manifests[cache_key] = manifest
                     resolve_warnings.extend(warns)
                     if report_progress:
                         with self._progress_lock:
                             self.progress.completed_layers += 1
                 else:
-                    manifest = self.mod_manifests[desc.registry_id]
+                    manifest = self.mod_manifests[cache_key]
 
                 layers.append(
                     VfsLayerInput(
@@ -847,6 +885,8 @@ class CodexState:
             target_version = self.target_game_version
             avail_versions = self.available_target_versions()
             last_sync = self.last_workshop_sync
+            frozen_snapshot_warnings = list(self.frozen_snapshot_warnings)
+            frozen_root_notice = self.frozen_root_notice
             auto_disable_seq, auto_disable_at, auto_disabled_patches = self._auto_disable_event
             accepted_map = (
                 self.triage_store.accepted_conflicts_map(active_ps.slug)
@@ -895,11 +935,30 @@ class CodexState:
 
         unreviewed_mod_conflicts = non_identical_mod_conflicts - accepted_mod_conflicts
 
+        game_version_drift_warning: str | None = None
+        if (
+            active_ps is not None
+            and active_ps.finalized
+            and active_ps.finalized_game_version
+            and installed_version is not None
+        ):
+            installed_raw = installed_version.raw_version or installed_version.version
+            if installed_raw and active_ps.finalized_game_version != installed_raw:
+                game_version_drift_warning = (
+                    f"Active playset '{active_ps.name}' was finalized on Stellaris "
+                    f"{active_ps.finalized_game_version}, but Stellaris {installed_raw} is installed."
+                )
+
+        last_apply_skipped_frozen = load_skipped_frozen_items(self.data_root)
+
         warnings: list[str] = []
         seen_w: set[str] = set()
         for w in [
             *(w for d in descriptors for w in d.parse_warnings),
             *manifest_warnings,
+            *frozen_snapshot_warnings,
+            *([frozen_root_notice] if frozen_root_notice else []),
+            *([game_version_drift_warning] if game_version_drift_warning else []),
             *world_index.parse_warnings,
             *triage_warnings,
             *self.paths.errors,
@@ -946,6 +1005,10 @@ class CodexState:
             "auto_disabled_patches": list(auto_disabled_patches),
             "auto_disable_seq": auto_disable_seq,
             "auto_disable_at": auto_disable_at,
+            "frozen_snapshot_warnings": frozen_snapshot_warnings,
+            "frozen_root_notice": frozen_root_notice,
+            "game_version_drift_warning": game_version_drift_warning,
+            "last_apply_skipped_frozen": last_apply_skipped_frozen,
             "instance_id": SERVER_INSTANCE_ID,
         }
 

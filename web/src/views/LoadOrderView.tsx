@@ -35,6 +35,7 @@ import {
 } from "lucide-react";
 import { api, ApiError } from "../api/client";
 import type {
+  FrozenModVersionDto,
   ModRecordDto,
   ModRecordsResponse,
   ModSuggestionsBundleDto,
@@ -46,6 +47,8 @@ import type {
   VersionStatus,
 } from "../api/types";
 import { appendLinkMovesSummary, formatPairOutcomeToast } from "../utils/modRecords";
+import { formatBytes } from "../components/BackupsModal";
+import { expectedStoreKeyForRegistryId, isPatchStoreKey } from "../utils/frozenRefs";
 import { FixDependenciesModal } from "../components/FixDependenciesModal";
 import type { ImportMode } from "../components/ImportModal";
 import { ModContextMenu } from "../components/ModContextMenu";
@@ -83,6 +86,10 @@ interface LoadOrderViewProps {
   onPlaysetChanged?: (message?: string) => Promise<void> | void;
   onNotify?: (kind: "ok" | "err", text: string) => void;
   simpleMode?: boolean;
+  finalized?: boolean;
+  frozenVersionsByKey?: ReadonlyMap<string, FrozenModVersionDto[]>;
+  frozenModsLoaded?: boolean;
+  onChangeFrozenRef?: (registryId: string, frozenRef: string | null) => Promise<void> | void;
 }
 
 const SEPARATOR_COLORS: Record<
@@ -219,7 +226,12 @@ export function LoadOrderView({
   onPlaysetChanged,
   onNotify,
   simpleMode = false,
+  finalized = false,
+  frozenVersionsByKey,
+  frozenModsLoaded = false,
+  onChangeFrozenRef,
 }: LoadOrderViewProps) {
+  const lockedTitle = finalized ? "Un-finalize playset to edit" : undefined;
   const [search, setSearch] = useState("");
   const [quickFilter, setQuickFilter] = useState<QuickFilter>("all");
   const [selectedTag, setSelectedTag] = useState("");
@@ -242,6 +254,13 @@ export function LoadOrderView({
 
   const [movingPosKey, setMovingPosKey] = useState<string | null>(null);
   const [movingPosValue, setMovingPosValue] = useState("");
+
+  useEffect(() => {
+    if (finalized) {
+      setPickingSepForKey(null);
+      setMovingPosKey(null);
+    }
+  }, [finalized]);
 
   const [contextMenu, setContextMenu] = useState<{
     index: number;
@@ -433,6 +452,7 @@ export function LoadOrderView({
 
   const moveItem = (fromIdx: number, toIdx: number) => {
     if (
+      finalized ||
       fromIdx < 0 ||
       toIdx < 0 ||
       fromIdx >= items.length ||
@@ -449,8 +469,9 @@ export function LoadOrderView({
   };
 
   const moveToTargetPosition = (fromIdx: number, rawPos: string) => {
-    const targetPos = Number.parseInt(rawPos.trim(), 10);
     setMovingPosKey(null);
+    if (finalized) return;
+    const targetPos = Number.parseInt(rawPos.trim(), 10);
     if (Number.isNaN(targetPos) || targetPos < 1 || items.length === 0) {
       return;
     }
@@ -471,6 +492,7 @@ export function LoadOrderView({
 
   const moveToSeparatorBottom = (fromIdx: number, sepKey: string) => {
     setPickingSepForKey(null);
+    if (finalized) return;
     const sepEntry = separators.find((s) => s.key === sepKey);
     if (!sepEntry) return;
 
@@ -832,15 +854,18 @@ export function LoadOrderView({
 
           <button
             type="button"
-            disabled={!playset || busyAction !== null || availableMods.length === 0}
+            disabled={finalized || !playset || busyAction !== null || availableMods.length === 0}
             onClick={() => {
+              if (finalized) return;
               setAddingMod((prev) => !prev);
               setAddingSeparator(false);
             }}
             title={
-              availableMods.length === 0
-                ? "All installed mods are already in this playset"
-                : `Add an installed mod not yet in this playset (${availableMods.length} available)`
+              finalized
+                ? lockedTitle
+                : availableMods.length === 0
+                  ? "All installed mods are already in this playset"
+                  : `Add an installed mod not yet in this playset (${availableMods.length} available)`
             }
             className="inline-flex h-8 items-center gap-1.5 rounded-md border border-slate-700 bg-slate-800 px-2.5 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-50"
           >
@@ -1286,21 +1311,37 @@ export function LoadOrderView({
                 onInspectMod(regId);
               };
 
+              const storeKey = expectedStoreKeyForRegistryId(regId);
+              const keySnapshots = storeKey ? (frozenVersionsByKey?.get(storeKey) ?? []) : [];
+              const pinnedRef = item.frozen_ref ?? null;
+              const matchedSnapshot = pinnedRef
+                ? keySnapshots.find((v) => v.frozen_ref === pinnedRef) ?? null
+                : null;
+              const showFrozenPicker =
+                storeKey !== null && (keySnapshots.length > 0 || pinnedRef !== null);
+              const snapshotMissing =
+                frozenModsLoaded && pinnedRef !== null && matchedSnapshot === null;
+              const displayName = mod?.name ?? matchedSnapshot?.mod_name ?? regId;
+
               return (
                 <div
                   key={`${regId}-${index}`}
                   data-mod-row-id={regId || undefined}
                   tabIndex={0}
-                  draggable={!pickLinkMode}
-                  onDragStart={() => setDragIndex(index)}
+                  draggable={!pickLinkMode && !finalized}
+                  onDragStart={() => {
+                    if (finalized) return;
+                    setDragIndex(index);
+                  }}
                   onDragOver={(e) => {
+                    if (finalized) return;
                     e.preventDefault();
                     setDragOverIndex(index);
                   }}
                   onDragLeave={() => setDragOverIndex(null)}
                   onDrop={(e) => {
                     e.preventDefault();
-                    if (dragIndex !== null) {
+                    if (!finalized && dragIndex !== null) {
                       moveItem(dragIndex, index);
                     }
                     setDragIndex(null);
@@ -1353,9 +1394,14 @@ export function LoadOrderView({
                   {/* Drag handle */}
                   <div
                     onClick={(e) => e.stopPropagation()}
-                    className="flex items-center justify-center text-slate-500 hover:text-slate-300"
+                    title={lockedTitle}
+                    className={`flex items-center justify-center ${
+                      finalized
+                        ? "cursor-not-allowed text-slate-700"
+                        : "text-slate-500 hover:text-slate-300"
+                    }`}
                   >
-                    <GripVertical className="h-4 w-4 cursor-grab" />
+                    <GripVertical className={`h-4 w-4 ${finalized ? "" : "cursor-grab"}`} />
                   </div>
 
                   {/* Priority index */}
@@ -1371,9 +1417,13 @@ export function LoadOrderView({
                     <input
                       type="checkbox"
                       checked={item.enabled}
-                      onChange={() => toggleModEnabled(index)}
-                      aria-label={`Enable ${mod?.name ?? regId}`}
-                      className="h-4 w-4 cursor-pointer rounded accent-cyan-500"
+                      disabled={finalized}
+                      title={lockedTitle}
+                      onChange={() => {
+                        if (!finalized) toggleModEnabled(index);
+                      }}
+                      aria-label={`Enable ${displayName}`}
+                      className="h-4 w-4 cursor-pointer rounded accent-cyan-500 disabled:cursor-not-allowed disabled:opacity-50"
                     />
                   </div>
 
@@ -1381,13 +1431,64 @@ export function LoadOrderView({
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="truncate font-medium text-slate-100">
-                        {mod?.name ?? regId}
+                        {displayName}
                       </span>
 
-                      {!mod && (
+                      {!mod && !matchedSnapshot && (
                         <span className="rounded border border-rose-500/40 bg-rose-950/50 px-1.5 py-0.5 text-[10px] text-rose-300">
                           Not Installed
                         </span>
+                      )}
+
+                      {!mod && matchedSnapshot && matchedSnapshot.mod_version && (
+                        <span className="rounded border border-slate-700 bg-slate-800/80 px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
+                          v{matchedSnapshot.mod_version}
+                        </span>
+                      )}
+
+                      {showFrozenPicker && (
+                        <div
+                          onClick={(e) => e.stopPropagation()}
+                          className="inline-flex items-center gap-1.5"
+                        >
+                          <select
+                            aria-label={`Frozen version for ${displayName}`}
+                            value={pinnedRef ?? ""}
+                            disabled={finalized || !onChangeFrozenRef}
+                            title={lockedTitle ?? "Select Live or Frozen snapshot version"}
+                            onChange={(e) => {
+                              if (finalized || !onChangeFrozenRef) return;
+                              const nextVal = e.target.value;
+                              void onChangeFrozenRef(regId, nextVal === "" ? null : nextVal);
+                            }}
+                            className="h-5 max-w-[260px] rounded border border-slate-700 bg-slate-950 px-1.5 text-[10px] text-slate-200 focus:border-cyan-500 focus:outline-none disabled:cursor-not-allowed disabled:opacity-55"
+                          >
+                            <option value="">
+                              {storeKey && isPatchStoreKey(storeKey) ? "Live Patch" : "Live Workshop"}
+                            </option>
+                            {snapshotMissing && pinnedRef && (
+                              <option value={pinnedRef}>
+                                Frozen · {pinnedRef.split("/")[1] ?? pinnedRef} (missing)
+                              </option>
+                            )}
+                            {keySnapshots.map((snap) => {
+                              const dateStr = snap.captured_at
+                                ? new Date(snap.captured_at).toLocaleDateString()
+                                : "";
+                              const ver = snap.mod_version || snap.digest;
+                              return (
+                                <option key={snap.frozen_ref} value={snap.frozen_ref}>
+                                  {`Frozen · ${ver} · ${dateStr} (${formatBytes(snap.total_bytes)}, ${snap.references.length} refs)`}
+                                </option>
+                              );
+                            })}
+                          </select>
+                          {snapshotMissing && (
+                            <span className="rounded border border-rose-500/40 bg-rose-950/50 px-1.5 py-0.5 text-[10px] font-medium text-rose-300">
+                              Snapshot missing
+                            </span>
+                          )}
+                        </div>
                       )}
 
                       {mod && renderVersionBadge(mod.version_status, mod.supported_version)}
@@ -1552,8 +1653,8 @@ export function LoadOrderView({
                       </button>
                       <button
                         type="button"
-                        title="Move to Top"
-                        disabled={index === 0}
+                        title={lockedTitle ?? "Move to Top"}
+                        disabled={finalized || index === 0}
                         onClick={() => moveItem(index, 0)}
                         className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100 disabled:opacity-30"
                       >
@@ -1561,8 +1662,8 @@ export function LoadOrderView({
                       </button>
                       <button
                         type="button"
-                        title="Move Up"
-                        disabled={index === 0}
+                        title={lockedTitle ?? "Move Up"}
+                        disabled={finalized || index === 0}
                         onClick={() => moveItem(index, index - 1)}
                         className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100 disabled:opacity-30"
                       >
@@ -1570,8 +1671,8 @@ export function LoadOrderView({
                       </button>
                       <button
                         type="button"
-                        title="Move Down"
-                        disabled={index === items.length - 1}
+                        title={lockedTitle ?? "Move Down"}
+                        disabled={finalized || index === items.length - 1}
                         onClick={() => moveItem(index, index + 1)}
                         className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100 disabled:opacity-30"
                       >
@@ -1579,8 +1680,8 @@ export function LoadOrderView({
                       </button>
                       <button
                         type="button"
-                        title="Move to Bottom"
-                        disabled={index === items.length - 1}
+                        title={lockedTitle ?? "Move to Bottom"}
+                        disabled={finalized || index === items.length - 1}
                         onClick={() => moveItem(index, items.length - 1)}
                         className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100 disabled:opacity-30"
                       >
@@ -1593,9 +1694,11 @@ export function LoadOrderView({
                             <select
                               autoFocus
                               defaultValue=""
+                              disabled={finalized}
                               aria-label="Choose target separator"
+                              title={lockedTitle}
                               onChange={(e) => {
-                                if (e.target.value) {
+                                if (!finalized && e.target.value) {
                                   moveToSeparatorBottom(index, e.target.value);
                                 }
                               }}
@@ -1627,18 +1730,23 @@ export function LoadOrderView({
                         ) : targetSep ? (
                           <button
                             type="button"
-                            title={`Send to bottom of "${targetSep.item.title || "Untitled Section"}"`}
+                            disabled={finalized}
+                            title={
+                              lockedTitle ??
+                              `Send to bottom of "${targetSep.item.title || "Untitled Section"}"`
+                            }
                             onClick={() => moveToSeparatorBottom(index, targetSep.key)}
-                            className="rounded p-1 text-cyan-300 hover:bg-cyan-500/20 hover:text-cyan-200"
+                            className="rounded p-1 text-cyan-300 hover:bg-cyan-500/20 hover:text-cyan-200 disabled:opacity-30"
                           >
                             <FolderSymlink className="h-3.5 w-3.5" />
                           </button>
                         ) : (
                           <button
                             type="button"
-                            title="Move to Separator..."
+                            disabled={finalized}
+                            title={lockedTitle ?? "Move to Separator..."}
                             onClick={() => setPickingSepForKey(regId)}
-                            className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-cyan-300"
+                            className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-cyan-300 disabled:opacity-30"
                           >
                             <FolderSymlink className="h-3.5 w-3.5" />
                           </button>
@@ -1658,6 +1766,8 @@ export function LoadOrderView({
                             min={1}
                             max={items.length}
                             value={movingPosValue}
+                            disabled={finalized}
+                            title={lockedTitle}
                             autoFocus
                             onChange={(e) => setMovingPosValue(e.target.value)}
                             onKeyDown={(e) => {
@@ -1666,12 +1776,13 @@ export function LoadOrderView({
                               }
                             }}
                             aria-label="Target priority position"
-                            className="h-6 w-14 rounded border border-cyan-500/60 bg-slate-950 px-1.5 text-center font-mono text-[11px] text-slate-100 focus:outline-none"
+                            className="h-6 w-14 rounded border border-cyan-500/60 bg-slate-950 px-1.5 text-center font-mono text-[11px] text-slate-100 focus:outline-none disabled:opacity-50"
                           />
                           <button
                             type="submit"
-                            title="Confirm Move"
-                            className="rounded p-1 text-emerald-400 hover:bg-slate-800"
+                            disabled={finalized}
+                            title={lockedTitle ?? "Confirm Move"}
+                            className="rounded p-1 text-emerald-400 hover:bg-slate-800 disabled:opacity-30"
                           >
                             <Check className="h-3.5 w-3.5" />
                           </button>
@@ -1687,12 +1798,13 @@ export function LoadOrderView({
                       ) : (
                         <button
                           type="button"
-                          title="Move to Position"
+                          disabled={finalized}
+                          title={lockedTitle ?? "Move to Position"}
                           onClick={() => {
                             setMovingPosKey(regId);
                             setMovingPosValue(String(priority ?? index + 1));
                           }}
-                          className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-cyan-300"
+                          className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-cyan-300 disabled:opacity-30"
                         >
                           <Hash className="h-3.5 w-3.5" />
                         </button>
@@ -1700,7 +1812,7 @@ export function LoadOrderView({
 
                       <button
                         type="button"
-                        aria-label={`Mod actions for ${mod?.name ?? regId}`}
+                        aria-label={`Mod actions for ${displayName}`}
                         title="Mod actions"
                         aria-haspopup="menu"
                         aria-expanded={activeContextMenu?.index === index}
@@ -1800,6 +1912,7 @@ export function LoadOrderView({
           }
           busyAction={busyAction}
           blockedApply={Boolean(paradoxStatus?.blocked_apply)}
+          finalized={finalized}
           canSyncWorkshop={Boolean(onSyncWorkshop)}
           canViewConflicts={Boolean(onViewConflicts)}
           hideViewConflicts={Boolean(simpleMode)}

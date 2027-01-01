@@ -231,12 +231,13 @@ def _discover_wid_mod(
     return "non_mod", None
 
 
-def _format_ugc_descriptor(
+def _format_mod_descriptor(
     parsed: ModDescriptor,
-    name: str,
-    wid: str,
+    desired_name: str,
+    *,
     desired_path: Path | None,
     desired_archive: Path | None,
+    remote_file_id: str | None = None,
 ) -> str:
     lines: list[str] = []
     if parsed.version:
@@ -246,7 +247,7 @@ def _format_ugc_descriptor(
         for tag in parsed.tags:
             lines.append(f'\t"{_escape_clausewitz_str(tag)}"')
         lines.append("}")
-    lines.append(f'name="{_escape_clausewitz_str(name)}"')
+    lines.append(f'name="{_escape_clausewitz_str(desired_name)}"')
     if parsed.dependencies:
         lines.append("dependencies={")
         for dep in parsed.dependencies:
@@ -264,8 +265,25 @@ def _format_ugc_descriptor(
         lines.append(f'archive="{desired_archive.as_posix()}"')
     elif desired_path is not None:
         lines.append(f'path="{desired_path.as_posix()}"')
-    lines.append(f'remote_file_id="{_escape_clausewitz_str(wid)}"')
+    if remote_file_id:
+        lines.append(f'remote_file_id="{_escape_clausewitz_str(remote_file_id)}"')
     return "\n".join(lines) + "\n"
+
+
+def _format_ugc_descriptor(
+    parsed: ModDescriptor,
+    name: str,
+    wid: str,
+    desired_path: Path | None,
+    desired_archive: Path | None,
+) -> str:
+    return _format_mod_descriptor(
+        parsed,
+        name,
+        desired_path=desired_path,
+        desired_archive=desired_archive,
+        remote_file_id=wid,
+    )
 
 
 def _is_valid_pointer(

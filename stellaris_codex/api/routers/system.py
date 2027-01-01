@@ -31,6 +31,7 @@ from stellaris_codex.api.schemas import (
 from stellaris_codex.api.state import SERVER_INSTANCE_ID, CodexState
 from stellaris_codex import runtime
 from stellaris_codex.env import STELLARIS_APP_ID
+from stellaris_codex.frozen_mods import load_skipped_frozen_items
 from stellaris_codex.runtime import system_dll_search
 from stellaris_codex.version_info import (
     UpdateApplyError,
@@ -117,6 +118,11 @@ def post_launch(
 ) -> dict[str, str]:
     mode = req.mode.strip().lower()
     if mode == "steam":
+        if load_skipped_frozen_items(state.data_root):
+            raise HTTPException(
+                status_code=409,
+                detail="Open the Paradox launcher once, close it, then Apply again.",
+            )
         capture_last_run_error_baseline(state)
         uri = f"steam://rungameid/{STELLARIS_APP_ID}"
         if sys.platform == "win32":

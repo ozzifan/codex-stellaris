@@ -73,6 +73,13 @@ vi.mock("../api/client", () => {
       pinErrorLogBaseline: vi.fn(),
       clearErrorLogPin: vi.fn(),
       openSteamWorkshop: vi.fn(),
+      getFrozenMods: vi.fn(),
+      setFrozenModsLocation: vi.fn(),
+      openFrozenModsFolder: vi.fn(),
+      deleteFrozenMod: vi.fn(),
+      previewFinalizePlayset: vi.fn(),
+      finalizePlayset: vi.fn(),
+      unfinalizePlayset: vi.fn(),
     },
   };
 });
@@ -2867,6 +2874,259 @@ describe("Views smoke tests", () => {
         expect(screen.getByRole("button", { name: "Scan Disabled Mods" })).toBeEnabled(),
       );
       expect(screen.queryByText("Stale scan failed")).not.toBeInTheDocument();
+    });
+  });
+
+  describe("Q4a Finalize playset & frozen version picker", () => {
+    it("TopBar Finalize dialog shows dry_run preview, disables confirm on missing mods or error, and Un-finalize works", async () => {
+      const onFinalize = vi.fn().mockResolvedValue(undefined);
+      const onUnfinalize = vi.fn().mockResolvedValue(undefined);
+      const playsets: PlaysetSummary[] = [
+        {
+          slug: "main",
+          name: "Main",
+          source: "manual",
+          updated_at: "2027-01-01T00:00:00Z",
+          mod_count: 1,
+          enabled_count: 1,
+        },
+      ];
+      const baseStatus = {
+        paths: { game_dir: "/g", user_dir: "/u", workshop_dir: "/w", appworkshop_acf: null, errors: [] },
+        game_version: { version: "4.6.2", raw_version: "Corona v4.6.2", mods_compatibility_version: "4.6" },
+        active_playset_slug: "main",
+        active_playset_name: "Main",
+        has_unapplied_changes: false,
+        active_mods: 1,
+        total_mods: 1,
+        layer_count: 1,
+        file_count: 1,
+        object_count: 1,
+        mod_conflicts: 0,
+        vanilla_overrides: 0,
+        vanilla_wins: 0,
+        additive_merges: 0,
+        duplicate_ok: 0,
+        parse_warnings: [],
+        game_version_drift_warning: "Playset finalized on 4.5.0 but installed game is 4.6.2.",
+      };
+
+      vi.mocked(api.previewFinalizePlayset).mockResolvedValueOnce({
+        mods_to_freeze: 2,
+        already_frozen: 1,
+        estimated_bytes: 5 * 1024 * 1024,
+        missing_mods: [],
+      });
+
+      const { rerender } = render(
+        <TopBar
+          status={baseStatus}
+          playsets={playsets}
+          activeSlug="main"
+          activePlayset={{
+            slug: "main",
+            name: "Main",
+            source: "manual",
+            updated_at: "2027-01-01T00:00:00Z",
+            items: [],
+            finalized: false,
+          }}
+          busyAction={null}
+          onSelectPlayset={vi.fn()}
+          onCreatePlayset={vi.fn()}
+          onDeletePlayset={vi.fn()}
+          onExportPlayset={vi.fn()}
+          onReindex={vi.fn()}
+          onApplyToParadox={vi.fn()}
+          onLaunch={vi.fn()}
+          onFinalizePlayset={onFinalize}
+          onUnfinalizePlayset={onUnfinalize}
+        />,
+      );
+
+      expect(screen.getByText(/Playset finalized on 4\.5\.0/i)).toBeInTheDocument();
+      expect(screen.getByText(/Steam → Library → Right-click Stellaris/i)).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("button", { name: "Finalize" }));
+      expect(await screen.findByText("2 mods and patches to freeze")).toBeInTheDocument();
+      expect(screen.getByText("1 already pinned")).toBeInTheDocument();
+      expect(screen.getByText("~5.0 MB")).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Finalize Playset" }));
+      await waitFor(() => expect(onFinalize).toHaveBeenCalledWith("main"));
+
+      // Missing mods disable confirm
+      vi.mocked(api.previewFinalizePlayset).mockResolvedValueOnce({
+        mods_to_freeze: 1,
+        already_frozen: 0,
+        estimated_bytes: 1024,
+        missing_mods: [{ registry_id: "mod/ugc_9.mod", name: "Gone Mod", reason: "Not found" }],
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Finalize" }));
+      expect(await screen.findByText(/Gone Mod/i)).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Finalize Playset" })).toBeDisabled();
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+      // Preview error disables confirm
+      vi.mocked(api.previewFinalizePlayset).mockRejectedValueOnce(
+        new ApiError(503, "Indexing in progress"),
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Finalize" }));
+      expect(await screen.findByText("Indexing in progress")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Finalize Playset" })).toBeDisabled();
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+      // Finalized state opens Un-finalize dialog
+      rerender(
+        <TopBar
+          status={baseStatus}
+          playsets={playsets}
+          activeSlug="main"
+          activePlayset={{
+            slug: "main",
+            name: "Main",
+            source: "manual",
+            updated_at: "2027-01-01T00:00:00Z",
+            items: [],
+            finalized: true,
+            finalized_at: "2027-01-01T00:00:00Z",
+            finalized_game_version: "4.6.2",
+          }}
+          busyAction={null}
+          onSelectPlayset={vi.fn()}
+          onCreatePlayset={vi.fn()}
+          onDeletePlayset={vi.fn()}
+          onExportPlayset={vi.fn()}
+          onReindex={vi.fn()}
+          onApplyToParadox={vi.fn()}
+          onLaunch={vi.fn()}
+          onFinalizePlayset={onFinalize}
+          onUnfinalizePlayset={onUnfinalize}
+        />,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Finalized" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Un-finalize" }));
+      await waitFor(() => expect(onUnfinalize).toHaveBeenCalledWith("main"));
+    });
+
+    it("LoadOrderView renders frozen picker, hides Not Installed when pinned snapshot exists, shows Snapshot missing only when loaded, and locks mutating controls when finalized", async () => {
+      const onChangeFrozenRef = vi.fn();
+      const onUpdateItems = vi.fn().mockResolvedValue(undefined);
+      const snap = {
+        store_key: "12345",
+        kind: "workshop" as const,
+        digest: "abcdef012345",
+        frozen_ref: "12345/abcdef012345",
+        mod_name: "Archived Workshop Mod",
+        mod_version: "2.1.0",
+        supported_version: "3.14.*",
+        captured_at: "2027-01-01T00:00:00Z",
+        is_archive: false,
+        archive_name: null,
+        file_count: 3,
+        total_bytes: 2048,
+        unique_bytes: 2048,
+        snapshot_dir: "/frozen/12345/abcdef012345",
+        exists_on_disk: true,
+        references: ["playset:main"],
+      };
+      const frozenByKey = new Map([["12345", [snap]]]);
+      const playset: PlaysetDetail = {
+        slug: "main",
+        name: "Main",
+        source: "manual",
+        updated_at: "2027-01-01T00:00:00Z",
+        finalized: false,
+        items: [
+          {
+            type: "separator",
+            registry_id: null,
+            enabled: true,
+            note: "",
+            id: "sep-1",
+            title: "Core",
+            collapsed: false,
+            color: "cyan",
+          },
+          {
+            type: "mod",
+            registry_id: "mod/ugc_12345.mod",
+            enabled: true,
+            note: "",
+            id: null,
+            title: null,
+            collapsed: false,
+            color: null,
+            frozen_ref: "12345/abcdef012345",
+          },
+          {
+            type: "mod",
+            registry_id: "mod/ugc_99999.mod",
+            enabled: true,
+            note: "",
+            id: null,
+            title: null,
+            collapsed: false,
+            color: null,
+            frozen_ref: "99999/deadbeef0123",
+          },
+        ],
+      };
+
+      const { rerender } = render(
+        <LoadOrderView
+          playset={playset}
+          mods={[]}
+          busyAction={null}
+          onUpdateItems={onUpdateItems}
+          onOpenImport={vi.fn()}
+          onRefreshSteam={vi.fn()}
+          onInspectMod={vi.fn()}
+          finalized={false}
+          frozenVersionsByKey={frozenByKey}
+          frozenModsLoaded={false}
+          onChangeFrozenRef={onChangeFrozenRef}
+        />,
+      );
+
+      // Snapshot metadata shown & "Not Installed" suppressed for pinned live-deleted mod
+      expect(screen.getByText("Archived Workshop Mod")).toBeInTheDocument();
+      expect(screen.getByText("v2.1.0")).toBeInTheDocument();
+      // While frozenModsLoaded is false, "Snapshot missing" must NOT flash
+      expect(screen.queryByText("Snapshot missing")).not.toBeInTheDocument();
+
+      // Switch to Live passes explicit null
+      const picker = screen.getByLabelText("Frozen version for Archived Workshop Mod");
+      fireEvent.change(picker, { target: { value: "" } });
+      expect(onChangeFrozenRef).toHaveBeenCalledWith("mod/ugc_12345.mod", null);
+
+      // Once frozenModsLoaded is true and finalized is true, missing pill renders and controls are locked
+      rerender(
+        <LoadOrderView
+          playset={{ ...playset, finalized: true }}
+          mods={[]}
+          busyAction={null}
+          onUpdateItems={onUpdateItems}
+          onOpenImport={vi.fn()}
+          onRefreshSteam={vi.fn()}
+          onInspectMod={vi.fn()}
+          finalized={true}
+          frozenVersionsByKey={frozenByKey}
+          frozenModsLoaded={true}
+          onChangeFrozenRef={onChangeFrozenRef}
+        />,
+      );
+
+      expect(screen.getByText("Snapshot missing")).toBeInTheDocument();
+      expect(screen.getByLabelText("Enable Archived Workshop Mod")).toBeDisabled();
+      expect(screen.getByLabelText("Frozen version for Archived Workshop Mod")).toBeDisabled();
+      expect(screen.getByRole("button", { name: /Add Mod/i })).toBeDisabled();
+      // Separators stay editable
+      expect(screen.getByRole("button", { name: /Add Separator/i })).toBeEnabled();
+
+      // Context menu items are locked too
+      fireEvent.click(screen.getByRole("button", { name: "Mod actions for Archived Workshop Mod" }));
+      expect(screen.getByRole("menuitem", { name: "Disable Mod" })).toBeDisabled();
+      expect(screen.getByRole("menuitem", { name: "Remove from Playset" })).toBeDisabled();
     });
   });
 });

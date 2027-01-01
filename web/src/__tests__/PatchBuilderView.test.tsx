@@ -26,6 +26,8 @@ vi.mock("../api/client", () => {
       createPatch: vi.fn(),
       getPatchCommitDiff: vi.fn(),
       revertPatchCommit: vi.fn(),
+      deployPatch: vi.fn(),
+      undeployPatch: vi.fn(),
     },
   };
 });
@@ -986,5 +988,66 @@ describe("PatchBuilderView FIOS_TRUNCATE guards", () => {
     fireEvent.change(screen.getByLabelText("Entry type"), { target: { value: "file" } });
     fireEvent.change(categoryInput, { target: { value: "common/solar_system_initializers" } });
     expect(screen.getByText(/Use a full relative path in/i)).toBeInTheDocument();
+  });
+
+  it("shows toast notice when deploy or undeploy leaves finalized playsets keeping a frozen version", async () => {
+    const onToast = vi.fn();
+    vi.mocked(api.getPatchesHistory).mockResolvedValue({ commits: [] } as never);
+    vi.mocked(api.getPatch).mockResolvedValue(detail("p", []));
+    vi.mocked(api.deployPatch).mockResolvedValue({
+      deployed: true,
+      slug: "p",
+      registry_id: "mod/codex_patch_p.mod",
+      target_dir: "/mods/p",
+      mod_file: "/mods/codex_patch_p.mod",
+      last_deployed_sha: "abc123",
+      last_deployed_at: "2027-01-01T00:00:00Z",
+      finalized_playsets_keeping_frozen: ["locked-run"],
+    });
+    vi.mocked(api.undeployPatch).mockResolvedValue({
+      undeployed: true,
+      slug: "p",
+      registry_id: "mod/codex_patch_p.mod",
+      finalized_playsets_keeping_frozen: ["locked-run"],
+    });
+
+    render(
+      <PatchBuilderView
+        patches={[{ ...summary("p"), deployed: true, needs_deploy: true }]}
+        enabledModIds={new Set()}
+        activePlaysetSlug="p"
+        playsets={[
+          {
+            slug: "locked-run",
+            name: "Locked Campaign",
+            source: "manual",
+            updated_at: "2027-01-01T00:00:00Z",
+            mod_count: 1,
+            enabled_count: 1,
+          },
+        ]}
+        paradoxStatus={{ stellaris_running: false, launcher_running: false, blocked_apply: false }}
+        onRefresh={vi.fn().mockResolvedValue(undefined)}
+        onToast={onToast}
+      />,
+    );
+
+    const deployBtn = await screen.findByRole("button", { name: /^Redeploy$/i });
+    fireEvent.click(deployBtn);
+    await waitFor(() =>
+      expect(onToast).toHaveBeenCalledWith(
+        "warn",
+        expect.stringContaining("Finalized playset keeping frozen version: Locked Campaign"),
+      ),
+    );
+
+    const undeployBtn = await screen.findByRole("button", { name: /Undeploy/i });
+    fireEvent.click(undeployBtn);
+    await waitFor(() =>
+      expect(onToast).toHaveBeenCalledWith(
+        "warn",
+        expect.stringContaining("Undeployed \"p\"."),
+      ),
+    );
   });
 });

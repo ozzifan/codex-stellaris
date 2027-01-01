@@ -21,6 +21,7 @@ export interface StageModEntry {
   registry_id: string;
   enabled?: boolean;
   note?: string;
+  frozen_ref?: string | null;
 }
 
 export type StageDropTarget =
@@ -87,6 +88,7 @@ export function makeModItemDto(
   registryId: string,
   enabled = true,
   note = "",
+  frozenRef: string | null = null,
 ): PlaysetItemDto {
   return {
     type: "mod",
@@ -97,6 +99,7 @@ export function makeModItemDto(
     title: null,
     collapsed: false,
     color: null,
+    frozen_ref: frozenRef,
   };
 }
 
@@ -173,6 +176,7 @@ export function sanitizeStageItems(items: PlaysetItemDto[]): PlaysetItemDto[] {
         regId,
         typeof item.enabled === "boolean" ? item.enabled : Boolean(item.enabled ?? true),
         typeof item.note === "string" ? item.note : "",
+        item.frozen_ref ?? null,
       ),
     );
   }
@@ -624,6 +628,7 @@ function cloneStageItem(item: PlaysetItemDto): PlaysetItemDto {
     typeof item.registry_id === "string" ? item.registry_id : "",
     typeof item.enabled === "boolean" ? item.enabled : Boolean(item.enabled ?? true),
     typeof item.note === "string" ? item.note : "",
+    item.frozen_ref ?? null,
   );
 }
 
@@ -644,6 +649,7 @@ export function insertOrMoveModsIntoStage(
       registry_id: regId,
       enabled: entry.enabled,
       note: entry.note,
+      frozen_ref: entry.frozen_ref ?? null,
     });
   }
 
@@ -668,9 +674,15 @@ export function insertOrMoveModsIntoStage(
         entry.registry_id,
         existing.enabled,
         typeof existing.note === "string" ? existing.note : "",
+        existing.frozen_ref ?? null,
       );
     }
-    return makeModItemDto(entry.registry_id, entry.enabled ?? true, entry.note ?? "");
+    return makeModItemDto(
+      entry.registry_id,
+      entry.enabled ?? true,
+      entry.note ?? "",
+      entry.frozen_ref ?? null,
+    );
   });
 
   const rawBoundaryIdx =
@@ -704,7 +716,7 @@ export function insertOrMoveModsIntoStage(
     }
 
     seenRemainingMods.add(regId);
-    remaining.push(makeModItemDto(regId, item.enabled, item.note));
+    remaining.push(makeModItemDto(regId, item.enabled, item.note, item.frozen_ref ?? null));
   }
 
   let insertIdx: number;
@@ -774,6 +786,7 @@ export function stageMissingMods(params: {
         registry_id: regId,
         enabled: item.enabled,
         note: typeof item.note === "string" ? item.note : "",
+        frozen_ref: item.frozen_ref ?? null,
       });
     }
   }
@@ -832,6 +845,7 @@ export function stageSingleLeftMod(params: {
     registry_id: regId,
     enabled: leftItem ? leftItem.enabled : true,
     note: leftItem && typeof leftItem.note === "string" ? leftItem.note : "",
+    frozen_ref: leftItem?.frozen_ref ?? null,
   };
 
   // Codex patch mods always stage at the tail ({ kind: "end" }) even when a section is pinned

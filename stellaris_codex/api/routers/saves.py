@@ -22,6 +22,8 @@ from stellaris_codex.api.deps import (
 )
 from stellaris_codex.api.error_log_capture import capture_last_run_error_baseline
 from stellaris_codex.api.routers.mod_records import enforce_links_and_save
+from stellaris_codex.api.routers.playsets import materialize_frozen_descriptors_for_playset
+from stellaris_codex.frozen_mods import resolve_frozen_root, save_skipped_frozen_items
 from stellaris_codex.api.schemas import (
     CampaignSavesListResponse,
     RestoreCampaignResponse,
@@ -42,6 +44,7 @@ from stellaris_codex.playsets.saves import (
     CampaignRecordsSchemaError,
     LastAppliedRecord,
     SaveMeta,
+    _enabled_mod_pins,
     apply_auto_link_candidates,
     build_campaign_playset_slug_and_name,
     collect_auto_link_candidates,
@@ -72,12 +75,14 @@ def _mod_names_map(
     state: CodexState,
     enabled_ids: list[str],
     fallback_names: dict[str, str] | None = None,
+    descriptors: dict[str, Any] | None = None,
 ) -> dict[str, str]:
+    descs = state.descriptor_map if descriptors is None else descriptors
     fallbacks = fallback_names or {}
     return {
         rid: (
-            state.descriptor_map[rid].name
-            if rid in state.descriptor_map
+            descs[rid].name
+            if rid in descs
             else fallbacks.get(rid, rid)
         )
         for rid in enabled_ids
@@ -87,10 +92,17 @@ def _mod_names_map(
 def _build_recorded_order_items(
     target_enabled_ids: list[str],
     source_ps: Playset | None,
+    target_frozen_refs: dict[str, str] | None = None,
 ) -> list[PlaysetItem]:
+    pins = target_frozen_refs or {}
     if source_ps is None:
         return [
-            PlaysetItem(type="mod", registry_id=rid, enabled=True)
+            PlaysetItem(
+                type="mod",
+                registry_id=rid,
+                enabled=True,
+                frozen_ref=pins.get(rid),
+            )
             for rid in target_enabled_ids
         ]
 
@@ -111,7 +123,14 @@ def _build_recorded_order_items(
         seps = sep_before.get(rid)
         if seps:
             items.extend(seps)
-        items.append(PlaysetItem(type="mod", registry_id=rid, enabled=True))
+        items.append(
+            PlaysetItem(
+                type="mod",
+                registry_id=rid,
+                enabled=True,
+                frozen_ref=pins.get(rid),
+            )
+        )
 
     if pending_seps:
         items.extend(pending_seps)
@@ -131,12 +150,15 @@ def _build_sav_fallback_items(
             copied = PlaysetItem(**asdict(item))
             if copied.type == "mod" and copied.registry_id:
                 copied.enabled = copied.registry_id in target_set
+                copied.frozen_ref = None
                 seen_mods.add(copied.registry_id)
             items.append(copied)
 
     for rid in target_enabled_ids:
         if rid not in seen_mods:
-            items.append(PlaysetItem(type="mod", registry_id=rid, enabled=True))
+            items.append(
+                PlaysetItem(type="mod", registry_id=rid, enabled=True, frozen_ref=None)
+            )
             seen_mods.add(rid)
 
     return items
@@ -248,7 +270,17 @@ def _restore_campaign_locked(
         active_playset,
         state.descriptor_map,
         compat_version=compat_version,
+        frozen_root=resolve_frozen_root(state.data_root)[0],
     )
+
+    if resolution.missing_snapshot_refs:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "Cannot restore campaign: frozen snapshot(s) missing or invalid: "
+                + ", ".join(resolution.missing_snapshot_refs)
+            ),
+        )
 
     if len(resolution.target_enabled_ids) == 0 and len(meta.mod_names) > 0:
         raise HTTPException(
@@ -285,19 +317,38 @@ def _restore_campaign_locked(
                 if resolution.source_playset_slug
                 else None
             )
-            items = _build_recorded_order_items(resolution.target_enabled_ids, source_ps)
+            items = _build_recorded_order_items(
+                resolution.target_enabled_ids,
+                source_ps,
+                target_frozen_refs=resolution.target_frozen_refs,
+            )
             triage_src_slug = source_ps.slug if source_ps is not None else None
         else:
             items = _build_sav_fallback_items(resolution.target_enabled_ids, active_playset)
             triage_src_slug = prev_active_slug
 
+        has_pins = any(i.type == "mod" and i.enabled and i.frozen_ref for i in items)
+        installed_gv = state.paths.game_version
+        fin_at = _utc_now_iso() if has_pins else None
+        fin_gv = (
+            ((installed_gv.raw_version or installed_gv.version) if installed_gv else None)
+            if has_pins
+            else None
+        )
+
         existing_ps = by_slug.get(target_slug)
         if existing_ps is not None and existing_ps.source == "campaign":
             prev_items = list(existing_ps.items)
             prev_updated_at = existing_ps.updated_at
+            prev_finalized = existing_ps.finalized
+            prev_finalized_at = existing_ps.finalized_at
+            prev_finalized_gv = existing_ps.finalized_game_version
             prev_active_slug = state.active_slug
             existing_ps.items = items
             existing_ps.updated_at = _utc_now_iso()
+            existing_ps.finalized = has_pins
+            existing_ps.finalized_at = fin_at
+            existing_ps.finalized_game_version = fin_gv
             try:
                 state.store.save_playset(existing_ps)
                 state._save_active_slug(existing_ps.slug)
@@ -311,6 +362,9 @@ def _restore_campaign_locked(
             except Exception:
                 existing_ps.items = prev_items
                 existing_ps.updated_at = prev_updated_at
+                existing_ps.finalized = prev_finalized
+                existing_ps.finalized_at = prev_finalized_at
+                existing_ps.finalized_game_version = prev_finalized_gv
                 try:
                     state.store.save_playset(existing_ps, create_auto_snapshot=False)
                 except OSError:
@@ -324,6 +378,9 @@ def _restore_campaign_locked(
                 source="campaign",
                 updated_at=_utc_now_iso(),
                 items=items,
+                finalized=has_pins,
+                finalized_at=fin_at,
+                finalized_game_version=fin_gv,
             )
             state.store.save_playset(new_ps, create_auto_snapshot=False)
             if triage_src_slug is not None:
@@ -355,7 +412,10 @@ def _restore_campaign_locked(
                 raise
 
     enabled_mod_ids = _enabled_mod_ids(restored_ps)
-    mod_names = _mod_names_map(state, enabled_mod_ids, resolution.recorded_mod_names)
+    eff_descriptors, _ = state.effective_descriptors_for_playset(restored_ps)
+    mod_names = _mod_names_map(
+        state, enabled_mod_ids, resolution.recorded_mod_names, descriptors=eff_descriptors
+    )
     try:
         fresh_records = state.campaign_store.load()
         existing_rec = fresh_records.campaigns.get(meta.campaign_dir)
@@ -368,6 +428,7 @@ def _restore_campaign_locked(
             recorded_at=time.time(),
             enabled_mod_ids=enabled_mod_ids,
             mod_names=mod_names,
+            frozen_refs=_enabled_mod_pins(restored_ps),
         )
         state.campaign_store.save(fresh_records)
     except CampaignRecordsSchemaError as exc:
@@ -417,6 +478,7 @@ def list_campaign_saves(
         None,
     )
     compat_version = state._compat_version()
+    frozen_root = resolve_frozen_root(state.data_root)[0]
 
     campaigns: list[dict[str, Any]] = []
     for meta in metas:
@@ -427,6 +489,7 @@ def list_campaign_saves(
             active_playset,
             state.descriptor_map,
             compat_version=compat_version,
+            frozen_root=frozen_root,
         )
         campaigns.append(
             {
@@ -560,9 +623,22 @@ def resume_campaign(
             launcher_id, matches = find_launcher_playset(
                 restored_ps, user_dir, state.store.claimed_launcher_ids(restored_ps.slug)
             )
-            apply_result = apply_playset_to_paradox(
-                restored_ps, user_dir, launcher_playset_id=launcher_id
+            frozen_descriptor_ids = materialize_frozen_descriptors_for_playset(
+                restored_ps, user_dir, state.data_root
             )
+            apply_result = apply_playset_to_paradox(
+                restored_ps,
+                user_dir,
+                launcher_playset_id=launcher_id,
+                frozen_descriptor_ids=frozen_descriptor_ids,
+            )
+            frozen_id_set = set(frozen_descriptor_ids.values())
+            skipped_frozen = [
+                mid
+                for mid in apply_result.get("skipped_unregistered_mods", [])
+                if mid in frozen_id_set
+            ]
+            save_skipped_frozen_items(state.data_root, skipped_frozen)
             remember_launcher_playset(state, restored_ps, apply_result)
             if matches:
                 apply_notes.append(
@@ -679,12 +755,17 @@ def resume_campaign(
             apply_auto_link_candidates(records_data, candidates, existing_dirs)
             now_ts = time.time()
             enabled_mod_ids = _enabled_mod_ids(restored_ps)
-            mod_names = _mod_names_map(state, enabled_mod_ids)
+            eff_descriptors, _ = state.effective_descriptors_for_playset(restored_ps)
+            mod_names = _mod_names_map(
+                state, enabled_mod_ids, descriptors=eff_descriptors
+            )
+            restored_pins = _enabled_mod_pins(restored_ps)
             records_data.last_applied = LastAppliedRecord(
                 playset_slug=restored_ps.slug,
                 applied_at=now_ts,
                 enabled_mod_ids=enabled_mod_ids,
                 mod_names=mod_names,
+                frozen_refs=restored_pins,
             )
             records_data.campaigns[meta.campaign_dir] = CampaignRecord(
                 playset_slug=restored_ps.slug,
@@ -695,6 +776,7 @@ def resume_campaign(
                 recorded_at=now_ts,
                 enabled_mod_ids=enabled_mod_ids,
                 mod_names=mod_names,
+                frozen_refs=restored_pins,
             )
             state.campaign_store.save(records_data)
         except CampaignRecordsSchemaError as exc:

@@ -36,7 +36,14 @@ from stellaris_codex.api.schemas import (
     UpdatePlaysetRequest,
 )
 from stellaris_codex.api.state import CodexState
-from stellaris_codex.index.cache import LayerManifest, build_or_load_layer_manifest
+from stellaris_codex.frozen_mods import (
+    FrozenModError,
+    materialize_frozen_descriptor,
+    resolve_frozen_root,
+    save_skipped_frozen_items,
+    validate_frozen_ref,
+)
+from stellaris_codex.index.cache import LayerManifest, build_or_load_layer_manifest, layer_cache_key
 from stellaris_codex.index.resolver import VfsLayerInput, WorldIndex, resolve_world_index
 from stellaris_codex.index.vfs import DigestCache
 from stellaris_codex.model.types import ConflictRecord, ModDescriptor, Playset, PlaysetItem
@@ -58,6 +65,7 @@ from stellaris_codex.playsets.paradox_sync import (
 from stellaris_codex.playsets.saves import (
     CampaignRecordsSchemaError,
     LastAppliedRecord,
+    _enabled_mod_pins,
     apply_auto_link_candidates,
     collect_auto_link_candidates,
 )
@@ -380,6 +388,39 @@ def get_playset(slug: str, state: CodexState = Depends(get_codex_state)) -> dict
     return asdict(ps)
 
 
+def materialize_frozen_descriptors_for_playset(
+    playset: Playset,
+    user_dir: Path,
+    data_root: Path,
+) -> dict[str, str]:
+    """Materialize ``codex_frozen_*.mod`` descriptors for enabled pinned items."""
+    pins = _enabled_mod_pins(playset)
+    if not pins:
+        return {}
+    store_root, notice = resolve_frozen_root(data_root)
+    if notice is not None:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Cannot materialize frozen descriptors: {notice}",
+        )
+    frozen_descriptor_ids: dict[str, str] = {}
+    for reg_id, frozen_ref in pins.items():
+        try:
+            store_key, digest = validate_frozen_ref(frozen_ref)
+            frozen_reg_id = materialize_frozen_descriptor(
+                user_dir, store_root, store_key, digest
+            )
+        except (ValueError, FrozenModError) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except OSError as exc:
+            raise HTTPException(
+                status_code=500,
+                detail=f"Could not write frozen descriptor for {reg_id}: {exc}",
+            ) from exc
+        frozen_descriptor_ids[reg_id] = frozen_reg_id
+    return frozen_descriptor_ids
+
+
 @router.put("/api/playsets/{slug}")
 def update_playset(
     slug: str,
@@ -400,41 +441,47 @@ def update_playset(
             ps.name = req.name.strip() or ps.name
         if req.items is not None:
             try:
-                parsed_items = parse_and_validate_playset_items(req.items)
+                parsed_items = parse_and_validate_playset_items(
+                    req.items, existing_items=ps.items
+                )
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
-            enforced_items, raw_moves = calculate_link_enforcement(
-                parsed_items, acyclic_links, state.descriptor_map
-            )
-            ps.items = enforced_items
-            link_moves = [asdict(m) for m in raw_moves]
-            if valid == state.active_slug:
-                try:
+            if ps.finalized:
+                ps.items = parsed_items
+            else:
+                enforced_items, raw_moves = calculate_link_enforcement(
+                    parsed_items, acyclic_links, state.descriptor_map
+                )
+                ps.items = enforced_items
+                link_moves = [asdict(m) for m in raw_moves]
+                if valid == state.active_slug:
                     try:
-                        steam_items = state.steam_client.cached_items()
-                    except Exception:
-                        steam_items = None
-                    combined_overrides = set(ps.missing_dep_override_patch_ids) | set(
-                        req.explicitly_enabled_patch_ids
-                    )
-                    disabled = auto_disable_patches_with_missing_sources(
-                        ps.items,
-                        state.descriptor_map,
-                        state.workspace,
-                        user_dir=state.paths.user_dir,
-                        explicitly_enabled_patch_ids=combined_overrides,
-                        steam_items_cache=steam_items,
-                    )
-                    ps.missing_dep_override_patch_ids = reconcile_missing_dep_overrides(
-                        ps.items,
-                        state.descriptor_map,
-                        state.workspace,
-                        combined_overrides,
-                        user_dir=state.paths.user_dir,
-                    )
-                    auto_disabled_patches = [d.to_dict() for d in disabled]
-                except Exception as exc:
-                    logger.warning("Auto-disable missing patch deps check failed on save: %s", exc)
+                        try:
+                            steam_items = state.steam_client.cached_items()
+                        except Exception:
+                            steam_items = None
+                        effective_descriptors, _ = state.effective_descriptors_for_playset(ps)
+                        combined_overrides = set(ps.missing_dep_override_patch_ids) | set(
+                            req.explicitly_enabled_patch_ids
+                        )
+                        disabled = auto_disable_patches_with_missing_sources(
+                            ps.items,
+                            effective_descriptors,
+                            state.workspace,
+                            user_dir=state.paths.user_dir,
+                            explicitly_enabled_patch_ids=combined_overrides,
+                            steam_items_cache=steam_items,
+                        )
+                        ps.missing_dep_override_patch_ids = reconcile_missing_dep_overrides(
+                            ps.items,
+                            effective_descriptors,
+                            state.workspace,
+                            combined_overrides,
+                            user_dir=state.paths.user_dir,
+                        )
+                        auto_disabled_patches = [d.to_dict() for d in disabled]
+                    except Exception as exc:
+                        logger.warning("Auto-disable missing patch deps check failed on save: %s", exc)
         else:
             dups = find_duplicate_mod_registry_ids(ps.items)
             if dups:
@@ -634,6 +681,22 @@ def apply_playset(
                 detail="Cannot apply playset while Stellaris or Paradox Launcher is running.",
             )
 
+        eff_descriptors, _frozen_warnings = state.effective_descriptors_for_playset(ps)
+        enabled_pins = _enabled_mod_pins(ps)
+        missing_pinned = [
+            f"{reg_id} ({ref})"
+            for reg_id, ref in enabled_pins.items()
+            if reg_id not in eff_descriptors
+        ]
+        if missing_pinned:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "Cannot apply playset: frozen snapshot(s) missing or invalid for: "
+                    + ", ".join(missing_pinned)
+                ),
+            )
+
         try:
             launcher_id, matches = find_launcher_playset(
                 ps, user_dir, state.store.claimed_launcher_ids(ps.slug)
@@ -654,8 +717,17 @@ def apply_playset(
             resolve_if_active=True,
         )
 
+        frozen_descriptor_ids = materialize_frozen_descriptors_for_playset(
+            ps, user_dir, state.data_root
+        )
+
         try:
-            apply_result = apply_playset_to_paradox(ps, user_dir, launcher_playset_id=launcher_id)
+            apply_result = apply_playset_to_paradox(
+                ps,
+                user_dir,
+                launcher_playset_id=launcher_id,
+                frozen_descriptor_ids=frozen_descriptor_ids,
+            )
         except ParadoxRunningError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except SchemaMismatchError as exc:
@@ -663,6 +735,14 @@ def apply_playset(
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         remember_launcher_playset(state, ps, apply_result)
+
+        frozen_id_set = set(frozen_descriptor_ids.values())
+        skipped_frozen = [
+            mid
+            for mid in apply_result.get("skipped_unregistered_mods", [])
+            if mid in frozen_id_set
+        ]
+        save_skipped_frozen_items(state.data_root, skipped_frozen)
 
         try:
             records_data = state.campaign_store.load()
@@ -674,8 +754,8 @@ def apply_playset(
             ]
             mod_names = {
                 reg_id: (
-                    state.descriptor_map[reg_id].name
-                    if reg_id in state.descriptor_map
+                    eff_descriptors[reg_id].name
+                    if reg_id in eff_descriptors
                     else reg_id
                 )
                 for reg_id in enabled_mod_ids
@@ -685,6 +765,7 @@ def apply_playset(
                 applied_at=time.time(),
                 enabled_mod_ids=enabled_mod_ids,
                 mod_names=mod_names,
+                frozen_refs=_enabled_mod_pins(ps),
             )
             state.campaign_store.save(records_data)
         except CampaignRecordsSchemaError as exc:
@@ -761,9 +842,10 @@ def preview_fix_dependencies(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     acyclic_links, link_warnings = state.load_acyclic_links_safe()
+    eff_descriptors, _ = state.effective_descriptors_for_playset(ps)
     plan = plan_dependency_fix(
         ps,
-        state.descriptor_map,
+        eff_descriptors,
         strategy=req.strategy,
         acyclic_links=acyclic_links,
     )
@@ -773,7 +855,7 @@ def preview_fix_dependencies(
     if req.include_whatif and valid == state.active_slug and plan.moves:
         with state._lock:
             world_index = state.world_index
-            descriptors = dict(state.descriptor_map)
+            descriptors, _ = state.effective_descriptors_for_playset(ps)
             cache_dir = state.cache_dir
             steam_items = state.steam_client.cached_items()
             game_version = state.effective_game_version()
@@ -820,10 +902,17 @@ def apply_fix_dependencies(
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
+        if ps.finalized:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Playset '{ps.slug}' is finalized and cannot be modified. Un-finalize it first.",
+            )
+
         acyclic_links, link_warnings = state.load_acyclic_links_safe()
+        eff_descriptors, _ = state.effective_descriptors_for_playset(ps)
         plan = plan_dependency_fix(
             ps,
-            state.descriptor_map,
+            eff_descriptors,
             strategy=req.strategy,
             acyclic_links=acyclic_links,
         )
@@ -878,7 +967,10 @@ class _ReorderResolveInputs:
     digest_cache: DigestCache
 
 
-def _snapshot_reorder_inputs(state: CodexState) -> _ReorderResolveInputs:
+def _snapshot_reorder_inputs(
+    state: CodexState,
+    descriptor_map: dict[str, ModDescriptor] | None = None,
+) -> _ReorderResolveInputs:
     return _ReorderResolveInputs(
         game_dir=state.paths.game_dir,
         cache_dir=state.cache_dir,
@@ -886,7 +978,7 @@ def _snapshot_reorder_inputs(state: CodexState) -> _ReorderResolveInputs:
         compat_version=state._compat_version(),
         vanilla_manifest=state.vanilla_manifest,
         mod_manifests=dict(state.mod_manifests),
-        descriptor_map=dict(state.descriptor_map),
+        descriptor_map=dict(state.descriptor_map) if descriptor_map is None else dict(descriptor_map),
         digest_cache=state._digest_cache,
     )
 
@@ -923,25 +1015,26 @@ def _resolve_playset_world_index(inputs: _ReorderResolveInputs, playset: Playset
         )
     ]
 
-    enabled_descs = []
+    enabled_descs: list[tuple[ModDescriptor, str | None]] = []
     for item in playset.items:
         if item.type != "mod" or not item.enabled or not item.registry_id:
             continue
         desc = inputs.descriptor_map.get(item.registry_id)
         if desc is not None:
-            enabled_descs.append(desc)
+            enabled_descs.append((desc, item.frozen_ref))
 
-    for layer_idx, desc in enumerate(enabled_descs, start=1):
-        manifest = inputs.mod_manifests.get(desc.registry_id)
+    for layer_idx, (desc, frozen_ref) in enumerate(enabled_descs, start=1):
+        cache_key = layer_cache_key(desc.registry_id, frozen_ref)
+        manifest = inputs.mod_manifests.get(cache_key)
         if manifest is None:
             manifest, _ = build_or_load_layer_manifest(
                 inputs.cache_dir,
-                layer_key=desc.registry_id,
+                layer_key=cache_key,
                 root_path=desc.path,
                 archive_path=desc.archive,
                 **cache_kwargs,
             )
-            inputs.mod_manifests[desc.registry_id] = manifest
+            inputs.mod_manifests[cache_key] = manifest
         layers.append(
             VfsLayerInput(
                 layer_index=layer_idx,
@@ -1011,6 +1104,12 @@ def reorder_playset_relative(
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
+        if ps.finalized:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Playset '{ps.slug}' is finalized and cannot be modified. Un-finalize it first.",
+            )
+
         dups = find_duplicate_mod_registry_ids(ps.items)
         if dups:
             raise HTTPException(
@@ -1074,8 +1173,9 @@ def reorder_playset_relative(
         requested_items = list(remaining_items)
         requested_items.insert(insert_idx, PlaysetItem(**asdict(moved_item)))
         acyclic_links, link_warnings = state.load_acyclic_links_safe()
+        eff_descriptors, _ = state.effective_descriptors_for_playset(ps)
         sim_items, raw_link_moves = calculate_link_enforcement(
-            requested_items, acyclic_links, state.descriptor_map
+            requested_items, acyclic_links, eff_descriptors
         )
         link_moves = [asdict(m) for m in raw_link_moves]
         sim_ps = Playset(
@@ -1086,9 +1186,9 @@ def reorder_playset_relative(
             items=sim_items,
         )
 
-        inputs = _snapshot_reorder_inputs(state)
+        inputs = _snapshot_reorder_inputs(state, descriptor_map=eff_descriptors)
         active_base_wi = state.world_index if valid == state.active_slug else None
-        descriptor_names = {desc.registry_id: desc.name for desc in state.descriptors}
+        descriptor_names = {reg_id: desc.name for reg_id, desc in eff_descriptors.items()}
         accepted_map = state.triage_store.accepted_conflicts_map(valid)
         eff_gv = state.effective_game_version()
         previewed_items = [asdict(i) for i in ps.items]
@@ -1344,6 +1444,11 @@ def reorder_playset_relative(
             current = state.store.get_playset(valid)
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+        if current.finalized:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Playset '{current.slug}' is finalized and cannot be modified. Un-finalize it first.",
+            )
         if [asdict(i) for i in current.items] != previewed_items:
             raise HTTPException(
                 status_code=409,

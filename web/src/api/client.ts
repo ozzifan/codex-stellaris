@@ -23,6 +23,10 @@ import type {
   ErrorLogCompareMode,
   ErrorLogReportResponse,
   ExportPlaysetResponse,
+  FinalizeDryRunResponse,
+  FinalizePlaysetResponse,
+  FrozenModsListResponse,
+  FrozenModsLocationResponse,
   ImportCollectionResponse,
   LinkMoveDto,
   MergePreviewResponse,
@@ -979,5 +983,50 @@ export const api = {
         save_filename: saveFilename,
       }),
     });
+  },
+
+  getFrozenMods(): Promise<FrozenModsListResponse> {
+    return requestJson<FrozenModsListResponse>("/api/frozen-mods");
+  },
+
+  setFrozenModsLocation(path: string | null): Promise<FrozenModsLocationResponse> {
+    return requestJson<FrozenModsLocationResponse>("/api/frozen-mods/location", {
+      method: "PUT",
+      body: JSON.stringify({ path }),
+    });
+  },
+
+  openFrozenModsFolder(): Promise<{ opened: string }> {
+    return requestJson<{ opened: string }>("/api/frozen-mods/open", {
+      method: "POST",
+    });
+  },
+
+  deleteFrozenMod(storeKey: string, digest: string): Promise<{ deleted: string }> {
+    return requestJson<{ deleted: string }>(
+      `/api/frozen-mods/${encodeURIComponent(storeKey)}/${encodeURIComponent(digest)}`,
+      { method: "DELETE" },
+    );
+  },
+
+  previewFinalizePlayset(slug: string): Promise<FinalizeDryRunResponse> {
+    return requestJson<FinalizeDryRunResponse>(
+      `/api/playsets/${encodeURIComponent(slug)}/finalize?dry_run=true`,
+      { method: "POST" },
+    );
+  },
+
+  finalizePlayset(slug: string): Promise<FinalizePlaysetResponse> {
+    return requestJson<FinalizePlaysetResponse>(
+      `/api/playsets/${encodeURIComponent(slug)}/finalize`,
+      { method: "POST" },
+    );
+  },
+
+  unfinalizePlayset(slug: string): Promise<PlaysetDetail> {
+    return requestJson<PlaysetDetail>(
+      `/api/playsets/${encodeURIComponent(slug)}/unfinalize`,
+      { method: "POST" },
+    );
   },
 };

@@ -36,6 +36,7 @@ import type {
   PatchDetail,
   PatchEntryDto,
   PatchSummary,
+  PlaysetSummary,
 } from "../api/types";
 
 function stalenessBadgeMeta(staleness: EntryStalenessDto): {
@@ -110,6 +111,7 @@ interface PatchBuilderViewProps {
   patches: PatchSummary[];
   enabledModIds: ReadonlySet<string>;
   activePlaysetSlug: string | null;
+  playsets?: PlaysetSummary[];
   paradoxStatus: ParadoxStatus | null;
   onRefresh: () => Promise<PatchBuilderRefreshResult>;
   onToast: (kind: "ok" | "err" | "warn", text: string) => void;
@@ -185,11 +187,14 @@ export function PatchBuilderView({
   patches,
   enabledModIds,
   activePlaysetSlug,
+  playsets = [],
   paradoxStatus,
   onRefresh,
   onToast,
   onDirtyChange,
 }: PatchBuilderViewProps) {
+  const formatPlaysetSlug = (slug: string) =>
+    playsets.find((p) => p.slug === slug)?.name ?? slug;
   const [selectedSlug, setSelectedSlug] = useState<string | null>(null);
   const [patchDetail, setPatchDetail] = useState<PatchDetail | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
@@ -542,13 +547,20 @@ export function PatchBuilderView({
       const res = await api.deployPatch(slug);
       const refreshRes = await onRefresh();
       await loadPatchDetail(slug);
-      const baseMsg = appendLinkMovesSummary(
+      const keeping = res.finalized_playsets_keeping_frozen ?? [];
+      const keepingNote =
+        keeping.length > 0
+          ? ` Finalized playset${keeping.length === 1 ? "" : "s"} keeping frozen version: ${keeping.map(formatPlaysetSlug).join(", ")}.`
+          : "";
+      const baseMsg = `${appendLinkMovesSummary(
         `Deployed "${slug}" (${res.registry_id}). Remember to Apply to Paradox.`,
         res.link_moves,
-      );
+      )}${keepingNote}`;
       const autoDisabled = refreshRes?.autoDisabledPatches ?? [];
       if (autoDisabled.length > 0) {
         onToast("warn", `${baseMsg} ${formatAutoDisabledPatchesWarning(autoDisabled)}`);
+      } else if (keeping.length > 0) {
+        onToast("warn", baseMsg);
       } else {
         onToast("ok", baseMsg);
       }
@@ -569,10 +581,17 @@ export function PatchBuilderView({
         res.other_playsets_referencing && res.other_playsets_referencing.length > 0
           ? ` Still referenced in playsets: ${res.other_playsets_referencing.join(", ")}.`
           : "";
-      const baseMsg = `Undeployed "${slug}".${extra}`;
+      const keeping = res.finalized_playsets_keeping_frozen ?? [];
+      const keepingNote =
+        keeping.length > 0
+          ? ` Finalized playset${keeping.length === 1 ? "" : "s"} keeping frozen version: ${keeping.map(formatPlaysetSlug).join(", ")}.`
+          : "";
+      const baseMsg = `Undeployed "${slug}".${extra}${keepingNote}`;
       const autoDisabled = refreshRes?.autoDisabledPatches ?? [];
       if (autoDisabled.length > 0) {
         onToast("warn", `${baseMsg} ${formatAutoDisabledPatchesWarning(autoDisabled)}`);
+      } else if (keeping.length > 0) {
+        onToast("warn", baseMsg);
       } else {
         onToast("ok", baseMsg);
       }
