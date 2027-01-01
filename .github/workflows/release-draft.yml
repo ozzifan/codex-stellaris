@@ -147,13 +147,13 @@ jobs:
       contents: write
     steps:
       - name: Download release notes artifact
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@v8
         with:
           name: release-notes-${{ needs.prepare.outputs.version }}
           path: ${{ runner.temp }}/notes
 
       - name: Download Windows installer artifact
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@v8
         with:
           name: windows-installer-${{ needs.prepare.outputs.version }}
           path: ${{ runner.temp }}/installer
