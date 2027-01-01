@@ -23,7 +23,11 @@ from stellaris_codex.api.deps import (
 from stellaris_codex.api.error_log_capture import capture_last_run_error_baseline
 from stellaris_codex.api.routers.mod_records import enforce_links_and_save
 from stellaris_codex.api.routers.playsets import materialize_frozen_descriptors_for_playset
-from stellaris_codex.frozen_mods import resolve_frozen_root, save_skipped_frozen_items
+from stellaris_codex.frozen_mods import (
+    remove_unused_frozen_descriptors,
+    resolve_frozen_root,
+    save_skipped_frozen_items,
+)
 from stellaris_codex.frozen_refs import expected_store_key_for_registry_id
 from stellaris_codex.api.schemas import (
     CampaignSavesListResponse,
@@ -653,12 +657,16 @@ def resume_campaign(
             ]
             save_skipped_frozen_items(state.data_root, skipped_frozen)
             remember_launcher_playset(state, restored_ps, apply_result)
+            frozen_cleanup_warnings = remove_unused_frozen_descriptors(
+                user_dir, frozen_descriptor_ids.values()
+            )
             if matches:
                 apply_notes.append(
                     "Created a separate launcher playset, because Codex does not know whether "
                     f'it created the existing one named "{restored_ps.name}".'
                 )
             apply_notes.extend(apply_result.get("warnings", []))
+            apply_notes.extend(frozen_cleanup_warnings)
             resp["warnings"].extend(apply_notes)
             applied = True
 

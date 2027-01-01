@@ -1062,3 +1062,103 @@ def test_steam_launch_force_override_bypasses_guard(tmp_path: Path, monkeypatch)
     assert forced.status_code == 200
     assert forced.json() == {"status": "launched", "mode": "steam"}
     assert len(opened_uris) == 1
+
+
+def test_apply_and_resume_remove_unused_frozen_descriptors(tmp_path: Path, monkeypatch):
+    _mock_paradox_status(monkeypatch)
+    game, user, data, exe_path, _roots = _setup_env(tmp_path)
+    app, client = _make_client(game, user, data)
+    state = app.state.codex
+    monkeypatch.setattr(state, "start_background_reindex", lambda full=False: True)
+
+    mod_dir = user / "mod"
+    patch_desc = mod_dir / "codex_patch_demo.mod"
+    patch_desc.write_text('name="Demo Patch"\npath="mod/codex_patch_demo"\n', encoding="utf-8")
+    notes_desc = mod_dir / "codex_frozen_notes.mod"
+    notes_desc.write_text("do not delete me\n", encoding="utf-8")
+
+    # Prepare pinned playsets: AB (pins A and B), A-only (pin A), and Live (no pins)
+    _create_playset(client, "ab", ["mod/ugc_111111111.mod", "mod/ugc_222222222.mod"])
+    assert client.post("/api/playsets/ab/finalize").status_code == 200
+    ab_ps = state.store.get_playset("ab")
+    pin_a = ab_ps.items[0].frozen_ref
+    pin_b = ab_ps.items[1].frozen_ref
+    assert pin_a and pin_b
+    sk_a, dg_a = pin_a.split("/")
+    sk_b, dg_b = pin_b.split("/")
+    from stellaris_codex.frozen_refs import frozen_descriptor_filename
+
+    frozen_a = mod_dir / frozen_descriptor_filename(sk_a, dg_a)
+    frozen_b = mod_dir / frozen_descriptor_filename(sk_b, dg_b)
+
+    _create_playset(client, "a-only", ["mod/ugc_111111111.mod"])
+    assert client.post("/api/playsets/a-only/finalize").status_code == 200
+    _create_playset(client, "live-only", ["mod/ugc_111111111.mod"])
+
+    # 3. Apply AB -> both present; then A-only -> B removed, A stays
+    assert client.post("/api/playsets/ab/apply", json={}).status_code == 200
+    assert frozen_a.is_file() and frozen_b.is_file()
+    assert client.post("/api/playsets/a-only/apply", json={}).status_code == 200
+    assert frozen_a.is_file()
+    assert not frozen_b.exists()
+
+    # 4. Refused/failed apply deletes no file that was already there
+    def _boom(*_a, **_k):
+        raise playsets_router.ParadoxRunningError("Game started")
+
+    orig_apply = playsets_router.apply_playset_to_paradox
+    monkeypatch.setattr(playsets_router, "apply_playset_to_paradox", _boom)
+    assert client.post("/api/playsets/live-only/apply", json={}).status_code == 409
+    assert frozen_a.is_file()
+    monkeypatch.setattr(playsets_router, "apply_playset_to_paradox", orig_apply)
+
+    # 1. Apply playset without pins -> frozen file gone, snapshot stays in store
+    assert client.post("/api/playsets/live-only/apply", json={}).status_code == 200
+    assert not frozen_a.exists()
+    assert not frozen_b.exists()
+    assert (default_frozen_root(data) / sk_a / dg_a / "meta.json").is_file()
+    assert (default_frozen_root(data) / sk_b / dg_b / "meta.json").is_file()
+
+    # 7. ugc_*, codex_patch_*, and hand-made codex_frozen_notes.mod untouched
+    assert (mod_dir / "ugc_111111111.mod").is_file()
+    assert patch_desc.is_file()
+    assert notes_desc.is_file()
+
+    # 2. Apply pinned playset again -> file is back and dlc_load.json names it
+    assert client.post("/api/playsets/ab/apply", json={}).status_code == 200
+    assert frozen_a.is_file() and frozen_b.is_file()
+    dlc = json.loads((user / "dlc_load.json").read_text(encoding="utf-8"))
+    assert f"mod/{frozen_a.name}" in dlc["enabled_mods"]
+    assert f"mod/{frozen_b.name}" in dlc["enabled_mods"]
+
+    # 5. Campaign Resume with no pins removes unused frozen descriptors
+    import subprocess as _sp
+
+    exe_path.write_bytes(b"")
+    monkeypatch.setattr(_sp, "Popen", lambda *_a, **_k: None)
+    _write_sav(user, "emp_live", "s.sav", mod_names=["Mod Alpha"], mtime=7000.0)
+    res_resume = client.post(
+        "/api/saves/resume", json={"campaign_dir": "emp_live", "save_filename": "s.sav"}
+    )
+    assert res_resume.status_code == 200, res_resume.text
+    assert not frozen_a.exists()
+    assert not frozen_b.exists()
+    assert notes_desc.is_file() and patch_desc.is_file()
+
+    # 6. File that cannot be deleted emits warning and Apply still succeeds
+    assert client.post("/api/playsets/ab/apply", json={}).status_code == 200
+    assert frozen_a.is_file()
+    real_unlink = Path.unlink
+
+    def _deny_frozen_a(self: Path, missing_ok: bool = False) -> None:
+        if self.name == frozen_a.name:
+            raise PermissionError(5, "Access is denied")
+        real_unlink(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", _deny_frozen_a)
+    warn_res = client.post("/api/playsets/live-only/apply", json={})
+    assert warn_res.status_code == 200, warn_res.text
+    assert any(frozen_a.name in w and "may not load" in w for w in warn_res.json().get("warnings", []))
+    assert frozen_a.is_file()
+    assert not frozen_b.exists()
+    assert exe_path.is_file()
