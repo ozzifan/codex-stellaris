@@ -1,0 +1,1672 @@
+[
+  {
+    "id": "planet-event-in-building",
+    "status": "confirmed",
+    "logged": true,
+    "folders": [
+      "common/buildings/"
+    ],
+    "old": "\\bon_(?:built|queued|unqueued|destroy|repaired) = \\{\\s*(?P<at>planet_event) = \\{",
+    "new": "planet = { planet_event = { id = X } }. Or redeclare event X as carrier_event and fire it with carrier_event, as vanilla does.",
+    "when": "Building effects run in colony scope.",
+    "evidence": "effects.log: planet_event supports planet scope only. Both forms launched without the error.",
+    "source": "compat-planetary-wonders, menu launches on 4.6.2; FebHare's Planetary Wonders 4.6 Patch (3498221753)",
+    "matches": [
+      "on_built = {\n\t\tplanet_event = { id = a.1 }\n"
+    ],
+    "ignores": [
+      "on_built = {\n\t\tplanet = { planet_event = { id = a.1 } }\n",
+      "on_built = { carrier_event = { id = a.1 } }"
+    ]
+  },
+  {
+    "id": "planet-event-in-colony-loop",
+    "status": "confirmed",
+    "logged": true,
+    "folders": [
+      "common/",
+      "events/"
+    ],
+    "old": "\\b(?:every|random|ordered)_owned_(?:planet|colony) = \\{(?:[^{}]|\\{(?:[^{}]|\\{[^{}]*\\})*\\}|\\b(?:limit|NOT|NOR|OR|AND|if|else|else_if|hidden_effect) = \\{)*?\\b(?P<at>planet_event) = \\{",
+    "new": "As planet-event-in-building.",
+    "when": "Owned-planet loops yield colonies. Found through limit, if and the logic blocks; not through other nesting.",
+    "evidence": "triggers.log and effects.log describe the *_owned_planet loops as iterating colonies.",
+    "source": "compat-planetary-wonders, menu launches on 4.6.2",
+    "matches": [
+      "every_owned_planet = {\n limit = { a = { b = c } }\n planet_event = { id = a.1 }",
+      "every_owned_planet = { if = { limit = { a = b } planet_event = { id = a.1 }"
+    ],
+    "ignores": [
+      "every_owned_planet = {\n planet = { planet_event = { id = a.1 } }"
+    ]
+  },
+  {
+    "id": "is-planet-in-colony-loop",
+    "status": "confirmed",
+    "logged": true,
+    "folders": [
+      "common/",
+      "events/"
+    ],
+    "old": "\\b\\w+_owned_(?:planet|colony) = \\{(?:[^{}]|\\{(?:[^{}]|\\{[^{}]*\\})*\\}|\\b(?:limit|NOT|NOR|OR|AND|if|else|else_if|hidden_effect) = \\{)*?\\b(?P<at>is_planet) = ",
+    "new": "is_same_value = root.colony (or the matching scope).",
+    "when": "Looking for \"another planet that has X\". Check what root is. `is_planet = this` compared a colony with itself and was never a useful test.",
+    "evidence": "triggers.log: is_planet supports planet scope only, is_same_value all scopes.",
+    "source": "compat-planetary-wonders, menu launches on 4.6.2",
+    "matches": [
+      "any_owned_planet = {\n NOT = { is_planet = root }",
+      "every_owned_planet = {\n limit = {\n NOT = { is_planet = PREVPREV }",
+      "any_owned_planet = { OR = { AND = { NOT = { is_planet = this }"
+    ],
+    "ignores": [
+      "any_owned_planet = {\n NOT = { is_same_value = root.colony }",
+      "any_system_planet = { is_planet = event_target:a }"
+    ]
+  },
+  {
+    "id": "create-pop",
+    "status": "confirmed",
+    "logged": true,
+    "folders": [
+      "common/",
+      "events/"
+    ],
+    "old": "\\bcreate_pop = \\{",
+    "new": "create_pop_group = { species = X size = 100 }, 100 for each old pop. ethos must be inside create_pop_group; a surrounding while count loop can become one larger size.",
+    "when": "Always.",
+    "evidence": "Not in effects.log or in vanilla; create_pop_group is in both. An unknown effect can corrupt the whole event table of the file.",
+    "source": "compat-planetary-wonders, menu launches on 4.6.2; FebHare's Planetary Wonders 4.6 Patch (3498221753); Bug Fix: Ancient Cache of Technologies; Patch 4.0 modding notes, https://stellaris.paradoxwikis.com/Patch_4.0",
+    "matches": [
+      "create_pop = { species = owner }"
+    ],
+    "ignores": [
+      "create_pop_group = { size = 100 }"
+    ]
+  },
+  {
+    "id": "owned-pop-loops",
+    "status": "confirmed",
+    "logged": null,
+    "folders": [
+      "common/",
+      "events/"
+    ],
+    "old": "\\b(?:any|every|random|ordered|count)_owned_pop = \\{",
+    "new": "*_owned_pop_group, or count_owned_pop_amount to count people.",
+    "when": "Always. A pop group holds many pops, so check counts and thresholds too.",
+    "evidence": "No *_owned_pop loop in triggers.log, effects.log or vanilla.",
+    "source": "Bug Fix: Ancient Cache of Technologies",
+    "matches": [
+      "any_owned_pop = { is_robot_pop = yes }"
+    ],
+    "ignores": [
+      "any_owned_pop_group = { a = b }",
+      "any_owned_pop_job = { a = b }"
+    ]
+  },
+  {
+    "id": "job-weights-modifier",
+    "status": "confirmed",
+    "logged": true,
+    "folders": [
+      "common/pop_jobs/"
+    ],
+    "old": "\\bvalue:job_weights_(?:research_)?modifier\\b",
+    "new": "Delete the mult line.",
+    "when": "Always.",
+    "evidence": "Not defined in vanilla; the vanilla physicist weight block is the same without it.",
+    "source": "compat-planetary-wonders, menu launches on 4.6.2; FebHare's Planetary Wonders 4.6 Patch (3498221753)",
+    "matches": [
+      "mult = value:job_weights_modifier|JOB|x|RESOURCE|food|"
+    ],
+    "ignores": [
+      "mult = value:scripted_modifier_job_weight_mult|MODIFIER|x|"
+    ]
+  },
+  {
+    "id": "job-promotion",
+    "status": "confirmed",
+    "logged": true,
+    "folders": [
+      "common/pop_jobs/"
+    ],
+    "old": "^\\tpromotion = \\{",
+    "new": "Delete the block.",
+    "when": "Always.",
+    "evidence": "\"Unexpected token: promotion\"; no vanilla job has one.",
+    "source": "compat-planetary-wonders, menu launches on 4.6.2; FebHare's Planetary Wonders 4.6 Patch (3498221753); Patch 4.4 modding notes, https://stellaris.paradoxwikis.com/Patch_4.4",
+    "matches": [
+      "\tpromotion = {\n"
+    ],
+    "ignores": [
+      "\tdemotion_x = {\n"
+    ]
+  },
+  {
+    "id": "hide-if-no-cb",
+    "status": "confirmed",
+    "logged": true,
+    "folders": [
+      "common/war_goals/"
+    ],
+    "old": "\\bhide_if_no_cb\\b",
+    "new": "hide = no_cb",
+    "when": "Always.",
+    "evidence": "wg_example.txt: hide = never/always/no_cb. Vanilla uses hide = no_cb 58 times.",
+    "source": "compat-planetary-wonders, menu launches on 4.6.2; FebHare's Planetary Wonders 4.6 Patch (3498221753)",
+    "matches": [
+      "hide_if_no_cb = yes"
+    ],
+    "ignores": [
+      "hide = no_cb"
+    ]
+  },
+  {
+    "id": "pop-cat-slave",
+    "status": "confirmed",
+    "logged": true,
+    "folders": [
+      "common/",
+      "events/"
+    ],
+    "old": "\\bpop_cat_slave_(?=happiness|political_power)",
+    "new": "pop_slave_happiness / pop_slave_political_power for all slaves; pop_cat_slave_unemployment_* for idle slaves only.",
+    "when": "Always. If the same block also has pop_cat_worker_*, working slaves get both with pop_slave_*.",
+    "evidence": "modifiers.log has both new forms and not the old one; vanilla uses pop_slave_* 20 times.",
+    "source": "compat-planetary-wonders, menu launches on 4.6.2; FebHare's Planetary Wonders 4.6 Patch (3498221753); Bug Fix: Tidy Tradition; Bug Fix: Merged Leader Levels",
+    "matches": [
+      "pop_cat_slave_happiness = 0.05"
+    ],
+    "ignores": [
+      "pop_cat_slave_unemployment_happiness = 0.05",
+      "pop_slave_happiness = 0.05"
+    ]
+  },
+  {
+    "id": "uncapped-districts",
+    "status": "confirmed",
+    "logged": true,
+    "folders": [
+      "common/",
+      "events/"
+    ],
+    "old": "\\bdistrict_(?:mining|generator|farming)_uncapped\\b",
+    "new": "In a count or a list, delete the reference: the normal district is counted already. In add_district, use the normal district, such as district_mining.",
+    "when": "Always.",
+    "evidence": "No such district in vanilla; uncapped is now the is_uncapped property of the normal one.",
+    "source": "compat-planetary-wonders, menu launches on 4.6.2; FebHare's Planetary Wonders 4.6 Patch (3498221753). For add_district: compat-4-6-empires-expanded, not launched; vanilla places district_mining on Shattered Ring capitals.",
+    "matches": [
+      "type = district_mining_uncapped"
+    ],
+    "ignores": [
+      "type = district_mining"
+    ]
+  },
+  {
+    "id": "fleet-power-equals",
+    "status": "confirmed",
+    "logged": true,
+    "folders": [
+      "common/special_projects/"
+    ],
+    "old": "\\bfleet_power = ",
+    "new": "fleet_power >= N",
+    "when": "Always.",
+    "evidence": "Log: \"only >,>=,<,<= are handled\".",
+    "source": "compat-planetary-wonders, menu launches on 4.6.2; FebHare's Planetary Wonders 4.6 Patch (3498221753)",
+    "matches": [
+      "fleet_power = 1500"
+    ],
+    "ignores": [
+      "fleet_power >= 1500"
+    ]
+  },
+  {
+    "id": "fanatic-ethic-check",
+    "status": "lead",
+    "logged": false,
+    "folders": [
+      "common/",
+      "events/"
+    ],
+    "old": "\\bhas_ethic = \"?ethic_fanatic_(?!gestalt)\\w+",
+    "new": "is_fanatic_pacifist = yes and so on. is_pacifist = yes covers normal, fanatic and absolute.",
+    "when": "The check means \"at least fanatic\". Keep has_ethic where exactly the fanatic ethic is meant: vanilla still has many.",
+    "evidence": "4.6 has ethic_absolute_* ethics. The vanilla is_fanatic_* triggers accept both, has_ethic = ethic_fanatic_* only the one.",
+    "source": "FebHare's Planetary Wonders 4.6 Patch (3498221753)",
+    "matches": [
+      "has_ethic = ethic_fanatic_pacifist",
+      "has_ethic = \"ethic_fanatic_xenophile\""
+    ],
+    "ignores": [
+      "is_fanatic_pacifist = yes",
+      "has_ethic = ethic_pacifist"
+    ]
+  },
+  {
+    "id": "research-job-tag",
+    "status": "confirmed",
+    "logged": false,
+    "folders": [
+      "common/pop_jobs/"
+    ],
+    "old": "^\\ttags = \\{[^}]*\\bresearch\\b",
+    "new": "Add inline_script = \"jobs/research_tag_modifiers\" to the job.",
+    "when": "Jobs tagged research. It gives the Force of Will ideological reach.",
+    "evidence": "54 of 56 vanilla jobs with the tag have it.",
+    "source": "FebHare's Planetary Wonders 4.6 Patch (3498221753)",
+    "matches": [
+      "a = {\n\ttags = { research }\n}"
+    ],
+    "ignores": [
+      "a = {\n\ttags = { research }\n\tinline_script = \"jobs/research_tag_modifiers\"\n}"
+    ],
+    "without": "jobs/research_tag_modifiers"
+  },
+  {
+    "id": "enforcer-job-tag",
+    "status": "confirmed",
+    "logged": false,
+    "folders": [
+      "common/pop_jobs/"
+    ],
+    "old": "^\\ttags = \\{[^}]*\\benforcer\\b",
+    "new": "Add inline_script = \"jobs/enforcer_tag_modifiers\" to the job.",
+    "when": "Jobs tagged enforcer. It belongs to the Force of Will ideological reach.",
+    "evidence": "10 of 12 vanilla jobs with the tag have it.",
+    "source": "FebHare's Planetary Wonders 4.6 Patch (3498221753)",
+    "matches": [
+      "a = {\n\ttags = { enforcer }\n}"
+    ],
+    "ignores": [
+      "a = {\n\ttags = { enforcer }\n\tinline_script = \"jobs/enforcer_tag_modifiers\"\n}"
+    ],
+    "without": "jobs/enforcer_tag_modifiers"
+  },
+  {
+    "id": "pop-demotion-time",
+    "status": "confirmed",
+    "logged": null,
+    "folders": [
+      "common/",
+      "events/"
+    ],
+    "old": "\\bpop_demotion_time_mult\\b",
+    "new": "Delete it; no replacement found.",
+    "when": "Always.",
+    "evidence": "Not in modifiers.log or in vanilla.",
+    "source": "Bug Fix: Merged Leader Levels",
+    "matches": [
+      "pop_demotion_time_mult = -0.1"
+    ],
+    "ignores": [
+      "pop_growth_speed = 1"
+    ]
+  },
+  {
+    "id": "trade-value-mult",
+    "status": "confirmed",
+    "logged": null,
+    "folders": [
+      "common/",
+      "events/"
+    ],
+    "old": "\\btrade_value_mult\\b",
+    "new": "country_trade_produces_mult for a country modifier.",
+    "when": "Check the scope: planets need a planet_* modifier instead.",
+    "evidence": "Not in modifiers.log or in vanilla; country_trade_produces_mult is in both.",
+    "source": "Bug Fix: Merged Leader Levels",
+    "matches": [
+      "trade_value_mult = -0.05"
+    ],
+    "ignores": [
+      "country_trade_produces_mult = 0.1",
+      "planet_trade_value_mult = 1"
+    ]
+  },
+  {
+    "id": "trade-value-add",
+    "status": "confirmed",
+    "logged": null,
+    "folders": [
+      "common/pop_jobs/",
+      "common/starbase_buildings/"
+    ],
+    "old": "\\btrade_value_add\\b",
+    "new": "Delete it and add trade = <same number> to a produces block under resources.",
+    "when": "Always. Bonuses to job or building output then apply to the trade as well.",
+    "evidence": "Not in modifiers.log or in vanilla. Vanilla jobs produce trade this way (01_ruler_jobs.txt).",
+    "source": "compat-acot-secrets-of-the-shroud, not launched; Bug Fix: Guilli's Technologies (3813474115) for starbase buildings",
+    "matches": [
+      "trade_value_add = 300"
+    ],
+    "ignores": [
+      "living_standard_trade_value_rulers_add = 1",
+      "trade = 300"
+    ]
+  },
+  {
+    "id": "trade-value-add-modifier",
+    "status": "lead",
+    "logged": null,
+    "folders": [
+      "common/static_modifiers/"
+    ],
+    "old": "\\btrade_value_add\\b",
+    "new": "No tested replacement. A static modifier has no produces block, so look for a *_trade_produces_add in modifiers.log with the right scope.",
+    "when": "Check what the modifier is put on: a planet, a country or a pop.",
+    "evidence": "Not in modifiers.log or in vanilla. modifiers.log has country_base_trade_produces_add for countries.",
+    "source": "Merged Leader Levels (2123646681)",
+    "matches": [
+      "trade_value_add = 300"
+    ],
+    "ignores": [
+      "living_standard_trade_value_rulers_add = 1",
+      "trade = 300"
+    ]
+  },
+  {
+    "id": "bio-trophy-zone",
+    "status": "confirmed",
+    "logged": null,
+    "folders": [
+      "common/",
+      "events/"
+    ],
+    "old": "\\bzone = unity_bio_trophy\\w*",
+    "new": "zone = zone_unity_bio_trophy or zone_unity_bio_trophy_ring_world",
+    "when": "Always.",
+    "evidence": "Vanilla only has the zone_ names.",
+    "source": "Bug Fix: Gigastructural Engineering",
+    "matches": [
+      "has_zone = { zone = unity_bio_trophy }"
+    ],
+    "ignores": [
+      "has_zone = { zone = zone_unity_bio_trophy }"
+    ]
+  },
+  {
+    "id": "ai-update-type",
+    "status": "confirmed",
+    "logged": null,
+    "folders": [
+      "common/technology/"
+    ],
+    "old": "\\bai_update_type\\b",
+    "new": "Delete the line.",
+    "when": "Always.",
+    "evidence": "Not in vanilla technologies.",
+    "source": "Bug Fix: Extra Ship Components NEXT; Patch 4.5 modding notes, https://stellaris.paradoxwikis.com/Patch_4.5",
+    "matches": [
+      "ai_update_type = all"
+    ],
+    "ignores": [
+      "ai_weight = { }"
+    ]
+  },
+  {
+    "id": "shield-upkeep-variables",
+    "status": "lead",
+    "logged": null,
+    "folders": [
+      "common/component_templates/"
+    ],
+    "old": "@shield_[sml]_t\\d_upkeep_\\w+",
+    "new": "@defense_s_t2_upkeep_alloys and so on.",
+    "when": "Only if the mod does not define the variable itself.",
+    "evidence": "Vanilla uses @defense_*_upkeep_* and no @shield_*_upkeep_*.",
+    "source": "Bug Fix: Ancient Cache of Technologies",
+    "matches": [
+      "alloys = @shield_s_t2_upkeep_alloys"
+    ],
+    "ignores": [
+      "alloys = @defense_s_t2_upkeep_alloys"
+    ]
+  },
+  {
+    "id": "event-chain-category",
+    "status": "lead",
+    "logged": false,
+    "folders": [
+      "common/event_chains/"
+    ],
+    "old": "^\\w+ = \\{",
+    "new": "situation_log_category = developments, urgent_matters, contracts and so on.",
+    "when": "Chains shown in the situation log.",
+    "evidence": "270 of 304 vanilla chains have it. The effect of leaving it out is not tested.",
+    "source": "FebHare's Planetary Wonders 4.6 Patch (3498221753)",
+    "matches": [
+      "a_chain = {\n\ticon = \"x\"\n}"
+    ],
+    "ignores": [
+      "a_chain = {\n\tsituation_log_category = developments\n}"
+    ],
+    "without": "\\bsituation_log_category\\b"
+  },
+  {
+    "id": "new-mining-district",
+    "status": "lead",
+    "logged": false,
+    "folders": [
+      "common/script_values/",
+      "common/scripted_triggers/",
+      "common/buildings/"
+    ],
+    "old": "\\btype = district_mining\\b|\\|district_mining\\|",
+    "new": "Count district_melting as well.",
+    "when": "The mod adds up mining districts.",
+    "evidence": "district_melting is a vanilla rural district.",
+    "source": "FebHare's Planetary Wonders 4.6 Patch (3498221753)",
+    "matches": [
+      "a = {\n\ttype = district_mining\n}"
+    ],
+    "ignores": [
+      "a = {\n\ttype = district_mining\n\ttype = district_melting\n}"
+    ],
+    "without": "\\bdistrict_melting\\b"
+  },
+  {
+    "id": "new-generator-district",
+    "status": "lead",
+    "logged": false,
+    "folders": [
+      "common/script_values/",
+      "common/scripted_triggers/",
+      "common/buildings/"
+    ],
+    "old": "\\btype = district_generator\\b|\\|district_generator\\|",
+    "new": "Count district_geothermal as well.",
+    "when": "The mod adds up generator districts.",
+    "evidence": "district_geothermal is a vanilla rural district.",
+    "source": "FebHare's Planetary Wonders 4.6 Patch (3498221753)",
+    "matches": [
+      "a = {\n\ttype = district_generator\n}"
+    ],
+    "ignores": [
+      "a = {\n\ttype = district_generator\n\ttype = district_geothermal\n}"
+    ],
+    "without": "\\bdistrict_geothermal\\b"
+  },
+  {
+    "id": "nomadic-empires",
+    "status": "lead",
+    "logged": false,
+    "folders": [
+      "common/ascension_perks/"
+    ],
+    "old": "^\\w+ = \\{",
+    "new": "potential = { is_nomadic = no }",
+    "when": "Perks and their techs that only make sense with planets: nomads live on arkships.",
+    "evidence": "A design choice by the patch author.",
+    "source": "FebHare's Planetary Wonders 4.6 Patch (3498221753)",
+    "matches": [
+      "ap_x = {\n\tpotential = { }\n}"
+    ],
+    "ignores": [
+      "ap_x = {\n\tpotential = { is_nomadic = no }\n}"
+    ],
+    "without": "\\bis_nomadic\\b"
+  },
+  {
+    "id": "num-pops",
+    "status": "confirmed",
+    "logged": null,
+    "folders": [
+      "common/",
+      "events/"
+    ],
+    "old": "\\bnum_pops\\s*[<>=]",
+    "new": "pop_amount, with the number times 100.",
+    "when": "Always.",
+    "evidence": "\"num_pops is replaced by pop_amount since there are now 100 times more pops\". Not in vanilla files or the script documentation.",
+    "source": "Patch 4.0 modding notes, https://stellaris.paradoxwikis.com/Patch_4.0",
+    "matches": [
+      "num_pops > 5"
+    ],
+    "ignores": [
+      "pop_amount > 500",
+      "num_pops_with_job_tag = 1"
+    ]
+  },
+  {
+    "id": "kill-pop",
+    "status": "confirmed",
+    "logged": null,
+    "folders": [
+      "common/",
+      "events/"
+    ],
+    "old": "\\bkill_pop = ",
+    "new": "kill_single_pop = yes or kill_all_pop = yes (scripted effects), or kill_pop_group with an amount.",
+    "when": "Always.",
+    "evidence": "Not in vanilla files or the script documentation.",
+    "source": "Patch 4.0 modding notes, https://stellaris.paradoxwikis.com/Patch_4.0",
+    "matches": [
+      "kill_pop = yes"
+    ],
+    "ignores": [
+      "kill_pop_group = { }",
+      "kill_single_pop = yes"
+    ]
+  },
+  {
+    "id": "resettle-pop",
+    "status": "confirmed",
+    "logged": null,
+    "folders": [
+      "common/",
+      "events/"
+    ],
+    "old": "\\bresettle_pop = ",
+    "new": "resettle_pop_group (scripted effect) or transfer_pop_amount.",
+    "when": "Always.",
+    "evidence": "Not in vanilla files or the script documentation.",
+    "source": "Patch 4.0 modding notes, https://stellaris.paradoxwikis.com/Patch_4.0",
+    "matches": [
+      "resettle_pop = { }"
+    ],
+    "ignores": [
+      "resettle_pop_group = { }"
+    ]
+  },
+  {
+    "id": "unemployment-categories",
+    "status": "confirmed",
+    "logged": null,
+    "folders": [
+      "common/",
+      "events/"
+    ],
+    "old": "\\b(?:ruler|specialist|worker|complex_drone|simple_drone)_unemployment\\b|\\bslave_unemployment2\\b",
+    "new": "Delete, or use the normal category.",
+    "when": "Always. slave_unemployment itself still exists.",
+    "evidence": "Not in vanilla files or the script documentation.",
+    "source": "Patch 4.4 modding notes, https://stellaris.paradoxwikis.com/Patch_4.4",
+    "matches": [
+      "category = worker_unemployment"
+    ],
+    "ignores": [
+      "category = slave_unemployment",
+      "pop_cat_bio_trophy_unemployment_happiness = 1"
+    ]
+  },
+  {
+    "id": "unemployment-demotion-time",
+    "status": "confirmed",
+    "logged": null,
+    "folders": [
+      "common/",
+      "events/"
+    ],
+    "old": "\\bpop_unemployment_demotion_time_mult\\b",
+    "new": "Delete it.",
+    "when": "Always.",
+    "evidence": "Not in vanilla files or the script documentation.",
+    "source": "Patch 4.4 modding notes, https://stellaris.paradoxwikis.com/Patch_4.4",
+    "matches": [
+      "pop_unemployment_demotion_time_mult = 1"
+    ],
+    "ignores": [
+      "x = 1"
+    ]
+  },
+  {
+    "id": "job-demotion",
+    "status": "confirmed",
+    "logged": null,
+    "folders": [
+      "common/pop_jobs/"
+    ],
+    "old": "^\\tdemotion = \\{",
+    "new": "Delete the block.",
+    "when": "Always.",
+    "evidence": "Not in vanilla files or the script documentation.",
+    "source": "Patch 4.4 modding notes, https://stellaris.paradoxwikis.com/Patch_4.4",
+    "matches": [
+      "\tdemotion = {"
+    ],
+    "ignores": [
+      "\tpromotion = {"
+    ]
+  },
+  {
+    "id": "capped-modifiers-from",
+    "status": "confirmed",
+    "logged": null,
+    "folders": [
+      "common/districts/"
+    ],
+    "old": "\\binherits_capped_modifiers_from\\b",
+    "new": "shared_capacity_modifier, a pool the districts share.",
+    "when": "Always.",
+    "evidence": "Not in vanilla files or the script documentation.",
+    "source": "Patch 4.4 modding notes, https://stellaris.paradoxwikis.com/Patch_4.4",
+    "matches": [
+      "inherits_capped_modifiers_from = x"
+    ],
+    "ignores": [
+      "shared_capacity_modifier = x"
+    ]
+  },
+  {
+    "id": "is-moving",
+    "status": "confirmed",
+    "logged": null,
+    "folders": [
+      "common/",
+      "events/"
+    ],
+    "old": "\\bis_moving = ",
+    "new": "is_system_locked",
+    "when": "Check the meaning: yes and no may have to swap. Not tested.",
+    "evidence": "Not in vanilla files or the script documentation.",
+    "source": "Patch 4.4 modding notes, https://stellaris.paradoxwikis.com/Patch_4.4",
+    "matches": [
+      "is_moving = yes"
+    ],
+    "ignores": [
+      "is_system_locked = yes"
+    ]
+  },
+  {
+    "id": "system-colony-lists",
+    "status": "confirmed",
+    "logged": null,
+    "folders": [
+      "common/",
+      "events/"
+    ],
+    "old": "\\b(?:any|every|random|ordered|count)_system_colony\\b",
+    "new": "*_system_planet_colony for colonies on planets, *_system_ship_colony for colonies on ships.",
+    "when": "Always. The planet form alone skips colonies on ships (Arkships); use both where those should count.",
+    "evidence": "The old name is not in vanilla files or the script documentation. Both new forms are in effects.log and triggers.log, and vanilla uses them side by side in common/inline_scripts/megastructures/galactic_halls.txt.",
+    "source": "Patch 4.4 modding notes, https://stellaris.paradoxwikis.com/Patch_4.4",
+    "matches": [
+      "any_system_colony = { a = b }",
+      "trigger = count_system_colony"
+    ],
+    "ignores": [
+      "any_system_planet_colony = { a = b }",
+      "every_system_ship_colony = { a = b }"
+    ]
+  },
+  {
+    "id": "pop-has-ethic",
+    "status": "confirmed",
+    "logged": null,
+    "folders": [
+      "common/",
+      "events/"
+    ],
+    "old": "\\bpop_(?:group_)?has_ethic\\b",
+    "new": "pop_ethic_amount or pop_ethic_percentage. Read triggers.log for the form.",
+    "when": "Always.",
+    "evidence": "Not in vanilla files or the script documentation.",
+    "source": "Patch 4.5 modding notes, https://stellaris.paradoxwikis.com/Patch_4.5",
+    "matches": [
+      "pop_has_ethic = ethic_pacifist"
+    ],
+    "ignores": [
+      "pop_ethic_amount = { }"
+    ]
+  },
+  {
+    "id": "max-buildings-add",
+    "status": "confirmed",
+    "logged": null,
+    "folders": [
+      "common/",
+      "events/"
+    ],
+    "old": "\\bplanet_(?:non_artificial_)?max_buildings_add\\b",
+    "new": "Delete it. Building slots belong to zones since 4.0. Where a negative value was meant to destroy buildings, use ruin_building = random_no_capital, in while = { count = N ... } for more than one.",
+    "when": "Always.",
+    "evidence": "Not in vanilla files or the script documentation.",
+    "source": "Patch 4.5 modding notes, https://stellaris.paradoxwikis.com/Patch_4.5; compat-psionic-species-expansion (not launched)",
+    "matches": [
+      "planet_max_buildings_add = 1"
+    ],
+    "ignores": [
+      "branch_office_target_max_buildings_add = 1",
+      "mod_planet_max_buildings_add"
+    ]
+  },
+  {
+    "id": "psionic-jobs-produces-mult",
+    "status": "confirmed",
+    "logged": null,
+    "folders": [
+      "common/",
+      "events/"
+    ],
+    "old": "\\bplanet_(?:latent_)?psionic_jobs_(?:produces|upkeep)_mult\\b",
+    "new": "psionic_pop_bonus_workforce_mult for output. Job upkeep per kind of pop has no counterpart; planet_pops_psionic_upkeep_mult lowers the pops' own upkeep instead, which is a different thing.",
+    "when": "Always. The new modifier covers latent psionic, psionic and shroud-forged pops.",
+    "evidence": "No economic category of the game or an installed mod is called planet_psionic_jobs or planet_latent_psionic_jobs. Vanilla uses psionic_pop_bonus_workforce_mult in buildings, edicts and agendas, and applies it in common/inline_scripts/pop_categories/social_classes_triggered_modifiers_no_happiness.txt.",
+    "source": "compat-psionic-species-expansion. The replacement is not launched.",
+    "matches": [
+      "planet_psionic_jobs_produces_mult = 0.05",
+      "planet_latent_psionic_jobs_upkeep_mult = -0.05"
+    ],
+    "ignores": [
+      "planet_pops_psionic_upkeep_mult = -0.05",
+      "psionic_pop_bonus_workforce_mult = 0.05"
+    ]
+  },
+  {
+    "id": "min-navy-for-wars",
+    "status": "confirmed",
+    "logged": null,
+    "folders": [
+      "common/country_types/"
+    ],
+    "old": "\\bmin_navy_for_wars\\b",
+    "new": "Delete the line.",
+    "when": "Always.",
+    "evidence": "Not in vanilla files or the script documentation.",
+    "source": "Patch 4.5 modding notes, https://stellaris.paradoxwikis.com/Patch_4.5",
+    "matches": [
+      "min_navy_for_wars = 5"
+    ],
+    "ignores": [
+      "x = 1"
+    ]
+  },
+  {
+    "id": "faction-attraction-text",
+    "status": "confirmed",
+    "logged": null,
+    "folders": [
+      "common/pop_faction_types/"
+    ],
+    "old": "\\battraction_custom_(?:title|desc)\\b",
+    "new": "Delete the line; see pop_attraction_tag.",
+    "when": "Always.",
+    "evidence": "Not in vanilla files or the script documentation.",
+    "source": "Patch 4.5 modding notes, https://stellaris.paradoxwikis.com/Patch_4.5",
+    "matches": [
+      "attraction_custom_title = x"
+    ],
+    "ignores": [
+      "pop_attraction_tag = x"
+    ]
+  },
+  {
+    "id": "faction-swappable-data",
+    "status": "confirmed",
+    "logged": null,
+    "folders": [
+      "common/pop_faction_types/"
+    ],
+    "old": "^(?:\\t| {4})(?P<at>name|desc|icon|visual_ethic)\\s*=",
+    "new": "Move the line into swappable_data = { default = { ... } }.",
+    "when": "At the top level of a faction type. A desc inside a demand or pop_attraction_tag stays where it is.",
+    "evidence": "Vanilla has none of these at the top level: 99_documentation.txt lists all four under swappable_data, and six vanilla factions set visual_ethic there. Not known: whether the game still reads the old place.",
+    "source": "4.6 modding notes, Dev Diary #441 (2026-11-19), in knowledge/patch-notes.txt. The note also names hidden, but 99_documentation.txt still lists that at the top level, so it is left out.",
+    "matches": [
+      "a = {\n\tvisual_ethic = \"x\"\n}",
+      "a = {\n    icon = \"x\"\n}"
+    ],
+    "ignores": [
+      "a = {\n\tswappable_data = {\n\t\tdefault = {\n\t\t\tvisual_ethic = x\n\t\t}\n\t}\n\tdemand = {\n\t\tdesc = \"x\"\n\t}\n}"
+    ]
+  },
+  {
+    "id": "leader-background-job-weight",
+    "status": "confirmed",
+    "logged": null,
+    "folders": [
+      "common/"
+    ],
+    "old": "\\bleader_background_job_weight\\b",
+    "new": "leader_background_class_weight and leader_background_ethic_weight on jobs and pop categories.",
+    "when": "It still loads, \"but should be avoided\".",
+    "evidence": "Not in vanilla files or the script documentation.",
+    "source": "Patch 4.6 modding notes, https://stellaris.paradoxwikis.com/Patch_4.6",
+    "matches": [
+      "leader_background_job_weight = { }"
+    ],
+    "ignores": [
+      "leader_background_class_weight = { }"
+    ]
+  },
+  {
+    "id": "planet-governor-skill",
+    "status": "confirmed",
+    "logged": null,
+    "folders": [
+      "common/"
+    ],
+    "old": "\\bskill_\\w+_planet_governor\\b",
+    "new": "skill_<class>_colony_governor",
+    "when": "Always. A class with the old key gets no governor skill effect.",
+    "evidence": "Not in vanilla files or the script documentation.",
+    "source": "Patch 4.6 modding notes, https://stellaris.paradoxwikis.com/Patch_4.6",
+    "matches": [
+      "skill_official_planet_governor = { }"
+    ],
+    "ignores": [
+      "skill_official_colony_governor = { }"
+    ]
+  },
+  {
+    "id": "zone-building-lists",
+    "status": "confirmed",
+    "logged": null,
+    "folders": [
+      "common/zones/"
+    ],
+    "old": "^\\t(?:include|exclude) = \\{",
+    "new": "included_buildings / excluded_buildings",
+    "when": "In zones only. zone_slots still use include and exclude.",
+    "evidence": "Vanilla zones use included_buildings.",
+    "source": "Patch 4.6 modding notes, https://stellaris.paradoxwikis.com/Patch_4.6",
+    "matches": [
+      "\tinclude = {"
+    ],
+    "ignores": [
+      "\tincluded_buildings = {"
+    ]
+  },
+  {
+    "id": "duplicate-pre-trigger",
+    "status": "confirmed",
+    "logged": true,
+    "folders": [
+      "common/",
+      "events/"
+    ],
+    "old": "pre_triggers = \\{[^{}]*?\\b(?P<at>\\w+) = [^{}]*?\\b(?P=at) = ",
+    "new": "Delete the second one.",
+    "when": "Always.",
+    "evidence": "Logged as \"Pre-trigger ... is specified more than once\" since 4.5.",
+    "source": "compat-planetary-wonders, menu launches on 4.6.2; FebHare's Planetary Wonders 4.6 Patch (3498221753); Patch 4.5 modding notes, https://stellaris.paradoxwikis.com/Patch_4.5",
+    "matches": [
+      "pre_triggers = {\n is_sapient = yes\n a = no\n is_sapient = yes\n}"
+    ],
+    "ignores": [
+      "pre_triggers = {\n is_sapient = yes\n a = no\n}",
+      "pre_triggers = { has_owner = yes is_owner = yes }"
+    ]
+  },
+  {
+    "id": "create-random-fleet",
+    "status": "lead",
+    "logged": false,
+    "folders": [
+      "common/",
+      "events/"
+    ],
+    "old": "\\bcreate_random_fleet = \\{",
+    "new": "create_balanced_fleet for the old behaviour.",
+    "when": "The script was written before 4.4. If its ship designs already have weights, it uses the new form: leave it.",
+    "evidence": "4.4 renamed the old effect and reused its name.",
+    "source": "Patch 4.4 modding notes, https://stellaris.paradoxwikis.com/Patch_4.4",
+    "matches": [
+      "create_random_fleet = { }"
+    ],
+    "ignores": [
+      "create_balanced_fleet = { }"
+    ]
+  },
+  {
+    "id": "branch-office-cost-defines",
+    "status": "confirmed",
+    "logged": null,
+    "folders": [
+      "common/defines/"
+    ],
+    "old": "\\bBRANCH_OFFICE_COST_INCREASE_(?:MIN_RANGE|SCALE)\\b",
+    "new": "BRANCH_OFFICE_INFLUENCE_COST_BASE, BRANCH_OFFICE_INFLUENCE_COST_INCREASE_SCALE and BRANCH_OFFICE_INFLUENCE_MAX_COST.",
+    "when": "Always. The formula changed too, so choose new values instead of copying the old ones.",
+    "evidence": "Not in vanilla files or the script documentation.",
+    "source": "Stellaris Dev Diary #424, 4.4 notes",
+    "matches": [
+      "BRANCH_OFFICE_COST_INCREASE_SCALE = 1"
+    ],
+    "ignores": [
+      "BRANCH_OFFICE_INFLUENCE_COST_INCREASE_SCALE = 1"
+    ]
+  },
+  {
+    "id": "civic-habitability-multiplier",
+    "status": "confirmed",
+    "logged": null,
+    "folders": [
+      "common/governments/civics/"
+    ],
+    "old": "\\bmultiply_by_habitability_effect_modifier\\b",
+    "new": "A triggered_pop_group_modifier on a pop category, with a script value.",
+    "when": "Always. Not tested.",
+    "evidence": "Not in vanilla files or the script documentation.",
+    "source": "Stellaris Dev Diary #434, 4.5 notes",
+    "matches": [
+      "multiply_by_habitability_effect_modifier = yes"
+    ],
+    "ignores": [
+      "triggered_pop_group_modifier = { }"
+    ]
+  },
+  {
+    "id": "mission-on-fail",
+    "status": "confirmed",
+    "logged": null,
+    "folders": [
+      "common/missions/"
+    ],
+    "old": "\\bon_fail = \\{",
+    "new": "Move the effects into on_cancel.",
+    "when": "Missions only; special projects, situations and others keep on_fail. on_cancel also runs when a mission is cancelled or times out, so merge the two blocks if the mission has both, and check that the effects fit every early end.",
+    "evidence": "No vanilla mission has on_fail. 99_README_MISSIONS.txt: on_cancel runs when the mission is ended early (cancelled/failed/timed out).",
+    "source": "Stellaris Dev Diary #424, 4.4 notes",
+    "matches": [
+      "\ton_fail = {\n\t\tadd_resource = { energy = -100 }\n\t}\n"
+    ],
+    "ignores": [
+      "\ton_cancel = {\n\t\tadd_resource = { energy = -100 }\n\t}\n"
+    ]
+  },
+  {
+    "id": "ai-amenity-defines",
+    "status": "confirmed",
+    "logged": null,
+    "folders": [
+      "common/defines/"
+    ],
+    "old": "\\bAI_PLANET_(?:LOWER|UPPER|STABILITY)_THRESHOLD_AMENITY_CONSTRUCTION\\b",
+    "new": "AI_PLANET_AMENITY_TARGET",
+    "when": "Always. One target replaces three thresholds, so choose a new value instead of copying an old one.",
+    "evidence": "Not in vanilla files or the script documentation. AI_PLANET_AMENITY_TARGET is in 00_defines.txt.",
+    "source": "Stellaris Dev Diary #429, 4.5 notes",
+    "matches": [
+      "AI_PLANET_LOWER_THRESHOLD_AMENITY_CONSTRUCTION = 5",
+      "AI_PLANET_UPPER_THRESHOLD_AMENITY_CONSTRUCTION = 5",
+      "AI_PLANET_STABILITY_THRESHOLD_AMENITY_CONSTRUCTION = 5"
+    ],
+    "ignores": [
+      "AI_PLANET_AMENITY_TARGET = 5"
+    ]
+  },
+  {
+    "id": "leader-strata-weights-define",
+    "status": "confirmed",
+    "logged": null,
+    "folders": [
+      "common/defines/"
+    ],
+    "old": "\\bLEADER_JOB_BACKGROUND_STRATA_WEIGHTS\\b",
+    "new": "leader_background_weight in each pop category (common/pop_categories).",
+    "when": "Always. It moves from one define to every category, so it cannot be renamed in place.",
+    "evidence": "Not in vanilla files or the script documentation. Vanilla pop categories have leader_background_weight.",
+    "source": "Stellaris Dev Diary #431, 4.5 notes; Stellaris Dev Diary #441, 4.6 notes",
+    "matches": [
+      "LEADER_JOB_BACKGROUND_STRATA_WEIGHTS = { 1 2 3 }"
+    ],
+    "ignores": [
+      "leader_background_weight = 2"
+    ]
+  },
+  {
+    "id": "resettle-planet-rule",
+    "status": "confirmed",
+    "logged": null,
+    "folders": [
+      "common/game_rules/"
+    ],
+    "old": "\\bcan_resettle_planet(?:_no_owner_check)?\\b",
+    "new": "can_resettle_colony",
+    "when": "Always. Start from the game's own version of the rule: its scopes changed in 4.4.",
+    "evidence": "Not in vanilla files or the script documentation. Vanilla defines can_resettle_colony.",
+    "source": "Stellaris Dev Diary #374, 4.0 notes",
+    "matches": [
+      "can_resettle_planet = {"
+    ],
+    "ignores": [
+      "can_resettle_colony = {"
+    ]
+  },
+  {
+    "id": "colonize-with-pop-rule",
+    "status": "confirmed",
+    "logged": null,
+    "folders": [
+      "common/game_rules/"
+    ],
+    "old": "\\bcan_colonize_with_pop\\b",
+    "new": "can_colonize_with_species",
+    "when": "Always.",
+    "evidence": "Not in vanilla files or the script documentation.",
+    "source": "Stellaris Dev Diary #374, 4.0 notes",
+    "matches": [
+      "can_colonize_with_pop = {"
+    ],
+    "ignores": [
+      "can_colonize_with_species = {"
+    ]
+  },
+  {
+    "id": "defense-armies-add",
+    "status": "confirmed",
+    "logged": null,
+    "folders": [
+      "common/",
+      "events/"
+    ],
+    "old": "\\bdefense_armies_add\\b",
+    "new": "planet_defense_armies_add",
+    "when": "Always.",
+    "evidence": "Not in vanilla files or the script documentation.",
+    "source": "4.0.7 to 4.0.9 patch notes",
+    "matches": [
+      "defense_armies_add = 2"
+    ],
+    "ignores": [
+      "planet_defense_armies_add = 2"
+    ]
+  },
+  {
+    "id": "add-trait-no-notify",
+    "status": "confirmed",
+    "logged": null,
+    "folders": [
+      "common/",
+      "events/"
+    ],
+    "old": "\\badd_trait_no_notify\\b",
+    "new": "add_trait = { trait = X show_message = no }",
+    "when": "Always.",
+    "evidence": "Not in vanilla files or the script documentation.",
+    "source": "4.0.15 patch notes",
+    "matches": [
+      "add_trait_no_notify = leader_trait_x"
+    ],
+    "ignores": [
+      "add_trait = { trait = leader_trait_x show_message = no }"
+    ]
+  },
+  {
+    "id": "district-max-modifier",
+    "status": "confirmed",
+    "logged": null,
+    "folders": [
+      "common/",
+      "events/"
+    ],
+    "old": "(?<![@\\w])district_\\w+_max(?= = )",
+    "new": "The same name with _add at the end.",
+    "when": "Always.",
+    "evidence": "Not in vanilla files or the script documentation.",
+    "source": "Stellaris Dev Diary #388, 4.0.22 notes",
+    "matches": [
+      "district_farming_max = 2"
+    ],
+    "ignores": [
+      "district_farming_max_add = 2",
+      "@district_farming_max = 2"
+    ]
+  },
+  {
+    "id": "is-fanatical",
+    "status": "confirmed",
+    "logged": null,
+    "folders": [
+      "common/",
+      "events/"
+    ],
+    "old": "\\bis_fanatical\\b",
+    "new": "is_fanatic",
+    "when": "Unless a mod in the playset defines the trigger itself, as Scripted Trigger Undercoat does.",
+    "evidence": "Not in vanilla files or the script documentation.",
+    "source": "Dev Diary #405, 4.2 notes",
+    "matches": [
+      "is_fanatical = yes"
+    ],
+    "ignores": [
+      "is_fanatic = yes"
+    ]
+  },
+  {
+    "id": "removed-defines",
+    "status": "confirmed",
+    "logged": null,
+    "folders": [
+      "common/defines/"
+    ],
+    "old": "\\b(?:MAX_PLANET_POPS|AI_RESETTLE_(?:FROM_LOW|TO_HIGH)_HABITABILITY_THRESHOLD|POP_CURRENT_FACTION_WEIGHT|JOIN_WAR_DESIRE_AGAINST_RIVALS)\\b",
+    "new": "Delete the line.",
+    "when": "Always. They have no direct replacement.",
+    "evidence": "Not in vanilla files or the script documentation.",
+    "source": "Stellaris Dev Diary #424, 4.4 notes; 4.5 open beta update 5; Stellaris Dev Diary #430, 4.5 notes; 4.0.7 patch notes",
+    "matches": [
+      "POP_CURRENT_FACTION_WEIGHT = 5"
+    ],
+    "ignores": [
+      "POP_FACTION_DESTRUCTION_DELAY = 5"
+    ]
+  },
+  {
+    "id": "situation-active-tooltip",
+    "status": "confirmed",
+    "logged": null,
+    "folders": [
+      "common/situations/"
+    ],
+    "old": "\\bactive_tooltip = ",
+    "new": "custom_tooltip or custom_tooltip_with_modifiers",
+    "when": "Always.",
+    "evidence": "Not in vanilla files or the script documentation.",
+    "source": "4.4.5 open beta notes",
+    "matches": [
+      "active_tooltip = x"
+    ],
+    "ignores": [
+      "custom_tooltip = x"
+    ]
+  },
+  {
+    "id": "military-station-rule",
+    "status": "confirmed",
+    "logged": null,
+    "folders": [
+      "common/game_rules/"
+    ],
+    "old": "\\bcan_build_military_station_around\\b",
+    "new": "Delete the rule.",
+    "when": "Always.",
+    "evidence": "Not in vanilla files or the script documentation.",
+    "source": "Stellaris Dev Diary #424, 4.4 notes",
+    "matches": [
+      "can_build_military_station_around = {"
+    ],
+    "ignores": [
+      "can_colonize_planet = {"
+    ]
+  },
+  {
+    "id": "separatism-trigger",
+    "status": "confirmed",
+    "logged": null,
+    "folders": [
+      "common/",
+      "events/"
+    ],
+    "old": "\\bbasic_eligibility_for_separatism_joining_trigger\\b",
+    "new": "separatism_joining_eligibility_trigger",
+    "when": "Always. It takes the rebelling species and the situation as parameters; copy a vanilla call.",
+    "evidence": "Not in vanilla files or the script documentation.",
+    "source": "Stellaris Dev Diary #434, 4.5.2 notes",
+    "matches": [
+      "basic_eligibility_for_separatism_joining_trigger = yes"
+    ],
+    "ignores": [
+      "separatism_joining_eligibility_trigger = { }"
+    ]
+  },
+  {
+    "id": "unemployment-political-power",
+    "status": "confirmed",
+    "logged": null,
+    "folders": [
+      "common/",
+      "events/"
+    ],
+    "old": "\\bpop_cat_(?:ruler|specialist|worker|civilian|complex_drone|simple_drone)_unemployment_political_power\\b",
+    "new": "Delete the line.",
+    "when": "Always. The slave, bio_trophy and cruise_passenger versions still exist.",
+    "evidence": "Not in vanilla files or the script documentation.",
+    "source": "Stellaris Dev Diary #424, 4.4 notes",
+    "matches": [
+      "pop_cat_worker_unemployment_political_power = 0.5"
+    ],
+    "ignores": [
+      "pop_cat_slave_unemployment_political_power = 0.5"
+    ]
+  },
+  {
+    "id": "fanatic-attraction-modifier",
+    "status": "confirmed",
+    "logged": null,
+    "folders": [
+      "common/",
+      "events/"
+    ],
+    "old": "\\bpop_ethic_fanatic_(?:militarist|pacifist|xenophobe|xenophile|egalitarian|authoritarian|materialist|spiritualist)_attraction_(?:add|mult)\\b",
+    "new": "Delete it, or use the modifier of the regular ethic.",
+    "when": "Always for vanilla ethics, which set use_for_pops = no when fanatic.",
+    "evidence": "Not in vanilla files or the script documentation.",
+    "source": "Stellaris Dev Diary #441, 4.6 notes",
+    "matches": [
+      "pop_ethic_fanatic_egalitarian_attraction_mult = 0.5"
+    ],
+    "ignores": [
+      "pop_ethic_egalitarian_attraction_mult = 0.5"
+    ]
+  },
+  {
+    "id": "building-base-cap-amount",
+    "status": "lead",
+    "logged": null,
+    "folders": [
+      "common/buildings/"
+    ],
+    "old": "\\bbase_cap_amount\\b",
+    "new": "planet_limit",
+    "when": "Optional until the game stops using it.",
+    "evidence": "The notes say replaced, but vanilla still uses it in five building files.",
+    "source": "4.0.11 patch notes",
+    "matches": [
+      "base_cap_amount = 1"
+    ],
+    "ignores": [
+      "planet_limit = 1"
+    ]
+  },
+  {
+    "id": "high-death-age-define",
+    "status": "lead",
+    "logged": false,
+    "folders": [
+      "common/defines/"
+    ],
+    "old": "\\bLEADER_LIFESPAN_HIGH_DEATH_CHANCE_AGE\\s*=\\s*\\d{2,}",
+    "new": "A multiplier of the lifespan. Vanilla uses 1.2.",
+    "when": "The value is still an age, such as 100.",
+    "evidence": "The name stayed and the unit changed from years to a multiplier.",
+    "source": "Stellaris Dev Diary #419, 4.3 notes",
+    "matches": [
+      "LEADER_LIFESPAN_HIGH_DEATH_CHANCE_AGE = 100"
+    ],
+    "ignores": [
+      "LEADER_LIFESPAN_HIGH_DEATH_CHANCE_AGE = 1.2"
+    ]
+  },
+  {
+    "id": "economic-plan-optional",
+    "status": "lead",
+    "logged": false,
+    "folders": [
+      "common/economic_plans/"
+    ],
+    "old": "\\boptional = yes",
+    "new": "optional = yes with scaling = yes, for a goal that must never block the plan.",
+    "when": "The subplan follows the 4.4 rules. In 4.5 a plain optional subplan blocks plan completion again.",
+    "evidence": "The meaning changed in 4.4 and was reversed in 4.5.",
+    "source": "Stellaris Dev Diary #432, 4.5 notes",
+    "matches": [
+      "optional = yes"
+    ],
+    "ignores": [
+      "scaling = yes"
+    ]
+  },
+  {
+    "id": "megastructure-country-modifier",
+    "status": "lead",
+    "logged": null,
+    "folders": [
+      "common/megastructures/"
+    ],
+    "old": "\\btriggered_country_modifier = \\{",
+    "new": "Rewrite its potential for megastructure scope: wrap country triggers in owner = { }.",
+    "when": "The script was written before 4.6 and its potential reads the owner directly.",
+    "evidence": "Evaluated with the megastructure as scope since 4.6, not its owner.",
+    "source": "Stellaris Dev Diary #441, 4.6 notes",
+    "matches": [
+      "triggered_country_modifier = {"
+    ],
+    "ignores": [
+      "country_modifier = {"
+    ]
+  },
+  {
+    "id": "waystation-type-flag",
+    "status": "confirmed",
+    "logged": null,
+    "folders": [
+      "common/starbase_types/"
+    ],
+    "old": "\\bis_waystation = ",
+    "new": "Move it to each starbase level (common/starbase_levels).",
+    "when": "Always.",
+    "evidence": "Vanilla sets it only in common/starbase_levels/05_waystation_levels.txt.",
+    "source": "Stellaris Dev Diary #441, 4.6 notes",
+    "matches": [
+      "is_waystation = yes"
+    ],
+    "ignores": [
+      "show_in_outliner = yes"
+    ]
+  },
+  {
+    "id": "set-leader-on-colony",
+    "status": "confirmed",
+    "logged": null,
+    "folders": [
+      "common/",
+      "events/"
+    ],
+    "old": "\\b(?i:colony|planet|capital_scope|(?:random|every|ordered)_owned_(?:planet|colony))\\?? = \\{(?:[^{}]|\\{(?:[^{}]|\\{[^{}]*\\})*\\}|\\b(?:limit|NOT|NOR|OR|AND|if|else|else_if|hidden_effect) = \\{)*?\\b(?P<at>set_leader) = ",
+    "new": "assign_leader = X, with the leader created in the owner's scope.",
+    "when": "The leader is meant for a planet or colony. Found through limit, if and the logic blocks; not through other nesting.",
+    "evidence": "effects.log: set_leader supports country, fleet and army; assign_leader also supports planet and colony. Vanilla never uses set_leader on a planet or colony.",
+    "source": "compat-ethics-and-civics-classic; Bug Fix: Ethics and Civics Classic (3791115659). Not launched.",
+    "matches": [
+      "Colony? = {\n\tcreate_leader = { class = commander }\n\tset_leader = last_created_leader\n}"
+    ],
+    "ignores": [
+      "colony = {\n\tassign_leader = last_created_leader\n}",
+      "planet = {\n\towner = { set_leader = last_created_leader }\n}"
+    ]
+  },
+  {
+    "id": "civic-has-trait",
+    "status": "confirmed",
+    "logged": true,
+    "folders": [
+      "common/governments/civics/"
+    ],
+    "old": "^\\t(?:potential|possible) = \\{(?:[^{}]|\\{(?:[^{}]|\\{[^{}]*\\})*\\})*?(?P<at>\\bhas_trait) = ",
+    "new": "traits = { value = X }. For an excluded trait: traits = { NOT = { value = X } }.",
+    "when": "Directly inside a civic's or origin's potential or possible. Not in playable, ai_playable or random_weight, which take triggers.",
+    "evidence": "Logged as \"Unexpected token: has_trait\" and the requirement is dropped. common/governments/99_README_GOVERNMENT.txt describes the list form; vanilla uses it with trait_aquatic.",
+    "source": "compat-viltrumite-trait, menu launch on 4.6.2. The replacement is not launched.",
+    "matches": [
+      "\tpotential = {\n\t\tethics = { NOT = { value = ethic_gestalt_consciousness } }\n\t\thas_trait = trait_x\n\t}",
+      "\tpossible = {\n\t\thas_trait = trait_x\n\t}"
+    ],
+    "ignores": [
+      "\tpossible = {\n\t\ttraits = { value = trait_x }\n\t}",
+      "\tplayable = {\n\t\thas_trait = trait_x\n\t}",
+      "\tpossible = {\n\t\ttraits = { value = trait_x }\n\t}\n\tplayable = {\n\t\thas_trait = trait_x\n\t}"
+    ]
+  },
+  {
+    "id": "menace-perk-portrait",
+    "status": "confirmed",
+    "logged": true,
+    "folders": [
+      "common/menace_perks/"
+    ],
+    "old": "^\\w+ = \\{(?:[^{}]|\\{(?:[^{}]|\\{[^{}]*\\})*\\})*?(?P<at>\\bportrait) = ",
+    "new": "swappable_data = { default = { portrait = \"GFX_x\" } }",
+    "when": "Directly inside a menace perk.",
+    "evidence": "Logged as \"Unexpected token: portrait\" and the icon is dropped. The header of common/menace_perks/00_menace_perks.txt describes the new form; every vanilla perk uses it.",
+    "source": "compat-eater-of-worlds-unending-hunger, menu launch on 4.6.2; ! Reworked Advanced Ascension (1199002146) logs the same. The replacement is not launched.",
+    "matches": [
+      "menp_x = {\n\tportrait = \"GFX_x\"\n}",
+      "menp_x = {\n\tmodifier = { a = 1 }\n\tportrait = \"GFX_x\"\n}"
+    ],
+    "ignores": [
+      "menp_x = {\n\tswappable_data = {\n\t\tdefault = {\n\t\t\tportrait = \"GFX_x\"\n\t\t}\n\t}\n}",
+      "menp_x = {\n\tswappable_data = {\n\t\tdefault = { portrait = \"GFX_x\" }\n\t\tswap_type = {\n\t\t\ttrigger = { a = { b = yes } }\n\t\t\tportrait = \"GFX_y\"\n\t\t}\n\t}\n}"
+    ]
+  },
+  {
+    "id": "planet-only-on-colony",
+    "status": "confirmed",
+    "logged": true,
+    "folders": [
+      "common/",
+      "events/"
+    ],
+    "old": "\\b(?i:colony|(?:any|count|random|every|ordered)_(?:owned|controlled)_(?:planet|colony))\\?? = \\{(?:[^{}]|\\{(?:[^{}]|\\{(?:[^{}]|\\{[^{}]*\\})*\\})*\\}|\\b(?:limit|NOT|NOR|OR|AND|if|else|else_if|while|hidden_effect) = \\{)*?\\b(?P<at>remove_random_building = |exists = army_leader\\b)",
+    "new": "planet = { remove_random_building = yes }; exists = planet.army_leader",
+    "when": "The scope is a colony. Found through limit, if, while and the logic blocks; not through other nesting.",
+    "evidence": "Logged as \"Wrong scope for effect 'remove_random_building'\" and \"Invalid scope for event target 'army_leader'\". effects.log and scopes.log give planet as the only supported scope. Hydra's More Civics (3248725702) already goes through planet for remove_random_building.",
+    "source": "compat-ultimate-automation. The replacement is not launched.",
+    "matches": [
+      "every_owned_colony = {\n\tlimit = { NOT = { has_carrier_flag = x } }\n\twhile = {\n\t\tlimit = { num_buildings = { type = any value > 1 } }\n\t\tremove_random_building = yes\n\t}\n}",
+      "any_owned_colony = {\n\tNOT = {\n\t\texists = army_leader\n\t}\n}"
+    ],
+    "ignores": [
+      "every_owned_colony = {\n\tplanet = { remove_random_building = yes }\n}",
+      "any_owned_colony = {\n\tNOT = { exists = planet.army_leader }\n}"
+    ]
+  },
+  {
+    "id": "construction-blocks-others",
+    "status": "confirmed",
+    "logged": true,
+    "folders": [
+      "common/megastructures/"
+    ],
+    "old": "\\bconstruction_blocks_others = (?:yes|no)\\b",
+    "new": "construction_blocks_and_blocked_by = none | self_type | multi_stage_type",
+    "when": "Decide per megastructure: none neither blocks nor is blocked, self_type does both for its own type, multi_stage_type (the default) for multi-stage constructions. The vanilla gateways use self_type.",
+    "evidence": "Logged as \"Unexpected token: construction_blocks_others\". Gone from vanilla; common/megastructures/99_README_MEGASTRUCTURES.txt documents the new key and its values.",
+    "source": "compat-acquisition-of-technology. The replacement is not launched.",
+    "matches": [
+      "\tconstruction_blocks_others = no"
+    ],
+    "ignores": [
+      "\tconstruction_blocks_and_blocked_by = none"
+    ]
+  },
+  {
+    "id": "pop-growth-speed",
+    "status": "confirmed",
+    "logged": true,
+    "folders": [
+      "common/",
+      "events/"
+    ],
+    "old": "\\bpop_growth_speed = ",
+    "new": "logistic_growth_mult",
+    "when": "Always. The game shows logistic_growth_mult as \"Pop Growth Speed\", and vanilla uses it widely.",
+    "evidence": "Logged as \"Invalid modifier pop_growth_speed\". Not in modifiers.log or in vanilla script.",
+    "source": "compat-merged-leader-levels. The replacement is not launched.",
+    "matches": [
+      "pop_growth_speed = 0.1"
+    ],
+    "ignores": [
+      "logistic_growth_mult = 0.1"
+    ]
+  },
+  {
+    "id": "pop-growth-from-immigration",
+    "status": "confirmed",
+    "logged": true,
+    "folders": [
+      "common/",
+      "events/"
+    ],
+    "old": "\\bpop_growth_from_immigration = ",
+    "new": "bonus_pop_growth_mult",
+    "when": "The closest one left, not the same effect. Check the size of the value.",
+    "evidence": "Logged as \"Invalid modifier pop_growth_from_immigration\". Not in modifiers.log or in vanilla script. Merged Leader Levels' own newer tooltips and its Bug Fix mod (3791117033) use bonus_pop_growth_mult.",
+    "source": "compat-merged-leader-levels. The replacement is not launched.",
+    "matches": [
+      "pop_growth_from_immigration = 0.3"
+    ],
+    "ignores": [
+      "bonus_pop_growth_mult = 0.15"
+    ]
+  },
+  {
+    "id": "colony-start-num-pops",
+    "status": "confirmed",
+    "logged": true,
+    "folders": [
+      "common/",
+      "events/"
+    ],
+    "old": "\\bcolony_start_num_pops_add = ",
+    "new": "Delete it; no replacement found.",
+    "when": "Always. Give another bonus if the mod promises one: Merged Leader Levels names planet_resettlement_unemployed_mult in its tooltip.",
+    "evidence": "Logged as \"Invalid modifier colony_start_num_pops_add\". Not in modifiers.log or in vanilla script. Vanilla only names it in a comment.",
+    "source": "compat-merged-leader-levels. The replacement is not launched.",
+    "matches": [
+      "colony_start_num_pops_add = 1"
+    ],
+    "ignores": [
+      "planet_resettlement_unemployed_mult = 0.1"
+    ]
+  },
+  {
+    "id": "leader-class-modifiers",
+    "status": "confirmed",
+    "logged": true,
+    "folders": [
+      "common/",
+      "events/"
+    ],
+    "old": "\\bleader_(?:admirals|generals|governors)_\\w+ = ",
+    "new": "leader_commanders_X for admirals and generals, leader_officials_X for governors",
+    "when": "Always. Merge the admirals and generals lines into one.",
+    "evidence": "Logged as \"Invalid modifier leader_admirals_minor_artifacts_produces_add\". Not in modifiers.log or in vanilla script. modifiers.log has the commanders and officials versions.",
+    "source": "compat-merged-leader-levels. The replacement is not launched.",
+    "matches": [
+      "leader_admirals_minor_artifacts_produces_add = 0.005"
+    ],
+    "ignores": [
+      "leader_commanders_minor_artifacts_produces_add = 0.005"
+    ]
+  },
+  {
+    "id": "old-leader-class",
+    "status": "lead",
+    "logged": null,
+    "folders": [
+      "common/",
+      "events/"
+    ],
+    "old": "\\b(?:class|leader_class|CLASS) = (?:\\{[^{}]*?)?\\b(?P<at>admiral|general|governor)\\b",
+    "new": "commander for admiral and general, official for governor",
+    "when": "Check each one. Vanilla still has class = admiral in common/scripted_effects/grand_archive_effects.txt and class = governor in events/shroud_forged_events.txt, so the old names may still work. CLASS is a parameter that mods pass to their own create_leader effects.",
+    "evidence": "Everywhere else vanilla uses only commander, scientist and official. Whether the game still accepts the old names is not verified.",
+    "source": "compat-merged-leader-levels. The replacement is not launched.",
+    "matches": [
+      "create_leader = {\n\tclass = admiral\n}",
+      "leader_class = { scientist governor }"
+    ],
+    "ignores": [
+      "leader_class = { commander official }"
+    ]
+  },
+  {
+    "id": "gestalt-scientist-node",
+    "status": "confirmed",
+    "logged": true,
+    "folders": [
+      "common/",
+      "events/"
+    ],
+    "old": "\\bcouncilor_gestalt_scientist\\b",
+    "new": "councilor_gestalt_cognitive",
+    "when": "Always.",
+    "evidence": "Logged as \"Failed to deferred read key reference councilor_gestalt_scientist\". Not in vanilla; councilor_gestalt_cognitive is.",
+    "source": "compat-merged-leader-levels. The replacement is not launched.",
+    "matches": [
+      "is_councilor_type = councilor_gestalt_scientist"
+    ],
+    "ignores": [
+      "is_councilor_type = councilor_gestalt_cognitive"
+    ]
+  },
+  {
+    "id": "removed-leader-trait-levels",
+    "status": "confirmed",
+    "logged": true,
+    "folders": [
+      "common/",
+      "events/"
+    ],
+    "old": "\\badd_trait = (?:\\{[^{}]*?\\btrait = )?(?P<at>leader_trait_(?:(?:inspiring|expeditionist)(?:_[23])?|(?:trickster|retired_fleet_officer|shipwright|eager|engineer|butcher|cautious|skirmisher|environmental_engineer|restrained)_[23]|(?:artillery_specialization|commanding_presence|tuner|overseer)_3))\\b",
+    "new": "The highest level left: the base trait, or _2 for artillery_specialization, commanding_presence, tuner, overseer. Inspiring and Expeditionist are gone; pick a substitute, such as leader_trait_iron_will and leader_trait_cartographer_2.",
+    "when": "Unless an enabled mod defines the trait. Check leader_class of the replacement: overseer, for example, is for officials only. A has_trait check of a missing level does no harm.",
+    "evidence": "Logged as \"Failed to find trait ... for add_trait\". Not in vanilla common/traits. The list holds only the traits seen so far.",
+    "source": "compat-merged-leader-levels. The replacement is not launched.",
+    "matches": [
+      "add_trait = {\n\ttrait = leader_trait_trickster_2\n\tshow_message = no\n}",
+      "add_trait = leader_trait_inspiring"
+    ],
+    "ignores": [
+      "add_trait = { trait = leader_trait_overseer_2 show_message = no }",
+      "has_trait = leader_trait_trickster_2"
+    ]
+  },
+  {
+    "id": "old-diplomacy-economy-copy",
+    "status": "lead",
+    "logged": false,
+    "folders": [
+      "common/diplomacy_economy/"
+    ],
+    "old": "^per_relation = \\{",
+    "without": "\\bwaystation_pact\\b",
+    "new": "Rebuild the file from the current vanilla 00_diplomacy_economy.txt and put the mod's own entries back.",
+    "when": "The file is a copy of vanilla's. A lower mod also replaces the changes of the mods above it, such as Ethics and Civics Classic (1100284147), so merge those in.",
+    "evidence": "Vanilla has waystation_pact in per_relation. An old copy makes wayline pacts free for every empire. Whether the game merges or replaces two per_relation blocks is not verified.",
+    "source": "compat-merged-leader-levels. The replacement is not launched.",
+    "matches": [
+      "per_relation = {\n\trivalry = { a = b }\n}"
+    ],
+    "ignores": [
+      "per_relation = {\n\twaystation_pact = { a = b }\n}"
+    ]
+  },
+  {
+    "id": "pop-group-transfer-ethic",
+    "status": "confirmed",
+    "logged": true,
+    "folders": [
+      "common/",
+      "events/"
+    ],
+    "old": "\\bpop_group_transfer_ethic\\b",
+    "new": "pop_group_add_ethic_effect, a scripted effect of the game with the same parameters. PERCENTAGE runs from 0 to 1, so 1% is 0.01.",
+    "when": "Always.",
+    "evidence": "Logged as \"Invalid scripted effect: pop_group_transfer_ethic\". Not in vanilla files.",
+    "source": "compat-psionic-species-expansion; the old name was logged in the one-year run of 2026-12-25. The replacement is not launched.",
+    "matches": [
+      "pop_group_transfer_ethic = {\n\tETHOS = ethic_pacifist"
+    ],
+    "ignores": [
+      "pop_group_add_ethic_effect = {\n\tETHOS = ethic_pacifist"
+    ]
+  },
+  {
+    "id": "self-firing-colony-event",
+    "status": "confirmed",
+    "logged": true,
+    "folders": [
+      "events/"
+    ],
+    "old": "^colony_event = \\{",
+    "without": "\\bis_triggered_only = yes\\b",
+    "new": "carrier_event. Use the carrier versions of the flags it sets or checks, such as has_carrier_flag.",
+    "when": "The event fires by itself. An event that on_capital_changed fires needs the same change, but the pattern does not find it: check those by hand.",
+    "evidence": "Self-firing events and on_capital_changed pass a planet; colony_event supports colony scope only, carrier_event planet, ship and colony (effects.log). One such event logged an error per planet per day. Vanilla has 28 self-firing carrier_event and no self-firing colony_event.",
+    "source": "compat-psionic-species-expansion (pse.114) and compat-hydra-s-more-civics; the errors come from the one-year run of 2026-12-25. The replacements are not launched.",
+    "matches": [
+      "colony_event = {\n\tid = a.1\n\tmean_time_to_happen = { months = 1 }\n}"
+    ],
+    "ignores": [
+      "colony_event = {\n\tid = a.1\n\tis_triggered_only = yes\n}",
+      "carrier_event = {\n\tid = a.1\n}"
+    ]
+  },
+  {
+    "id": "inline-script-formula-variable",
+    "status": "confirmed",
+    "logged": true,
+    "folders": [
+      "common/inline_scripts/"
+    ],
+    "old": "^[ \\t]*@\\w+\\s*=\\s*@\\\\?\\[[^\\]]*\\](?=\\s*(?!\"\")\\S)",
+    "new": "Put a line with only \"\" after the definition.",
+    "when": "A variable defined by a formula in an inline script, with anything after it. A plain number (@x = 5) is not affected.",
+    "evidence": "The game drops the first token after the definition, so `category = research` becomes `= research`. No inline script of the game defines a variable by a formula.",
+    "source": "The game's log and a workaround in Acquisition of Technology (2178603631). compat-acquisition-of-technology logged no such error in the menu launch of 2026-12-25.",
+    "matches": [
+      "@x = @[ $A$ * 2 ]\ncategory = research",
+      "\t@x = @\\[ a + b ]\n\n\t@y = 2"
+    ],
+    "ignores": [
+      "@x = @[ $A$ * 2 ]\n\"\"\ncategory = research",
+      "@x = 5\ncategory = research",
+      "@x = @[ a + b ]\n",
+      "cost = @[ a + b ]\ncategory = research"
+    ]
+  }
+]
