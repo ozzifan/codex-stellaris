@@ -223,15 +223,6 @@ def set_frozen_mods_location(
             "notice": updated_notice,
         }
     finally:
-        _set_progress(
-            active=False,
-            slug=None,
-            done_mods=0,
-            total_mods=0,
-            done_bytes=0,
-            total_bytes=0,
-            current_mod=None,
-        )
         _frozen_op_lock.release()
 
 
@@ -299,15 +290,6 @@ def delete_frozen_mod_version(
             ) from exc
         return {"deleted": f"{store_key}/{digest}"}
     finally:
-        _set_progress(
-            active=False,
-            slug=None,
-            done_mods=0,
-            total_mods=0,
-            done_bytes=0,
-            total_bytes=0,
-            current_mod=None,
-        )
         _frozen_op_lock.release()
 
 

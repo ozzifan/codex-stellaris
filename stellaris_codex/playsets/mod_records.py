@@ -980,6 +980,10 @@ class ModRecordStore:
         clean_mod = mod_id.strip()
         if not clean_mod or clean_mod == "vanilla":
             raise ValueError(f"Invalid mod_id: {mod_id!r}")
+        if upstream_updated is not None and not _is_exact_int(upstream_updated):
+            raise ValueError(
+                f"Invalid upstream_updated: {upstream_updated!r} (expected int or None)."
+            )
         clean_uw = upstream_workshop_id.strip() if isinstance(upstream_workshop_id, str) and upstream_workshop_id.strip() else None
         clean_ur = upstream_registry_id.strip() if isinstance(upstream_registry_id, str) and upstream_registry_id.strip() else None
         clean_fa = forked_at.strip() if isinstance(forked_at, str) and forked_at.strip() else None

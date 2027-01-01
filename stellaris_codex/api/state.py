@@ -41,6 +41,7 @@ from stellaris_codex.index.cache import (
 from stellaris_codex.index.resolver import VfsLayerInput, WorldIndex, resolve_world_index
 from stellaris_codex.index.vfs import DigestCache
 from stellaris_codex.model.types import GameVersionInfo, ModDescriptor, Playset, StellarisPaths
+from stellaris_codex.mod_fork import sweep_stale_fork_partials
 from stellaris_codex.patch.staleness import (
     auto_disable_patches_with_missing_sources,
     reconcile_missing_dep_overrides,
@@ -197,6 +198,8 @@ class CodexState:
                     tmp_file.unlink(missing_ok=True)
                 except OSError:
                     pass
+        if self.paths.user_dir is not None:
+            sweep_stale_fork_partials(self.paths.user_dir / "mod")
         if not self.cache_dir.is_dir():
             return
         for tmp_file in self.cache_dir.glob("*.tmp"):
