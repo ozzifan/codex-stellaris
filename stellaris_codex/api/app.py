@@ -101,7 +101,7 @@ def create_app(
                 or path == "/api/backups"
                 or path.startswith("/api/backups/")
                 # Frozen mod management endpoints do not take state._lock.
-                or (request.method == "GET" and path == "/api/frozen-mods")
+                or (request.method == "GET" and path in ("/api/frozen-mods", "/api/frozen-mods/progress"))
                 or (request.method == "PUT" and path == "/api/frozen-mods/location")
                 or (request.method == "POST" and path == "/api/frozen-mods/open")
                 or (request.method == "DELETE" and path.startswith("/api/frozen-mods/"))

@@ -38,6 +38,7 @@ class ImportCollectionRequest(BaseModel):
 
 class LaunchRequest(BaseModel):
     mode: str = "steam"
+    force: bool = False
 
 
 class OpenSteamWorkshopRequest(BaseModel):

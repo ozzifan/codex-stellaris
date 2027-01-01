@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from stellaris_codex.model.types import ModDescriptor, PlaysetItem
+from stellaris_codex.model.types import ModDescriptor, Playset, PlaysetItem
 from stellaris_codex.playsets import mod_records as mr
 from stellaris_codex.playsets.mod_records import (
     DEFAULT_PERMISSION_BACKOFF,
@@ -23,6 +23,7 @@ from stellaris_codex.playsets.mod_records import (
     ModRecordsSchemaError,
     ModRecordStore,
     ModRecordsUnavailableError,
+    active_fork_upstream_map,
     build_link_reachability,
     calculate_link_enforcement,
     enforce_links,
@@ -705,3 +706,89 @@ def test_add_link_truncates_quote_and_clears_dismissed_lifecycle(tmp_path: Path)
     assert "mod/a.mod" not in loaded_after.records
     disk = json.loads((tmp_path / MOD_RECORDS_FILENAME).read_text(encoding="utf-8"))
     assert disk["mods"] == {}
+
+
+def test_upstream_fields_round_trip_and_omit_none(tmp_path: Path) -> None:
+    store = ModRecordStore(tmp_path)
+    store.upsert_fork_record(
+        "mod/fork_a.mod",
+        upstream_workshop_id="123456",
+        upstream_registry_id="mod/ugc_123456.mod",
+        upstream_updated=1700000000,
+        forked_at="2027-01-01T12:00:00Z",
+    )
+    loaded = store.load()
+    rec = loaded.records["mod/fork_a.mod"]
+    assert rec.upstream_workshop_id == "123456"
+    assert rec.upstream_registry_id == "mod/ugc_123456.mod"
+    assert rec.upstream_updated == 1700000000
+    assert rec.forked_at == "2027-01-01T12:00:00Z"
+
+    # Normal record without upstream fields omits None keys on disk
+    store.set_notes("mod/plain.mod", "hello")
+    raw = json.loads((tmp_path / MOD_RECORDS_FILENAME).read_text(encoding="utf-8"))
+    plain_raw = raw["mods"]["mod/plain.mod"]
+    assert "upstream_workshop_id" not in plain_raw
+    assert "upstream_registry_id" not in plain_raw
+    assert "upstream_updated" not in plain_raw
+    assert "forked_at" not in plain_raw
+
+
+def test_upstream_fields_survive_pruning_paths(tmp_path: Path) -> None:
+    store = ModRecordStore(tmp_path)
+    store.upsert_fork_record(
+        "mod/fork_a.mod",
+        upstream_workshop_id="123456",
+        upstream_registry_id="mod/ugc_123456.mod",
+        upstream_updated=1700000000,
+        forked_at="2027-01-01T12:00:00Z",
+    )
+
+    # remove_link with no remaining notes/links/dismissed keeps upstream record
+    store.add_link("mod/fork_a.mod", "mod/base.mod")
+    removed, after_rm = store.remove_link("mod/fork_a.mod", "mod/base.mod")
+    assert removed is True
+    assert "mod/fork_a.mod" in after_rm.records
+    assert after_rm.records["mod/fork_a.mod"].upstream_workshop_id == "123456"
+
+    # set_notes("") keeps upstream record
+    store.set_notes("mod/fork_a.mod", "temp note")
+    after_notes = store.set_notes("mod/fork_a.mod", "")
+    assert "mod/fork_a.mod" in after_notes.records
+    assert after_notes.records["mod/fork_a.mod"].upstream_registry_id == "mod/ugc_123456.mod"
+
+    # delete_mod_and_inbound_links removing fork's only inbound link keeps fork's upstream record
+    store.add_link("mod/fork_a.mod", "mod/deleted.mod")
+    deleted, after_del = store.delete_mod_and_inbound_links("mod/deleted.mod")
+    assert deleted is True
+    assert "mod/fork_a.mod" in after_del.records
+    assert after_del.records["mod/fork_a.mod"].forked_at == "2027-01-01T12:00:00Z"
+
+
+def test_active_fork_upstream_map_disabled_and_last_in_load_order() -> None:
+    records = {
+        "mod/fork_disabled.mod": mr.ModRecordData(upstream_registry_id="mod/ugc_1.mod"),
+        "mod/fork_first.mod": mr.ModRecordData(upstream_registry_id="mod/ugc_2.mod"),
+        "mod/fork_second.mod": mr.ModRecordData(upstream_registry_id="mod/ugc_2.mod"),
+        "mod/fork_other.mod": mr.ModRecordData(upstream_registry_id="mod/ugc_3.mod"),
+    }
+    assert active_fork_upstream_map(None, records) == {}
+
+    ps = Playset(
+        name="Test",
+        slug="test",
+        source="user",
+        updated_at="2027-01-01T00:00:00Z",
+        items=[
+            _mod("mod/fork_disabled.mod", enabled=False),
+            _mod("mod/fork_first.mod", enabled=True),
+            _sep("Divider"),
+            _mod("mod/fork_second.mod", enabled=True),
+            _mod("mod/fork_other.mod", enabled=True),
+            _mod("mod/plain.mod", enabled=True),
+        ],
+    )
+    assert active_fork_upstream_map(ps, records) == {
+        "mod/ugc_2.mod": "mod/fork_second.mod",
+        "mod/ugc_3.mod": "mod/fork_other.mod",
+    }

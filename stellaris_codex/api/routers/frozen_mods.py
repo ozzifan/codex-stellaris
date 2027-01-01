@@ -43,6 +43,28 @@ from stellaris_codex.playsets.store import _finalized_mod_signature
 router = APIRouter()
 
 _frozen_op_lock = threading.Lock()
+_progress_lock = threading.Lock()
+_finalize_progress: dict[str, Any] = {
+    "active": False,
+    "slug": None,
+    "done_mods": 0,
+    "total_mods": 0,
+    "done_bytes": 0,
+    "total_bytes": 0,
+    "current_mod": None,
+}
+
+
+def _set_progress(**updates: Any) -> None:
+    with _progress_lock:
+        _finalize_progress.update(updates)
+
+
+def _add_progress_bytes(delta: int, current_mod: str | None = None) -> None:
+    with _progress_lock:
+        _finalize_progress["done_bytes"] += delta
+        if current_mod is not None:
+            _finalize_progress["current_mod"] = current_mod
 
 
 def _require_writable(state: CodexState) -> None:
@@ -141,6 +163,12 @@ def get_frozen_mods(state: CodexState = Depends(get_codex_state)) -> dict[str, A
     }
 
 
+@router.get("/api/frozen-mods/progress")
+def get_frozen_mods_progress() -> dict[str, Any]:
+    with _progress_lock:
+        return dict(_finalize_progress)
+
+
 @router.put("/api/frozen-mods/location")
 def set_frozen_mods_location(
     req: FrozenModsLocationRequest,
@@ -195,6 +223,15 @@ def set_frozen_mods_location(
             "notice": updated_notice,
         }
     finally:
+        _set_progress(
+            active=False,
+            slug=None,
+            done_mods=0,
+            total_mods=0,
+            done_bytes=0,
+            total_bytes=0,
+            current_mod=None,
+        )
         _frozen_op_lock.release()
 
 
@@ -262,6 +299,15 @@ def delete_frozen_mod_version(
             ) from exc
         return {"deleted": f"{store_key}/{digest}"}
     finally:
+        _set_progress(
+            active=False,
+            slug=None,
+            done_mods=0,
+            total_mods=0,
+            done_bytes=0,
+            total_bytes=0,
+            current_mod=None,
+        )
         _frozen_op_lock.release()
 
 
@@ -401,6 +447,15 @@ def finalize_playset(
             detail="Another frozen mod operation is currently in progress. Please try again.",
         )
     try:
+        _set_progress(
+            active=True,
+            slug=valid,
+            done_mods=0,
+            total_mods=len(to_freeze),
+            done_bytes=0,
+            total_bytes=estimated_bytes,
+            current_mod=None,
+        )
         new_pins: dict[str, str] = {}
         reused_count = 0
         frozen_count = 0
@@ -408,6 +463,7 @@ def finalize_playset(
         copied_files = 0
 
         for reg_id, kind, store_key, desc, source_path in to_freeze:
+            _set_progress(current_mod=desc.name)
             try:
                 result = freeze_version(
                     source_path,
@@ -416,6 +472,7 @@ def finalize_playset(
                     base_descriptor=desc,
                     store_root=store_root,
                     user_dir=user_dir,
+                    on_progress=lambda delta, _rel: _add_progress_bytes(delta),
                 )
             except FrozenModChangedError as exc:
                 raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -434,6 +491,8 @@ def finalize_playset(
                 frozen_count += 1
             hardlinked_files += result.hardlinked_files
             copied_files += result.copied_files
+            with _progress_lock:
+                _finalize_progress["done_mods"] += 1
 
         with state._lock:
             try:
@@ -485,6 +544,15 @@ def finalize_playset(
             "copied_files": copied_files,
         }
     finally:
+        _set_progress(
+            active=False,
+            slug=None,
+            done_mods=0,
+            total_mods=0,
+            done_bytes=0,
+            total_bytes=0,
+            current_mod=None,
+        )
         _frozen_op_lock.release()
 
 

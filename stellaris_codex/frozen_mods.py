@@ -18,7 +18,7 @@ import shutil
 import sys
 import time
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -605,15 +605,21 @@ def _stat_signature(source_files: list[tuple[str, Path]]) -> dict[str, tuple[int
     return sig
 
 
-def _sha256_file_lp(path: Path) -> str:
+def _sha256_file_lp(
+    path: Path, *, on_chunk: Callable[[int], None] | None = None
+) -> str:
     h = hashlib.sha256()
     with open(_long_path(path), "rb") as fh:
         for chunk in iter(lambda: fh.read(_COPY_CHUNK_SIZE), b""):
             h.update(chunk)
+            if on_chunk is not None:
+                on_chunk(len(chunk))
     return h.hexdigest()
 
 
-def _copy_and_hash_lp(src: Path, dst: Path) -> tuple[int, str]:
+def _copy_and_hash_lp(
+    src: Path, dst: Path, *, on_chunk: Callable[[int], None] | None = None
+) -> tuple[int, str]:
     """Stream-copy ``src`` to ``dst`` while computing its SHA-256 digest in a single pass."""
     src_lp = _long_path(src)
     dst_lp = _long_path(dst)
@@ -625,6 +631,8 @@ def _copy_and_hash_lp(src: Path, dst: Path) -> tuple[int, str]:
             wfh.write(chunk)
             h.update(chunk)
             size += len(chunk)
+            if on_chunk is not None:
+                on_chunk(len(chunk))
     try:
         shutil.copystat(src_lp, dst_lp)
     except OSError:
@@ -679,6 +687,7 @@ def freeze_version(
     store_root: Path,
     user_dir: Path | None = None,
     known_digest: str | None = None,
+    on_progress: Callable[[int, str], None] | None = None,
 ) -> FreezeResult:
     """Create (or reuse) an immutable frozen snapshot of ``source_path``."""
     actual_kind, _ = validate_store_key(store_key)
@@ -733,6 +742,9 @@ def freeze_version(
             dst_file = partial_content.joinpath(*rel.split("/"))
             os.makedirs(_long_path(dst_file.parent), exist_ok=True)
             src_size, _src_mtime = pre_sig[rel]
+            chunk_cb = (
+                (lambda n, r=rel: on_progress(n, r)) if on_progress is not None else None
+            )
             linked = False
             prev = existing_files.get(rel)
             if (
@@ -742,7 +754,11 @@ def freeze_version(
             ):
                 candidate_existing = existing_content_dir.joinpath(*rel.split("/"))
                 if _is_file_lp(candidate_existing):
-                    src_sha = _sha256_file_lp(src_file)
+                    src_sha = (
+                        _sha256_file_lp(src_file, on_chunk=chunk_cb)
+                        if chunk_cb is not None
+                        else _sha256_file_lp(src_file)
+                    )
                     if src_sha == prev[1]:
                         try:
                             os.link(_long_path(candidate_existing), _long_path(dst_file))
@@ -764,7 +780,11 @@ def freeze_version(
                         total_bytes += src_size
                         linked = True
             if not linked:
-                copied_size, copied_sha = _copy_and_hash_lp(src_file, dst_file)
+                copied_size, copied_sha = (
+                    _copy_and_hash_lp(src_file, dst_file, on_chunk=chunk_cb)
+                    if chunk_cb is not None
+                    else _copy_and_hash_lp(src_file, dst_file)
+                )
                 copied_files += 1
                 files_manifest[rel] = [copied_size, copied_sha]
                 total_bytes += copied_size

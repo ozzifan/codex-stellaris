@@ -687,3 +687,67 @@ def test_long_path_helper_and_deep_copy(tmp_path: Path) -> None:
     else:
         p = tmp_path / "foo"
         assert frozen_mods._long_path(p) == str(p)
+
+
+def test_freeze_version_on_progress_reports_chunks_for_loose_and_archive(tmp_path: Path) -> None:
+    store = tmp_path / "frozen"
+    big_payload = b"x" * (frozen_mods._COPY_CHUNK_SIZE + 12345)
+
+    # Loose mod (>1 MiB so multiple chunks are emitted)
+    loose_src = _write_loose_mod(
+        tmp_path / "ws" / "55555",
+        {"common/big.txt": big_payload, "common/small.txt": b"tiny"},
+    )
+    desc_loose = _make_descriptor("mod/ugc_55555.mod", "Big Loose", remote_file_id="55555", path=loose_src)
+    loose_events: list[tuple[int, str]] = []
+    res_loose = frozen_mods.freeze_version(
+        loose_src,
+        kind="workshop",
+        store_key="55555",
+        base_descriptor=desc_loose,
+        store_root=store,
+        on_progress=lambda delta, rel: loose_events.append((delta, rel)),
+    )
+    assert res_loose.copied_files == 2
+    assert len(loose_events) >= 3
+    assert sum(d for d, _ in loose_events) == len(big_payload) + len(b"tiny")
+    assert [d for d, r in loose_events if r == "common/big.txt"] == [
+        frozen_mods._COPY_CHUNK_SIZE,
+        12345,
+    ]
+    assert [d for d, r in loose_events if r == "common/small.txt"] == [len(b"tiny")]
+
+    # Hardlink / hash path also emits chunk progress when a previous version exists with same size
+    loose_events_v2: list[tuple[int, str]] = []
+    res_loose_v2 = frozen_mods.freeze_version(
+        loose_src,
+        kind="workshop",
+        store_key="55555",
+        base_descriptor=desc_loose,
+        store_root=store,
+        on_progress=lambda delta, rel: loose_events_v2.append((delta, rel)),
+    )
+    assert res_loose_v2.reused is True
+    assert sum(d for d, _ in loose_events_v2) == len(big_payload) + len(b"tiny")
+
+    # Single-file archive mod (>1 MiB)
+    zip_src = tmp_path / "ws" / "66666" / "mod.zip"
+    zip_src.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(zip_src, "w", compression=zipfile.ZIP_STORED) as zf:
+        zf.writestr("common/blob.bin", big_payload)
+    archive_size = zip_src.stat().st_size
+    assert archive_size > frozen_mods._COPY_CHUNK_SIZE
+    desc_zip = _make_descriptor("mod/ugc_66666.mod", "Big Zip", remote_file_id="66666", archive=zip_src)
+    zip_events: list[tuple[int, str]] = []
+    res_zip = frozen_mods.freeze_version(
+        zip_src,
+        kind="workshop",
+        store_key="66666",
+        base_descriptor=desc_zip,
+        store_root=store,
+        on_progress=lambda delta, rel: zip_events.append((delta, rel)),
+    )
+    assert res_zip.copied_files == 1
+    assert len(zip_events) >= 2
+    assert sum(d for d, _ in zip_events) == archive_size
+    assert all(r == "mod.zip" for _, r in zip_events)

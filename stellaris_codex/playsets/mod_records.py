@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, BinaryIO, Literal
 
-from stellaris_codex.model.types import ModDescriptor, PlaysetItem
+from stellaris_codex.model.types import ModDescriptor, Playset, PlaysetItem
 from stellaris_codex.utils import atomic_write_json
 
 if os.name == "nt":
@@ -69,6 +69,43 @@ class ModRecordData:
     load_after: list[LoadAfterLink] = field(default_factory=list)
     dismissed: list[str] = field(default_factory=list)
     notes: str = ""
+    upstream_workshop_id: str | None = None
+    upstream_registry_id: str | None = None
+    upstream_updated: int | None = None
+    forked_at: str | None = None
+
+
+def _has_record_data(rec: ModRecordData) -> bool:
+    return bool(
+        rec.load_after
+        or rec.dismissed
+        or rec.notes.strip() != ""
+        or rec.upstream_workshop_id
+        or rec.upstream_registry_id
+        or rec.upstream_updated is not None
+        or rec.forked_at
+    )
+
+
+def active_fork_upstream_map(
+    playset: Playset | None,
+    records: Mapping[str, ModRecordData],
+) -> dict[str, str]:
+    """Map upstream registry ID -> active fork registry ID for enabled forks in ``playset``.
+
+    Walks enabled mod items in load order so that if two enabled forks share one
+    upstream, the last fork in load order wins (matching Stellaris's layer order).
+    """
+    if playset is None:
+        return {}
+    mapping: dict[str, str] = {}
+    for item in playset.items:
+        if item.type != "mod" or not item.enabled or not item.registry_id:
+            continue
+        rec = records.get(item.registry_id)
+        if rec is not None and rec.upstream_registry_id:
+            mapping[rec.upstream_registry_id] = item.registry_id
+    return mapping
 
 
 @dataclass
@@ -437,6 +474,18 @@ def _parse_and_validate_text(raw_text: str) -> LoadedModRecords:
                     )
                 )
 
+        raw_uw = raw_rec.get("upstream_workshop_id")
+        upstream_workshop_id = raw_uw.strip() if isinstance(raw_uw, str) and raw_uw.strip() else None
+
+        raw_ur = raw_rec.get("upstream_registry_id")
+        upstream_registry_id = raw_ur.strip() if isinstance(raw_ur, str) and raw_ur.strip() else None
+
+        raw_uu = raw_rec.get("upstream_updated")
+        upstream_updated = raw_uu if _is_exact_int(raw_uu) else None
+
+        raw_fa = raw_rec.get("forked_at")
+        forked_at = raw_fa.strip() if isinstance(raw_fa, str) and raw_fa.strip() else None
+
         if mod_id in records:
             existing = records[mod_id]
             existing_targets = {lnk.target for lnk in existing.load_after}
@@ -451,11 +500,23 @@ def _parse_and_validate_text(raw_text: str) -> LoadedModRecords:
                     existing.dismissed.append(d_id)
             if not existing.notes and notes:
                 existing.notes = notes
+            if existing.upstream_workshop_id is None and upstream_workshop_id is not None:
+                existing.upstream_workshop_id = upstream_workshop_id
+            if existing.upstream_registry_id is None and upstream_registry_id is not None:
+                existing.upstream_registry_id = upstream_registry_id
+            if existing.upstream_updated is None and upstream_updated is not None:
+                existing.upstream_updated = upstream_updated
+            if existing.forked_at is None and forked_at is not None:
+                existing.forked_at = forked_at
         else:
             records[mod_id] = ModRecordData(
                 load_after=load_after,
                 dismissed=dismissed,
                 notes=notes,
+                upstream_workshop_id=upstream_workshop_id,
+                upstream_registry_id=upstream_registry_id,
+                upstream_updated=upstream_updated,
+                forked_at=forked_at,
             )
 
     return _build_loaded(records, warnings)
@@ -600,9 +661,9 @@ class ModRecordStore:
         mods_payload: dict[str, dict[str, Any]] = {}
         for mod_id in sorted(records):
             rec = records[mod_id]
-            if not rec.load_after and not rec.dismissed and rec.notes.strip() == "":
+            if not _has_record_data(rec):
                 continue
-            mods_payload[mod_id] = {
+            entry_payload: dict[str, Any] = {
                 "load_after": [
                     {
                         "target": lnk.target,
@@ -616,6 +677,15 @@ class ModRecordStore:
                 "dismissed": list(rec.dismissed),
                 "notes": rec.notes,
             }
+            if rec.upstream_workshop_id is not None:
+                entry_payload["upstream_workshop_id"] = rec.upstream_workshop_id
+            if rec.upstream_registry_id is not None:
+                entry_payload["upstream_registry_id"] = rec.upstream_registry_id
+            if rec.upstream_updated is not None:
+                entry_payload["upstream_updated"] = rec.upstream_updated
+            if rec.forked_at is not None:
+                entry_payload["forked_at"] = rec.forked_at
+            mods_payload[mod_id] = entry_payload
         payload = {"schema_version": SCHEMA_VERSION, "mods": mods_payload}
 
         try:
@@ -809,7 +879,7 @@ class ModRecordStore:
             rec.load_after = [lnk for lnk in rec.load_after if lnk.target != clean_target]
             if len(rec.load_after) == before:
                 return False, loaded
-            if not rec.load_after and not rec.dismissed and rec.notes.strip() == "":
+            if not _has_record_data(rec):
                 records.pop(clean_mod, None)
             self._write_records_locked(records)
             return True, _build_loaded(records, warnings)
@@ -863,7 +933,7 @@ class ModRecordStore:
                 records[clean_mod] = rec
             else:
                 rec.notes = notes
-                if not rec.load_after and not rec.dismissed and rec.notes.strip() == "":
+                if not _has_record_data(rec):
                     records.pop(clean_mod, None)
             self._write_records_locked(records)
             return _build_loaded(records, warnings)
@@ -887,7 +957,7 @@ class ModRecordStore:
                 rec.dismissed = [d for d in rec.dismissed if d != clean_mod]
                 if len(rec.load_after) != before_links or len(rec.dismissed) != before_dismissed:
                     changed = True
-                if not rec.load_after and not rec.dismissed and rec.notes.strip() == "":
+                if not _has_record_data(rec):
                     empty_keys.append(other_id)
             for key in empty_keys:
                 records.pop(key, None)
@@ -895,3 +965,37 @@ class ModRecordStore:
                 self._write_records_locked(records)
                 return True, _build_loaded(records, warnings)
             return False, loaded
+
+    def upsert_fork_record(
+        self,
+        mod_id: str,
+        *,
+        upstream_workshop_id: str | None = None,
+        upstream_registry_id: str | None = None,
+        upstream_updated: int | None = None,
+        forked_at: str | None = None,
+    ) -> LoadedModRecords:
+        """Store or update upstream fork metadata for ``mod_id`` under the cross-process lock."""
+        self._require_writable()
+        clean_mod = mod_id.strip()
+        if not clean_mod or clean_mod == "vanilla":
+            raise ValueError(f"Invalid mod_id: {mod_id!r}")
+        clean_uw = upstream_workshop_id.strip() if isinstance(upstream_workshop_id, str) and upstream_workshop_id.strip() else None
+        clean_ur = upstream_registry_id.strip() if isinstance(upstream_registry_id, str) and upstream_registry_id.strip() else None
+        clean_fa = forked_at.strip() if isinstance(forked_at, str) and forked_at.strip() else None
+        with self._file_lock():
+            loaded = self._load_internal()
+            records = loaded.records
+            warnings = loaded.warnings
+            rec = records.get(clean_mod)
+            if rec is None:
+                rec = ModRecordData()
+                records[clean_mod] = rec
+            rec.upstream_workshop_id = clean_uw
+            rec.upstream_registry_id = clean_ur
+            rec.upstream_updated = upstream_updated
+            rec.forked_at = clean_fa
+            if not _has_record_data(rec):
+                records.pop(clean_mod, None)
+            self._write_records_locked(records)
+            return _build_loaded(records, warnings)
