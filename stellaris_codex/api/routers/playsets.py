@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
+import json
 import logging
 from pathlib import Path
 import shutil
@@ -28,6 +29,7 @@ from stellaris_codex.api.schemas import (
     CreatePlaysetRequest,
     CreateSnapshotRequest,
     FixDependenciesRequest,
+    ForkModRequest,
     ImportCollectionRequest,
     ImportParadoxRequest,
     PlaysetsListResponse,
@@ -36,12 +38,27 @@ from stellaris_codex.api.schemas import (
     UpdatePlaysetRequest,
 )
 from stellaris_codex.api.state import CodexState
+from stellaris_codex.formats.descriptor import parse_descriptor_text
 from stellaris_codex.frozen_mods import (
     FrozenModError,
+    _rmtree_lp,
     materialize_frozen_descriptor,
     resolve_frozen_root,
     save_skipped_frozen_items,
     validate_frozen_ref,
+)
+from stellaris_codex.mod_fork import (
+    ForkConflictError,
+    ForkValidationError,
+    check_fork_free_space,
+    commit_fork_folder,
+    parse_iso_utc_epoch,
+    read_fresh_acf_timestamps,
+    read_source_descriptor_text,
+    resolve_fork_slug,
+    stage_fork_folder,
+    sweep_stale_fork_partials,
+    write_fork_descriptor,
 )
 from stellaris_codex.index.cache import LayerManifest, build_or_load_layer_manifest, layer_cache_key
 from stellaris_codex.index.resolver import VfsLayerInput, WorldIndex, resolve_world_index
@@ -464,6 +481,7 @@ def update_playset(
                         combined_overrides = set(ps.missing_dep_override_patch_ids) | set(
                             req.explicitly_enabled_patch_ids
                         )
+                        fork_upstream_map = state.active_fork_upstream_map_for_playset(ps)
                         disabled = auto_disable_patches_with_missing_sources(
                             ps.items,
                             effective_descriptors,
@@ -471,6 +489,7 @@ def update_playset(
                             user_dir=state.paths.user_dir,
                             explicitly_enabled_patch_ids=combined_overrides,
                             steam_items_cache=steam_items,
+                            fork_upstream_map=fork_upstream_map,
                         )
                         ps.missing_dep_override_patch_ids = reconcile_missing_dep_overrides(
                             ps.items,
@@ -478,6 +497,7 @@ def update_playset(
                             state.workspace,
                             combined_overrides,
                             user_dir=state.paths.user_dir,
+                            fork_upstream_map=fork_upstream_map,
                         )
                         auto_disabled_patches = [d.to_dict() for d in disabled]
                     except Exception as exc:
@@ -1528,9 +1548,355 @@ def get_mod_detail(
     )
 
 
+def _collect_workshop_ids_with_forks(state: CodexState) -> list[str]:
+    seen: set[str] = set()
+    ids: list[str] = []
+    for d in state.descriptors:
+        if d.remote_file_id:
+            wid = str(d.remote_file_id).strip()
+            if wid and wid not in seen:
+                seen.add(wid)
+                ids.append(wid)
+    try:
+        loaded = state.record_store.load()
+        for rec in loaded.records.values():
+            if rec.upstream_workshop_id:
+                wid = str(rec.upstream_workshop_id).strip()
+                if wid and wid not in seen:
+                    seen.add(wid)
+                    ids.append(wid)
+    except Exception as exc:
+        logger.warning("Could not load fork upstream Workshop IDs for refresh: %s", exc)
+    return ids
+
+
+def _is_paradox_or_game_running() -> bool:
+    status = resolve_paradox_status_fn()()
+    if isinstance(status, dict):
+        return bool(
+            status.get("blocked_apply")
+            or status.get("stellaris_running")
+            or status.get("launcher_running")
+            or status.get("game_running")
+            or status.get("any_running")
+        )
+    return bool(status)
+
+
+def _resolve_frozen_fork_source(
+    state: CodexState,
+    frozen_ref: str,
+) -> tuple[Path, bool, int | None]:
+    try:
+        store_key, digest = validate_frozen_ref(frozen_ref)
+        frozen_root, _warning = resolve_frozen_root(state.data_root)
+    except (FrozenModError, ValueError, OSError) as exc:
+        raise HTTPException(status_code=409, detail=f"Invalid pinned frozen snapshot: {exc}") from exc
+
+    snap_dir = frozen_root / store_key / digest
+    content_dir = snap_dir / "content"
+    manifest_path = snap_dir / "manifest.json"
+    if not content_dir.is_dir() or not manifest_path.is_file():
+        raise HTTPException(
+            status_code=409,
+            detail=f"Pinned frozen snapshot '{frozen_ref}' is missing from disk.",
+        )
+
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Pinned frozen snapshot manifest is unreadable: {exc}",
+        ) from exc
+
+    captured_epoch = parse_iso_utc_epoch(
+        manifest.get("captured_at") if isinstance(manifest, dict) else None
+    )
+    entries = list(content_dir.iterdir())
+    if len(entries) == 1 and entries[0].is_file() and entries[0].suffix.lower() in (".zip", ".bin"):
+        return entries[0], True, captured_epoch
+    return content_dir, False, captured_epoch
+
+
+def _preserve_accepted_conflicts_for_fork(
+    state: CodexState,
+    playset_slug: str,
+    upstream_reg_id: str,
+    fork_reg_id: str,
+) -> None:
+    if playset_slug != state.active_slug or state.world_index is None:
+        return
+    accepted_map = state.triage_store.accepted_conflicts_map(playset_slug)
+    if not accepted_map:
+        return
+    layer_reg_map = build_layer_reg_map(state.world_index.layers)
+    swapped_reg_map = {
+        idx: (fork_reg_id if reg == upstream_reg_id else reg)
+        for idx, reg in layer_reg_map.items()
+    }
+    new_entries: dict[str, dict[str, Any]] = {}
+    for c in state.world_index.conflicts:
+        orig_fp = compute_conflict_fingerprint(c, layer_reg_map)
+        prev = accepted_map.get(orig_fp)
+        if prev is None:
+            continue
+        new_fp = compute_conflict_fingerprint(c, swapped_reg_map)
+        if new_fp == orig_fp or new_fp in accepted_map:
+            continue
+        winner_reg = _resolve_layer_registry_id(
+            c.winner_layer, c, swapped_reg_map, is_winner=True
+        )
+        new_entries[new_fp] = {
+            **dict(prev),
+            "winner_registry_id": winner_reg,
+        }
+    if new_entries:
+        state.triage_store.accept_conflicts(playset_slug, new_entries)
+
+
+@router.post("/api/mods/fork")
+def fork_workshop_mod(
+    req: ForkModRequest,
+    state: CodexState = Depends(get_codex_state),
+) -> dict[str, Any]:
+    if state.read_only:
+        raise HTTPException(status_code=403, detail="Forking mods is disabled in read-only mode.")
+    if _is_paradox_or_game_running():
+        raise HTTPException(
+            status_code=409,
+            detail="Close Stellaris and the Paradox Launcher before forking a mod.",
+        )
+    if state.paths.user_dir is None:
+        raise HTTPException(status_code=400, detail="Stellaris user directory is not configured.")
+
+    upstream_reg_id = req.registry_id.strip()
+    desc = state.descriptor_map.get(upstream_reg_id)
+    if desc is None:
+        raise HTTPException(status_code=404, detail=f"Mod not found: {upstream_reg_id}")
+    if not desc.remote_file_id:
+        raise HTTPException(
+            status_code=400,
+            detail="Only Steam Workshop mods can be forked.",
+        )
+
+    wid = str(desc.remote_file_id).strip()
+    mod_dir = state.paths.user_dir / "mod"
+
+    active_ps = state.get_active_playset()
+    active_item = (
+        next(
+            (i for i in active_ps.items if i.type == "mod" and i.registry_id == upstream_reg_id),
+            None,
+        )
+        if active_ps is not None
+        else None
+    )
+    source_frozen_ref = active_item.frozen_ref if active_item is not None else None
+
+    if source_frozen_ref:
+        source_kind = "frozen"
+        source_path, is_archive, upstream_updated = _resolve_frozen_fork_source(
+            state, source_frozen_ref
+        )
+        live_ugc_path: Path | None = None
+    else:
+        source_kind = "live"
+        is_archive = bool(desc.archive)
+        raw_src = desc.archive if is_archive else desc.path
+        if raw_src is None or not Path(raw_src).exists():
+            raise HTTPException(
+                status_code=404,
+                detail=f"Workshop mod files for '{upstream_reg_id}' are missing on disk.",
+            )
+        source_path = Path(raw_src)
+        live_ugc_path = mod_dir / f"ugc_{wid}.mod"
+        fresh_installed, fresh_latest = read_fresh_acf_timestamps(state.paths.workshop_dir)
+        steam_items = state.steam_client.cached_items()
+        steam_entry = steam_items.get(wid)
+        steam_ts: int | None = None
+        if isinstance(steam_entry, dict) and steam_entry.get("time_updated") is not None:
+            try:
+                steam_ts = int(steam_entry["time_updated"])
+            except (TypeError, ValueError):
+                steam_ts = None
+        upstream_updated = (
+            fresh_installed.get(wid)
+            if fresh_installed.get(wid) is not None
+            else (fresh_latest.get(wid) if fresh_latest.get(wid) is not None else steam_ts)
+        )
+
+    try:
+        raw_desc_text = read_source_descriptor_text(
+            source_path,
+            is_archive=is_archive,
+            live_ugc_path=live_ugc_path,
+        )
+        source_desc = parse_descriptor_text(
+            raw_desc_text,
+            registry_id=upstream_reg_id,
+            source_name=f"ugc_{wid}.mod",
+            check_targets_on_disk=False,
+        )
+        slug = resolve_fork_slug(source_desc.name, wid, req.slug, mod_dir)
+        check_fork_free_space(source_path, mod_dir, is_archive=is_archive)
+    except ForkConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ForkValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    sweep_stale_fork_partials(mod_dir)
+
+    try:
+        partial_dir, rendered_descriptor = stage_fork_folder(
+            source_path,
+            mod_dir,
+            slug,
+            is_archive=is_archive,
+            parsed_descriptor=source_desc,
+            fork_name=req.custom_name,
+            check_source_unchanged=(source_kind == "live"),
+        )
+    except ForkValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    fork_reg_id = f"mod/{slug}.mod"
+    target_dir = mod_dir / slug
+    fork_display_name = (
+        req.custom_name.strip()
+        if req.custom_name is not None and req.custom_name.strip()
+        else f"{source_desc.name} (Fork)"
+    )
+
+    swapped_in_playset = False
+    swap_skipped_reason: str | None = None
+    failed_step: str | None = None
+    copied_links_count = 0
+    skipped_cycle_copies = 0
+    skipped_limit_copies = 0
+    warnings: list[str] = []
+    active_slug_out: str | None = None
+
+    with state._lock:
+        if _is_paradox_or_game_running():
+            _rmtree_lp(partial_dir)
+            raise HTTPException(
+                status_code=409,
+                detail="Stellaris or the Paradox Launcher started while staging the fork.",
+            )
+
+        cur_active = state.get_active_playset()
+        active_slug_out = cur_active.slug if cur_active is not None else None
+        eligible_to_swap = False
+        swap_index: int | None = None
+        if not req.swap_in_active_playset:
+            swap_skipped_reason = "not_requested"
+        elif cur_active is None:
+            swap_skipped_reason = "no_active_playset"
+        elif cur_active.finalized:
+            swap_skipped_reason = "playset_finalized"
+        else:
+            for idx, it in enumerate(cur_active.items):
+                if it.type == "mod" and it.registry_id == upstream_reg_id:
+                    swap_index = idx
+                    break
+            if swap_index is None:
+                swap_skipped_reason = "upstream_not_in_active_playset"
+            elif cur_active.items[swap_index].frozen_ref != source_frozen_ref:
+                swap_skipped_reason = "frozen_ref_changed"
+            else:
+                eligible_to_swap = True
+
+        try:
+            commit_fork_folder(partial_dir, target_dir)
+        except OSError as exc:
+            _rmtree_lp(partial_dir)
+            raise HTTPException(
+                status_code=500,
+                detail=f"Failed to move staged fork into '{target_dir}': {exc}",
+            ) from exc
+
+        # From this point on, the fork folder exists on disk: always return HTTP 200.
+        try:
+            write_fork_descriptor(state.paths.user_dir, slug, rendered_descriptor, target_dir)
+        except Exception as exc:
+            failed_step = "descriptor"
+            warnings.append(f"Fork folder created, but failed to write descriptor '{slug}.mod': {exc}")
+
+        try:
+            (
+                _loaded_records,
+                copied_links_count,
+                skipped_cycle_copies,
+                skipped_limit_copies,
+            ) = state.record_store.record_fork_and_copy_links(
+                fork_reg_id,
+                upstream_reg_id,
+                upstream_workshop_id=wid,
+                upstream_updated=upstream_updated,
+                forked_at=_utc_now_iso(),
+            )
+        except Exception as exc:
+            if failed_step is None:
+                failed_step = "records"
+            warnings.append(f"Fork folder created, but failed to update mod records: {exc}")
+
+        if eligible_to_swap and cur_active is not None and swap_index is not None and failed_step is None:
+            try:
+                _preserve_accepted_conflicts_for_fork(
+                    state, cur_active.slug, upstream_reg_id, fork_reg_id
+                )
+                state.store.create_snapshot(
+                    cur_active.slug,
+                    reason="pre_fork",
+                    label=f"Before forking {source_desc.name}",
+                    playset=cur_active,
+                )
+                old_item = cur_active.items[swap_index]
+                cur_active.items[swap_index] = PlaysetItem(
+                    type="mod",
+                    registry_id=fork_reg_id,
+                    enabled=old_item.enabled,
+                    note=old_item.note,
+                    frozen_ref=None,
+                )
+                cur_active.updated_at = _utc_now_iso()
+                state.store.save_playset(cur_active, create_auto_snapshot=False)
+                swapped_in_playset = True
+            except Exception as exc:
+                if failed_step is None:
+                    failed_step = "swap"
+                warnings.append(f"Fork created, but failed to swap it into active playset: {exc}")
+
+    if not state.start_background_reindex():
+        warnings.append(
+            "A reindex is already running; the new fork will appear after the current reindex finishes."
+        )
+
+    return {
+        "registry_id": fork_reg_id,
+        "slug": slug,
+        "name": fork_display_name,
+        "path": str(target_dir),
+        "upstream_workshop_id": wid,
+        "source_kind": source_kind,
+        "swapped_in_playset": swapped_in_playset,
+        "swap_skipped_reason": swap_skipped_reason,
+        "failed_step": failed_step,
+        "copied_links_count": copied_links_count,
+        "skipped_cycle_copies": skipped_cycle_copies,
+        "skipped_limit_copies": skipped_limit_copies,
+        "warnings": warnings,
+        "active_playset": active_slug_out,
+        "launcher_notice": (
+            "Re-apply this playset to Paradox Launcher before launching the game so it sees the new local fork mod."
+        ),
+    }
+
+
 @router.post("/api/steam/refresh")
 def refresh_steam_metadata(state: CodexState = Depends(get_codex_state)) -> dict[str, Any]:
-    workshop_ids = [d.remote_file_id for d in state.descriptors if d.remote_file_id]
+    workshop_ids = _collect_workshop_ids_with_forks(state)
     refreshed = state.steam_client.fetch_published_file_details(workshop_ids)
     with state._lock:
         state.invalidate_candidates()
@@ -1564,7 +1930,7 @@ def sync_workshop(state: CodexState = Depends(get_codex_state)) -> dict[str, Any
             state._load_acf_times()
             state._refresh_manifest_warnings()
         post_seq, post_at, post_patches = state._auto_disable_event
-        workshop_ids = [d.remote_file_id for d in state.descriptors if d.remote_file_id]
+        workshop_ids = _collect_workshop_ids_with_forks(state)
 
     refreshed = state.steam_client.fetch_published_file_details(workshop_ids)
     steam_warnings = list(state.steam_client.last_warnings)

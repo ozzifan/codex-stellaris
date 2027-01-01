@@ -131,6 +131,20 @@ def _resolve_patch_name(
     return slug
 
 
+def _source_is_satisfied(
+    source_id: str,
+    active_enabled_registry_ids: set[str],
+    fork_upstream_map: Mapping[str, str] | None,
+) -> bool:
+    if source_id in active_enabled_registry_ids:
+        return True
+    if fork_upstream_map:
+        fork_id = fork_upstream_map.get(source_id)
+        if fork_id and fork_id in active_enabled_registry_ids:
+            return True
+    return False
+
+
 def auto_disable_patches_with_missing_sources(
     items: list[PlaysetItem],
     descriptor_map: Mapping[str, ModDescriptor],
@@ -139,6 +153,7 @@ def auto_disable_patches_with_missing_sources(
     user_dir: Path | None,
     explicitly_enabled_patch_ids: Collection[str] = (),
     steam_items_cache: Mapping[str, Mapping[str, Any]] | None = None,
+    fork_upstream_map: Mapping[str, str] | None = None,
 ) -> list[AutoDisabledPatch]:
     """Disable enabled Codex patch mods in-place when any tracked non-vanilla source mod is missing."""
     if patch_workspace is None or user_dir is None or not descriptor_map:
@@ -182,11 +197,19 @@ def auto_disable_patches_with_missing_sources(
         if not tracked_sources:
             continue
 
-        missing = sorted(tracked_sources - active_enabled_registry_ids)
+        missing = sorted(
+            src
+            for src in tracked_sources
+            if not _source_is_satisfied(src, active_enabled_registry_ids, fork_upstream_map)
+        )
         if not missing:
             continue
 
-        still_active = sorted(tracked_sources & active_enabled_registry_ids)
+        still_active = sorted(
+            src
+            for src in tracked_sources
+            if _source_is_satisfied(src, active_enabled_registry_ids, fork_upstream_map)
+        )
         item.enabled = False
         patch_name = _resolve_patch_name(slug, reg_id, descriptor_map, patch_workspace)
         disabled.append(
@@ -217,6 +240,7 @@ def reconcile_missing_dep_overrides(
     candidate_override_ids: Collection[str],
     *,
     user_dir: Path | None,
+    fork_upstream_map: Mapping[str, str] | None = None,
 ) -> list[str]:
     """Return persisted override patch IDs that are still enabled with at least one missing source mod."""
     if patch_workspace is None or user_dir is None or not descriptor_map or not candidate_override_ids:
@@ -255,7 +279,10 @@ def reconcile_missing_dep_overrides(
             for e in entries
             if e.source_registry_id and e.source_registry_id != "vanilla"
         }
-        if tracked_sources - active_enabled_registry_ids:
+        if any(
+            not _source_is_satisfied(src, active_enabled_registry_ids, fork_upstream_map)
+            for src in tracked_sources
+        ):
             kept.append(reg_id)
             seen.add(reg_id)
     return sorted(kept)
@@ -268,6 +295,7 @@ def check_entry_staleness(
     compat_version: str | None,
     installed_registry_ids: Collection[str],
     digest_cache: DigestCache | None = None,
+    fork_upstream_map: Mapping[str, str] | None = None,
 ) -> EntryStaleness | None:
     """Check whether a PatchEntry is stale relative to the current world index and folder rules."""
     # 1. Folder precedence rule changed (applies even when source fields are empty)
@@ -289,18 +317,26 @@ def check_entry_staleness(
             detail="Source not tracked.",
         )
 
+    fork_id = fork_upstream_map.get(entry.source_registry_id) if fork_upstream_map else None
+
     # 3. Source mod is no longer installed
     if entry.source_registry_id != "vanilla" and entry.source_registry_id not in installed_registry_ids:
-        return EntryStaleness(
-            status="source_not_installed",
-            detail=f"Source mod '{entry.source_registry_id}' is not installed.",
-        )
+        if not (fork_id and fork_id in installed_registry_ids):
+            return EntryStaleness(
+                status="source_not_installed",
+                detail=f"Source mod '{entry.source_registry_id}' is not installed.",
+            )
 
-    # 4. Source mod is not present in the active playset layers
+    # 4. Source mod is not present in the active playset layers (exact match first, then active fork)
     layer = next(
         (lyr for lyr in world_index.layers if lyr.registry_id == entry.source_registry_id),
         None,
     )
+    if layer is None and fork_id:
+        layer = next(
+            (lyr for lyr in world_index.layers if lyr.registry_id == fork_id),
+            None,
+        )
     if layer is None:
         return EntryStaleness(
             status="source_not_in_playset",

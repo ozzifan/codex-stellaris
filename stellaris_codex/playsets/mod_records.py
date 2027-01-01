@@ -1003,3 +1003,121 @@ class ModRecordStore:
                 records.pop(clean_mod, None)
             self._write_records_locked(records)
             return _build_loaded(records, warnings)
+
+    def record_fork_and_copy_links(
+        self,
+        fork_id: str,
+        upstream_id: str,
+        *,
+        upstream_workshop_id: str,
+        upstream_updated: int | None,
+        forked_at: str,
+    ) -> tuple[LoadedModRecords, int, int, int]:
+        """Atomically record a fork's metadata, copy upstream notes/links/dismissals, and copy inbound links.
+
+        Never moves or removes links targeting ``upstream_id`` so other playsets keep their order.
+        Returns ``(loaded, copied_links_count, skipped_cycle_copies, skipped_limit_copies)``.
+        """
+        self._require_writable()
+        clean_fork = fork_id.strip()
+        clean_upstream = upstream_id.strip()
+        if not clean_fork or clean_fork == "vanilla":
+            raise ValueError(f"Invalid fork_id: {fork_id!r}")
+        if not clean_upstream or clean_upstream == "vanilla":
+            raise ValueError(f"Invalid upstream_id: {upstream_id!r}")
+        if clean_fork == clean_upstream:
+            raise ValueError("fork_id and upstream_id must differ.")
+        if upstream_updated is not None and not _is_exact_int(upstream_updated):
+            raise ValueError(
+                f"Invalid upstream_updated: {upstream_updated!r} (expected int or None)."
+            )
+
+        with self._file_lock():
+            loaded = self._load_internal()
+            records = loaded.records
+            warnings = loaded.warnings
+            upstream_rec = records.get(clean_upstream)
+            fork_rec = records.get(clean_fork)
+            if fork_rec is None:
+                fork_rec = ModRecordData()
+                records[clean_fork] = fork_rec
+
+            fork_rec.upstream_workshop_id = upstream_workshop_id.strip()
+            fork_rec.upstream_registry_id = clean_upstream
+            fork_rec.upstream_updated = upstream_updated
+            fork_rec.forked_at = forked_at.strip()
+
+            copied_links_count = 0
+            skipped_cycle_copies = 0
+            skipped_limit_copies = 0
+
+            if upstream_rec is not None:
+                if not fork_rec.notes and upstream_rec.notes:
+                    fork_rec.notes = upstream_rec.notes
+
+                existing_dismissed = set(fork_rec.dismissed)
+                for d_id in upstream_rec.dismissed:
+                    if d_id == clean_fork or d_id in existing_dismissed:
+                        continue
+                    if len(fork_rec.dismissed) >= MAX_LINKS_PER_MOD:
+                        break
+                    fork_rec.dismissed.append(d_id)
+                    existing_dismissed.add(d_id)
+
+                existing_targets = {lnk.target for lnk in fork_rec.load_after}
+                for lnk in upstream_rec.load_after:
+                    if lnk.target == clean_fork or lnk.target in existing_targets:
+                        continue
+                    if len(fork_rec.load_after) >= MAX_LINKS_PER_MOD:
+                        skipped_limit_copies += 1
+                        continue
+                    if _find_cycle_path(records, clean_fork, lnk.target) is not None:
+                        skipped_cycle_copies += 1
+                        continue
+                    fork_rec.load_after.append(
+                        LoadAfterLink(
+                            target=lnk.target,
+                            source=lnk.source,
+                            quote=lnk.quote,
+                            mod_updated=lnk.mod_updated,
+                            target_updated=lnk.target_updated,
+                        )
+                    )
+                    existing_targets.add(lnk.target)
+                    copied_links_count += 1
+
+            for other_id, other_rec in records.items():
+                if other_id in (clean_fork, clean_upstream):
+                    continue
+                src_link = next(
+                    (lnk for lnk in other_rec.load_after if lnk.target == clean_upstream),
+                    None,
+                )
+                if src_link is None:
+                    continue
+                if any(lnk.target == clean_fork for lnk in other_rec.load_after):
+                    continue
+                if len(other_rec.load_after) >= MAX_LINKS_PER_MOD:
+                    skipped_limit_copies += 1
+                    continue
+                if _find_cycle_path(records, other_id, clean_fork) is not None:
+                    skipped_cycle_copies += 1
+                    continue
+                other_rec.load_after.append(
+                    LoadAfterLink(
+                        target=clean_fork,
+                        source=src_link.source,
+                        quote=src_link.quote,
+                        mod_updated=src_link.mod_updated,
+                        target_updated=src_link.target_updated,
+                    )
+                )
+                copied_links_count += 1
+
+            self._write_records_locked(records)
+            return (
+                _build_loaded(records, warnings),
+                copied_links_count,
+                skipped_cycle_copies,
+                skipped_limit_copies,
+            )

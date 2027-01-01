@@ -21,6 +21,13 @@ class UpdatePlaysetRequest(BaseModel):
     explicitly_enabled_patch_ids: list[str] = Field(default_factory=list)
 
 
+class ForkModRequest(BaseModel):
+    registry_id: str
+    custom_name: str | None = None
+    slug: str | None = None
+    swap_in_active_playset: bool = True
+
+
 class ImportParadoxRequest(BaseModel):
     source: str = "sqlite"
     playset_id: str | None = None

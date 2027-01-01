@@ -233,6 +233,15 @@ def _dead_mod_shadow_evidence(
     return shadowed
 
 
+def _strip_fork_suffix(name: str) -> str | None:
+    stripped = name.strip()
+    if stripped.lower().endswith("(fork)"):
+        base = stripped[:-6].strip()
+        if base:
+            return base
+    return None
+
+
 def _check_dependencies(
     findings: list[AuditFinding],
     active_regs: list[str],
@@ -240,10 +249,40 @@ def _check_dependencies(
     descriptors: dict[str, ModDescriptor],
     *,
     acyclic_links: Mapping[str, Sequence[str]] | None = None,
+    fork_upstream_map: Mapping[str, str] | None = None,
 ) -> None:
     installed_names: dict[str, list[str]] = defaultdict(list)
     for desc in descriptors.values():
         installed_names[desc.name].append(desc.registry_id)
+
+    if fork_upstream_map:
+        for upstream_id, fork_id in fork_upstream_map.items():
+            if fork_id not in active_layer_by_reg:
+                continue
+            up_desc = descriptors.get(upstream_id)
+            if up_desc is not None:
+                if fork_id not in installed_names[up_desc.name]:
+                    installed_names[up_desc.name].append(fork_id)
+            fork_desc = descriptors.get(fork_id)
+            if fork_desc is not None:
+                base = _strip_fork_suffix(fork_desc.name)
+                if base and fork_id not in installed_names[base]:
+                    installed_names[base].append(fork_id)
+
+    def _expand_with_active_forks(reg_ids: list[str]) -> list[str]:
+        if not fork_upstream_map:
+            return reg_ids
+        expanded: list[str] = []
+        seen: set[str] = set()
+        for rid in reg_ids:
+            if rid not in seen:
+                expanded.append(rid)
+                seen.add(rid)
+            fork_id = fork_upstream_map.get(rid)
+            if fork_id and fork_id in active_layer_by_reg and fork_id not in seen:
+                expanded.append(fork_id)
+                seen.add(fork_id)
+        return expanded
 
     reachable: dict[str, set[str]] = {}
     if acyclic_links:
@@ -273,6 +312,8 @@ def _check_dependencies(
             if match_kind == "missing" or not matched_ids:
                 missing_deps.append(dep_name)
                 continue
+
+            matched_ids = _expand_with_active_forks(matched_ids)
 
             if reachable:
                 matched_ids = [tid for tid in matched_ids if reg_id not in reachable.get(tid, ())]
@@ -533,6 +574,8 @@ def _audit_patch_staleness_findings(
     descriptors: dict[str, ModDescriptor],
     compat_version: str | None,
     enabled_reg_set: set[str],
+    *,
+    fork_upstream_map: Mapping[str, str] | None = None,
 ) -> None:
     """Emit one `patch_source_changed` warning per patch with stale entries (excluding `unknown`).
 
@@ -559,6 +602,7 @@ def _audit_patch_staleness_findings(
                 compat_version=compat_version,
                 installed_registry_ids=installed_ids,
                 digest_cache=digest_cache,
+                fork_upstream_map=fork_upstream_map,
             )
             if st is not None and st.status != "unknown":
                 stale.append((entry, st))
@@ -603,6 +647,7 @@ def audit_baseline(
     error_baseline: ErrorBaselineSlot | None = None,
     error_baseline_source: Literal["last_run", "pinned"] | None = None,
     game_dir: Path | None = None,
+    fork_upstream_map: Mapping[str, str] | None = None,
 ) -> tuple[BaselineReport, ErrorLogCache | None]:
     """Run a read-only baseline health audit on the active playset and resolved WorldIndex."""
     findings: list[AuditFinding] = []
@@ -688,6 +733,7 @@ def audit_baseline(
         active_layer_by_reg,
         descriptors,
         acyclic_links=acyclic_links,
+        fork_upstream_map=fork_upstream_map,
     )
 
     # Duplicate Workshop IDs & normalized display names
@@ -1027,6 +1073,7 @@ def audit_baseline(
                 descriptors,
                 compat_version,
                 set(enabled_regs),
+                fork_upstream_map=fork_upstream_map,
             )
 
     # Unregistered local mods in launcher-v2.sqlite

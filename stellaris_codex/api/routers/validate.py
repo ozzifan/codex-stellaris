@@ -64,6 +64,7 @@ def _audit_baseline_locked(state: CodexState, playset: Any) -> Any:
         state.error_baseline_store, playset, state.paths.user_dir
     )
     effective_descriptors, _ = state.effective_descriptors_for_playset(playset)
+    fork_upstream_map = state.active_fork_upstream_map_for_playset(playset)
     report, updated_cache = audit_baseline(
         playset=playset,
         world_index=state.world_index,
@@ -79,6 +80,7 @@ def _audit_baseline_locked(state: CodexState, playset: Any) -> Any:
         error_baseline=baseline_slot,
         error_baseline_source=baseline_source,
         game_dir=state.paths.game_dir,
+        fork_upstream_map=fork_upstream_map,
     )
     state.error_log_cache = updated_cache
     return report

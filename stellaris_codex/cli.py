@@ -300,6 +300,7 @@ def _run_cli(args: argparse.Namespace, paths) -> int:
             error_baseline=baseline_slot,
             error_baseline_source=baseline_source,
             game_dir=state.paths.game_dir,
+            fork_upstream_map=state.active_fork_upstream_map_for_playset(active_ps),
         )
         candidates_report = scan_candidates(
             playset=active_ps,

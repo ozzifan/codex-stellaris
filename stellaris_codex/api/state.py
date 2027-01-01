@@ -47,7 +47,7 @@ from stellaris_codex.patch.staleness import (
     reconcile_missing_dep_overrides,
 )
 from stellaris_codex.patch.workspace import PatchWorkspace
-from stellaris_codex.playsets.mod_records import ModRecordStore
+from stellaris_codex.playsets.mod_records import ModRecordStore, active_fork_upstream_map
 from stellaris_codex.playsets.paradox_sync import (
     LauncherDatabaseError,
     SchemaMismatchError,
@@ -210,6 +210,15 @@ class CodexState:
 
     def load_acyclic_links_safe(self) -> tuple[dict[str, tuple[str, ...]], list[str]]:
         return self.record_store.load_acyclic_links_safe()
+
+    def active_fork_upstream_map_for_playset(self, playset: Playset | None) -> dict[str, str]:
+        if playset is None:
+            return {}
+        try:
+            loaded = self.record_store.load()
+        except Exception:
+            return {}
+        return active_fork_upstream_map(playset, loaded.records)
 
     def is_indexing(self) -> bool:
         with self._progress_lock:
@@ -588,6 +597,7 @@ class CodexState:
             except Exception:
                 steam_items = None
             prev_overrides = list(ps.missing_dep_override_patch_ids)
+            fork_upstream_map = self.active_fork_upstream_map_for_playset(ps)
             disabled = auto_disable_patches_with_missing_sources(
                 ps.items,
                 effective_descriptors,
@@ -595,6 +605,7 @@ class CodexState:
                 user_dir=self.paths.user_dir,
                 explicitly_enabled_patch_ids=prev_overrides,
                 steam_items_cache=steam_items,
+                fork_upstream_map=fork_upstream_map,
             )
             new_overrides = reconcile_missing_dep_overrides(
                 ps.items,
@@ -602,6 +613,7 @@ class CodexState:
                 self.workspace,
                 prev_overrides,
                 user_dir=self.paths.user_dir,
+                fork_upstream_map=fork_upstream_map,
             )
             overrides_changed = new_overrides != prev_overrides
             if overrides_changed:

@@ -115,6 +115,7 @@ def get_patch(slug: str, state: CodexState = Depends(get_codex_state)) -> dict[s
                 installed_ids = set(effective_descriptors.keys())
                 compat_version = state._compat_version()
                 digest_cache = state._digest_cache
+                fork_upstream_map = state.active_fork_upstream_map_for_playset(active_ps)
         entry_dicts = detail.get("entries", [])
         if not ready:
             for entry_dict in entry_dicts:
@@ -132,6 +133,7 @@ def get_patch(slug: str, state: CodexState = Depends(get_codex_state)) -> dict[s
                 compat_version=compat_version,
                 installed_registry_ids=installed_ids,
                 digest_cache=digest_cache,
+                fork_upstream_map=fork_upstream_map,
             )
             entry_dict["staleness"] = asdict(result) if result is not None else None
         return detail
