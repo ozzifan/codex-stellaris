@@ -147,14 +147,20 @@ characters, and the release check refuses them.
 [/list]
 ```
 
-## [Unreleased]
+## [0.1.0-beta.10]
 
 ```text
-[b]Unreleased[/b]
+[b]0.1.0-beta.10[/b]
 [list]
 [*]Codex now makes a first backup of your launcher files, mod list files and playsets the first time it starts.
 [*]New [b]Backups[/b] window in the power menu: [b]Back up now[/b], see your backups, or choose where they go.
 [*]Deleted playsets go to a recycle bin instead of being lost.
+[*]Codex now keeps a small snapshot of each Stellaris version you run, listed in the Backups window.
+[*]New [b]Error Log[/b] tab in Validate (Advanced mode): see which game errors are new since your last run and which mod caused them. You can pin a log to compare against later.
+[*]The power menu now shows which Codex version you are running, links to GitHub and has a [b]Check for updates[/b] button. Copies run from source can update in one click.
+[*]Mods that replace a vanilla star system file and drop some of its systems are now flagged, and Patch Builder no longer makes patches there that would lose systems.
+[*]More English translation files are found, and a few more game files are checked. The first start after updating takes longer while the index rebuilds, and a few accepted conflicts or ignored warnings may show up once more.
 [*]Fixed: Codex no longer fails to start when the Paradox launcher's database file is damaged. It tells you about the file instead.
+[*]Many smaller fixes.
 [/list]
 ```

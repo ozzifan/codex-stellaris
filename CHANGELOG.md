@@ -4,6 +4,10 @@ All notable changes to **Codex: Stellaris** will be documented in this file.
 
 ## [Unreleased]
 
+## [0.1.0-beta.10] - 2027-01-01
+
+Tenth public pre-release, for testing. Python package version `0.1.0b10`.
+
 ### Added
 - **Automatic first-run backup (`stellaris_codex/backups.py`, `cli.py`, `tray.py`):** The first time Codex starts its server with a Stellaris user folder found, it copies `launcher-v2.sqlite` (SQLite online backup API, read-only), `dlc_load.json`, the top-level `mod/*.mod` descriptors, its `playsets` folder (with snapshots and triage), `mod_records.json` and `campaign_records.json` into `<data_root>/backups/<UTC time>_first-run/`, with a `manifest.json` (sizes and SHA-256) and a `README.txt` explaining how to restore by hand. It runs once, is recorded in `<data_root>/backup_settings.json`, never stops Codex from starting, and is not made by `--check` or `--validate`.
 - **Backups window and Back up now (`web/src/components/BackupsModal.tsx`, `TopBar.tsx`, `api/routers/backups.py`):** A new **Backups…** item in the top-bar power menu opens a window that lists backups and their sizes, makes a new `<UTC time>_manual` backup with **Back up now**, opens the backup folder, and lets you choose another backup folder (outside the Stellaris user folder, checked for writability). New endpoints: `GET`/`POST /api/backups`, `PUT /api/backups/location`, `POST /api/backups/open` (localhost only), and `DELETE /api/backups/recycle-bin[/{entry}]`. They work while Codex is indexing.
