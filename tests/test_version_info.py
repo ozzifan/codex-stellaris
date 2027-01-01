@@ -506,6 +506,62 @@ def test_apply_git_update_untracked_overwrite_and_timeout_carry_old_commit(
     assert "git reset --hard origin/main" in str(timeout_exc.value)
 
 
+@pytest.mark.parametrize("status_works", [True, False])
+def test_apply_git_update_reports_a_merge_that_stopped_halfway(
+    tmp_path: Path, monkeypatch, status_works: bool
+) -> None:
+    """A file held open by another program makes git fail after it has rewritten other files."""
+    _, publisher, clone = _make_git_remote_and_clone(tmp_path)
+    (publisher / "new.txt").write_text("new\n", encoding="utf-8")
+    _run_git(publisher, "add", "new.txt")
+    _run_git(publisher, "commit", "-m", "add new.txt")
+    _run_git(publisher, "push", "origin", "main")
+    real_run_git = version_info._run_git
+    merged = False
+
+    def halfway(args: list[str], **kwargs):
+        nonlocal merged
+        if args[:2] == ["merge", "--ff-only"]:
+            merged = True
+            (clone / "pyproject.toml").write_text("rewritten by git\n", encoding="utf-8")
+            return subprocess.CompletedProcess(args, 1, "", "error: unable to unlink old 'a.txt'")
+        if merged and args[0] == "status" and not status_works:
+            raise subprocess.TimeoutExpired(cmd=args, timeout=5.0)
+        return real_run_git(args, **kwargs)
+
+    monkeypatch.setattr(version_info, "_run_git", halfway)
+    with pytest.raises(UpdateApplyError) as exc_info:
+        apply_git_update(repo_root=clone, git_exe=GIT_EXE)
+    message = str(exc_info.value)
+    assert "unable to unlink old 'a.txt'" in message
+    assert "Nothing was updated" not in message
+    assert "git status" in message
+    assert ("git reset --hard origin/main" in message) is status_works
+
+
+def test_apply_git_update_when_git_cannot_start_for_the_merge(tmp_path: Path, monkeypatch) -> None:
+    _, publisher, clone = _make_git_remote_and_clone(tmp_path)
+    (publisher / "new.txt").write_text("new\n", encoding="utf-8")
+    _run_git(publisher, "add", "new.txt")
+    _run_git(publisher, "commit", "-m", "add new.txt")
+    _run_git(publisher, "push", "origin", "main")
+    real_run_git = version_info._run_git
+
+    def cannot_start(args: list[str], **kwargs):
+        if args[:2] == ["merge", "--ff-only"]:
+            raise OSError("git is missing")
+        return real_run_git(args, **kwargs)
+
+    monkeypatch.setattr(version_info, "_run_git", cannot_start)
+    with pytest.raises(UpdateApplyError) as exc_info:
+        apply_git_update(repo_root=clone, git_exe=GIT_EXE)
+    message = str(exc_info.value)
+    assert "git is missing" in message
+    assert "Nothing was updated" in message
+    assert "it lists" not in message
+    assert "reset --hard" not in message
+
+
 def test_apply_git_update_single_flight_lock(tmp_path: Path) -> None:
     assert version_info._apply_lock.acquire(blocking=False)
     try:

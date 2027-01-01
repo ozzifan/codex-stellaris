@@ -32,6 +32,12 @@ _MERGE_RECOVERY_HINT = "Run 'git status', then 'git merge --ff-only origin/main'
 _MERGE_REFUSED_HINT = (
     "Nothing was updated. Fix what git reports (move or rename any files it lists), then try again."
 )
+_MERGE_PARTIAL_HINT = (
+    "The update stopped halfway and some Codex files were already changed. "
+    "Close any program that may be using the Codex folder, run 'git status' there to see the changed files, "
+    "then run 'git reset --hard origin/main' to finish the update, and restart Codex."
+)
+_MERGE_UNKNOWN_HINT = "Run 'git status' in the Codex folder to see whether any files were changed."
 
 _apply_lock = threading.Lock()
 
@@ -567,6 +573,19 @@ def check_for_updates(
     )
 
 
+def _failed_merge_hint(root: Path, git_exe: str) -> str:
+    """Pick the advice for a failed merge. The tree was clean before it, so any change now is git's own."""
+    try:
+        proc = _run_git(
+            ["status", "--porcelain", "--untracked-files=no"], cwd=root, git_exe=git_exe, timeout=5.0
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        return _MERGE_UNKNOWN_HINT
+    if proc.returncode != 0:
+        return _MERGE_UNKNOWN_HINT
+    return _MERGE_PARTIAL_HINT if proc.stdout.strip() else _MERGE_REFUSED_HINT
+
+
 def apply_git_update(
     *,
     repo_root: Path | None = None,
@@ -628,13 +647,13 @@ def apply_git_update(
             ) from exc
         except OSError as exc:
             raise UpdateApplyError(
-                f"git merge --ff-only origin/main failed: {exc}. {_MERGE_REFUSED_HINT}",
+                f"git merge --ff-only origin/main could not start: {exc}. Nothing was updated.",
                 old_commit=old_commit,
             ) from exc
         if merge_proc.returncode != 0:
             detail = _short_error(merge_proc, "merge failed")
             raise UpdateApplyError(
-                f"git merge --ff-only origin/main failed: {detail}. {_MERGE_REFUSED_HINT}",
+                f"git merge --ff-only origin/main failed: {detail}. {_failed_merge_hint(root, resolved_git)}",
                 old_commit=old_commit,
             )
 
