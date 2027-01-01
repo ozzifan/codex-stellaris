@@ -606,3 +606,113 @@ def test_pre_cap_per_mod_counts_and_round_robin_capping(tmp_path: Path) -> None:
     ]
     assert report.per_mod_counts["mod_a"]["active"] == 5
     assert report.per_mod_counts["mod_b"]["active"] == 5
+
+
+def test_without_handles_one_line_and_consecutive_blocks_with_accurate_lines() -> None:
+    rule, warns = _compile_and_validate_rule(
+        {
+            "id": "one-line-without",
+            "status": "confirmed",
+            "logged": False,
+            "folders": ["common/buildings/"],
+            "old": r"\bbad_token\b",
+            "without": r"\bguard_flag\s*=\s*yes\b",
+            "new": "Add guard_flag = yes.",
+        },
+        "test",
+    )
+    assert rule is not None
+    assert warns == []
+
+    text = (
+        "ok_one = { guard_flag = yes bad_token = 1 }\n"
+        "bad_one = { foo = bar bad_token = 2 }\n"
+        'quoted_brace = { desc = "a } b" guard_flag = yes bad_token = 3 }\n'
+        "bad_two = { bad_token = 4 } ok_two = { guard_flag = yes bad_token = 5 }\n"
+    )
+    stripped = strip_comments(text)
+    offsets = find_rule_offsets(rule, stripped)
+    lines = [stripped.count("\n", 0, off) + 1 for off in offsets]
+    assert lines == [2, 4]
+
+
+def test_fios_truncate_dropped_key_marks_migration_finding_overridden(
+    tmp_path: Path,
+) -> None:
+    from dataclasses import replace
+
+    from stellaris_codex.model.types import TruncatedFileRecord
+
+    vanilla = _make_layer(tmp_path, 0, "vanilla", "Vanilla", {})
+    mod_a = _make_layer(
+        tmp_path,
+        1,
+        "mod_a",
+        "Mod A",
+        {
+            "common/buildings/00_a.txt": (
+                "b_trigger = {\n\tcost = 10\n}\n"
+                "b_dropped = {\n\told_hit = yes\n}\n"
+            ),
+        },
+    )
+    base_world = resolve_world_index([vanilla, mod_a])
+    trunc_rec = TruncatedFileRecord(
+        category="common/buildings",
+        truncated_layer=1,
+        truncated_mod="Mod A",
+        truncated_registry_id="mod_a",
+        truncated_relpath="common/buildings/00_a.txt",
+        trigger_key="b_trigger",
+        trigger_line=1,
+        earlier_layer=0,
+        earlier_mod="Earlier Mod",
+        earlier_registry_id="earlier",
+        earlier_relpath="common/buildings/00_earlier.txt",
+        dropped_keys=("b_dropped",),
+        lost_keys=(),
+    )
+    winning_without_dropped = {
+        k: v for k, v in base_world.winning_objects.items() if k[1] != "b_dropped"
+    }
+    world = replace(
+        base_world,
+        winning_objects=winning_without_dropped,
+        truncated_files=(trunc_rec,),
+    )
+    pack = _make_pack(
+        "trunc",
+        [
+            {
+                "id": "hit",
+                "status": "confirmed",
+                "logged": True,
+                "folders": ["common/buildings/"],
+                "old": r"\bold_hit\b",
+                "new": "fix",
+            }
+        ],
+    )
+    report = analyze_migration_rules(world, [pack])
+    assert report.total_findings == 1
+    assert report.findings[0].overridden is True
+    assert report.findings[0].overridden_by == "truncated by Earlier Mod (b_trigger)"
+
+
+def test_bundled_4_6_pack_matches_and_ignores_without_spaces_around_equals() -> None:
+    packs = discover_rule_packs()
+    pack = next(p for p in packs if p.pack_id == "4.6")
+    raw_data = json.loads((bundled_knowledge_dir() / "4.6.json").read_text(encoding="utf-8"))
+    compiled_by_id = {r.id: r for r in pack.rules}
+    for raw in raw_data:
+        rule = compiled_by_id[raw["id"]]
+        for sample in raw.get("matches", []):
+            collapsed = sample.replace(" = ", "=")
+            assert find_rule_offsets(rule, strip_comments(collapsed)), (
+                f"{rule.id} failed collapsed matches sample: {collapsed!r}"
+            )
+        for sample in raw.get("ignores", []):
+            collapsed = sample.replace(" = ", "=")
+            assert not find_rule_offsets(rule, strip_comments(collapsed)), (
+                f"{rule.id} failed collapsed ignores sample: {collapsed!r}"
+            )

@@ -6,7 +6,7 @@
     "folders": [
       "common/buildings/"
     ],
-    "old": "\\bon_(?:built|queued|unqueued|destroy|repaired) = \\{\\s*(?P<at>planet_event) = \\{",
+    "old": "\\bon_(?:built|queued|unqueued|destroy|repaired)\\s*=\\s*\\{\\s*(?P<at>planet_event)\\s*=\\s*\\{",
     "new": "planet = { planet_event = { id = X } }. Or redeclare event X as carrier_event and fire it with carrier_event, as vanilla does.",
     "when": "Building effects run in colony scope.",
     "evidence": "effects.log: planet_event supports planet scope only. Both forms launched without the error.",
@@ -27,7 +27,7 @@
       "common/",
       "events/"
     ],
-    "old": "\\b(?:every|random|ordered)_owned_(?:planet|colony) = \\{(?:[^{}]|\\{(?:[^{}]|\\{[^{}]*\\})*\\}|\\b(?:limit|NOT|NOR|OR|AND|if|else|else_if|hidden_effect) = \\{)*?\\b(?P<at>planet_event) = \\{",
+    "old": "\\b(?:every|random|ordered)_owned_(?:planet|colony)\\s*=\\s*\\{(?:[^{}]|\\{(?:[^{}]|\\{[^{}]*\\})*\\}|\\b(?:limit|NOT|NOR|OR|AND|if|else|else_if|hidden_effect)\\s*=\\s*\\{)*?\\b(?P<at>planet_event)\\s*=\\s*\\{",
     "new": "As planet-event-in-building.",
     "when": "Owned-planet loops yield colonies. Found through limit, if and the logic blocks; not through other nesting.",
     "evidence": "triggers.log and effects.log describe the *_owned_planet loops as iterating colonies.",
@@ -48,7 +48,7 @@
       "common/",
       "events/"
     ],
-    "old": "\\b\\w+_owned_(?:planet|colony) = \\{(?:[^{}]|\\{(?:[^{}]|\\{[^{}]*\\})*\\}|\\b(?:limit|NOT|NOR|OR|AND|if|else|else_if|hidden_effect) = \\{)*?\\b(?P<at>is_planet) = ",
+    "old": "\\b\\w+_owned_(?:planet|colony)\\s*=\\s*\\{(?:[^{}]|\\{(?:[^{}]|\\{[^{}]*\\})*\\}|\\b(?:limit|NOT|NOR|OR|AND|if|else|else_if|hidden_effect)\\s*=\\s*\\{)*?\\b(?P<at>is_planet)\\s*=\\s*",
     "new": "is_same_value = root.colony (or the matching scope).",
     "when": "Looking for \"another planet that has X\". Check what root is. `is_planet = this` compared a colony with itself and was never a useful test.",
     "evidence": "triggers.log: is_planet supports planet scope only, is_same_value all scopes.",
@@ -71,7 +71,7 @@
       "common/",
       "events/"
     ],
-    "old": "\\bcreate_pop = \\{",
+    "old": "\\bcreate_pop\\s*=\\s*\\{",
     "new": "create_pop_group = { species = X size = 100 }, 100 for each old pop. ethos must be inside create_pop_group; a surrounding while count loop can become one larger size.",
     "when": "Always.",
     "evidence": "Not in effects.log or in vanilla; create_pop_group is in both. An unknown effect can corrupt the whole event table of the file.",
@@ -91,7 +91,7 @@
       "common/",
       "events/"
     ],
-    "old": "\\b(?:any|every|random|ordered|count)_owned_pop = \\{",
+    "old": "\\b(?:any|every|random|ordered|count)_owned_pop\\s*=\\s*\\{",
     "new": "*_owned_pop_group, or count_owned_pop_amount to count people.",
     "when": "Always. A pop group holds many pops, so check counts and thresholds too.",
     "evidence": "No *_owned_pop loop in triggers.log, effects.log or vanilla.",
@@ -130,7 +130,7 @@
     "folders": [
       "common/pop_jobs/"
     ],
-    "old": "^\\tpromotion = \\{",
+    "old": "^\\tpromotion\\s*=\\s*\\{",
     "new": "Delete the block.",
     "when": "Always.",
     "evidence": "\"Unexpected token: promotion\"; no vanilla job has one.",
@@ -209,7 +209,7 @@
     "folders": [
       "common/special_projects/"
     ],
-    "old": "\\bfleet_power = ",
+    "old": "\\bfleet_power\\s*=\\s*",
     "new": "fleet_power >= N",
     "when": "Always.",
     "evidence": "Log: \"only >,>=,<,<= are handled\".",
@@ -229,7 +229,7 @@
       "common/",
       "events/"
     ],
-    "old": "\\bhas_ethic = \"?ethic_fanatic_(?!gestalt)\\w+",
+    "old": "\\bhas_ethic\\s*=\\s*\"?ethic_fanatic_(?!gestalt)\\w+",
     "new": "is_fanatic_pacifist = yes and so on. is_pacifist = yes covers normal, fanatic and absolute.",
     "when": "The check means \"at least fanatic\". Keep has_ethic where exactly the fanatic ethic is meant: vanilla still has many.",
     "evidence": "4.6 has ethic_absolute_* ethics. The vanilla is_fanatic_* triggers accept both, has_ethic = ethic_fanatic_* only the one.",
@@ -250,7 +250,7 @@
     "folders": [
       "common/pop_jobs/"
     ],
-    "old": "^\\ttags = \\{[^}]*\\bresearch\\b",
+    "old": "^\\ttags\\s*=\\s*\\{[^}]*\\bresearch\\b",
     "new": "Add inline_script = \"jobs/research_tag_modifiers\" to the job.",
     "when": "Jobs tagged research. It gives the Force of Will ideological reach.",
     "evidence": "54 of 56 vanilla jobs with the tag have it.",
@@ -270,7 +270,7 @@
     "folders": [
       "common/pop_jobs/"
     ],
-    "old": "^\\ttags = \\{[^}]*\\benforcer\\b",
+    "old": "^\\ttags\\s*=\\s*\\{[^}]*\\benforcer\\b",
     "new": "Add inline_script = \"jobs/enforcer_tag_modifiers\" to the job.",
     "when": "Jobs tagged enforcer. It belongs to the Force of Will ideological reach.",
     "evidence": "10 of 12 vanilla jobs with the tag have it.",
@@ -373,7 +373,7 @@
       "common/",
       "events/"
     ],
-    "old": "\\bzone = unity_bio_trophy\\w*",
+    "old": "\\bzone\\s*=\\s*unity_bio_trophy\\w*",
     "new": "zone = zone_unity_bio_trophy or zone_unity_bio_trophy_ring_world",
     "when": "Always.",
     "evidence": "Vanilla only has the zone_ names.",
@@ -430,7 +430,7 @@
     "folders": [
       "common/event_chains/"
     ],
-    "old": "^\\w+ = \\{",
+    "old": "^\\w+\\s*=\\s*\\{",
     "new": "situation_log_category = developments, urgent_matters, contracts and so on.",
     "when": "Chains shown in the situation log.",
     "evidence": "270 of 304 vanilla chains have it. The effect of leaving it out is not tested.",
@@ -452,7 +452,7 @@
       "common/scripted_triggers/",
       "common/buildings/"
     ],
-    "old": "\\btype = district_mining\\b|\\|district_mining\\|",
+    "old": "\\btype\\s*=\\s*district_mining\\b|\\|district_mining\\|",
     "new": "Count district_melting as well.",
     "when": "The mod adds up mining districts.",
     "evidence": "district_melting is a vanilla rural district.",
@@ -474,7 +474,7 @@
       "common/scripted_triggers/",
       "common/buildings/"
     ],
-    "old": "\\btype = district_generator\\b|\\|district_generator\\|",
+    "old": "\\btype\\s*=\\s*district_generator\\b|\\|district_generator\\|",
     "new": "Count district_geothermal as well.",
     "when": "The mod adds up generator districts.",
     "evidence": "district_geothermal is a vanilla rural district.",
@@ -494,7 +494,7 @@
     "folders": [
       "common/ascension_perks/"
     ],
-    "old": "^\\w+ = \\{",
+    "old": "^\\w+\\s*=\\s*\\{",
     "new": "potential = { is_nomadic = no }",
     "when": "Perks and their techs that only make sense with planets: nomads live on arkships.",
     "evidence": "A design choice by the patch author.",
@@ -536,7 +536,7 @@
       "common/",
       "events/"
     ],
-    "old": "\\bkill_pop = ",
+    "old": "\\bkill_pop\\s*=\\s*",
     "new": "kill_single_pop = yes or kill_all_pop = yes (scripted effects), or kill_pop_group with an amount.",
     "when": "Always.",
     "evidence": "Not in vanilla files or the script documentation.",
@@ -557,7 +557,7 @@
       "common/",
       "events/"
     ],
-    "old": "\\bresettle_pop = ",
+    "old": "\\bresettle_pop\\s*=\\s*",
     "new": "resettle_pop_group (scripted effect) or transfer_pop_amount.",
     "when": "Always.",
     "evidence": "Not in vanilla files or the script documentation.",
@@ -617,7 +617,7 @@
     "folders": [
       "common/pop_jobs/"
     ],
-    "old": "^\\tdemotion = \\{",
+    "old": "^\\tdemotion\\s*=\\s*\\{",
     "new": "Delete the block.",
     "when": "Always.",
     "evidence": "Not in vanilla files or the script documentation.",
@@ -656,7 +656,7 @@
       "common/",
       "events/"
     ],
-    "old": "\\bis_moving = ",
+    "old": "\\bis_moving\\s*=\\s*",
     "new": "is_system_locked",
     "when": "Check the meaning: yes and no may have to swap. Not tested.",
     "evidence": "Not in vanilla files or the script documentation.",
@@ -856,7 +856,7 @@
     "folders": [
       "common/zones/"
     ],
-    "old": "^\\t(?:include|exclude) = \\{",
+    "old": "^\\t(?:include|exclude)\\s*=\\s*\\{",
     "new": "included_buildings / excluded_buildings",
     "when": "In zones only. zone_slots still use include and exclude.",
     "evidence": "Vanilla zones use included_buildings.",
@@ -876,7 +876,7 @@
       "common/",
       "events/"
     ],
-    "old": "pre_triggers = \\{[^{}]*?\\b(?P<at>\\w+) = [^{}]*?\\b(?P=at) = ",
+    "old": "pre_triggers\\s*=\\s*\\{[^{}]*?\\b(?P<at>\\w+)\\s*=\\s*[^{}]*?\\b(?P=at)\\s*=\\s*",
     "new": "Delete the second one.",
     "when": "Always.",
     "evidence": "Logged as \"Pre-trigger ... is specified more than once\" since 4.5.",
@@ -897,7 +897,7 @@
       "common/",
       "events/"
     ],
-    "old": "\\bcreate_random_fleet = \\{",
+    "old": "\\bcreate_random_fleet\\s*=\\s*\\{",
     "new": "create_balanced_fleet for the old behaviour.",
     "when": "The script was written before 4.4. If its ship designs already have weights, it uses the new form: leave it.",
     "evidence": "4.4 renamed the old effect and reused its name.",
@@ -954,7 +954,7 @@
     "folders": [
       "common/missions/"
     ],
-    "old": "\\bon_fail = \\{",
+    "old": "\\bon_fail\\s*=\\s*\\{",
     "new": "Move the effects into on_cancel.",
     "when": "Missions only; special projects, situations and others keep on_fail. on_cancel also runs when a mission is cancelled or times out, so merge the two blocks if the mission has both, and check that the effects fit every early end.",
     "evidence": "No vanilla mission has on_fail. 99_README_MISSIONS.txt: on_cancel runs when the mission is ended early (cancelled/failed/timed out).",
@@ -1092,7 +1092,7 @@
       "common/",
       "events/"
     ],
-    "old": "(?<![@\\w])district_\\w+_max(?= = )",
+    "old": "(?<![@\\w])district_\\w+_max(?=\\s*=\\s*)",
     "new": "The same name with _add at the end.",
     "when": "Always.",
     "evidence": "Not in vanilla files or the script documentation.",
@@ -1151,7 +1151,7 @@
     "folders": [
       "common/situations/"
     ],
-    "old": "\\bactive_tooltip = ",
+    "old": "\\bactive_tooltip\\s*=\\s*",
     "new": "custom_tooltip or custom_tooltip_with_modifiers",
     "when": "Always.",
     "evidence": "Not in vanilla files or the script documentation.",
@@ -1287,7 +1287,7 @@
     "folders": [
       "common/economic_plans/"
     ],
-    "old": "\\boptional = yes",
+    "old": "\\boptional\\s*=\\s*yes",
     "new": "optional = yes with scaling = yes, for a goal that must never block the plan.",
     "when": "The subplan follows the 4.4 rules. In 4.5 a plain optional subplan blocks plan completion again.",
     "evidence": "The meaning changed in 4.4 and was reversed in 4.5.",
@@ -1306,7 +1306,7 @@
     "folders": [
       "common/megastructures/"
     ],
-    "old": "\\btriggered_country_modifier = \\{",
+    "old": "\\btriggered_country_modifier\\s*=\\s*\\{",
     "new": "Rewrite its potential for megastructure scope: wrap country triggers in owner = { }.",
     "when": "The script was written before 4.6 and its potential reads the owner directly.",
     "evidence": "Evaluated with the megastructure as scope since 4.6, not its owner.",
@@ -1325,7 +1325,7 @@
     "folders": [
       "common/starbase_types/"
     ],
-    "old": "\\bis_waystation = ",
+    "old": "\\bis_waystation\\s*=\\s*",
     "new": "Move it to each starbase level (common/starbase_levels).",
     "when": "Always.",
     "evidence": "Vanilla sets it only in common/starbase_levels/05_waystation_levels.txt.",
@@ -1345,7 +1345,7 @@
       "common/",
       "events/"
     ],
-    "old": "\\b(?i:colony|planet|capital_scope|(?:random|every|ordered)_owned_(?:planet|colony))\\?? = \\{(?:[^{}]|\\{(?:[^{}]|\\{[^{}]*\\})*\\}|\\b(?:limit|NOT|NOR|OR|AND|if|else|else_if|hidden_effect) = \\{)*?\\b(?P<at>set_leader) = ",
+    "old": "\\b(?i:colony|planet|capital_scope|(?:random|every|ordered)_owned_(?:planet|colony))\\??\\s*=\\s*\\{(?:[^{}]|\\{(?:[^{}]|\\{[^{}]*\\})*\\}|\\b(?:limit|NOT|NOR|OR|AND|if|else|else_if|hidden_effect)\\s*=\\s*\\{)*?\\b(?P<at>set_leader)\\s*=\\s*",
     "new": "assign_leader = X, with the leader created in the owner's scope.",
     "when": "The leader is meant for a planet or colony. Found through limit, if and the logic blocks; not through other nesting.",
     "evidence": "effects.log: set_leader supports country, fleet and army; assign_leader also supports planet and colony. Vanilla never uses set_leader on a planet or colony.",
@@ -1365,7 +1365,7 @@
     "folders": [
       "common/governments/civics/"
     ],
-    "old": "^\\t(?:potential|possible) = \\{(?:[^{}]|\\{(?:[^{}]|\\{[^{}]*\\})*\\})*?(?P<at>\\bhas_trait) = ",
+    "old": "^\\t(?:potential|possible)\\s*=\\s*\\{(?:[^{}]|\\{(?:[^{}]|\\{[^{}]*\\})*\\})*?(?P<at>\\bhas_trait)\\s*=\\s*",
     "new": "traits = { value = X }. For an excluded trait: traits = { NOT = { value = X } }.",
     "when": "Directly inside a civic's or origin's potential or possible. Not in playable, ai_playable or random_weight, which take triggers.",
     "evidence": "Logged as \"Unexpected token: has_trait\" and the requirement is dropped. common/governments/99_README_GOVERNMENT.txt describes the list form; vanilla uses it with trait_aquatic.",
@@ -1387,7 +1387,7 @@
     "folders": [
       "common/menace_perks/"
     ],
-    "old": "^\\w+ = \\{(?:[^{}]|\\{(?:[^{}]|\\{[^{}]*\\})*\\})*?(?P<at>\\bportrait) = ",
+    "old": "^\\w+\\s*=\\s*\\{(?:[^{}]|\\{(?:[^{}]|\\{[^{}]*\\})*\\})*?(?P<at>\\bportrait)\\s*=\\s*",
     "new": "swappable_data = { default = { portrait = \"GFX_x\" } }",
     "when": "Directly inside a menace perk.",
     "evidence": "Logged as \"Unexpected token: portrait\" and the icon is dropped. The header of common/menace_perks/00_menace_perks.txt describes the new form; every vanilla perk uses it.",
@@ -1409,7 +1409,7 @@
       "common/",
       "events/"
     ],
-    "old": "\\b(?i:colony|(?:any|count|random|every|ordered)_(?:owned|controlled)_(?:planet|colony))\\?? = \\{(?:[^{}]|\\{(?:[^{}]|\\{(?:[^{}]|\\{[^{}]*\\})*\\})*\\}|\\b(?:limit|NOT|NOR|OR|AND|if|else|else_if|while|hidden_effect) = \\{)*?\\b(?P<at>remove_random_building = |exists = army_leader\\b)",
+    "old": "\\b(?i:colony|(?:any|count|random|every|ordered)_(?:owned|controlled)_(?:planet|colony))\\??\\s*=\\s*\\{(?:[^{}]|\\{(?:[^{}]|\\{(?:[^{}]|\\{[^{}]*\\})*\\})*\\}|\\b(?:limit|NOT|NOR|OR|AND|if|else|else_if|while|hidden_effect)\\s*=\\s*\\{)*?\\b(?P<at>remove_random_building\\s*=\\s*|exists\\s*=\\s*army_leader\\b)",
     "new": "planet = { remove_random_building = yes }; exists = planet.army_leader",
     "when": "The scope is a colony. Found through limit, if, while and the logic blocks; not through other nesting.",
     "evidence": "Logged as \"Wrong scope for effect 'remove_random_building'\" and \"Invalid scope for event target 'army_leader'\". effects.log and scopes.log give planet as the only supported scope. Hydra's More Civics (3248725702) already goes through planet for remove_random_building.",
@@ -1430,7 +1430,7 @@
     "folders": [
       "common/megastructures/"
     ],
-    "old": "\\bconstruction_blocks_others = (?:yes|no)\\b",
+    "old": "\\bconstruction_blocks_others\\s*=\\s*(?:yes|no)\\b",
     "new": "construction_blocks_and_blocked_by = none | self_type | multi_stage_type",
     "when": "Decide per megastructure: none neither blocks nor is blocked, self_type does both for its own type, multi_stage_type (the default) for multi-stage constructions. The vanilla gateways use self_type.",
     "evidence": "Logged as \"Unexpected token: construction_blocks_others\". Gone from vanilla; common/megastructures/99_README_MEGASTRUCTURES.txt documents the new key and its values.",
@@ -1450,7 +1450,7 @@
       "common/",
       "events/"
     ],
-    "old": "\\bpop_growth_speed = ",
+    "old": "\\bpop_growth_speed\\s*=\\s*",
     "new": "logistic_growth_mult",
     "when": "Always. The game shows logistic_growth_mult as \"Pop Growth Speed\", and vanilla uses it widely.",
     "evidence": "Logged as \"Invalid modifier pop_growth_speed\". Not in modifiers.log or in vanilla script.",
@@ -1470,7 +1470,7 @@
       "common/",
       "events/"
     ],
-    "old": "\\bpop_growth_from_immigration = ",
+    "old": "\\bpop_growth_from_immigration\\s*=\\s*",
     "new": "bonus_pop_growth_mult",
     "when": "The closest one left, not the same effect. Check the size of the value.",
     "evidence": "Logged as \"Invalid modifier pop_growth_from_immigration\". Not in modifiers.log or in vanilla script. Merged Leader Levels' own newer tooltips and its Bug Fix mod (3791117033) use bonus_pop_growth_mult.",
@@ -1490,7 +1490,7 @@
       "common/",
       "events/"
     ],
-    "old": "\\bcolony_start_num_pops_add = ",
+    "old": "\\bcolony_start_num_pops_add\\s*=\\s*",
     "new": "Delete it; no replacement found.",
     "when": "Always. Give another bonus if the mod promises one: Merged Leader Levels names planet_resettlement_unemployed_mult in its tooltip.",
     "evidence": "Logged as \"Invalid modifier colony_start_num_pops_add\". Not in modifiers.log or in vanilla script. Vanilla only names it in a comment.",
@@ -1510,7 +1510,7 @@
       "common/",
       "events/"
     ],
-    "old": "\\bleader_(?:admirals|generals|governors)_\\w+ = ",
+    "old": "\\bleader_(?:admirals|generals|governors)_\\w+\\s*=\\s*",
     "new": "leader_commanders_X for admirals and generals, leader_officials_X for governors",
     "when": "Always. Merge the admirals and generals lines into one.",
     "evidence": "Logged as \"Invalid modifier leader_admirals_minor_artifacts_produces_add\". Not in modifiers.log or in vanilla script. modifiers.log has the commanders and officials versions.",
@@ -1530,7 +1530,7 @@
       "common/",
       "events/"
     ],
-    "old": "\\b(?:class|leader_class|CLASS) = (?:\\{[^{}]*?)?\\b(?P<at>admiral|general|governor)\\b",
+    "old": "\\b(?:class|leader_class|CLASS)\\s*=\\s*(?:\\{[^{}]*?)?\\b(?P<at>admiral|general|governor)\\b",
     "new": "commander for admiral and general, official for governor",
     "when": "Check each one. Vanilla still has class = admiral in common/scripted_effects/grand_archive_effects.txt and class = governor in events/shroud_forged_events.txt, so the old names may still work. CLASS is a parameter that mods pass to their own create_leader effects.",
     "evidence": "Everywhere else vanilla uses only commander, scientist and official. Whether the game still accepts the old names is not verified.",
@@ -1571,7 +1571,7 @@
       "common/",
       "events/"
     ],
-    "old": "\\badd_trait = (?:\\{[^{}]*?\\btrait = )?(?P<at>leader_trait_(?:(?:inspiring|expeditionist)(?:_[23])?|(?:trickster|retired_fleet_officer|shipwright|eager|engineer|butcher|cautious|skirmisher|environmental_engineer|restrained)_[23]|(?:artillery_specialization|commanding_presence|tuner|overseer)_3))\\b",
+    "old": "\\badd_trait\\s*=\\s*(?:\\{[^{}]*?\\btrait\\s*=\\s*)?(?P<at>leader_trait_(?:(?:inspiring|expeditionist)(?:_[23])?|(?:trickster|retired_fleet_officer|shipwright|eager|engineer|butcher|cautious|skirmisher|environmental_engineer|restrained)_[23]|(?:artillery_specialization|commanding_presence|tuner|overseer)_3))\\b",
     "new": "The highest level left: the base trait, or _2 for artillery_specialization, commanding_presence, tuner, overseer. Inspiring and Expeditionist are gone; pick a substitute, such as leader_trait_iron_will and leader_trait_cartographer_2.",
     "when": "Unless an enabled mod defines the trait. Check leader_class of the replacement: overseer, for example, is for officials only. A has_trait check of a missing level does no harm.",
     "evidence": "Logged as \"Failed to find trait ... for add_trait\". Not in vanilla common/traits. The list holds only the traits seen so far.",
@@ -1592,7 +1592,7 @@
     "folders": [
       "common/diplomacy_economy/"
     ],
-    "old": "^per_relation = \\{",
+    "old": "^per_relation\\s*=\\s*\\{",
     "without": "\\bwaystation_pact\\b",
     "new": "Rebuild the file from the current vanilla 00_diplomacy_economy.txt and put the mod's own entries back.",
     "when": "The file is a copy of vanilla's. A lower mod also replaces the changes of the mods above it, such as Ethics and Civics Classic (1100284147), so merge those in.",
@@ -1632,8 +1632,8 @@
     "folders": [
       "events/"
     ],
-    "old": "^colony_event = \\{",
-    "without": "\\bis_triggered_only = yes\\b",
+    "old": "^colony_event\\s*=\\s*\\{",
+    "without": "\\bis_triggered_only\\s*=\\s*yes\\b",
     "new": "carrier_event. Use the carrier versions of the flags it sets or checks, such as has_carrier_flag.",
     "when": "The event fires by itself. An event that on_capital_changed fires needs the same change, but the pattern does not find it: check those by hand.",
     "evidence": "Self-firing events and on_capital_changed pass a planet; colony_event supports colony scope only, carrier_event planet, ship and colony (effects.log). One such event logged an error per planet per day. Vanilla has 28 self-firing carrier_event and no self-firing colony_event.",

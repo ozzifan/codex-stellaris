@@ -562,4 +562,72 @@ describe("GameUpdatePanel", () => {
     ).toBeInTheDocument();
     expect(scanBtn).not.toBeDisabled();
   });
+
+  it("updates From and To to new defaults when a second snapshot arrives before user selection", async () => {
+    vi.useFakeTimers();
+    vi.mocked(api.getGameUpdate)
+      .mockResolvedValueOnce(
+        makeResponse({
+          vanilla_snapshot_capturing: true,
+          snapshots: [makeSnapshot("4.5.0-100", false)],
+          default_old_snapshot_id: null,
+          default_new_snapshot_id: "4.5.0-100",
+        }),
+      )
+      .mockResolvedValueOnce(
+        makeResponse({
+          vanilla_snapshot_capturing: false,
+          snapshots: [makeSnapshot("4.6.2-200", true), makeSnapshot("4.5.0-100", false)],
+          default_old_snapshot_id: "4.5.0-100",
+          default_new_snapshot_id: "4.6.2-200",
+        }),
+      );
+
+    render(
+      <GameUpdatePanel
+        activePlaysetSlug="main"
+        onInspectMod={vi.fn()}
+        onJumpToScriptDocs={vi.fn()}
+        onJumpToErrorLog={vi.fn()}
+      />,
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.getByLabelText("To (New Vanilla)")).toHaveValue("4.5.0-100");
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000);
+    });
+    expect(screen.getByLabelText("From (Old Vanilla)")).toHaveValue("4.5.0-100");
+    expect(screen.getByLabelText("To (New Vanilla)")).toHaveValue("4.6.2-200");
+  });
+
+  it("renders object_change badge instead of vanilla_change for removed object in modified file", async () => {
+    const scanned = makeScannedResponse();
+    if (scanned.report) {
+      scanned.report.overlap.items[0] = {
+        ...scanned.report.overlap.items[0],
+        vanilla_change: "modified",
+        object_change: "removed",
+      };
+    }
+    vi.mocked(api.getGameUpdate).mockResolvedValue(scanned);
+
+    render(
+      <GameUpdatePanel
+        activePlaysetSlug="main"
+        onInspectMod={vi.fn()}
+        onJumpToScriptDocs={vi.fn()}
+        onJumpToErrorLog={vi.fn()}
+      />,
+    );
+
+    const expandBtn = await screen.findByRole("button", { name: /Expand Alpha Mod/i });
+    fireEvent.click(expandBtn);
+
+    expect(screen.getByText("removed")).toBeInTheDocument();
+    expect(screen.queryByText("modified")).not.toBeInTheDocument();
+  });
 });

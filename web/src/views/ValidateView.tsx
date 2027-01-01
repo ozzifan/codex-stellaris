@@ -199,6 +199,7 @@ export function ValidateView({
   const [errorLogBackTarget, setErrorLogBackTarget] = useState<ValidateSubTab | null>(null);
   const [focusedScriptDocModId, setFocusedScriptDocModId] = useState<string | null>(null);
   const [scriptDocBackTarget, setScriptDocBackTarget] = useState<ValidateSubTab | null>(null);
+  const [scriptDocUncertainToken, setScriptDocUncertainToken] = useState(0);
   const errorLogReqSeqRef = useRef(0);
   const skipNextErrorLogFetchRef = useRef(false);
 
@@ -452,6 +453,7 @@ export function ValidateView({
   const handleJumpToScriptDocsFromGameUpdate = (registryId: string) => {
     setScriptDocBackTarget("game-update");
     setFocusedScriptDocModId(registryId);
+    setScriptDocUncertainToken((prev) => prev + 1);
     setSubTab("script-docs");
   };
 
@@ -1701,6 +1703,7 @@ export function ValidateView({
           onBack={
             scriptDocBackTarget ? () => setSubTab(scriptDocBackTarget) : undefined
           }
+          forceShowUncertainToken={scriptDocUncertainToken}
         />
       )}
 
