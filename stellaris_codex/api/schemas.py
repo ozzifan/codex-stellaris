@@ -574,6 +574,7 @@ class VersionInfoResponse(BaseModel):
     dirty: bool | None = None
     built_at: str | None = None
     git_error: str | None = None
+    restart_pending: bool = False
     last_update_check: UpdateCheckResponse | None = None
 
 

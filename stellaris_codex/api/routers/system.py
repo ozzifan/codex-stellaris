@@ -37,6 +37,7 @@ from stellaris_codex.version_info import (
     UpdateCheckError,
     apply_git_update,
     check_for_updates,
+    get_head_commit,
     get_version_info,
 )
 
@@ -272,6 +273,12 @@ def post_system_restart(
 def get_system_version(request: Request) -> dict[str, Any]:
     info = get_version_info()
     payload = asdict(info)
+    started = getattr(request.app.state, "started_commit_sha", None)
+    if started and info.install_mode == "git":
+        current = get_head_commit()
+        payload["restart_pending"] = bool(current and current != started)
+    else:
+        payload["restart_pending"] = False
     payload["last_update_check"] = getattr(request.app.state, "_last_update_check", None)
     return payload
 
