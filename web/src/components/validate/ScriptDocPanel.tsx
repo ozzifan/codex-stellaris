@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   AlertTriangle,
+  ArrowLeft,
   BookOpen,
   Info,
   Loader2,
@@ -9,6 +10,7 @@ import {
   RefreshCw,
   Search,
   ShieldCheck,
+  X,
 } from "lucide-react";
 import { api, ApiError } from "../../api/client";
 import type {
@@ -21,6 +23,10 @@ interface ScriptDocPanelProps {
   /** Changes when a re-index has dropped the cached report. */
   refreshToken?: number;
   onInspectMod?: (registryId: string) => void;
+  focusedModId?: string | null;
+  onClearFocusedMod?: () => void;
+  backLabel?: string | null;
+  onBack?: () => void;
 }
 
 const KIND_LABELS: Record<ScriptDocProblem, { label: string; cls: string }> = {
@@ -126,6 +132,10 @@ export function ScriptDocPanel({
   activePlaysetSlug,
   refreshToken = 0,
   onInspectMod,
+  focusedModId = null,
+  onClearFocusedMod,
+  backLabel = null,
+  onBack,
 }: ScriptDocPanelProps) {
   const [report, setReport] = useState<ScriptDocReportDto | null>(null);
   const [loading, setLoading] = useState(false);
@@ -219,6 +229,7 @@ export function ScriptDocPanel({
     const main: ScriptDocReportDto["findings"] = [];
     const notInPlayset: ScriptDocReportDto["findings"] = [];
     for (const f of report.findings) {
+      if (focusedModId && f.registry_id !== focusedModId) continue;
       if (modFilter !== "all" && f.mod_name !== modFilter) continue;
       if (kindFilter !== "all" && f.kind !== kindFilter) continue;
       if (q) {
@@ -232,7 +243,13 @@ export function ScriptDocPanel({
       }
     }
     return { mainFindings: main, notInPlaysetFindings: notInPlayset };
-  }, [report, showUncertain, modFilter, kindFilter, searchText]);
+  }, [report, focusedModId, showUncertain, modFilter, kindFilter, searchText]);
+
+  const focusedModName = useMemo(() => {
+    if (!focusedModId) return null;
+    const match = report?.findings.find((f) => f.registry_id === focusedModId);
+    return match?.mod_name || focusedModId;
+  }, [report, focusedModId]);
 
   const vanillaMissing = report !== null && !report.vanilla_available;
   const docsMissing = report !== null && report.vanilla_available && !report.docs_available;
@@ -249,6 +266,37 @@ export function ScriptDocPanel({
           changed behaviour.
         </span>
       </div>
+
+      {/* Back / focused-mod navigation strip */}
+      {(onBack || focusedModId) && (
+        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-800 bg-slate-900/60 px-3 py-2 text-xs">
+          {onBack && (
+            <button
+              type="button"
+              onClick={onBack}
+              className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-800 px-2.5 py-1 font-medium text-slate-200 hover:bg-slate-700"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              {backLabel || "Back"}
+            </button>
+          )}
+          {focusedModId && (
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-cyan-500/40 bg-cyan-500/15 px-2.5 py-0.5 text-cyan-200">
+              Filtered to: <strong className="font-semibold">{focusedModName}</strong>
+              {onClearFocusedMod && (
+                <button
+                  type="button"
+                  onClick={onClearFocusedMod}
+                  aria-label="Clear mod filter"
+                  className="rounded-full p-0.5 text-cyan-300 hover:bg-cyan-500/25 hover:text-white"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              )}
+            </span>
+          )}
+        </div>
+      )}
 
       {/* Header & Primary Action */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-800 bg-slate-900/60 px-4 py-3">

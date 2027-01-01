@@ -5,6 +5,11 @@ All notable changes to **Codex: Stellaris** will be documented in this file.
 ## [Unreleased]
 
 ### Added
+- **Game Update Report & Migration Knowledge Scanner (`validate/vanilla_diff.py`, `validate/migration_rules.py`, `stellaris_codex/knowledge/4.6.json`, `api/routers/validate.py`, `web/src/components/validate/GameUpdatePanel.tsx`):**
+  - Added the **Game Update** sub-tab under **Validate**, showing strictly factual signals without `"Probably fine"`, `"Safe"`, `"Compatible"`, or `"Up to date"` labels.
+  - Compares any two archived vanilla snapshots (`From (Old Vanilla)` → `To (New Vanilla)`) by file SHA-256 and Clausewitz/localisation object hashes, classifies active vs. overridden hits via `WorldIndex`, polls automatically while a background snapshot capture is running, and provides an on-demand **Overlap Diff** modal (`Old Vanilla → New Vanilla` and `New Vanilla → Mod`).
+  - Bundles `stellaris_codex/knowledge/4.6.json` (83 curated 4.x migration rules with regex self-tests) and supports optional user rule packs under `<data_root>/knowledge/*.json` (added `/knowledge/` to `.gitignore`).
+  - Joins **Vanilla Overlap**, **Migration Rules** (with strict 3-state `logged` badges: `Silent (unlogged)`, `Logged`, and muted `Unknown`), cached **Script Docs** counts (with `"N+"` truncation indicators and deep links via `focusedModId`), and **Error Log** counts into a single per-mod rollup table.
 - **Finalize Playset & deduplicated frozen mod store (`frozen_refs.py`, `frozen_mods.py`, `api/routers/frozen_mods.py`, `web/src/`):**
   - Added a **Finalize / Un-finalize** toggle pill next to the playset selector in the top bar (green **Finalized** with timestamp and game-version tooltip, amber/slate **Finalize** when unlocked) backed by `POST /api/playsets/{slug}/finalize` (with `?dry_run=true` preview showing mods/patches to freeze, already-pinned count, estimated disk size, missing mods, and installed game version) and `POST /api/playsets/{slug}/unfinalize`.
   - Freezes enabled Steam Workshop mods (`ugc_<wid>/<digest12>`) and deployed Codex patches (`patch_<slug>/<digest12>`) into `<data_root>/frozen_mods/` with single-pass SHA-256 hashing, stat-signature verification, Windows long-path support, hard-link deduplication for identical files across snapshots, and atomic staging cleanup.

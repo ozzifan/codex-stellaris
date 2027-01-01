@@ -32,6 +32,9 @@ import type {
   ForkModResponse,
   FrozenModsListResponse,
   FrozenModsLocationResponse,
+  GameUpdateDiffResponse,
+  GameUpdateResponse,
+  GameUpdateScanRequest,
   ImportCollectionResponse,
   LinkMoveDto,
   MergePreviewResponse,
@@ -762,6 +765,40 @@ export const api = {
     return requestJson<ScriptDocReportDto>("/api/validate/script-docs/scan", {
       method: "POST",
     });
+  },
+
+  getGameUpdate(): Promise<GameUpdateResponse> {
+    return requestJson<GameUpdateResponse>("/api/validate/game-update");
+  },
+
+  scanGameUpdate(req: GameUpdateScanRequest): Promise<GameUpdateResponse> {
+    return requestJson<GameUpdateResponse>("/api/validate/game-update/scan", {
+      method: "POST",
+      body: JSON.stringify(req),
+    });
+  },
+
+  getGameUpdateDiff(params: {
+    old_snapshot_id: string;
+    new_snapshot_id: string;
+    vanilla_relpath: string;
+    mod_relpath: string;
+    mod_registry_id: string;
+    object_id?: string | null;
+  }): Promise<GameUpdateDiffResponse> {
+    const qs = new URLSearchParams({
+      old_snapshot_id: params.old_snapshot_id,
+      new_snapshot_id: params.new_snapshot_id,
+      vanilla_relpath: params.vanilla_relpath,
+      mod_relpath: params.mod_relpath,
+      mod_registry_id: params.mod_registry_id,
+    });
+    if (params.object_id) {
+      qs.set("object_id", params.object_id);
+    }
+    return requestJson<GameUpdateDiffResponse>(
+      `/api/validate/game-update/diff?${qs.toString()}`,
+    );
   },
 
   ignoreFindings(payload: ValidateIgnoreRequest): Promise<ValidateIgnoreResponse> {
