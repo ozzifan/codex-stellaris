@@ -549,7 +549,7 @@ def test_resume_happy_path_best_effort_record_and_xy_under_a_resume_z_edit_a(
     r_z = client.post("/api/saves/resume", json={"campaign_dir": "camp_z", "save_filename": "z.sav"})
     assert r_z.status_code == 200
     assert r_z.json()["launched"] is True
-    assert popen_calls == [([str(exe_path), "-continuelastsave"], str(game))]
+    assert popen_calls == [([str(exe_path), "--continuelastsave"], str(game))]
 
     # Edit A -> X and Y must now resolve as recorded_order
     client.put(

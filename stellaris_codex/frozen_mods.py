@@ -1298,6 +1298,44 @@ def materialize_frozen_descriptor(
     return f"mod/{filename}"
 
 
+def remove_unused_frozen_descriptors(
+    user_dir: Path,
+    keep_descriptor_ids: Sequence[str] | set[str] | frozenset[str],
+) -> list[str]:
+    """Remove unused Codex-written ``codex_frozen_*.mod`` descriptors from ``<user_dir>/mod/``.
+
+    Only filenames accepted by ``parse_frozen_descriptor_id`` are touched.
+    Snapshots in the frozen mod store are never deleted. Returns warning strings
+    for any file that could not be removed.
+    """
+    mod_dir = Path(user_dir) / "mod"
+    if not mod_dir.is_dir():
+        return []
+    keep_names = {Path(str(mid)).name.casefold() for mid in keep_descriptor_ids}
+    warnings: list[str] = []
+    try:
+        entries = list(mod_dir.iterdir())
+    except OSError as exc:
+        return [
+            f"Could not scan mod folder '{mod_dir}' to remove unused frozen descriptors: {exc}"
+        ]
+    for entry in sorted(entries, key=lambda p: p.name.casefold()):
+        if not entry.is_file():
+            continue
+        if parse_frozen_descriptor_id(f"mod/{entry.name}") is None:
+            continue
+        if entry.name.casefold() in keep_names:
+            continue
+        try:
+            entry.unlink()
+        except OSError as exc:
+            warnings.append(
+                f"Could not remove unused frozen descriptor '{entry.name}': {exc}. "
+                "The live version of that mod may not load in Stellaris."
+            )
+    return warnings
+
+
 def load_frozen_descriptor(
     store_root: Path,
     store_key: str,

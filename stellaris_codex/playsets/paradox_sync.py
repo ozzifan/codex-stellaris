@@ -516,7 +516,17 @@ def apply_playset_to_paradox(
 
             con.execute("DELETE FROM playsets_mods WHERE playsetId = ?", (playset_id,))
 
-            mod_rows = con.execute("SELECT id, gameRegistryId FROM mods").fetchall()
+            mod_cols = {row[1] for row in con.execute("PRAGMA table_info(mods)")}
+            if "status" in mod_cols:
+                # Skip stale `unsubscribed` rows; when a mod has several rows, the
+                # `ready_to_play` one sorts last and wins in `reg_to_mod_id` below.
+                mod_rows = con.execute(
+                    "SELECT id, gameRegistryId FROM mods "
+                    "WHERE status IS NULL OR status != 'unsubscribed' "
+                    "ORDER BY status = 'ready_to_play'"
+                ).fetchall()
+            else:
+                mod_rows = con.execute("SELECT id, gameRegistryId FROM mods").fetchall()
             reg_to_mod_id = {str(reg): str(mid) for mid, reg in mod_rows if reg}
 
             seen_mod_ids: set[str] = set()

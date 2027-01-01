@@ -50,6 +50,7 @@ from stellaris_codex.frozen_mods import (
     _long_path,
     _rmtree_lp,
     materialize_frozen_descriptor,
+    remove_unused_frozen_descriptors,
     resolve_frozen_root,
     save_skipped_frozen_items,
     validate_frozen_ref,
@@ -786,6 +787,15 @@ def apply_playset(
             _cleanup_new_frozen_descriptors()
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         remember_launcher_playset(state, ps, apply_result)
+
+        frozen_cleanup_warnings = remove_unused_frozen_descriptors(
+            user_dir, frozen_descriptor_ids.values()
+        )
+        if frozen_cleanup_warnings:
+            apply_result = {
+                **apply_result,
+                "warnings": [*apply_result.get("warnings", []), *frozen_cleanup_warnings],
+            }
 
         frozen_id_set = set(frozen_descriptor_ids.values())
         skipped_frozen = [
