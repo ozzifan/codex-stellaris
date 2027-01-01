@@ -63,10 +63,11 @@ def _audit_baseline_locked(state: CodexState, playset: Any) -> Any:
     baseline_slot, baseline_source = resolve_active_baseline(
         state.error_baseline_store, playset, state.paths.user_dir
     )
+    effective_descriptors, _ = state.effective_descriptors_for_playset(playset)
     report, updated_cache = audit_baseline(
         playset=playset,
         world_index=state.world_index,
-        descriptors=state.descriptor_map,
+        descriptors=effective_descriptors,
         steam_items=steam_items,
         game_version=state.effective_game_version(),
         user_dir=state.paths.user_dir,
@@ -160,7 +161,7 @@ def pin_error_log_baseline(
             raise HTTPException(status_code=404, detail="Stellaris user_dir is not configured.")
         slug = ps.slug
         enabled_ids = _enabled_mod_ids(ps)
-        descriptors = dict(state.descriptor_map)
+        descriptors, _ = state.effective_descriptors_for_playset(ps)
         game_dir = state.paths.game_dir
         error_log_cache = state.error_log_cache
         effective_gv = state.effective_game_version()
@@ -356,7 +357,7 @@ def validate_whatif(
     with state._lock:
         active_ps = state.get_active_playset()
         world_index = state.world_index
-        descriptors = dict(state.descriptor_map)
+        descriptors, _ = state.effective_descriptors_for_playset(active_ps)
         cache_dir = state.cache_dir
         steam_items = state.steam_client.cached_items()
         game_version = state.effective_game_version()
