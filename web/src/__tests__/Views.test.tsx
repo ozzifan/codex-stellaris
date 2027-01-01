@@ -74,12 +74,17 @@ vi.mock("../api/client", () => {
       clearErrorLogPin: vi.fn(),
       openSteamWorkshop: vi.fn(),
       getFrozenMods: vi.fn(),
+      getFinalizeProgress: vi.fn(),
       setFrozenModsLocation: vi.fn(),
       openFrozenModsFolder: vi.fn(),
       deleteFrozenMod: vi.fn(),
       previewFinalizePlayset: vi.fn(),
       finalizePlayset: vi.fn(),
       unfinalizePlayset: vi.fn(),
+      forkMod: vi.fn(),
+      markUpstreamChecked: vi.fn(),
+      getModFiles: vi.fn(),
+      createPatchEntryFromMod: vi.fn(),
     },
   };
 });

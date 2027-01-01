@@ -21,6 +21,7 @@ vi.mock("../api/client", () => {
       getPatch: vi.fn(),
       getPatchesHistory: vi.fn(),
       createPatchEntry: vi.fn(),
+      createPatchEntryFromMod: vi.fn(),
       updatePatchEntry: vi.fn(),
       deletePatchEntry: vi.fn(),
       createPatch: vi.fn(),
@@ -28,6 +29,7 @@ vi.mock("../api/client", () => {
       revertPatchCommit: vi.fn(),
       deployPatch: vi.fn(),
       undeployPatch: vi.fn(),
+      getModFiles: vi.fn(),
     },
   };
 });

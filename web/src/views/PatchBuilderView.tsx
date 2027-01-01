@@ -31,6 +31,7 @@ import { useLeavePrompt } from "../utils/useLeavePrompt";
 import type {
   AutoDisabledPatchDto,
   EntryStalenessDto,
+  ModSummary,
   ParadoxStatus,
   PatchCommitDto,
   PatchDetail,
@@ -38,6 +39,7 @@ import type {
   PatchSummary,
   PlaysetSummary,
 } from "../api/types";
+import { WholeFilePatchModal } from "../components/WholeFilePatchModal";
 
 function stalenessBadgeMeta(staleness: EntryStalenessDto): {
   label: string;
@@ -109,6 +111,7 @@ export type PatchBuilderRefreshResult = {
 
 interface PatchBuilderViewProps {
   patches: PatchSummary[];
+  allMods?: ModSummary[];
   enabledModIds: ReadonlySet<string>;
   activePlaysetSlug: string | null;
   playsets?: PlaysetSummary[];
@@ -185,6 +188,7 @@ function renderUnifiedDiffLines(diffText: string) {
 
 export function PatchBuilderView({
   patches,
+  allMods = [],
   enabledModIds,
   activePlaysetSlug,
   playsets = [],
@@ -218,6 +222,7 @@ export function PatchBuilderView({
   const detailReqIdRef = useRef(0);
   const loadedEntryKeyRef = useRef<string | null>(null);
   const [showAddEntryForm, setShowAddEntryForm] = useState(false);
+  const [wholeFileModalOpen, setWholeFileModalOpen] = useState(false);
   const [customTier, setCustomTier] = useState<"object" | "file">("object");
   const [customCategory, setCustomCategory] = useState("common/buildings");
   const [customKey, setCustomKey] = useState("");
@@ -1066,14 +1071,24 @@ export function PatchBuilderView({
                     )}
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() => setShowAddEntryForm((v) => !v)}
-                    className="inline-flex items-center gap-1.5 rounded-md border border-cyan-500/40 bg-cyan-500/15 px-3 py-1.5 text-xs font-medium text-cyan-200 hover:bg-cyan-500/25"
-                  >
-                    <FilePlus2 className="h-3.5 w-3.5" />
-                    Add Custom Entry
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setWholeFileModalOpen(true)}
+                      className="inline-flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
+                    >
+                      <FilePlus2 className="h-3.5 w-3.5" />
+                      Add Whole File from Mod…
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowAddEntryForm((v) => !v)}
+                      className="inline-flex items-center gap-1.5 rounded-md border border-cyan-500/40 bg-cyan-500/15 px-3 py-1.5 text-xs font-medium text-cyan-200 hover:bg-cyan-500/25"
+                    >
+                      <FilePlus2 className="h-3.5 w-3.5" />
+                      Add Custom Entry
+                    </button>
+                  </div>
                 </div>
 
                 {/* Add Custom Entry Form */}
@@ -1596,6 +1611,20 @@ export function PatchBuilderView({
           )}
         </div>
       </section>
+      <WholeFilePatchModal
+        open={wholeFileModalOpen}
+        allMods={allMods}
+        patches={patches}
+        initialPatchSlug={selectedSlug}
+        onClose={() => setWholeFileModalOpen(false)}
+        onAdded={async (res) => {
+          await onRefresh();
+          setSelectedSlug(res.patch.meta.slug);
+          setSelectedEntryId(res.entry.entry_id);
+          await loadPatchDetail(res.patch.meta.slug);
+        }}
+        onNotify={onToast}
+      />
     </div>
   );
 }

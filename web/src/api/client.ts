@@ -13,6 +13,8 @@ import type {
   ConflictListResponse,
   CreateBackupResponse,
   CreateModLinkResponse,
+  CreatePatchEntryFromModRequest,
+  CreatePatchEntryFromModResponse,
   CreatePatchEntryRequest,
   CreatePlaysetResponse,
   DeleteModLinkResponse,
@@ -25,12 +27,16 @@ import type {
   ExportPlaysetResponse,
   FinalizeDryRunResponse,
   FinalizePlaysetResponse,
+  FinalizeProgressDto,
+  ForkModRequest,
+  ForkModResponse,
   FrozenModsListResponse,
   FrozenModsLocationResponse,
   ImportCollectionResponse,
   LinkMoveDto,
   MergePreviewResponse,
   ModDetail,
+  ModFilesResponse,
   ModRecordsResponse,
   ModSuggestionsResponse,
   ModSummary,
@@ -124,6 +130,7 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
     if (rawText) {
       try {
         const data = JSON.parse(rawText) as {
+          code?: string | null;
           detail?:
             | string
             | {
@@ -135,6 +142,9 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
               }
             | Array<{ loc?: unknown[]; msg?: string }>;
         };
+        if (typeof data?.code === "string") {
+          code = data.code;
+        }
         if (typeof data?.detail === "string" && data.detail) {
           detail = data.detail;
         } else if (Array.isArray(data?.detail)) {
@@ -202,10 +212,10 @@ export const api = {
     });
   },
 
-  launchStellaris(mode: "steam" | "direct"): Promise<{ status: string; mode: string }> {
+  launchStellaris(mode: "steam" | "direct", force?: boolean): Promise<{ status: string; mode: string }> {
     return requestJson<{ status: string; mode: string }>("/api/launch", {
       method: "POST",
-      body: JSON.stringify({ mode }),
+      body: JSON.stringify({ mode, ...(force ? { force: true } : {}) }),
     });
   },
 
@@ -421,6 +431,20 @@ export const api = {
     return requestJson<ModDetail>(`/api/mods/detail?${qs.toString()}`);
   },
 
+  getModFiles(registryId: string, search?: string, limit?: number): Promise<ModFilesResponse> {
+    const qs = new URLSearchParams({ registry_id: registryId });
+    if (search) qs.set("search", search);
+    if (limit !== undefined) qs.set("limit", String(limit));
+    return requestJson<ModFilesResponse>(`/api/mods/files?${qs.toString()}`);
+  },
+
+  forkMod(req: ForkModRequest): Promise<ForkModResponse> {
+    return requestJson<ForkModResponse>("/api/mods/fork", {
+      method: "POST",
+      body: JSON.stringify(req),
+    });
+  },
+
   refreshSteam(): Promise<SteamRefreshResponse> {
     return requestJson<SteamRefreshResponse>("/api/steam/refresh", {
       method: "POST",
@@ -623,6 +647,19 @@ export const api = {
       {
         method: "POST",
         body: JSON.stringify(payload),
+      },
+    );
+  },
+
+  createPatchEntryFromMod(
+    slug: string,
+    req: CreatePatchEntryFromModRequest,
+  ): Promise<CreatePatchEntryFromModResponse> {
+    return requestJson<CreatePatchEntryFromModResponse>(
+      `/api/patches/${encodeURIComponent(slug)}/entries/from-mod`,
+      {
+        method: "POST",
+        body: JSON.stringify(req),
       },
     );
   },
@@ -953,6 +990,13 @@ export const api = {
     });
   },
 
+  markUpstreamChecked(registryId: string): Promise<ModRecordsResponse> {
+    return requestJson<ModRecordsResponse>(
+      `/api/mod-records/${encodeURIComponent(registryId)}/upstream-checked`,
+      { method: "POST" },
+    );
+  },
+
   listCampaignSaves(limit = 8): Promise<CampaignSavesListResponse> {
     return requestJson<CampaignSavesListResponse>(
       `/api/saves/campaigns?limit=${encodeURIComponent(String(limit))}`,
@@ -987,6 +1031,10 @@ export const api = {
 
   getFrozenMods(): Promise<FrozenModsListResponse> {
     return requestJson<FrozenModsListResponse>("/api/frozen-mods");
+  },
+
+  getFinalizeProgress(): Promise<FinalizeProgressDto> {
+    return requestJson<FinalizeProgressDto>("/api/frozen-mods/progress");
   },
 
   setFrozenModsLocation(path: string | null): Promise<FrozenModsLocationResponse> {

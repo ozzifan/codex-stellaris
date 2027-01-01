@@ -360,4 +360,115 @@ describe("api client error handling (M7)", () => {
       expect.objectContaining({ method: "POST" }),
     );
   });
+
+  it("calls Q4b finalize progress, launch force, fork, upstream-checked, mod files, and whole-file patch endpoints", async () => {
+    const fetchMock = vi.fn().mockImplementation(() =>
+      Promise.resolve(
+        new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      ),
+    );
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    await api.getFinalizeProgress();
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      "/api/frozen-mods/progress",
+      expect.objectContaining({
+        headers: expect.objectContaining({ "X-Codex-Request": "1" }),
+      }),
+    );
+
+    await api.launchStellaris("steam", true);
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      "/api/launch",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({ mode: "steam", force: true }),
+      }),
+    );
+
+    await api.launchStellaris("direct");
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      "/api/launch",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({ mode: "direct" }),
+      }),
+    );
+
+    await api.forkMod({
+      registry_id: "mod/ugc_123.mod",
+      custom_name: "My Fork",
+      swap_in_active_playset: false,
+    });
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      "/api/mods/fork",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({
+          registry_id: "mod/ugc_123.mod",
+          custom_name: "My Fork",
+          swap_in_active_playset: false,
+        }),
+      }),
+    );
+
+    await api.markUpstreamChecked("mod/my_fork.mod");
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      "/api/mod-records/mod%2Fmy_fork.mod/upstream-checked",
+      expect.objectContaining({ method: "POST" }),
+    );
+
+    await api.getModFiles("mod/ugc_123.mod", "buildings", 200);
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      "/api/mods/files?registry_id=mod%2Fugc_123.mod&search=buildings&limit=200",
+      expect.objectContaining({
+        headers: expect.objectContaining({ "X-Codex-Request": "1" }),
+      }),
+    );
+
+    await api.createPatchEntryFromMod("my patch", {
+      source_registry_id: "mod/ugc_123.mod",
+      source_relpath: "common/buildings/00_b.txt",
+      replace: true,
+    });
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      "/api/patches/my%20patch/entries/from-mod",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({
+          source_registry_id: "mod/ugc_123.mod",
+          source_relpath: "common/buildings/00_b.txt",
+          replace: true,
+        }),
+      }),
+    );
+  });
+
+  it("parses top-level code field on 409 entry_exists responses", async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          detail: "File already exists.",
+          code: "entry_exists",
+          existing_entry_id: "abc123",
+        }),
+        { status: 409, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    await expect(
+      api.createPatchEntryFromMod("my_patch", {
+        source_registry_id: "mod/ugc_1.mod",
+        source_relpath: "common/a.txt",
+      }),
+    ).rejects.toMatchObject({
+      status: 409,
+      code: "entry_exists",
+      detail: "File already exists.",
+    });
+  });
 });

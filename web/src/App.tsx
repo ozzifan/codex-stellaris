@@ -995,10 +995,10 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
     }
   };
 
-  const handleLaunch = async (mode: "steam" | "direct") => {
+  const handleLaunch = async (mode: "steam" | "direct", force?: boolean) => {
     setBusyAction("launch");
     try {
-      await api.launchStellaris(mode);
+      await api.launchStellaris(mode, force);
       showToast("ok", `Launched Stellaris (${mode}).`);
     } catch (err) {
       showToast("err", err instanceof ApiError ? err.detail : "Launch failed.");
@@ -1984,6 +1984,7 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
         ) : activeTab === "patches" ? (
           <PatchBuilderView
             patches={patches}
+            allMods={mods}
             enabledModIds={enabledModIds}
             activePlaysetSlug={activePlayset?.slug ?? null}
             playsets={playsets}
@@ -2050,6 +2051,8 @@ function MainApp({ onTriggerReindex, readyEpoch = 0 }: MainAppProps) {
         registryId={inspectedModId}
         fallbackMod={inspectedFallbackMod}
         allMods={mods}
+        patches={patches}
+        finalized={activePlayset?.finalized === true}
         modRecord={inspectedModId ? (modRecords[inspectedModId] ?? null) : null}
         modSuggestions={inspectedModId ? (modSuggestions[inspectedModId] ?? null) : null}
         onModRecordsChanged={handleModRecordsChanged}

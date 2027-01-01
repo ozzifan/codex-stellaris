@@ -1075,6 +1075,12 @@ export interface ModRecordDto {
   load_before: LoadBeforeLinkDto[];
   check_again_count: number;
   in_cycle: boolean;
+  upstream_workshop_id?: string | null;
+  upstream_registry_id?: string | null;
+  upstream_updated?: number | null;
+  forked_at?: string | null;
+  upstream_update_available?: boolean;
+  upstream_current_updated?: number | null;
 }
 
 export interface ModRecordsResponse {
@@ -1548,4 +1554,64 @@ export interface FinalizePlaysetResponse extends PlaysetDetail {
   frozen_count: number;
   hardlinked_files: number;
   copied_files: number;
+}
+
+export interface FinalizeProgressDto {
+  active: boolean;
+  slug: string | null;
+  done_mods: number;
+  total_mods: number;
+  done_bytes: number;
+  total_bytes: number;
+  current_mod: string | null;
+}
+
+export interface ForkModRequest {
+  registry_id: string;
+  custom_name?: string | null;
+  slug?: string | null;
+  swap_in_active_playset?: boolean;
+}
+
+export interface ForkModResponse {
+  registry_id: string;
+  slug: string;
+  name: string;
+  path: string;
+  upstream_workshop_id: string;
+  source_kind: "frozen" | "live";
+  swapped_in_playset: boolean;
+  swap_skipped_reason: string | null;
+  failed_step: string | null;
+  copied_links_count: number;
+  skipped_cycle_copies: number;
+  skipped_limit_copies: number;
+  warnings: string[];
+  active_playset: string | null;
+  launcher_notice: string;
+}
+
+export interface ModFileItemDto {
+  relpath: string;
+  size: number;
+  is_text: boolean;
+}
+
+export interface ModFilesResponse {
+  registry_id: string;
+  total_count: number;
+  truncated: boolean;
+  files: ModFileItemDto[];
+}
+
+export interface CreatePatchEntryFromModRequest {
+  source_registry_id: string;
+  source_relpath: string;
+  replace?: boolean;
+}
+
+export interface CreatePatchEntryFromModResponse {
+  entry: PatchEntryDto;
+  patch: PatchDetail;
+  replaced: boolean;
 }

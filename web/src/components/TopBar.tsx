@@ -21,6 +21,7 @@ import {
 import { api, ApiError } from "../api/client";
 import type {
   FinalizeDryRunResponse,
+  FinalizeProgressDto,
   ParadoxStatus,
   PlaysetDetail,
   PlaysetSummary,
@@ -55,7 +56,7 @@ interface TopBarProps {
   onExportPlayset: (slug: string) => Promise<void>;
   onReindex: (full: boolean) => Promise<void>;
   onApplyToParadox: (slug: string) => Promise<void>;
-  onLaunch: (mode: "steam" | "direct") => Promise<void>;
+  onLaunch: (mode: "steam" | "direct", force?: boolean) => Promise<void>;
   onFinalizePlayset?: (slug: string) => Promise<void>;
   onUnfinalizePlayset?: (slug: string) => Promise<void>;
   onFrozenModsChanged?: () => void;
@@ -101,6 +102,7 @@ export function TopBar({
   const [newPlaysetName, setNewPlaysetName] = useState("");
   const [createError, setCreateError] = useState<string | null>(null);
   const [launchMenuOpen, setLaunchMenuOpen] = useState(false);
+  const [updateLauncherConfirmOpen, setUpdateLauncherConfirmOpen] = useState(false);
   const [versionMenuOpen, setVersionMenuOpen] = useState(false);
   const [powerMenuOpen, setPowerMenuOpen] = useState(false);
   const [backupsOpen, setBackupsOpen] = useState(false);
@@ -109,6 +111,7 @@ export function TopBar({
   const [finalizePreview, setFinalizePreview] = useState<FinalizeDryRunResponse | null>(null);
   const [finalizePreviewLoading, setFinalizePreviewLoading] = useState(false);
   const [finalizePreviewError, setFinalizePreviewError] = useState<string | null>(null);
+  const [finalizeProgress, setFinalizeProgress] = useState<FinalizeProgressDto | null>(null);
   const [customVersionInput, setCustomVersionInput] = useState("");
   const [versionInfo, setVersionInfo] = useState<VersionInfoResponse | null>(null);
   const [versionLoading, setVersionLoading] = useState(false);
@@ -240,6 +243,30 @@ export function TopBar({
       cancelled = true;
     };
   }, [finalizeDialogOpen, activeSlug]);
+
+  useEffect(() => {
+    if (busyAction !== "finalize" || !finalizeDialogOpen) {
+      setFinalizeProgress(null);
+      return;
+    }
+    let cancelled = false;
+    const poll = () => {
+      void api
+        .getFinalizeProgress()
+        .then((res) => {
+          if (!cancelled) setFinalizeProgress(res);
+        })
+        .catch(() => {
+          // Ignore poll errors silently and keep the last displayed progress.
+        });
+    };
+    poll();
+    const timer = window.setInterval(poll, 500);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [busyAction, finalizeDialogOpen]);
 
   const { unreviewed: unreviewedConflicts, title: conflictsTitle } = conflictCounts(status);
 
@@ -612,19 +639,8 @@ export function TopBar({
             {launchMenuOpen && (
               <div
                 onMouseLeave={() => setLaunchMenuOpen(false)}
-                className="absolute right-0 z-30 mt-1 w-44 rounded-md border border-slate-700 bg-slate-900 py-1 shadow-xl"
+                className="absolute right-0 z-30 mt-1 w-48 rounded-md border border-slate-700 bg-slate-900 py-1 shadow-xl"
               >
-                <button
-                  type="button"
-                  onClick={() => {
-                    setLaunchMenuOpen(false);
-                    void onLaunch("steam");
-                  }}
-                  className="flex w-full items-center justify-between px-3 py-1.5 text-left text-xs text-slate-200 hover:bg-slate-800"
-                >
-                  <span>Launch via Steam</span>
-                  <span className="text-[10px] text-slate-400">URI</span>
-                </button>
                 <button
                   type="button"
                   onClick={() => {
@@ -635,6 +651,21 @@ export function TopBar({
                 >
                   <span>Direct Executable</span>
                   <span className="text-[10px] text-slate-400">EXE</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLaunchMenuOpen(false);
+                    if ((status?.last_apply_skipped_frozen?.length ?? 0) > 0) {
+                      setUpdateLauncherConfirmOpen(true);
+                    } else {
+                      void onLaunch("steam");
+                    }
+                  }}
+                  className="flex w-full items-center justify-between px-3 py-1.5 text-left text-xs text-slate-200 hover:bg-slate-800"
+                >
+                  <span>Update Launcher</span>
+                  <span className="text-[10px] text-slate-400">Launcher</span>
                 </button>
               </div>
             )}
@@ -1071,6 +1102,78 @@ export function TopBar({
             ) : null}
           </div>
 
+          {busyAction === "finalize" && (
+            <div className="mt-3 space-y-1.5 rounded-lg border border-slate-800 bg-slate-950/70 p-3 text-xs">
+              {finalizeProgress?.active && finalizeProgress.total_bytes > 0 ? (
+                <>
+                  <div className="flex items-center justify-between gap-2 text-slate-200">
+                    <span>
+                      Freezing {finalizeProgress.done_mods}/{finalizeProgress.total_mods} ·{" "}
+                      {formatBytes(finalizeProgress.done_bytes)} /{" "}
+                      {formatBytes(finalizeProgress.total_bytes)}
+                    </span>
+                    <span className="font-mono text-[11px] text-emerald-300">
+                      {Math.max(
+                        0,
+                        Math.min(
+                          100,
+                          Math.round(
+                            (finalizeProgress.done_bytes / finalizeProgress.total_bytes) * 100,
+                          ),
+                        ),
+                      )}
+                      %
+                    </span>
+                  </div>
+                  <div
+                    role="progressbar"
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={Math.max(
+                      0,
+                      Math.min(
+                        100,
+                        Math.round(
+                          (finalizeProgress.done_bytes / finalizeProgress.total_bytes) * 100,
+                        ),
+                      ),
+                    )}
+                    className="h-2 w-full overflow-hidden rounded-full bg-slate-800"
+                  >
+                    <div
+                      className="h-full rounded-full bg-emerald-500 transition-all duration-200"
+                      style={{
+                        width: `${Math.max(
+                          0,
+                          Math.min(
+                            100,
+                            (finalizeProgress.done_bytes / finalizeProgress.total_bytes) * 100,
+                          ),
+                        )}%`,
+                      }}
+                    />
+                  </div>
+                  {finalizeProgress.current_mod && (
+                    <p className="truncate font-mono text-[11px] text-slate-400">
+                      {finalizeProgress.current_mod}
+                    </p>
+                  )}
+                </>
+              ) : (
+                <>
+                  <div className="text-slate-300">Preparing snapshot…</div>
+                  <div
+                    role="progressbar"
+                    aria-label="Preparing snapshot"
+                    className="h-2 w-full overflow-hidden rounded-full bg-slate-800"
+                  >
+                    <div className="h-full w-1/3 animate-pulse rounded-full bg-cyan-500/80" />
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+
           <div className="mt-4 flex justify-end gap-2">
             <button
               type="button"
@@ -1098,6 +1201,41 @@ export function TopBar({
               className="rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
             >
               {busyAction === "finalize" ? "Finalizing…" : "Finalize Playset"}
+            </button>
+          </div>
+        </ModalShell>
+      )}
+
+      {/* Update Launcher Confirmation Dialog */}
+      {updateLauncherConfirmOpen && (
+        <ModalShell
+          ariaLabel="Update Launcher"
+          onClose={() => setUpdateLauncherConfirmOpen(false)}
+          backdropClassName="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm"
+          panelClassName="w-full max-w-md rounded-xl border border-slate-700 bg-slate-900 p-5 shadow-2xl"
+        >
+          <h2 className="text-sm font-semibold text-slate-100">Update Launcher</h2>
+          <p className="mt-2 text-xs text-slate-300">
+            Opens Paradox Launcher to register the new frozen mods. Close it without clicking Play,
+            then click Apply to Paradox again.
+          </p>
+          <div className="mt-4 flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setUpdateLauncherConfirmOpen(false)}
+              className="rounded-md border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs text-slate-300 hover:bg-slate-700"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setUpdateLauncherConfirmOpen(false);
+                void onLaunch("steam", true);
+              }}
+              className="rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500"
+            >
+              Open Paradox Launcher
             </button>
           </div>
         </ModalShell>

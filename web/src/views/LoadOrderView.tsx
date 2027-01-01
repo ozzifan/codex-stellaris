@@ -1513,6 +1513,15 @@ export function LoadOrderView({
                         </span>
                       )}
 
+                      {record?.upstream_update_available && (
+                        <span
+                          title="The original Steam Workshop mod has been updated since this fork was created"
+                          className="inline-flex items-center gap-1 rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-300"
+                        >
+                          Upstream updated
+                        </span>
+                      )}
+
                       {mod && mod.parse_warnings.length > 0 && (
                         <span
                           title={mod.parse_warnings.join("\n")}
