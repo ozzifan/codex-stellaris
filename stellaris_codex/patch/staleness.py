@@ -13,6 +13,11 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from stellaris_codex.index.rules import lookup_folder_rule
 from stellaris_codex.index.vfs import DigestCache
+from stellaris_codex.patch.external_tracking import (
+    ExternalPatchStore,
+    ExternalTrackingStoreError,
+    TrackedExternalPatch,
+)
 from stellaris_codex.patch.materializer import PatchEntry
 from stellaris_codex.patch.source_tracking import evaluate_source_hash
 from stellaris_codex.patch.workspace import GitUnavailableError, PatchWorkspace
@@ -155,9 +160,10 @@ def auto_disable_patches_with_missing_sources(
     explicitly_enabled_patch_ids: Collection[str] = (),
     steam_items_cache: Mapping[str, Mapping[str, Any]] | None = None,
     fork_upstream_map: Mapping[str, str] | None = None,
+    external_store: ExternalPatchStore | None = None,
 ) -> list[AutoDisabledPatch]:
-    """Disable enabled Codex patch mods in-place when any tracked non-vanilla source mod is missing."""
-    if patch_workspace is None or user_dir is None or not descriptor_map:
+    """Disable enabled Codex patch or tracked external mods in-place when any tracked non-vanilla source mod is missing."""
+    if (patch_workspace is None and external_store is None) or user_dir is None or not descriptor_map:
         return []
 
     active_enabled_registry_ids = {
@@ -171,30 +177,54 @@ def auto_disable_patches_with_missing_sources(
     skip_ids = set(explicitly_enabled_patch_ids)
     disabled: list[AutoDisabledPatch] = []
 
+    external_by_reg: dict[str, TrackedExternalPatch] = {}
+    if external_store is not None:
+        try:
+            for ext in external_store.list_patches():
+                external_by_reg[ext.registry_id] = ext
+        except (ExternalTrackingStoreError, OSError) as exc:
+            logger.warning("Skipping auto-disable checks for external tracked patches: %s", exc)
+
     for item in items:
         if item.type != "mod" or not item.enabled:
             continue
         reg_id = item.registry_id
         if not isinstance(reg_id, str) or not reg_id:
             continue
-        match = _CODEX_PATCH_ID_RE.match(reg_id)
-        if match is None:
-            continue
         if reg_id in skip_ids:
             continue
 
-        slug = match.group(1)
-        try:
-            entries = patch_workspace.load_entries(slug)
-        except (GitUnavailableError, OSError, ValueError) as exc:
-            logger.warning("Skipping auto-disable check for patch '%s': %s", slug, exc)
-            continue
+        match = _CODEX_PATCH_ID_RE.match(reg_id)
+        if match is not None and patch_workspace is not None:
+            slug = match.group(1)
+            try:
+                entries = patch_workspace.load_entries(slug)
+            except (GitUnavailableError, OSError, ValueError) as exc:
+                logger.warning("Skipping auto-disable check for patch '%s': %s", slug, exc)
+                continue
 
-        tracked_sources = {
-            e.source_registry_id
-            for e in entries
-            if e.source_registry_id and e.source_registry_id != "vanilla"
-        }
+            tracked_sources = {
+                e.source_registry_id
+                for e in entries
+                if e.source_registry_id
+                and e.source_registry_id != "vanilla"
+                and e.source_pin_origin != "new_in_patch"
+            }
+            patch_name: str | None = None
+        else:
+            ext = external_by_reg.get(reg_id)
+            if ext is None:
+                continue
+            slug = ext.track_id
+            patch_name = ext.name
+            tracked_sources = {
+                e.source_registry_id
+                for e in ext.entries
+                if e.source_registry_id
+                and e.source_registry_id != "vanilla"
+                and e.source_pin_origin != "new_in_patch"
+            }
+
         if not tracked_sources:
             continue
 
@@ -212,7 +242,9 @@ def auto_disable_patches_with_missing_sources(
             if _source_is_satisfied(src, active_enabled_registry_ids, fork_upstream_map)
         )
         item.enabled = False
-        patch_name = _resolve_patch_name(slug, reg_id, descriptor_map, patch_workspace)
+        if patch_name is None:
+            assert patch_workspace is not None
+            patch_name = _resolve_patch_name(slug, reg_id, descriptor_map, patch_workspace)
         disabled.append(
             AutoDisabledPatch(
                 slug=slug,
@@ -242,9 +274,15 @@ def reconcile_missing_dep_overrides(
     *,
     user_dir: Path | None,
     fork_upstream_map: Mapping[str, str] | None = None,
+    external_store: ExternalPatchStore | None = None,
 ) -> list[str]:
     """Return persisted override patch IDs that are still enabled with at least one missing source mod."""
-    if patch_workspace is None or user_dir is None or not descriptor_map or not candidate_override_ids:
+    if (
+        (patch_workspace is None and external_store is None)
+        or user_dir is None
+        or not descriptor_map
+        or not candidate_override_ids
+    ):
         return []
 
     candidates = set(candidate_override_ids)
@@ -256,6 +294,16 @@ def reconcile_missing_dep_overrides(
         and isinstance(item.registry_id, str)
         and item.registry_id in descriptor_map
     }
+
+    external_by_reg: dict[str, TrackedExternalPatch] = {}
+    external_load_failed = False
+    if external_store is not None:
+        try:
+            for ext in external_store.list_patches():
+                external_by_reg[ext.registry_id] = ext
+        except (ExternalTrackingStoreError, OSError):
+            external_load_failed = True
+
     kept: list[str] = []
     seen: set[str] = set()
     for item in items:
@@ -265,21 +313,40 @@ def reconcile_missing_dep_overrides(
         if not isinstance(reg_id, str) or reg_id not in candidates or reg_id in seen:
             continue
         match = _CODEX_PATCH_ID_RE.match(reg_id)
-        if match is None:
-            continue
-        slug = match.group(1)
-        try:
-            entries = patch_workspace.load_entries(slug)
-        except (GitUnavailableError, OSError, ValueError):
-            # Fail open: keep existing override rather than silently losing it on read error.
-            kept.append(reg_id)
-            seen.add(reg_id)
-            continue
-        tracked_sources = {
-            e.source_registry_id
-            for e in entries
-            if e.source_registry_id and e.source_registry_id != "vanilla"
-        }
+        if match is not None and patch_workspace is not None:
+            slug = match.group(1)
+            try:
+                entries = patch_workspace.load_entries(slug)
+            except (GitUnavailableError, OSError, ValueError):
+                # Fail open: keep existing override rather than silently losing it on read error.
+                kept.append(reg_id)
+                seen.add(reg_id)
+                continue
+            tracked_sources = {
+                e.source_registry_id
+                for e in entries
+                if e.source_registry_id
+                and e.source_registry_id != "vanilla"
+                and e.source_pin_origin != "new_in_patch"
+            }
+        else:
+            if external_store is None:
+                continue
+            if external_load_failed:
+                # Fail open: retain candidate override when external sidecar cannot be read.
+                kept.append(reg_id)
+                seen.add(reg_id)
+                continue
+            ext = external_by_reg.get(reg_id)
+            if ext is None:
+                continue
+            tracked_sources = {
+                e.source_registry_id
+                for e in ext.entries
+                if e.source_registry_id
+                and e.source_registry_id != "vanilla"
+                and e.source_pin_origin != "new_in_patch"
+            }
         if any(
             not _source_is_satisfied(src, active_enabled_registry_ids, fork_upstream_map)
             for src in tracked_sources

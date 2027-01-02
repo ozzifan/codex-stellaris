@@ -448,3 +448,26 @@ def test_recycle_playset_file_exists_not_retried_uses_suffix(tmp_path: Path, mon
     assert len(calls) == 2
     assert Path(entry["path"]).name.endswith("-2")
     assert (Path(entry["path"]) / "playsets" / "main.json").is_file()
+
+
+def test_backup_copies_optional_tracked_patches_when_present_only(tmp_path: Path) -> None:
+    user, data = _make_user_dir(tmp_path), _make_data_root(tmp_path)
+
+    absent = backups.make_backup(data_root=data, user_dir=user, backup_dir=data / "backups", reason="manual")
+    absent_dir = Path(absent["path"])
+    assert not (absent_dir / "codex" / "tracked_patches.json").exists()
+    assert not (absent_dir / "codex" / "tracked_patches").exists()
+    assert "codex/tracked_patches.json" not in absent["missing"]
+    assert "codex/tracked_patches/" not in absent["missing"]
+
+    (data / "tracked_patches.json").write_text('{"format_version": 1, "patches": {}}', encoding="utf-8")
+    (data / "tracked_patches" / "ext-1").mkdir(parents=True)
+    (data / "tracked_patches" / "ext-1" / "e1.txt").write_text("baseline\n", encoding="utf-8")
+
+    present = backups.make_backup(data_root=data, user_dir=user, backup_dir=data / "backups", reason="manual")
+    present_dir = Path(present["path"])
+    assert (present_dir / "codex" / "tracked_patches.json").is_file()
+    assert (present_dir / "codex" / "tracked_patches" / "ext-1" / "e1.txt").read_text(encoding="utf-8") == (
+        "baseline\n"
+    )
+    assert "codex/tracked_patches.json" not in present["missing"]
