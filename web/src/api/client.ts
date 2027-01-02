@@ -27,6 +27,7 @@ import type {
   ExportPlaysetResponse,
   FinalizeDryRunResponse,
   FinalizePlaysetResponse,
+  UnfinalizePlaysetResponse,
   FinalizeProgressDto,
   ForkModRequest,
   ForkModResponse,
@@ -1116,9 +1117,9 @@ export const api = {
     );
   },
 
-  unfinalizePlayset(slug: string): Promise<PlaysetDetail> {
-    return requestJson<PlaysetDetail>(
-      `/api/playsets/${encodeURIComponent(slug)}/unfinalize`,
+  unfinalizePlayset(slug: string, setLive = false): Promise<UnfinalizePlaysetResponse> {
+    return requestJson<UnfinalizePlaysetResponse>(
+      `/api/playsets/${encodeURIComponent(slug)}/unfinalize${setLive ? "?set_live=true" : ""}`,
       { method: "POST" },
     );
   },

@@ -4,6 +4,9 @@ All notable changes to **Codex: Stellaris** will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+- **Switch all frozen mods to Live at once (`api/routers/frozen_mods.py`, `web/src/components/TopBar.tsx`, `web/src/views/LoadOrderView.tsx`):** The **Un-finalize** dialog has a checkbox, on by default, that also switches every frozen mod and patch to its installed version. **Set All to Live** in the Load Order toolbar does the same for a playset that is already un-finalized. Mods without an installed copy stay frozen and are named in the message. A `pre_set_live` snapshot is saved first, so **Undo** brings the frozen versions back, and the frozen snapshots stay on disk (`POST /api/playsets/{slug}/unfinalize?set_live=true`).
+
 ## [0.1.0-beta.11] - 2027-01-02
 
 Eleventh public pre-release, for testing. Python package version `0.1.0b11`.

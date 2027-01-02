@@ -359,6 +359,12 @@ describe("api client error handling (M7)", () => {
       "/api/playsets/main%20playset/unfinalize",
       expect.objectContaining({ method: "POST" }),
     );
+
+    await api.unfinalizePlayset("main playset", true);
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      "/api/playsets/main%20playset/unfinalize?set_live=true",
+      expect.objectContaining({ method: "POST" }),
+    );
   });
 
   it("calls Q4b finalize progress, launch force, fork, upstream-checked, mod files, and whole-file patch endpoints", async () => {

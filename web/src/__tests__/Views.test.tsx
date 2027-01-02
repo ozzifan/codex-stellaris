@@ -3010,7 +3010,7 @@ describe("Views smoke tests", () => {
       );
       fireEvent.click(screen.getByRole("button", { name: "Finalized" }));
       fireEvent.click(await screen.findByRole("button", { name: "Un-finalize" }));
-      await waitFor(() => expect(onUnfinalize).toHaveBeenCalledWith("main"));
+      await waitFor(() => expect(onUnfinalize).toHaveBeenCalledWith("main", false));
     });
 
     it("LoadOrderView renders frozen picker, hides Not Installed when pinned snapshot exists, shows Snapshot missing only when loaded, and locks mutating controls when finalized", async () => {
@@ -3132,6 +3132,104 @@ describe("Views smoke tests", () => {
       fireEvent.click(screen.getByRole("button", { name: "Mod actions for Archived Workshop Mod" }));
       expect(screen.getByRole("menuitem", { name: "Disable Mod" })).toBeDisabled();
       expect(screen.getByRole("menuitem", { name: "Remove from Playset" })).toBeDisabled();
+    });
+
+    describe("switching all frozen mods to Live", () => {
+      const mod = (registry_id: string, frozen_ref: string | null) => ({
+        type: "mod" as const,
+        registry_id,
+        enabled: true,
+        note: "",
+        id: null,
+        title: null,
+        collapsed: false,
+        color: null,
+        frozen_ref,
+      });
+      const pinnedPlayset = (finalized: boolean): PlaysetDetail => ({
+        slug: "main",
+        name: "Main",
+        source: "manual",
+        updated_at: "2027-01-01T00:00:00Z",
+        finalized,
+        items: [
+          mod("mod/ugc_1.mod", "1/abcdef012345"),
+          mod("mod/ugc_2.mod", "2/abcdef012345"),
+          mod("mod/ugc_3.mod", null),
+        ],
+      });
+
+      const openUnfinalizeDialog = async (onUnfinalize: (slug: string, setLive: boolean) => Promise<void>) => {
+        render(
+          <TopBar
+            status={null}
+            playsets={[]}
+            activeSlug="main"
+            activePlayset={pinnedPlayset(true)}
+            busyAction={null}
+            onSelectPlayset={vi.fn()}
+            onCreatePlayset={vi.fn()}
+            onDeletePlayset={vi.fn()}
+            onExportPlayset={vi.fn()}
+            onReindex={vi.fn()}
+            onApplyToParadox={vi.fn()}
+            onLaunch={vi.fn()}
+            onFinalizePlayset={vi.fn()}
+            onUnfinalizePlayset={onUnfinalize}
+          />,
+        );
+        fireEvent.click(screen.getByRole("button", { name: "Finalized" }));
+        return screen.findByRole("checkbox", { name: /Also switch 2 frozen mods and patches to Live/i });
+      };
+
+      it("un-finalizes to Live by default", async () => {
+        const onUnfinalize = vi.fn().mockResolvedValue(undefined);
+        expect(await openUnfinalizeDialog(onUnfinalize)).toBeChecked();
+        fireEvent.click(screen.getByRole("button", { name: "Un-finalize" }));
+        await waitFor(() => expect(onUnfinalize).toHaveBeenCalledWith("main", true));
+      });
+
+      it("keeps the pins when the checkbox is cleared", async () => {
+        const onUnfinalize = vi.fn().mockResolvedValue(undefined);
+        fireEvent.click(await openUnfinalizeDialog(onUnfinalize));
+        fireEvent.click(screen.getByRole("button", { name: "Un-finalize" }));
+        await waitFor(() => expect(onUnfinalize).toHaveBeenCalledWith("main", false));
+      });
+
+      const renderLoadOrder = (playset: PlaysetDetail, onSetAllLive: () => void) =>
+        render(
+          <LoadOrderView
+            playset={playset}
+            mods={[]}
+            busyAction={null}
+            onUpdateItems={vi.fn()}
+            onOpenImport={vi.fn()}
+            onRefreshSteam={vi.fn()}
+            onInspectMod={vi.fn()}
+            finalized={playset.finalized}
+            onSetAllLive={onSetAllLive}
+          />,
+        );
+
+      it("Load Order switches all pinned mods to Live only after confirmation", () => {
+        const onSetAllLive = vi.fn();
+        const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+        renderLoadOrder(pinnedPlayset(false), onSetAllLive);
+        const button = screen.getByRole("button", { name: /Set All to Live/i });
+        fireEvent.click(button);
+        expect(onSetAllLive).not.toHaveBeenCalled();
+        fireEvent.click(button);
+        expect(onSetAllLive).toHaveBeenCalledTimes(1);
+        confirm.mockRestore();
+      });
+
+      it("Load Order disables the button while finalized and hides it without pins", () => {
+        const { unmount } = renderLoadOrder(pinnedPlayset(true), vi.fn());
+        expect(screen.getByRole("button", { name: /Set All to Live/i })).toBeDisabled();
+        unmount();
+        renderLoadOrder({ ...pinnedPlayset(false), items: [mod("mod/ugc_3.mod", null)] }, vi.fn());
+        expect(screen.queryByRole("button", { name: /Set All to Live/i })).not.toBeInTheDocument();
+      });
     });
   });
 });

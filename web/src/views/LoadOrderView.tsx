@@ -31,6 +31,7 @@ import {
   Sparkles,
   Tag,
   Trash2,
+  Unlock,
   X,
 } from "lucide-react";
 import { api, ApiError } from "../api/client";
@@ -48,7 +49,7 @@ import type {
 } from "../api/types";
 import { appendLinkMovesSummary, formatPairOutcomeToast } from "../utils/modRecords";
 import { formatBytes } from "../components/BackupsModal";
-import { expectedStoreKeyForRegistryId, isPatchStoreKey } from "../utils/frozenRefs";
+import { countPinnedMods, expectedStoreKeyForRegistryId, isPatchStoreKey } from "../utils/frozenRefs";
 import { FixDependenciesModal } from "../components/FixDependenciesModal";
 import type { ImportMode } from "../components/ImportModal";
 import { ModContextMenu } from "../components/ModContextMenu";
@@ -90,6 +91,7 @@ interface LoadOrderViewProps {
   frozenVersionsByKey?: ReadonlyMap<string, FrozenModVersionDto[]>;
   frozenModsLoaded?: boolean;
   onChangeFrozenRef?: (registryId: string, frozenRef: string | null) => Promise<void> | void;
+  onSetAllLive?: () => Promise<void> | void;
 }
 
 const SEPARATOR_COLORS: Record<
@@ -230,7 +232,9 @@ export function LoadOrderView({
   frozenVersionsByKey,
   frozenModsLoaded = false,
   onChangeFrozenRef,
+  onSetAllLive,
 }: LoadOrderViewProps) {
+  const pinnedCount = countPinnedMods(playset?.items);
   const lockedTitle = finalized ? "Un-finalize playset to edit" : undefined;
   const [search, setSearch] = useState("");
   const [quickFilter, setQuickFilter] = useState<QuickFilter>("all");
@@ -875,6 +879,30 @@ export function LoadOrderView({
               {availableMods.length}
             </span>
           </button>
+
+          {onSetAllLive && pinnedCount > 0 && (
+            <button
+              type="button"
+              disabled={finalized || busyAction !== null}
+              onClick={() => {
+                if (
+                  window.confirm(
+                    `Switch ${pinnedCount} frozen mod(s) and patch(es) to their currently installed versions? Undo brings the frozen versions back.`,
+                  )
+                ) {
+                  void onSetAllLive();
+                }
+              }}
+              title={lockedTitle ?? "Switch every frozen mod and patch in this playset to its installed version"}
+              className="inline-flex h-8 items-center gap-1.5 rounded-md border border-slate-700 bg-slate-800 px-2.5 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-50"
+            >
+              <Unlock className="h-3.5 w-3.5 text-amber-400" />
+              Set All to Live
+              <span className="rounded-full bg-slate-900 px-1.5 py-0.2 font-mono text-[10px] text-cyan-300">
+                {pinnedCount}
+              </span>
+            </button>
+          )}
 
           <button
             type="button"

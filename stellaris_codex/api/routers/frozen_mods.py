@@ -541,8 +541,14 @@ def finalize_playset(
 @router.post("/api/playsets/{slug}/unfinalize")
 def unfinalize_playset(
     slug: str,
+    set_live: bool = Query(False),
     state: CodexState = Depends(get_codex_state),
 ) -> dict[str, Any]:
+    """Unlock ``slug``. With ``set_live``, also drop the frozen pin of every item that has a live copy.
+
+    Pins without a live copy on disk are kept (and reported), because clearing them would leave the
+    mod missing from the playset. Also works on a playset that is already un-finalized.
+    """
     _require_writable(state)
     valid = _validate_slug_or_400(slug)
 
@@ -552,11 +558,38 @@ def unfinalize_playset(
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail=f"Playset not found: {valid}") from exc
 
+        set_live_count = 0
+        kept_frozen: list[dict[str, str]] = []
+        if set_live:
+            for item in ps.items:
+                if item.type != "mod" or not item.registry_id or not item.frozen_ref:
+                    continue
+                desc = state.descriptor_map.get(item.registry_id)
+                source_path = (desc.archive or desc.path) if desc is not None else None
+                if source_path is None or not source_path.exists():
+                    kept_frozen.append(
+                        {
+                            "registry_id": item.registry_id,
+                            "name": desc.name if desc is not None else item.registry_id,
+                        }
+                    )
+                    continue
+                item.frozen_ref = None
+                set_live_count += 1
+
+        if set_live_count:
+            # Own snapshot: the automatic one is skipped within seconds of another edit.
+            state.store.create_snapshot(valid, reason="pre_set_live")
+
         ps.finalized = False
         ps.updated_at = _utc_now_iso()
         state.store.save_playset(
             ps,
-            create_auto_snapshot=True,
+            create_auto_snapshot=set_live_count == 0,
             allow_finalized_mutation=True,
         )
-        return asdict(ps)
+        should_reindex = set_live_count > 0 and valid == state.active_slug
+
+    if should_reindex:
+        state.start_background_reindex(full=False)
+    return {**asdict(ps), "set_live_count": set_live_count, "kept_frozen": kept_frozen}

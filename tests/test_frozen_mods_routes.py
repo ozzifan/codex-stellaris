@@ -436,6 +436,82 @@ def test_finalize_unfinalize_edge_cases(tmp_path: Path, monkeypatch):
     assert status_after["game_version_drift_warning"] is None
 
 
+def test_unfinalize_set_live_clears_pins_but_keeps_mods_without_live_copy(tmp_path: Path, monkeypatch):
+    _mock_paradox_status(monkeypatch)
+    game, user, data, _exe, roots = _setup_env(tmp_path)
+    app, client = _make_client(game, user, data)
+    state = app.state.codex
+    alpha, beta, gamma = (f"mod/ugc_{d * 9}.mod" for d in "123")
+    _create_playset(client, "combo", [alpha, beta, gamma])
+    fin = client.post("/api/playsets/combo/finalize")
+    assert fin.status_code == 200, fin.text
+    pins = {i["registry_id"]: i["frozen_ref"] for i in fin.json()["items"]}
+    assert all(pins.values())
+
+    # Beta loses its files, Gamma loses its descriptor too: neither has a live copy to switch to.
+    shutil.rmtree(roots["222222222"])
+    (user / "mod" / "ugc_333333333.mod").unlink()
+    state.reindex(full=False)
+    reindex_calls: list[bool] = []
+    monkeypatch.setattr(state, "start_background_reindex", lambda full=False: reindex_calls.append(full) or True)
+
+    res = client.post("/api/playsets/combo/unfinalize?set_live=true")
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["finalized"] is False
+    assert body["set_live_count"] == 1
+    assert [k["registry_id"] for k in body["kept_frozen"]] == [beta, gamma]
+    assert reindex_calls == [False]
+    saved = {i.registry_id: i.frozen_ref for i in state.store.get_playset("combo").items}
+    assert saved == {alpha: None, beta: pins[beta], gamma: pins[gamma]}
+    store_key, digest = pins[alpha].split("/")
+    assert (default_frozen_root(data) / store_key / digest).is_dir()
+
+    # The pins are recoverable through Undo.
+    snaps = state.store.list_snapshots("combo")
+    restored = state.store.restore_snapshot("combo", snaps[0].snapshot_id)
+    assert {i.registry_id: i.frozen_ref for i in restored.items} == pins
+
+    # Works on a playset that is already un-finalized but still pinned.
+    again = client.post("/api/playsets/combo/unfinalize?set_live=true")
+    assert again.status_code == 200, again.text
+    assert again.json()["set_live_count"] == 1
+
+
+def test_unfinalize_set_live_covers_deployed_patches_and_disabled_mods(tmp_path: Path, monkeypatch):
+    _mock_paradox_status(monkeypatch)
+    game, user, data, _exe, _roots = _setup_env(tmp_path)
+    patch_root = user / "mod" / "codex_patch_demo"
+    (patch_root / "common" / "buildings").mkdir(parents=True)
+    (patch_root / "common" / "buildings" / "zz_demo.txt").write_text("b_1 = { cost = 1 }\n", encoding="utf-8")
+    (user / "mod" / "codex_patch_demo.mod").write_text(
+        'name="Demo Patch"\npath="mod/codex_patch_demo"\n', encoding="utf-8"
+    )
+    app, client = _make_client(game, user, data)
+    state = app.state.codex
+    monkeypatch.setattr(state, "start_background_reindex", lambda full=False: True)
+    ids = ["mod/ugc_111111111.mod", "mod/codex_patch_demo.mod"]
+    _create_playset(client, "combo", ids)
+    fin = client.post("/api/playsets/combo/finalize")
+    assert fin.status_code == 200, fin.text
+    assert all(i["frozen_ref"] for i in fin.json()["items"])
+
+    assert client.post("/api/playsets/combo/unfinalize").status_code == 200
+    ps = state.store.get_playset("combo")
+    ps.items[0].enabled = False
+    state.store.save_playset(ps)
+
+    res = client.post("/api/playsets/combo/unfinalize?set_live=true")
+    assert res.status_code == 200, res.text
+    assert res.json()["set_live_count"] == 2
+    assert res.json()["kept_frozen"] == []
+    saved = state.store.get_playset("combo").items
+    assert [(i.registry_id, i.enabled, i.frozen_ref) for i in saved] == [
+        (ids[0], False, None),
+        (ids[1], True, None),
+    ]
+
+
 def test_put_playset_preserves_clears_pins_and_allows_metadata_on_finalized(tmp_path: Path, monkeypatch):
     _mock_paradox_status(monkeypatch)
     game, user, data, _exe, _roots = _setup_env(tmp_path)
