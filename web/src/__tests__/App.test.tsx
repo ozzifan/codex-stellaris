@@ -73,6 +73,15 @@ vi.mock("../api/client", () => {
       deployPatch: vi.fn(),
       undeployPatch: vi.fn(),
       deletePatch: vi.fn(),
+      listExternalPatches: vi.fn().mockResolvedValue({ tracked: [], eligible_mods: [] }),
+      getPinSourcesPreview: vi.fn(),
+      pinPatchSources: vi.fn(),
+      getNativeUpstreamDiff: vi.fn(),
+      createExternalPatch: vi.fn(),
+      pinExternalPatch: vi.fn(),
+      getExternalUpstreamDiff: vi.fn(),
+      deleteExternalPatch: vi.fn(),
+      resetExternalPatches: vi.fn(),
       listPlaysetSnapshots: vi.fn(),
       restorePlaysetSnapshot: vi.fn(),
       fetchValidateBaseline: vi.fn(),
@@ -293,6 +302,7 @@ describe("App smoke tests", () => {
     vi.mocked(api.listMods).mockResolvedValue({ mods: [SAMPLE_MOD] });
     vi.mocked(api.getModDetail).mockResolvedValue(SAMPLE_MOD);
     vi.mocked(api.listPatches).mockResolvedValue({ patches: [] });
+    vi.mocked(api.listExternalPatches).mockResolvedValue({ tracked: [], eligible_mods: [] });
     vi.mocked(api.fetchValidateBaseline).mockResolvedValue(SAMPLE_BASELINE);
     vi.mocked(api.getErrorLogReport).mockResolvedValue({
       log_available: false,
@@ -2608,6 +2618,7 @@ describe("Simple/Advanced UI mode", () => {
     vi.mocked(api.listMods).mockResolvedValue({ mods: [CONFLICT_MOD, SECOND_MOD] });
     vi.mocked(api.getModDetail).mockResolvedValue(CONFLICT_MOD);
     vi.mocked(api.listPatches).mockResolvedValue({ patches: [] });
+    vi.mocked(api.listExternalPatches).mockResolvedValue({ tracked: [], eligible_mods: [] });
     vi.mocked(api.getPatch).mockResolvedValue(SIMPLE_PATCH_DETAIL);
     vi.mocked(api.fetchValidateBaseline).mockResolvedValue(SAMPLE_BASELINE);
     vi.mocked(api.getErrorLogReport).mockResolvedValue({
@@ -4853,6 +4864,138 @@ describe("Simple/Advanced UI mode", () => {
           ],
         }),
       );
+    });
+  });
+
+  describe("Q6 tracked external patch override gates", () => {
+    it("sends explicitly_enabled_patch_ids when re-enabling a tracked external mod via checkbox", async () => {
+      const extMod: ModSummary = {
+        ...SAMPLE_MOD,
+        registry_id: "mod/my_ext_patch.mod",
+        name: "My External Patch",
+      };
+      const playset: PlaysetDetail = {
+        ...SAMPLE_PLAYSET,
+        items: [
+          {
+            type: "mod",
+            registry_id: "mod/my_ext_patch.mod",
+            enabled: false,
+            note: "",
+            id: null,
+            title: null,
+            collapsed: false,
+            color: null,
+          },
+        ],
+      };
+      vi.mocked(api.listMods).mockResolvedValue({ mods: [extMod] });
+      vi.mocked(api.getPlayset).mockResolvedValue(playset);
+      vi.mocked(api.listExternalPatches).mockResolvedValue({
+        tracked: [
+          {
+            track_id: "my-ext-patch",
+            registry_id: "mod/my_ext_patch.mod",
+            name: "My External Patch",
+            created_at: "2027-01-01T00:00:00Z",
+            updated_at: "2027-01-01T00:00:00Z",
+            installed: true,
+            entries: [],
+          },
+        ],
+        eligible_mods: [],
+      });
+      vi.mocked(api.updatePlayset).mockResolvedValue({
+        ...playset,
+        items: [{ ...playset.items[0], enabled: true }],
+      });
+
+      render(<App />);
+      await screen.findByText("My External Patch");
+      const checkbox = screen.getByRole("checkbox", { name: /Enable My External Patch/i });
+      fireEvent.click(checkbox);
+
+      await waitFor(() =>
+        expect(api.updatePlayset).toHaveBeenCalledWith(
+          playset.slug,
+          expect.objectContaining({
+            explicitly_enabled_patch_ids: ["mod/my_ext_patch.mod"],
+          }),
+        ),
+      );
+    });
+
+    it("does NOT re-send an already-enabled tracked external mod in explicitly_enabled_patch_ids", async () => {
+      const extMod: ModSummary = {
+        ...SAMPLE_MOD,
+        registry_id: "mod/my_ext_patch.mod",
+        name: "My External Patch",
+      };
+      const otherMod: ModSummary = {
+        ...SAMPLE_MOD,
+        registry_id: "mod/other.mod",
+        name: "Other Mod",
+      };
+      const playset: PlaysetDetail = {
+        ...SAMPLE_PLAYSET,
+        items: [
+          {
+            type: "mod",
+            registry_id: "mod/my_ext_patch.mod",
+            enabled: true,
+            note: "",
+            id: null,
+            title: null,
+            collapsed: false,
+            color: null,
+          },
+          {
+            type: "mod",
+            registry_id: "mod/other.mod",
+            enabled: false,
+            note: "",
+            id: null,
+            title: null,
+            collapsed: false,
+            color: null,
+          },
+        ],
+      };
+      vi.mocked(api.listMods).mockResolvedValue({ mods: [extMod, otherMod] });
+      vi.mocked(api.getPlayset).mockResolvedValue(playset);
+      vi.mocked(api.listExternalPatches).mockResolvedValue({
+        tracked: [
+          {
+            track_id: "my-ext-patch",
+            registry_id: "mod/my_ext_patch.mod",
+            name: "My External Patch",
+            created_at: "2027-01-01T00:00:00Z",
+            updated_at: "2027-01-01T00:00:00Z",
+            installed: true,
+            entries: [],
+          },
+        ],
+        eligible_mods: [],
+      });
+      vi.mocked(api.updatePlayset).mockResolvedValue({
+        ...playset,
+        items: [playset.items[0], { ...playset.items[1], enabled: true }],
+      });
+
+      render(<App />);
+      await screen.findByText("Other Mod");
+      fireEvent.click(screen.getByRole("checkbox", { name: /Enable Other Mod/i }));
+
+      await waitFor(() => expect(api.updatePlayset).toHaveBeenCalled());
+      const payload = vi.mocked(api.updatePlayset).mock.calls[0]?.[1];
+      expect(payload?.explicitly_enabled_patch_ids).toBeUndefined();
+    });
+
+    it("leaves refresh intact when listExternalPatches rejects", async () => {
+      vi.mocked(api.listExternalPatches).mockRejectedValueOnce(new Error("boom"));
+
+      render(<App />);
+      expect(await screen.findByText("Alpha Mod")).toBeInTheDocument();
     });
   });
 });

@@ -12,6 +12,7 @@ import type {
   ConflictDiffResponse,
   ConflictListResponse,
   CreateBackupResponse,
+  CreateExternalPatchRequest,
   CreateModLinkResponse,
   CreatePatchEntryFromModRequest,
   CreatePatchEntryFromModResponse,
@@ -25,6 +26,7 @@ import type {
   ErrorLogCompareMode,
   ErrorLogReportResponse,
   ExportPlaysetResponse,
+  ExternalPatchesListResponse,
   FinalizeDryRunResponse,
   FinalizePlaysetResponse,
   UnfinalizePlaysetResponse,
@@ -50,6 +52,10 @@ import type {
   PatchDetail,
   PatchEntryDto,
   PatchSummary,
+  PinExternalPatchRequest,
+  PinSourcesPreviewResponse,
+  PinSourcesRequest,
+  PinSourcesResponse,
   PlaysetDetail,
   PlaysetDiffResponse,
   PlaysetItemDto,
@@ -58,6 +64,7 @@ import type {
   PlaysetSnapshotsResponse,
   RelativeReorderRequest,
   RelativeReorderResponse,
+  ResetExternalPatchesResponse,
   ResolveConflictRequest,
   RestoreCampaignResponse,
   RestorePlaysetSnapshotResponse,
@@ -79,6 +86,7 @@ import type {
   UpdateApplyResponse,
   UpdateCheckResponse,
   UpdatePatchEntryRequest,
+  UpstreamDiffResultDto,
   ValidateIgnoreRequest,
   ValidateIgnoreResponse,
   VersionInfoResponse,
@@ -1122,5 +1130,75 @@ export const api = {
       `/api/playsets/${encodeURIComponent(slug)}/unfinalize${setLive ? "?set_live=true" : ""}`,
       { method: "POST" },
     );
+  },
+
+  getPinSourcesPreview(slug: string): Promise<PinSourcesPreviewResponse> {
+    return requestJson<PinSourcesPreviewResponse>(
+      `/api/patches/${encodeURIComponent(slug)}/pin-sources/preview`,
+    );
+  },
+
+  pinPatchSources(slug: string, req: PinSourcesRequest): Promise<PinSourcesResponse> {
+    return requestJson<PinSourcesResponse>(
+      `/api/patches/${encodeURIComponent(slug)}/pin-sources`,
+      {
+        method: "POST",
+        body: JSON.stringify(req),
+      },
+    );
+  },
+
+  getNativeUpstreamDiff(slug: string, entryId: string): Promise<UpstreamDiffResultDto> {
+    return requestJson<UpstreamDiffResultDto>(
+      `/api/patches/${encodeURIComponent(slug)}/entries/${encodeURIComponent(entryId)}/upstream-diff`,
+    );
+  },
+
+  listExternalPatches(): Promise<ExternalPatchesListResponse> {
+    return requestJson<ExternalPatchesListResponse>("/api/external-patches");
+  },
+
+  createExternalPatch(
+    req: CreateExternalPatchRequest,
+  ): Promise<{ patch: import("./types").TrackedExternalPatchDto }> {
+    return requestJson<{ patch: import("./types").TrackedExternalPatchDto }>(
+      "/api/external-patches",
+      {
+        method: "POST",
+        body: JSON.stringify(req),
+      },
+    );
+  },
+
+  pinExternalPatch(
+    trackId: string,
+    req: PinExternalPatchRequest,
+  ): Promise<{ pinned_count: number; patch: import("./types").TrackedExternalPatchDto }> {
+    return requestJson<{ pinned_count: number; patch: import("./types").TrackedExternalPatchDto }>(
+      `/api/external-patches/${encodeURIComponent(trackId)}/pin`,
+      {
+        method: "POST",
+        body: JSON.stringify(req),
+      },
+    );
+  },
+
+  getExternalUpstreamDiff(trackId: string, entryId: string): Promise<UpstreamDiffResultDto> {
+    return requestJson<UpstreamDiffResultDto>(
+      `/api/external-patches/${encodeURIComponent(trackId)}/entries/${encodeURIComponent(entryId)}/upstream-diff`,
+    );
+  },
+
+  deleteExternalPatch(trackId: string): Promise<{ deleted: string }> {
+    return requestJson<{ deleted: string }>(
+      `/api/external-patches/${encodeURIComponent(trackId)}`,
+      { method: "DELETE" },
+    );
+  },
+
+  resetExternalPatches(): Promise<ResetExternalPatchesResponse> {
+    return requestJson<ResetExternalPatchesResponse>("/api/external-patches/reset", {
+      method: "POST",
+    });
   },
 };

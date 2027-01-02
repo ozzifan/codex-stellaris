@@ -41,6 +41,15 @@ vi.mock("../api/client", () => {
       createPatch: vi.fn(),
       getPatch: vi.fn(),
       getPatchesHistory: vi.fn(),
+      getPinSourcesPreview: vi.fn(),
+      pinPatchSources: vi.fn(),
+      getNativeUpstreamDiff: vi.fn(),
+      listExternalPatches: vi.fn().mockResolvedValue({ tracked: [], eligible_mods: [] }),
+      createExternalPatch: vi.fn(),
+      pinExternalPatch: vi.fn(),
+      getExternalUpstreamDiff: vi.fn(),
+      deleteExternalPatch: vi.fn(),
+      resetExternalPatches: vi.fn(),
     },
   };
 });

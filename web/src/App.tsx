@@ -389,6 +389,12 @@ function MainApp({ onTriggerReindex, readyEpoch = 0, onWaitForReindex }: MainApp
   const [toasts, setToasts] = useState<Toast[]>([]);
   const lastNotifiedWorkshopSyncRef = useRef<string | null>(null);
   const pendingAutoDisabledPatchIdsRef = useRef<Set<string>>(new Set());
+  const trackedExternalPatchIdsRef = useRef<Set<string>>(new Set());
+  const isTrackedPatchId = useCallback(
+    (regId: string) =>
+      CODEX_PATCH_ID_RE.test(regId) || trackedExternalPatchIdsRef.current.has(regId),
+    [],
+  );
   const lastNotifiedAutoDisableAtRef = useRef<string | null>(null);
   const serverConfirmedEnabledPatchIdsRef = useRef<Set<string>>(new Set());
 
@@ -583,30 +589,41 @@ function MainApp({ onTriggerReindex, readyEpoch = 0, onWaitForReindex }: MainApp
       const refreshSeq = ++refreshSeqRef.current;
       const baselineSeq = ++baselineReqSeqRef.current;
       try {
-        const [statusRes, listRes, modsRes, patchesResult, baselineRes, recordsResult] =
-          await Promise.all([
-            api.getStatus(),
-            api.listPlaysets(),
-            api.listMods(),
-            api.listPatches().then(
-              (data) => ({ ok: true as const, patches: data.patches }),
-              (err) => ({
-                ok: false as const,
-                error: err instanceof ApiError ? err.detail : "Failed to load patches.",
-              }),
-            ),
-            (baselineIncludeIgnoredRef.current
-              ? api.fetchValidateBaseline(true)
-              : api.fetchValidateBaseline()
-            ).catch(() => null),
-            api.getModRecords().then(
-              (data) => ({ ok: true as const, data }),
-              (err) => ({
-                ok: false as const,
-                detail: err instanceof ApiError ? err.detail : "unavailable",
-              }),
-            ),
-          ]);
+        const [
+          statusRes,
+          listRes,
+          modsRes,
+          patchesResult,
+          baselineRes,
+          recordsResult,
+          externalPatchesResult,
+        ] = await Promise.all([
+          api.getStatus(),
+          api.listPlaysets(),
+          api.listMods(),
+          api.listPatches().then(
+            (data) => ({ ok: true as const, patches: data.patches }),
+            (err) => ({
+              ok: false as const,
+              error: err instanceof ApiError ? err.detail : "Failed to load patches.",
+            }),
+          ),
+          (baselineIncludeIgnoredRef.current
+            ? api.fetchValidateBaseline(true)
+            : api.fetchValidateBaseline()
+          ).catch(() => null),
+          api.getModRecords().then(
+            (data) => ({ ok: true as const, data }),
+            (err) => ({
+              ok: false as const,
+              detail: err instanceof ApiError ? err.detail : "unavailable",
+            }),
+          ),
+          api.listExternalPatches().then(
+            (data) => ({ ok: true as const, tracked: data.tracked }),
+            () => ({ ok: false as const, tracked: [] as { registry_id: string }[] }),
+          ),
+        ]);
         const playsetResult = listRes.active_slug
           ? await api.getPlayset(listRes.active_slug).then(
               (playset) => ({ ok: true as const, playset }),
@@ -643,6 +660,12 @@ function MainApp({ onTriggerReindex, readyEpoch = 0, onWaitForReindex }: MainApp
           setBaselineReport(baselineRes);
         }
 
+        if (externalPatchesResult.ok) {
+          trackedExternalPatchIdsRef.current = new Set(
+            externalPatchesResult.tracked.map((t) => t.registry_id),
+          );
+        }
+
         if (playsetResult) {
           if (!playsetResult.ok) throw playsetResult.error;
           const ps = playsetResult.playset;
@@ -652,7 +675,7 @@ function MainApp({ onTriggerReindex, readyEpoch = 0, onWaitForReindex }: MainApp
               item.type === "mod" &&
               item.enabled &&
               item.registry_id &&
-              CODEX_PATCH_ID_RE.test(item.registry_id)
+              isTrackedPatchId(item.registry_id)
             ) {
               confirmedPatches.add(item.registry_id);
             }
@@ -680,7 +703,7 @@ function MainApp({ onTriggerReindex, readyEpoch = 0, onWaitForReindex }: MainApp
         }
       }
     },
-    [applyModRecordsSnapshot, showToast, surfaceModRecordWarnings],
+    [applyModRecordsSnapshot, isTrackedPatchId, showToast, surfaceModRecordWarnings],
   );
 
   const refreshAll = useCallback(
@@ -1231,7 +1254,7 @@ function MainApp({ onTriggerReindex, readyEpoch = 0, onWaitForReindex }: MainApp
             item.type === "mod" &&
             item.enabled &&
             item.registry_id &&
-            CODEX_PATCH_ID_RE.test(item.registry_id) &&
+            isTrackedPatchId(item.registry_id) &&
             !serverConfirmedEnabledPatchIdsRef.current.has(item.registry_id) &&
             !pendingAutoDisabledPatchIdsRef.current.has(item.registry_id)
           ) {
@@ -1353,7 +1376,7 @@ function MainApp({ onTriggerReindex, readyEpoch = 0, onWaitForReindex }: MainApp
         return { ok: false, error: msg };
       }
     },
-    [handleModRecordsChanged, refreshAll, showToast, surfaceModRecordWarnings],
+    [handleModRecordsChanged, isTrackedPatchId, refreshAll, showToast, surfaceModRecordWarnings],
   );
 
   const enabledModIds = useMemo(() => {
