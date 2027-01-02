@@ -38,6 +38,10 @@ const REASON_BADGE: Record<string, { label: string; cls: string }> = {
     label: "Pre-Link Enforce",
     cls: "border-amber-500/40 bg-amber-500/15 text-amber-300",
   },
+  pre_set_live: {
+    label: "Pre-Set Live",
+    cls: "border-amber-500/40 bg-amber-500/15 text-amber-300",
+  },
 };
 
 function formatTimestamp(iso: string): string {

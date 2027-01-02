@@ -1058,18 +1058,42 @@ function MainApp({ onTriggerReindex, readyEpoch = 0, onWaitForReindex }: MainApp
     }
   };
 
-  const handleUnfinalizePlayset = async (slug: string) => {
+  const handleUnfinalizePlayset = async (slug: string, setLive: boolean) => {
     setBusyAction("finalize");
     try {
-      const res = await api.unfinalizePlayset(slug);
+      const res = await api.unfinalizePlayset(slug, setLive);
       activePlaysetRef.current = res;
       setActivePlayset(res);
-      await refreshAll();
+      let nextStatus: StatusResponse | null = null;
+      try {
+        nextStatus = await api.getStatus();
+        setStatus(nextStatus);
+      } catch {
+        // Keep current status if status refresh fails.
+      }
       await fetchFrozenMods();
-      showToast(
-        "ok",
-        `Un-finalized "${res.name}". Edits unlocked; existing frozen pins and snapshots remain intact.`,
-      );
+      if (nextStatus?.indexing?.state !== "indexing") {
+        await refreshAll();
+      }
+      if (!setLive) {
+        showToast(
+          "ok",
+          `Un-finalized "${res.name}". Edits unlocked; existing frozen pins and snapshots remain intact.`,
+        );
+      } else {
+        const kept = res.kept_frozen;
+        const keptText =
+          kept.length > 0
+            ? ` ${kept.length} stayed frozen because no installed copy was found: ${kept
+                .slice(0, 5)
+                .map((m) => m.name)
+                .join(", ")}${kept.length > 5 ? ", …" : ""}.`
+            : "";
+        showToast(
+          "ok",
+          `Switched ${res.set_live_count} mod(s) and patch(es) in "${res.name}" to Live.${keptText} Apply to Paradox to use them in the game.`,
+        );
+      }
     } catch (err) {
       showToast(
         "err",
@@ -1985,6 +2009,9 @@ function MainApp({ onTriggerReindex, readyEpoch = 0, onWaitForReindex }: MainApp
             frozenVersionsByKey={frozenVersionsByKey}
             frozenModsLoaded={frozenModsLoaded}
             onChangeFrozenRef={handleChangeFrozenRef}
+            onSetAllLive={
+              activePlayset ? () => handleUnfinalizePlayset(activePlayset.slug, true) : undefined
+            }
           />
         ) : activeTab === "conflicts" ? (
           <ConflictsView

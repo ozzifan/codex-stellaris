@@ -1034,7 +1034,8 @@ export type SnapshotReason =
   | "pre_restore"
   | "pre_fix_deps"
   | "pre_reorder_conflict"
-  | "pre_enforce_links";
+  | "pre_enforce_links"
+  | "pre_set_live";
 
 export type ModLinkSource = "user" | "steam" | "patch";
 
@@ -1554,6 +1555,11 @@ export interface FinalizePlaysetResponse extends PlaysetDetail {
   frozen_count: number;
   hardlinked_files: number;
   copied_files: number;
+}
+
+export interface UnfinalizePlaysetResponse extends PlaysetDetail {
+  set_live_count: number;
+  kept_frozen: { registry_id: string; name: string }[];
 }
 
 export interface FinalizeProgressDto {

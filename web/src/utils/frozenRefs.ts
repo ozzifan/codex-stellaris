@@ -1,3 +1,5 @@
+import type { PlaysetItemDto } from "../api/types";
+
 const UGC_REGISTRY_RE = /^ugc_([1-9]\d*)\.mod$/i;
 const PATCH_REGISTRY_RE = /^codex_patch_([a-z0-9][a-z0-9_-]*)\.mod$/;
 
@@ -22,4 +24,8 @@ export function expectedStoreKeyForRegistryId(
 
 export function isPatchStoreKey(storeKey: string): boolean {
   return storeKey.startsWith("patch_");
+}
+
+export function countPinnedMods(items: readonly PlaysetItemDto[] | undefined): number {
+  return (items ?? []).filter((item) => item.type === "mod" && item.frozen_ref).length;
 }

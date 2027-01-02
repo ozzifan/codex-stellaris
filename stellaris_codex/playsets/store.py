@@ -31,6 +31,7 @@ SnapshotReason = Literal[
     "pre_fix_deps",
     "pre_reorder_conflict",
     "pre_enforce_links",
+    "pre_set_live",
 ]
 
 

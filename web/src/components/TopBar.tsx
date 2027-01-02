@@ -30,6 +30,7 @@ import type {
 } from "../api/types";
 import type { UiMode } from "../App";
 import { conflictCounts } from "../utils/conflictCounts";
+import { countPinnedMods } from "../utils/frozenRefs";
 import { BackupsModal, formatBytes } from "./BackupsModal";
 import { ModalShell } from "./ModalShell";
 
@@ -58,7 +59,7 @@ interface TopBarProps {
   onApplyToParadox: (slug: string) => Promise<void>;
   onLaunch: (mode: "steam" | "direct", force?: boolean) => Promise<void>;
   onFinalizePlayset?: (slug: string) => Promise<void>;
-  onUnfinalizePlayset?: (slug: string) => Promise<void>;
+  onUnfinalizePlayset?: (slug: string, setLive: boolean) => Promise<void>;
   onFrozenModsChanged?: () => void;
   onOpenResume?: () => void;
   onSetTargetVersion?: (targetVersion: string | null) => Promise<void>;
@@ -108,6 +109,8 @@ export function TopBar({
   const [backupsOpen, setBackupsOpen] = useState(false);
   const [finalizeDialogOpen, setFinalizeDialogOpen] = useState(false);
   const [unfinalizeDialogOpen, setUnfinalizeDialogOpen] = useState(false);
+  const [unfinalizeSetLive, setUnfinalizeSetLive] = useState(true);
+  const pinnedCount = countPinnedMods(activePlayset?.items);
   const [finalizePreview, setFinalizePreview] = useState<FinalizeDryRunResponse | null>(null);
   const [finalizePreviewLoading, setFinalizePreviewLoading] = useState(false);
   const [finalizePreviewError, setFinalizePreviewError] = useState<string | null>(null);
@@ -495,7 +498,10 @@ export function TopBar({
                   type="button"
                   title={finalizedTooltip}
                   disabled={busyAction !== null || !onUnfinalizePlayset}
-                  onClick={() => setUnfinalizeDialogOpen(true)}
+                  onClick={() => {
+                    setUnfinalizeSetLive(true);
+                    setUnfinalizeDialogOpen(true);
+                  }}
                   className="inline-flex h-8 items-center gap-1.5 rounded-full border border-emerald-500/45 bg-emerald-500/15 px-2.5 text-xs font-semibold text-emerald-300 transition hover:bg-emerald-500/25 disabled:opacity-50"
                 >
                   <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
@@ -1234,45 +1240,66 @@ export function TopBar({
       )}
 
       {/* Un-finalize Playset Confirmation Dialog */}
-      {unfinalizeDialogOpen && activeSlug && (
-        <ModalShell
-          ariaLabel="Un-finalize Playset"
-          onClose={() => setUnfinalizeDialogOpen(false)}
-          closeDisabled={busyAction === "finalize"}
-          backdropClassName="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm"
-          panelClassName="w-full max-w-md rounded-xl border border-slate-700 bg-slate-900 p-5 shadow-2xl"
-        >
-          <h2 className="text-sm font-semibold text-slate-100">
-            Un-finalize &ldquo;{activePlayset?.name ?? activeSlug}&rdquo;?
-          </h2>
-          <p className="mt-2 text-xs text-slate-300">
-            Unlocks editing for this playset (reordering, enabling/disabling, adding/removing mods, and changing frozen version pins). All existing frozen pins and snapshots stay intact.
-          </p>
-          <div className="mt-4 flex justify-end gap-2">
-            <button
-              type="button"
-              disabled={busyAction === "finalize"}
-              onClick={() => setUnfinalizeDialogOpen(false)}
-              className="rounded-md border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs text-slate-300 hover:bg-slate-700 disabled:opacity-50"
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              disabled={busyAction !== null}
-              onClick={() => {
-                if (!onUnfinalizePlayset) return;
-                void onUnfinalizePlayset(activeSlug).finally(() => {
-                  setUnfinalizeDialogOpen(false);
-                });
-              }}
-              className="rounded-md bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-500 disabled:opacity-50"
-            >
-              Un-finalize
-            </button>
-          </div>
-        </ModalShell>
-      )}
+      {/* Portalled for the same reason as Backups below. */}
+      {unfinalizeDialogOpen &&
+        activeSlug &&
+        createPortal(
+          <ModalShell
+            ariaLabel="Un-finalize Playset"
+            onClose={() => setUnfinalizeDialogOpen(false)}
+            closeDisabled={busyAction === "finalize"}
+            backdropClassName="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm"
+            panelClassName="w-full max-w-md rounded-xl border border-slate-700 bg-slate-900 p-5 shadow-2xl"
+          >
+            <h2 className="text-sm font-semibold text-slate-100">
+              Un-finalize &ldquo;{activePlayset?.name ?? activeSlug}&rdquo;?
+            </h2>
+            <p className="mt-2 text-xs text-slate-300">
+              Unlocks editing for this playset (reordering, enabling/disabling, adding/removing mods, and changing frozen version pins). Frozen snapshots stay on disk.
+            </p>
+            {pinnedCount > 0 && (
+              <label className="mt-3 flex items-start gap-2 text-xs text-slate-200">
+                <input
+                  type="checkbox"
+                  checked={unfinalizeSetLive}
+                  onChange={(e) => setUnfinalizeSetLive(e.target.checked)}
+                  className="mt-0.5"
+                />
+                <span>
+                  Also switch {pinnedCount} frozen {pinnedCount === 1 ? "mod or patch" : "mods and patches"} to Live
+                  <span className="mt-0.5 block text-slate-400">
+                    Uses the currently installed versions, including updates since the freeze. Clear this to keep the
+                    frozen versions, for example for a small edit during a campaign.
+                  </span>
+                </span>
+              </label>
+            )}
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={busyAction === "finalize"}
+                onClick={() => setUnfinalizeDialogOpen(false)}
+                className="rounded-md border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs text-slate-300 hover:bg-slate-700 disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={busyAction !== null}
+                onClick={() => {
+                  if (!onUnfinalizePlayset) return;
+                  void onUnfinalizePlayset(activeSlug, pinnedCount > 0 && unfinalizeSetLive).finally(() => {
+                    setUnfinalizeDialogOpen(false);
+                  });
+                }}
+                className="rounded-md bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-500 disabled:opacity-50"
+              >
+                Un-finalize
+              </button>
+            </div>
+          </ModalShell>,
+          document.body,
+        )}
 
       {/* Portalled: the header's backdrop blur would otherwise pin a fixed overlay to the header. */}
       {backupsOpen &&
