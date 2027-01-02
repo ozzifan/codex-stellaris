@@ -3091,6 +3091,39 @@ def test_whatif_participant_count_excludes_truncated():
     assert _serialize_conflict_summary(c)["participant_count"] == 1
 
 
+def test_extract_game_codename_ignores_synthetic_target_prefix():
+    gv = GameVersionInfo(
+        version="Target v4.5",
+        raw_version="4.5",
+        mods_compatibility_version="4.5",
+    )
+    assert extract_game_codename(gv) is None
+
+    desc = ModDescriptor(registry_id="mod/target.mod", name="Target Test", supported_version="v4.4.*")
+    sig = analyze_version_signals(desc, gv, {"description": "Target audience: everyone"})
+    assert sig.confirmed_for_game is False
+    assert sig.confirmed_match == ""
 
 
+def test_analyze_version_signals_sets_confirmed_match_for_version_and_codename():
+    desc = ModDescriptor(registry_id="mod/compat.mod", name="Compat Test", supported_version="v4.5.*")
+
+    gv_ver = GameVersionInfo(
+        version="Stellaris v4.6.0",
+        raw_version="4.6.0",
+        mods_compatibility_version="4.6",
+    )
+    sig_ver = analyze_version_signals(desc, gv_ver, {"description": "Known issue: broken in 4.6 right now."})
+    assert sig_ver.confirmed_for_game is True
+    assert sig_ver.confirmed_match == "4.6"
+    assert "broken in 4.6" in sig_ver.confirmed_snippet
+
+    gv_code = GameVersionInfo(
+        version="Stellaris v4.6.0 (Cygnus)",
+        raw_version="4.6.0",
+        mods_compatibility_version="4.6",
+    )
+    sig_code = analyze_version_signals(desc, gv_code, {"description": "Fully updated for Cygnus!"})
+    assert sig_code.confirmed_for_game is True
+    assert sig_code.confirmed_match == "Cygnus"
 

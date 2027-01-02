@@ -80,6 +80,7 @@ class VersionSignal:
     version_detail: VersionDetail
     confirmed_for_game: bool = False
     confirmed_snippet: str = ""
+    confirmed_match: str = ""
     author_warning: bool = False
     warning_snippet: str = ""
     steam_delisted: bool = False
@@ -115,7 +116,7 @@ def extract_game_codename(game_version: GameVersionInfo | None) -> str | None:
         if not tok:
             continue
         low = tok.lower()
-        if low in {"stellaris", "version", "patch", "beta"}:
+        if low in {"stellaris", "version", "patch", "beta", "target"}:
             continue
         if re.match(r"^v?\d", tok, re.IGNORECASE):
             continue
@@ -174,6 +175,7 @@ def analyze_version_signals(
 
     confirmed_for_game = False
     confirmed_snippet = ""
+    confirmed_match = ""
     author_warning = False
     warning_snippet = ""
     steam_delisted = bool(steam_entry and steam_entry.get("result") == 9)
@@ -212,6 +214,7 @@ def analyze_version_signals(
             if m:
                 confirmed_for_game = True
                 confirmed_snippet = _extract_snippet(steam_desc, m.start(), m.end())
+                confirmed_match = f"{g_major}.{g_minor}"
 
         if not confirmed_for_game:
             codename = extract_game_codename(game_version)
@@ -221,11 +224,13 @@ def analyze_version_signals(
                 if m:
                     confirmed_for_game = True
                     confirmed_snippet = _extract_snippet(steam_desc, m.start(), m.end())
+                    confirmed_match = codename
 
     return VersionSignal(
         version_detail=version_detail,
         confirmed_for_game=confirmed_for_game,
         confirmed_snippet=confirmed_snippet,
+        confirmed_match=confirmed_match,
         author_warning=author_warning,
         warning_snippet=warning_snippet,
         steam_delisted=steam_delisted,
