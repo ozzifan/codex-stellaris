@@ -3207,8 +3207,9 @@ def test_baseline_workshop_unavailable_and_author_warning_info(tmp_path: Path):
     delisted = [f for f in report.findings if f.code == "workshop_delisted"]
     assert len(delisted) == 1
     assert delisted[0].severity == "info"
-    assert "Unavailable on Workshop" in delisted[0].title
-    assert "removed, hidden, or unlisted" in delisted[0].detail
+    assert "No Workshop details" in delisted[0].title
+    assert "Steam's public API returns no details" in delisted[0].detail
+    assert "unlisted, hidden or removed" in delisted[0].detail
 
     author_warnings = {f.registry_ids: f for f in report.findings if f.code == "author_warning"}
     assert set(author_warnings) == {(mod_b_id,), (mod_c_id,)}

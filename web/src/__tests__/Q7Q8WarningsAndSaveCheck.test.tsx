@@ -407,7 +407,7 @@ describe("Q7 warnings & Q8 SaveContentCheckModal", () => {
   });
 
   describe("Q7 LoadOrderView refinements", () => {
-    it("renders prominent Major Outdated vs quiet minor_older, Unavailable on Workshop, plain date, author notice, and never green Confirmed", () => {
+    it("renders prominent Major Outdated vs quiet minor_older, No Workshop details, plain date, author notice, and never green Confirmed", () => {
       const updatedEpoch = 1678752000;
       const majorOldMod = makeMod({
         registry_id: "mod/ugc_1.mod",
@@ -466,13 +466,13 @@ describe("Q7 warnings & Q8 SaveContentCheckModal", () => {
       expect(minorBadge).toHaveAttribute("title", "Targets an older minor game version (4.5.*)");
       expect(within(minorRow).queryByText(/Outdated/i)).not.toBeInTheDocument();
 
-      // Amber Unavailable on Workshop with tooltip
-      const delisted = within(majorRow).getByText("Unavailable on Workshop");
-      expect(delisted).toHaveAttribute(
+      // Neutral No Workshop details with tooltip
+      const noDetails = within(majorRow).getByText("No Workshop details");
+      expect(noDetails).toHaveAttribute(
         "title",
-        expect.stringMatching(/may be removed, hidden, or unlisted/i),
+        "Steam's public API returns no details for this mod. It may be unlisted, hidden or removed, so Codex can't check it for updates.",
       );
-      expect(delisted.className).toMatch(/amber/);
+      expect(noDetails.className).toMatch(/slate/);
 
       // Plain update date without "abandoned"
       const expectedShortDate = new Date(updatedEpoch * 1000).toLocaleDateString(undefined, {
@@ -557,7 +557,7 @@ describe("Q7 warnings & Q8 SaveContentCheckModal", () => {
   });
 
   describe("Q7 ModInspectorDrawer refinements", () => {
-    it("replaces Updated row (single row), renders Unavailable on Workshop, author_warning, neutral Mentions text, and gates Check against save", async () => {
+    it("replaces Updated row (single row), renders No Workshop details, author_warning, neutral Mentions text, and gates Check against save", async () => {
       const updatedEpoch = 1678752000;
       const enabledMod = makeMod({
         registry_id: "mod/ugc_101.mod",
@@ -625,10 +625,10 @@ describe("Q7 warnings & Q8 SaveContentCheckModal", () => {
       });
       expect(screen.getByText(expectedDate)).toBeInTheDocument();
 
-      // Unavailable on Workshop, author notice + snippet, neutral Mentions + snippet
-      expect(screen.getByText("Unavailable on Workshop")).toHaveAttribute(
+      // Neutral No Workshop details, author notice + snippet, neutral Mentions + snippet
+      expect(screen.getByText("No Workshop details")).toHaveAttribute(
         "title",
-        expect.stringMatching(/may be removed, hidden, or unlisted/i),
+        "Steam's public API returns no details for this mod. It may be unlisted, hidden or removed, so Codex can't check it for updates.",
       );
       expect(screen.getByText("Author notice")).toBeInTheDocument();
       expect(screen.getByText("Requires new game")).toBeInTheDocument();

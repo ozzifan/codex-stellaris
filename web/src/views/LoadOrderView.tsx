@@ -1591,11 +1591,11 @@ export function LoadOrderView({
 
                       {mod?.steam_delisted && (
                         <span
-                          title="Steam Workshop returned result=9 — item may be removed, hidden, or unlisted."
-                          className="inline-flex items-center gap-1 rounded border border-amber-500/50 bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-200"
+                          title="Steam's public API returns no details for this mod. It may be unlisted, hidden or removed, so Codex can't check it for updates."
+                          className="inline-flex items-center gap-1 rounded border border-slate-600/70 bg-slate-800/80 px-1.5 py-0.5 text-[10px] font-medium text-slate-300"
                         >
-                          <AlertTriangle className="h-3 w-3 text-amber-300" />
-                          Unavailable on Workshop
+                          <Info className="h-3 w-3 text-slate-400" />
+                          No Workshop details
                         </span>
                       )}
 
