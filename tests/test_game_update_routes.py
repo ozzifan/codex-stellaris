@@ -559,3 +559,53 @@ def test_diff_endpoint_happy_path_and_error_codes(tmp_path: Path):
         },
     )
     assert r_traversal.status_code == 404
+
+
+def test_moved_object_paths_round_trip_from_scan_to_diff_endpoint(tmp_path: Path):
+    game, user, data = _setup_env(tmp_path)
+    app = create_app(paths=discover_paths(game_dir=game, user_dir=user), data_root=data)
+    store = app.state.codex.vanilla_snapshot_store
+    _write_snapshot_zip(
+        store,
+        "4.5.4",
+        {"common/buildings/00_a.txt": "b_alpha = {\n\tcost = 100\n}\n"},
+    )
+    _write_snapshot_zip(
+        store,
+        "4.6.0",
+        {"common/buildings/00_b.txt": "b_alpha = {\n\tcost = 150\n}\n"},
+    )
+
+    client = _make_client(app)
+    r_scan = client.post(
+        "/api/validate/game-update/scan",
+        json={"old_snapshot_id": "4.5.4", "new_snapshot_id": "4.6.0"},
+    )
+    assert r_scan.status_code == 200
+    item = next(
+        i
+        for i in r_scan.json()["report"]["overlap"]["items"]
+        if i["registry_id"] == "mod/mod_b.mod" and i["object_id"] == "b_alpha"
+    )
+    assert item["old_vanilla_relpath"] == "common/buildings/00_a.txt"
+    assert item["new_vanilla_relpath"] == "common/buildings/00_b.txt"
+
+    r_diff = client.get(
+        "/api/validate/game-update/diff",
+        params={
+            "old_snapshot_id": "4.5.4",
+            "new_snapshot_id": "4.6.0",
+            "vanilla_relpath": item["vanilla_relpath"],
+            "old_vanilla_relpath": item["old_vanilla_relpath"],
+            "new_vanilla_relpath": item["new_vanilla_relpath"],
+            "mod_relpath": item["mod_relpath"],
+            "mod_registry_id": item["registry_id"],
+            "object_id": item["object_id"],
+        },
+    )
+    assert r_diff.status_code == 200
+    body = r_diff.json()
+    assert "-\tcost = 100" in body["old_vs_new_diff"]
+    assert "+\tcost = 150" in body["old_vs_new_diff"]
+    assert "-\tcost = 150" in body["new_vs_mod_diff"]
+    assert "+\tcost = 222" in body["new_vs_mod_diff"]
