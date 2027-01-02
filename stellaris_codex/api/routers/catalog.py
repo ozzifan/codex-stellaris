@@ -19,7 +19,10 @@ from stellaris_codex.catalog import (
 from stellaris_codex.catalog.tech_tree import _extract_top_vars
 from stellaris_codex.index.resolver import WinningObject, WorldIndex, read_layer_lines
 from stellaris_codex.index.rules import lookup_folder_rule
-from stellaris_codex.patch.entry_builder import build_patch_entry, conflict_for_object
+from stellaris_codex.patch.entry_builder import (
+    build_patch_entry_with_upstream,
+    conflict_for_object,
+)
 
 router = APIRouter()
 
@@ -224,6 +227,7 @@ def catalog_send_to_patch(
     with state._lock:
         world_index = state.world_index
         compat_version = state._compat_version()
+        frozen_refs = state.active_frozen_refs()
 
     cat_norm = req.category.replace("\\", "/").strip("/").lower()
     wo = world_index.winning_objects.get((cat_norm, req.object_id))
@@ -235,11 +239,21 @@ def catalog_send_to_patch(
 
     with _patch_http_errors():
         conflict = conflict_for_object(world_index, wo, compat_version)
-        entry, _ = build_patch_entry(world_index, valid, conflict, req.source_layer)
+        entry, _, upstream_text = build_patch_entry_with_upstream(
+            world_index,
+            valid,
+            conflict,
+            req.source_layer,
+            frozen_refs=frozen_refs,
+        )
         entry.conflict_id = wo.conflict_id
         with state._lock:
             replaced = state.workspace.has_entry(valid, entry.entry_id)
-            saved = state.workspace.upsert_entry(valid, entry)
+            saved = state.workspace.upsert_entry(
+                valid,
+                entry,
+                upstream_text=upstream_text,
+            )
             patch_detail = state.workspace.get_patch(valid)
             return {"entry": asdict(saved), "patch": patch_detail, "replaced": replaced}
 

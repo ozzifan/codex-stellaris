@@ -42,6 +42,7 @@ from stellaris_codex.index.resolver import VfsLayerInput, WorldIndex, resolve_wo
 from stellaris_codex.index.vfs import DigestCache
 from stellaris_codex.model.types import GameVersionInfo, ModDescriptor, Playset, StellarisPaths
 from stellaris_codex.mod_fork import sweep_stale_fork_partials
+from stellaris_codex.patch.external_tracking import ExternalPatchStore
 from stellaris_codex.patch.staleness import (
     auto_disable_patches_with_missing_sources,
     reconcile_missing_dep_overrides,
@@ -128,6 +129,7 @@ class CodexState:
         self._vanilla_snapshot_thread: threading.Thread | None = None
         self._digest_cache: DigestCache = {}
         self.workspace = PatchWorkspace(self.data_root / "codex_patches")
+        self.external_patch_store = ExternalPatchStore(self.data_root, read_only=self.read_only)
         self.steam_client = SteamWorkshopClient(self.cache_dir / "steam_meta.json")
         self._lock = threading.RLock()
         self._progress_lock = threading.Lock()
@@ -606,6 +608,16 @@ class CodexState:
                 return self.tech_graph
         return built
 
+    def active_frozen_refs(self, playset: Playset | None = None) -> dict[str, str]:
+        ps = playset if playset is not None else self.get_active_playset()
+        if ps is None:
+            return {}
+        return {
+            it.registry_id: it.frozen_ref
+            for it in ps.items
+            if it.type == "mod" and it.frozen_ref
+        }
+
     def effective_descriptors_for_playset(
         self, playset: Playset | None
     ) -> tuple[dict[str, ModDescriptor], list[str]]:
@@ -642,6 +654,7 @@ class CodexState:
                 explicitly_enabled_patch_ids=prev_overrides,
                 steam_items_cache=steam_items,
                 fork_upstream_map=fork_upstream_map,
+                external_store=self.external_patch_store,
             )
             new_overrides = reconcile_missing_dep_overrides(
                 ps.items,
@@ -650,6 +663,7 @@ class CodexState:
                 prev_overrides,
                 user_dir=self.paths.user_dir,
                 fork_upstream_map=fork_upstream_map,
+                external_store=self.external_patch_store,
             )
             overrides_changed = new_overrides != prev_overrides
             if overrides_changed:

@@ -3,14 +3,19 @@ import {
   AlertTriangle,
   Binary,
   Check,
+  ChevronDown,
+  ChevronRight,
   Code2,
   FilePlus2,
   GitBranch,
   GitCommitHorizontal,
+  GitCompare,
   History,
   Loader2,
   Package,
+  Pin,
   Plus,
+  RefreshCw,
   Rocket,
   RotateCcw,
   Save,
@@ -30,6 +35,7 @@ import {
 import { useLeavePrompt } from "../utils/useLeavePrompt";
 import type {
   AutoDisabledPatchDto,
+  EligibleExternalModDto,
   EntryStalenessDto,
   ModSummary,
   ParadoxStatus,
@@ -38,8 +44,18 @@ import type {
   PatchEntryDto,
   PatchSummary,
   PlaysetSummary,
+  TrackedExternalPatchDto,
+  UpstreamDiffResultDto,
 } from "../api/types";
 import { WholeFilePatchModal } from "../components/WholeFilePatchModal";
+import { PinSourcesModal } from "../components/patches/PinSourcesModal";
+import { TrackExternalModModal } from "../components/patches/TrackExternalModModal";
+import {
+  UpstreamDiffModal,
+  formatPinOriginLabel,
+} from "../components/patches/UpstreamDiffModal";
+
+export { formatPinOriginLabel };
 
 function stalenessBadgeMeta(staleness: EntryStalenessDto): {
   label: string;
@@ -223,6 +239,45 @@ export function PatchBuilderView({
   const loadedEntryKeyRef = useRef<string | null>(null);
   const [showAddEntryForm, setShowAddEntryForm] = useState(false);
   const [wholeFileModalOpen, setWholeFileModalOpen] = useState(false);
+  const [pinSourcesOpen, setPinSourcesOpen] = useState(false);
+  const [upstreamDiffTarget, setUpstreamDiffTarget] = useState<{
+    title: string;
+    loadDiff: () => Promise<UpstreamDiffResultDto>;
+    onRepin?: () => Promise<void>;
+  } | null>(null);
+
+  const [externalExpanded, setExternalExpanded] = useState(false);
+  const [externalPatches, setExternalPatches] = useState<TrackedExternalPatchDto[]>([]);
+  const [eligibleExternalMods, setEligibleExternalMods] = useState<EligibleExternalModDto[]>([]);
+  const [externalStoreError, setExternalStoreError] = useState<string | null>(null);
+  const [externalLoadError, setExternalLoadError] = useState<string | null>(null);
+  const [externalLoading, setExternalLoading] = useState(false);
+  const [trackModalState, setTrackModalState] = useState<{
+    open: boolean;
+    existingPatch: TrackedExternalPatchDto | null;
+  }>({ open: false, existingPatch: null });
+
+  const loadExternalPatches = useCallback(async () => {
+    setExternalLoading(true);
+    try {
+      const res = await api.listExternalPatches();
+      setExternalPatches(res.tracked ?? []);
+      setEligibleExternalMods(res.eligible_mods ?? []);
+      setExternalStoreError(res.store_error ?? null);
+      setExternalLoadError(null);
+    } catch (err) {
+      setExternalStoreError(null);
+      setExternalLoadError(
+        err instanceof ApiError ? err.detail : "Failed to load tracked external mods.",
+      );
+    } finally {
+      setExternalLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadExternalPatches();
+  }, [loadExternalPatches]);
   const [customTier, setCustomTier] = useState<"object" | "file">("object");
   const [customCategory, setCustomCategory] = useState("common/buildings");
   const [customKey, setCustomKey] = useState("");
@@ -412,6 +467,78 @@ export function PatchBuilderView({
     if (!patchDetail || !selectedEntryId) return null;
     return patchDetail.entries.find((e) => e.entry_id === selectedEntryId) ?? null;
   }, [patchDetail, selectedEntryId]);
+
+  const { untrackedCount, newInPatchCount } = useMemo(() => {
+    if (!patchDetail) return { untrackedCount: 0, newInPatchCount: 0 };
+    let untracked = 0;
+    let newInPatch = 0;
+    for (const e of patchDetail.entries) {
+      if (e.source_pin_origin === "new_in_patch") {
+        newInPatch += 1;
+      } else if (!e.source_registry_id || !e.source_hash) {
+        untracked += 1;
+      }
+    }
+    return { untrackedCount: untracked, newInPatchCount: newInPatch };
+  }, [patchDetail]);
+
+  const handleUntrackExternal = async (patch: TrackedExternalPatchDto) => {
+    setBusyAction(`ext-del:${patch.track_id}`);
+    try {
+      await api.deleteExternalPatch(patch.track_id);
+      onToast("ok", `Stopped tracking "${patch.name}".`);
+      await loadExternalPatches();
+      await onRefresh();
+    } catch (err) {
+      onToast("err", err instanceof ApiError ? err.detail : "Failed to untrack external mod.");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleRepinExternalEntry = async (
+    trackId: string,
+    entryId: string,
+    sourceRegistryId: string,
+  ) => {
+    setBusyAction(`ext-repin:${trackId}:${entryId}`);
+    try {
+      await api.pinExternalPatch(trackId, {
+        entries: [{ entry_id: entryId, source_registry_id: sourceRegistryId }],
+      });
+      onToast("ok", "Re-pinned upstream baseline to current files.");
+      await loadExternalPatches();
+      await onRefresh();
+    } catch (err) {
+      onToast("err", err instanceof ApiError ? err.detail : "Failed to re-pin entry.");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleResetExternalStore = async () => {
+    if (
+      !window.confirm(
+        "Reset tracked_patches.json? The unreadable file will be quarantined and all tracked external mods will be untracked.",
+      )
+    ) {
+      return;
+    }
+    setBusyAction("ext-reset");
+    try {
+      await api.resetExternalPatches();
+      onToast("ok", "Reset tracked_patches.json.");
+    } catch (err) {
+      onToast(
+        "err",
+        err instanceof ApiError ? err.detail : "Failed to reset tracked_patches.json.",
+      );
+    } finally {
+      setBusyAction(null);
+      await loadExternalPatches();
+      await onRefresh();
+    }
+  };
 
   useEffect(() => {
     if (!selectedEntry) {
@@ -1072,6 +1199,18 @@ export function PatchBuilderView({
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
+                    {(untrackedCount > 0 || newInPatchCount > 0) && (
+                      <button
+                        type="button"
+                        onClick={() => setPinSourcesOpen(true)}
+                        className="inline-flex items-center gap-1.5 rounded-md border border-amber-500/40 bg-amber-500/15 px-3 py-1.5 text-xs font-medium text-amber-200 hover:bg-amber-500/25"
+                      >
+                        <Pin className="h-3.5 w-3.5" />
+                        {untrackedCount > 0
+                          ? `Pin Sources (${untrackedCount} untracked)`
+                          : `Pin Sources (${newInPatchCount} new)`}
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => {
@@ -1400,6 +1539,52 @@ export function PatchBuilderView({
                             />
                           </label>
 
+                          {(selectedEntry.source_pin_origin || selectedEntry.source_hash) && (
+                            <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-slate-800 bg-slate-900/70 px-2.5 py-1.5 text-[11px] text-slate-300">
+                              <div className="flex min-w-0 flex-wrap items-center gap-2">
+                                <span className="truncate font-mono text-[10px] text-slate-400">
+                                  {selectedEntry.source_registry_id || selectedEntry.source_mod}
+                                </span>
+                                {selectedEntry.source_pin_origin && (
+                                  <span className="rounded border border-slate-700 bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-200">
+                                    {formatPinOriginLabel(selectedEntry)}
+                                  </span>
+                                )}
+                              </div>
+                              {selectedEntry.source_pin_origin !== "new_in_patch" && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const slug = patchDetail.meta.slug;
+                                    const eid = selectedEntry.entry_id;
+                                    const srcId = selectedEntry.source_registry_id;
+                                    setUpstreamDiffTarget({
+                                      title: selectedEntry.key,
+                                      loadDiff: () => api.getNativeUpstreamDiff(slug, eid),
+                                      onRepin: srcId
+                                        ? async () => {
+                                            await api.pinPatchSources(slug, {
+                                              pins: [
+                                                {
+                                                  entry_id: eid,
+                                                  source_registry_id: srcId,
+                                                  mark_new_in_patch: false,
+                                                },
+                                              ],
+                                            });
+                                          }
+                                        : undefined,
+                                    });
+                                  }}
+                                  className="inline-flex shrink-0 items-center gap-1 rounded border border-cyan-500/40 bg-cyan-500/15 px-2 py-0.5 text-[10px] font-medium text-cyan-200 hover:bg-cyan-500/25"
+                                >
+                                  <GitCompare className="h-3 w-3" />
+                                  View Upstream Diff
+                                </button>
+                              )}
+                            </div>
+                          )}
+
                           {selectedEntry.staleness && (() => {
                             const staleness = selectedEntry.staleness;
                             const meta = stalenessBadgeMeta(staleness);
@@ -1618,6 +1803,206 @@ export function PatchBuilderView({
             </div>
           )}
         </div>
+
+        {/* Tracked External Mods (compact collapsible section) */}
+        <div className="rounded-xl border border-slate-800 bg-slate-900/70">
+          <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5">
+            <button
+              type="button"
+              onClick={() => setExternalExpanded((v) => !v)}
+              className="flex items-center gap-2 text-xs font-semibold text-slate-200 hover:text-white"
+            >
+              {externalExpanded ? (
+                <ChevronDown className="h-4 w-4 text-slate-400" />
+              ) : (
+                <ChevronRight className="h-4 w-4 text-slate-400" />
+              )}
+              <span>Tracked External Mods</span>
+              <span className="rounded border border-slate-700 bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
+                {externalPatches.length}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setTrackModalState({ open: true, existingPatch: null })}
+              className="inline-flex items-center gap-1 rounded border border-cyan-500/40 bg-cyan-500/15 px-2.5 py-1 text-[11px] font-medium text-cyan-200 hover:bg-cyan-500/25"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Track Local Mod
+            </button>
+          </div>
+
+          {externalExpanded && (
+            <div className="space-y-3 border-t border-slate-800 p-4 text-xs">
+              {externalLoadError && !externalStoreError && (
+                <div
+                  role="alert"
+                  className="rounded-lg border border-rose-500/40 bg-rose-950/30 px-3 py-2 text-rose-200"
+                >
+                  {externalLoadError}
+                </div>
+              )}
+
+              {externalStoreError && (
+                <div
+                  role="alert"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-950/30 px-3 py-2 text-amber-200"
+                >
+                  <span className="min-w-0 flex-1">{externalStoreError}</span>
+                  <button
+                    type="button"
+                    disabled={busyAction !== null}
+                    onClick={() => void handleResetExternalStore()}
+                    className="shrink-0 rounded border border-rose-500/40 bg-rose-500/15 px-2.5 py-1 text-[11px] font-semibold text-rose-200 hover:bg-rose-500/25 disabled:opacity-40"
+                  >
+                    Reset Sidecar
+                  </button>
+                </div>
+              )}
+
+              {externalLoading && externalPatches.length === 0 ? (
+                <div className="flex items-center gap-2 text-slate-400">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin text-cyan-400" />
+                  Loading tracked external mods...
+                </div>
+              ) : externalPatches.length === 0 ? (
+                <div className="text-slate-500">
+                  No external local mods are currently tracked. Click Track Local Mod to pin source
+                  files for an external patch mod.
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {externalPatches.map((ext) => (
+                    <div
+                      key={ext.track_id}
+                      className="rounded-lg border border-slate-800 bg-slate-950/60 p-3"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex min-w-0 flex-wrap items-center gap-2">
+                          <span className="truncate font-semibold text-slate-100">{ext.name}</span>
+                          <span className="font-mono text-[10px] text-slate-400">
+                            {ext.registry_id}
+                          </span>
+                          {!ext.installed && (
+                            <span className="rounded border border-rose-500/40 bg-rose-500/15 px-1.5 py-0.5 text-[10px] font-medium text-rose-200">
+                              Uninstalled
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setTrackModalState({ open: true, existingPatch: ext })
+                            }
+                            className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-800 px-2 py-0.5 text-[10px] font-medium text-slate-200 hover:bg-slate-700"
+                          >
+                            <Plus className="h-3 w-3" />
+                            Pin more files
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busyAction !== null}
+                            onClick={() => void handleUntrackExternal(ext)}
+                            className="inline-flex items-center gap-1 rounded border border-rose-500/30 bg-rose-500/10 px-2 py-0.5 text-[10px] font-medium text-rose-300 hover:bg-rose-500/20 disabled:opacity-40"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                            Untrack
+                          </button>
+                        </div>
+                      </div>
+
+                      {ext.entries.length > 0 && (
+                        <div className="mt-2 divide-y divide-slate-800/70 rounded border border-slate-800/80 bg-slate-900/40">
+                          {ext.entries.map((ent) => {
+                            const badge = ent.staleness ? stalenessBadgeMeta(ent.staleness) : null;
+                            const originText = formatPinOriginLabel(ent);
+                            return (
+                              <div
+                                key={ent.entry_id}
+                                className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5"
+                              >
+                                <div className="min-w-0 flex-1 space-y-0.5">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className="truncate font-mono text-[11px] text-slate-100">
+                                      {ent.source_relpath || ent.key}
+                                    </span>
+                                    {badge && (
+                                      <span
+                                        className={`rounded border px-1.5 py-0.5 text-[10px] font-medium ${badge.className}`}
+                                      >
+                                        {badge.label}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="flex flex-wrap items-center gap-2 font-mono text-[10px] text-slate-400">
+                                    <span>{ent.source_registry_id || "no source"}</span>
+                                    {originText && <span>• {originText}</span>}
+                                  </div>
+                                </div>
+                                <div className="flex shrink-0 items-center gap-1.5">
+                                  {ent.source_pin_origin !== "new_in_patch" && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setUpstreamDiffTarget({
+                                          title: ent.source_relpath || ent.key,
+                                          loadDiff: () =>
+                                            api.getExternalUpstreamDiff(
+                                              ext.track_id,
+                                              ent.entry_id,
+                                            ),
+                                          onRepin: ent.source_registry_id
+                                            ? async () => {
+                                                await api.pinExternalPatch(ext.track_id, {
+                                                  entries: [
+                                                    {
+                                                      entry_id: ent.entry_id,
+                                                      source_registry_id: ent.source_registry_id,
+                                                    },
+                                                  ],
+                                                });
+                                                await loadExternalPatches();
+                                              }
+                                            : undefined,
+                                        });
+                                      }}
+                                      className="inline-flex items-center gap-1 rounded border border-cyan-500/40 bg-cyan-500/15 px-2 py-0.5 text-[10px] font-medium text-cyan-200 hover:bg-cyan-500/25"
+                                    >
+                                      <GitCompare className="h-3 w-3" />
+                                      View Diff
+                                    </button>
+                                  )}
+                                  {ent.source_registry_id && (
+                                    <button
+                                      type="button"
+                                      disabled={busyAction !== null}
+                                      onClick={() =>
+                                        void handleRepinExternalEntry(
+                                          ext.track_id,
+                                          ent.entry_id,
+                                          ent.source_registry_id,
+                                        )
+                                      }
+                                      className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-800 px-2 py-0.5 text-[10px] font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-40"
+                                    >
+                                      <RefreshCw className="h-3 w-3" />
+                                      Re-pin
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
       </section>
       <WholeFilePatchModal
         open={wholeFileModalOpen}
@@ -1632,6 +2017,42 @@ export function PatchBuilderView({
           await loadPatchDetail(res.patch.meta.slug);
         }}
         onNotify={onToast}
+      />
+      {patchDetail && (
+        <PinSourcesModal
+          open={pinSourcesOpen}
+          slug={patchDetail.meta.slug}
+          patchDetail={patchDetail}
+          onClose={() => setPinSourcesOpen(false)}
+          onRefresh={async () => {
+            await onRefresh();
+            await loadPatchDetail(patchDetail.meta.slug);
+          }}
+        />
+      )}
+      <UpstreamDiffModal
+        open={upstreamDiffTarget !== null}
+        title={upstreamDiffTarget?.title ?? ""}
+        loadDiff={
+          upstreamDiffTarget?.loadDiff ??
+          (() => Promise.reject(new Error("No diff target selected.")))
+        }
+        onRepin={upstreamDiffTarget?.onRepin}
+        onRefresh={async () => {
+          await onRefresh();
+          if (selectedSlug) await loadPatchDetail(selectedSlug);
+        }}
+        onClose={() => setUpstreamDiffTarget(null)}
+      />
+      <TrackExternalModModal
+        open={trackModalState.open}
+        existingPatch={trackModalState.existingPatch}
+        eligibleMods={eligibleExternalMods}
+        allMods={allMods}
+        enabledModIds={enabledModIds}
+        onClose={() => setTrackModalState({ open: false, existingPatch: null })}
+        onSaved={loadExternalPatches}
+        onRefresh={onRefresh}
       />
     </div>
   );

@@ -490,6 +490,11 @@ export interface PatchEntryDto {
   updated_at: string;
   source_registry_id?: string;
   source_hash?: string;
+  source_pinned_at?: string;
+  source_pin_origin?: "" | "creation" | "manual_live" | "caller" | "new_in_patch";
+  source_is_binary?: boolean;
+  source_text_omitted?: boolean;
+  source_frozen_ref?: string;
   staleness?: EntryStalenessDto | null;
 }
 
@@ -1793,4 +1798,151 @@ export interface GameUpdateDiffResponse {
   mod_truncated: boolean;
   diff_truncated: boolean;
   object_slice_fallback: boolean;
+}
+
+export type SuggestionConfidence =
+  | "exact_match"
+  | "link_match"
+  | "name_match"
+  | "path_match"
+  | "ambiguous"
+  | "source_not_active"
+  | "source_object_missing"
+  | "vanilla"
+  | "none";
+
+export interface UpstreamDiffResultDto {
+  available: boolean;
+  reason: string | null;
+  message: string;
+  is_binary: boolean;
+  changed: boolean;
+  source_registry_id: string;
+  source_relpath: string;
+  source_frozen_ref: string;
+  current_is_frozen: boolean;
+  key: string;
+  tier: "file" | "object";
+  source_pinned_at: string;
+  source_pin_origin: string;
+  old_hash: string;
+  new_hash: string;
+  unified_diff: string;
+  diff_truncated: boolean;
+}
+
+export interface SourceSuggestionCandidateDto {
+  registry_id: string;
+  mod_name: string;
+  confidence: SuggestionConfidence;
+  current_hash: string;
+  is_binary: boolean;
+  is_frozen: boolean;
+  frozen_ref: string;
+}
+
+export interface EntrySourceSuggestionDto {
+  entry_id: string;
+  key: string;
+  tier: "file" | "object";
+  source_mod: string;
+  source_relpath: string;
+  best_confidence: SuggestionConfidence;
+  candidates: SourceSuggestionCandidateDto[];
+}
+
+export interface AvailableSourceDto {
+  registry_id: string;
+  mod_name: string;
+  is_frozen: boolean;
+  frozen_ref: string;
+}
+
+export interface PinSourcesPreviewResponse {
+  slug: string;
+  untracked_count: number;
+  new_in_patch_count: number;
+  untracked: EntrySourceSuggestionDto[];
+  new_in_patch: EntrySourceSuggestionDto[];
+  grouped_by_source: Record<string, string[]>;
+  available_sources: AvailableSourceDto[];
+}
+
+export interface PinSourceItemRequest {
+  entry_id: string;
+  source_registry_id?: string | null;
+  mark_new_in_patch?: boolean;
+}
+
+export interface PinSourcesRequest {
+  pins: PinSourceItemRequest[];
+}
+
+export interface PinSourcesResponse {
+  pinned_count: number;
+  patch: PatchDetail;
+}
+
+export interface ExternalPatchEntryDto {
+  entry_id: string;
+  tier: "file" | "object";
+  category: string;
+  key: string;
+  rule: string;
+  source_registry_id: string;
+  source_relpath: string;
+  source_hash: string;
+  source_pinned_at: string;
+  source_pin_origin: "" | "creation" | "manual_live" | "caller" | "new_in_patch";
+  source_is_binary: boolean;
+  source_text_omitted: boolean;
+  source_frozen_ref: string;
+  staleness?: EntryStalenessDto | null;
+}
+
+export interface TrackedExternalPatchDto {
+  track_id: string;
+  registry_id: string;
+  name: string;
+  created_at: string;
+  updated_at: string;
+  installed: boolean;
+  entries: ExternalPatchEntryDto[];
+}
+
+export interface EligibleExternalModDto {
+  registry_id: string;
+  name: string;
+}
+
+export interface ExternalPatchesListResponse {
+  tracked: TrackedExternalPatchDto[];
+  eligible_mods: EligibleExternalModDto[];
+  store_error?: string;
+}
+
+export interface ExternalPatchPinEntryRequest {
+  entry_id: string;
+  tier?: "file" | "object" | null;
+  category?: string | null;
+  key?: string | null;
+  rule?: string | null;
+  source_registry_id?: string | null;
+  source_relpath?: string | null;
+  mark_new_in_patch?: boolean;
+}
+
+export interface CreateExternalPatchRequest {
+  registry_id: string;
+  name?: string | null;
+  track_id?: string | null;
+  entries: ExternalPatchPinEntryRequest[];
+}
+
+export interface PinExternalPatchRequest {
+  entries: ExternalPatchPinEntryRequest[];
+}
+
+export interface ResetExternalPatchesResponse {
+  quarantined_path: string;
 }

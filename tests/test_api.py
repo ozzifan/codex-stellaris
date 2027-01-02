@@ -1109,8 +1109,17 @@ def test_api_route_table_order_and_operation_ids(tmp_path: Path):
         ("POST", "/api/patches/{slug}/entries/from-mod"),
         ("PUT", "/api/patches/{slug}/entries/{entry_id}"),
         ("DELETE", "/api/patches/{slug}/entries/{entry_id}"),
+        ("GET", "/api/patches/{slug}/pin-sources/preview"),
+        ("POST", "/api/patches/{slug}/pin-sources"),
+        ("GET", "/api/patches/{slug}/entries/{entry_id}/upstream-diff"),
         ("POST", "/api/patches/{slug}/deploy"),
         ("POST", "/api/patches/{slug}/undeploy"),
+        ("GET", "/api/external-patches"),
+        ("POST", "/api/external-patches"),
+        ("POST", "/api/external-patches/reset"),
+        ("POST", "/api/external-patches/{track_id}/pin"),
+        ("GET", "/api/external-patches/{track_id}/entries/{entry_id}/upstream-diff"),
+        ("DELETE", "/api/external-patches/{track_id}"),
         ("GET", "/api/catalog/categories"),
         ("GET", "/api/catalog/entries"),
         ("GET", "/api/catalog/entity"),
@@ -1161,7 +1170,7 @@ def test_api_route_table_order_and_operation_ids(tmp_path: Path):
         ("POST", "/api/playsets/{slug}/unfinalize"),
     ]
 
-    assert len(api_routes) == 104
+    assert len(api_routes) == 113
     assert api_routes == expected_api_routes
 
     # Route-order invariants
@@ -1170,7 +1179,7 @@ def test_api_route_table_order_and_operation_ids(tmp_path: Path):
     assert api_routes.index(("GET", "/api/patches/history")) < api_routes.index(("GET", "/api/patches/{slug}"))
     assert all_routes[-1] == ("GET", "/{full_path:path}")
 
-    # OpenAPI operationIds present and unique for all 104 /api/* operations
+    # OpenAPI operationIds present and unique for all 113 /api/* operations
     schema = app.openapi()
     operation_ids: list[str] = []
     for method, path in expected_api_routes:
@@ -1179,7 +1188,7 @@ def test_api_route_table_order_and_operation_ids(tmp_path: Path):
         op_id = op.get("operationId")
         assert isinstance(op_id, str) and op_id
         operation_ids.append(op_id)
-    assert len(set(operation_ids)) == 104
+    assert len(set(operation_ids)) == 113
 
 
 def test_corrupt_patch_entry_is_listed_and_deletable_over_http(tmp_path: Path):

@@ -48,6 +48,11 @@ class PatchEntry:
     updated_at: str = ""
     source_registry_id: str = ""
     source_hash: str = ""
+    source_pinned_at: str = ""
+    source_pin_origin: Literal["", "creation", "manual_live", "caller", "new_in_patch"] = ""
+    source_is_binary: bool = False
+    source_text_omitted: bool = False
+    source_frozen_ref: str = ""
 
 
 class FilenameSelectionError(Exception):

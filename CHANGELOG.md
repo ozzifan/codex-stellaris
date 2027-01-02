@@ -5,6 +5,14 @@ All notable changes to **Codex: Stellaris** will be documented in this file.
 ## [Unreleased]
 
 ### Added
+- **Patch source pinning, upstream diffs & tracked external mods (`patch/upstream_diff.py`, `patch/external_tracking.py`, `api/routers/patches.py`, `api/routers/external_patches.py`, `web/src/components/patches/`):**
+  - Native patch entries now save UTF-8 upstream baselines inside `codex_patches/<slug>/upstream/<entry_id>.txt` (2 MB cap; binary files store SHA-256 only; never deployed to `<user_dir>/mod/`).
+  - Isolated `needs_deploy` via `git diff` against `<slug>/mod_tree` and `<slug>/patch.json` so pin-only commits leave deployed patches clean with no `patch_needs_deploy` or `patch_undeployed` warning.
+  - Added **Pin Sources** (`GET /api/patches/{slug}/pin-sources/preview`, `POST /api/patches/{slug}/pin-sources`) with honest provenance labels (`created on`, `pinned on`, `baseline from`, `new in this patch`, plus `from frozen copy`), dependency count display, exclusion of non-pinnable entries (`source_not_active`, `source_object_missing`), and single-commit all-or-nothing pinning.
+  - Added **View Upstream Diff** (`GET /api/patches/{slug}/entries/{entry_id}/upstream-diff`) showing **Old Upstream → New Upstream** diffs with truncation notices, clear messages for non-diff states, and **Re-pin to Current Upstream**.
+  - Added library caller API (`SourcePinInput`, `PatchWorkspace.pin_entry_sources()`, `upsert_entry`/`upsert_entries_batch` `upstream_text`/`upstream_texts`/`clear_source_pin`/`clear_source_pins`, `build_patch_entry_with_upstream()`, and `extract_object_hash_and_slice()`).
+  - Added opt-in external local mod tracking sidecar (`<data_root>/tracked_patches.json` and `<data_root>/tracked_patches/`, exposed via `/api/external-patches*` with corrupt-store recovery reset) reusing the same staleness, diff, and missing-source auto-disable engines, plus **Tracked External Mods** UI in **Patch Builder** and `App.tsx` override gate support.
+  - Added `/tracked_patches.json` and `/tracked_patches/` to `.gitignore` and included them optionally in backups (`backups.py`).
 - **Switch all frozen mods to Live at once (`api/routers/frozen_mods.py`, `web/src/components/TopBar.tsx`, `web/src/views/LoadOrderView.tsx`):** The **Un-finalize** dialog has a checkbox, on by default, that also switches every frozen mod and patch to its installed version. **Set All to Live** in the Load Order toolbar does the same for a playset that is already un-finalized. Mods without an installed copy stay frozen and are named in the message. A `pre_set_live` snapshot is saved first, so **Undo** brings the frozen versions back, and the frozen snapshots stay on disk (`POST /api/playsets/{slug}/unfinalize?set_live=true`).
 
 ## [0.1.0-beta.11] - 2027-01-02

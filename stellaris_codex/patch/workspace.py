@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import sys
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -19,9 +20,14 @@ from stellaris_codex.patch.materializer import (
     materialize_patch_tree,
     validate_patch_entry,
 )
+from stellaris_codex.patch.source_tracking import (
+    MAX_UPSTREAM_TEXT_BYTES,
+    normalize_upstream_text,
+)
 from stellaris_codex.playsets.store import find_unreadable, validate_slug
 from stellaris_codex.runtime import resolve_git_executable
 from stellaris_codex.utils import atomic_write_json as _atomic_write_json
+from stellaris_codex.utils import atomic_write_text as _atomic_write_text
 from stellaris_codex.utils import slugify_name as _base_slugify_name
 
 _ENTRY_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*\Z")
@@ -75,8 +81,191 @@ def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+_VALID_PIN_ORIGINS = frozenset({"", "creation", "manual_live", "caller", "new_in_patch"})
+
+
+@dataclass(frozen=True)
+class SourcePinInput:
+    """Input describing a source pin update for a single patch entry."""
+
+    entry_id: str
+    source_registry_id: str = ""
+    source_hash: str = ""
+    upstream_text: str | None = None
+    source_pin_origin: Literal["manual_live", "caller", "new_in_patch"] = "caller"
+    source_pinned_at: str = ""
+    source_is_binary: bool = False
+    source_text_omitted: bool = False
+    source_frozen_ref: str = ""
+
+
+def _upstream_path(patch_dir: Path, entry_id: str) -> Path:
+    return patch_dir / "upstream" / f"{entry_id}.txt"
+
+
+def _has_source_pin(entry: PatchEntry) -> bool:
+    return bool(
+        entry.source_registry_id
+        or entry.source_hash
+        or entry.source_pin_origin == "new_in_patch"
+    )
+
+
+def _merge_existing_source_pin(
+    existing: PatchEntry | None,
+    incoming: PatchEntry,
+    upstream_text: str | None,
+    *,
+    clear_source_pin: bool,
+    now: str,
+) -> tuple[bool, bool]:
+    """Apply pin preservation/update rules to ``incoming`` in place.
+
+    Returns ``(write_upstream, delete_upstream)``.
+    """
+    if clear_source_pin:
+        incoming.source_registry_id = ""
+        incoming.source_hash = ""
+        incoming.source_pinned_at = ""
+        incoming.source_pin_origin = ""
+        incoming.source_is_binary = False
+        incoming.source_text_omitted = False
+        incoming.source_frozen_ref = ""
+        return (False, True)
+
+    if existing is not None and _has_source_pin(existing):
+        is_new_in_patch = incoming.source_pin_origin == "new_in_patch"
+        is_complete_new_pin = bool(
+            incoming.source_registry_id
+            and incoming.source_hash
+            and (
+                upstream_text is not None
+                or incoming.source_is_binary
+                or incoming.source_text_omitted
+            )
+        )
+        if incoming.source_relpath != existing.source_relpath or incoming.key != existing.key:
+            if not (is_complete_new_pin or is_new_in_patch):
+                raise ValueError(
+                    f"Entry '{incoming.entry_id}' already has a source pin; changing "
+                    "source_relpath or key requires clear_source_pin=True or a complete new pin."
+                )
+
+        if not incoming.source_registry_id and not incoming.source_hash and not is_new_in_patch:
+            incoming.source_registry_id = existing.source_registry_id
+            incoming.source_hash = existing.source_hash
+            incoming.source_pinned_at = existing.source_pinned_at
+            incoming.source_pin_origin = existing.source_pin_origin
+            incoming.source_is_binary = existing.source_is_binary
+            incoming.source_text_omitted = existing.source_text_omitted
+            incoming.source_frozen_ref = existing.source_frozen_ref
+            return (False, False)
+
+        if (
+            (incoming.source_registry_id or incoming.source_hash)
+            and upstream_text is None
+            and not incoming.source_is_binary
+            and not incoming.source_text_omitted
+            and not is_new_in_patch
+        ):
+            incoming.source_registry_id = existing.source_registry_id
+            incoming.source_hash = existing.source_hash
+            incoming.source_pinned_at = existing.source_pinned_at
+            incoming.source_pin_origin = existing.source_pin_origin
+            incoming.source_is_binary = existing.source_is_binary
+            incoming.source_text_omitted = existing.source_text_omitted
+            incoming.source_frozen_ref = existing.source_frozen_ref
+            return (False, False)
+
+    if incoming.source_pin_origin == "new_in_patch":
+        incoming.source_registry_id = ""
+        incoming.source_hash = ""
+        incoming.source_is_binary = False
+        incoming.source_text_omitted = False
+        incoming.source_frozen_ref = ""
+        same_as_existing = (
+            existing is not None
+            and existing.source_pin_origin == "new_in_patch"
+            and bool(incoming.source_pinned_at)
+            and incoming.source_pinned_at == existing.source_pinned_at
+        )
+        if not incoming.source_pinned_at or (
+            existing is not None
+            and incoming.source_pinned_at == existing.source_pinned_at
+            and not same_as_existing
+        ):
+            incoming.source_pinned_at = now
+        return (False, True)
+
+    if incoming.source_is_binary:
+        same_as_existing = (
+            existing is not None
+            and existing.source_is_binary
+            and incoming.source_registry_id == existing.source_registry_id
+            and incoming.source_hash == existing.source_hash
+            and bool(incoming.source_pinned_at)
+            and incoming.source_pinned_at == existing.source_pinned_at
+        )
+        if not incoming.source_pinned_at or (
+            existing is not None
+            and incoming.source_pinned_at == existing.source_pinned_at
+            and not same_as_existing
+        ):
+            incoming.source_pinned_at = now
+        incoming.source_text_omitted = False
+        return (False, True)
+
+    if incoming.source_text_omitted:
+        same_as_existing = (
+            existing is not None
+            and existing.source_text_omitted
+            and incoming.source_registry_id == existing.source_registry_id
+            and incoming.source_hash == existing.source_hash
+            and bool(incoming.source_pinned_at)
+            and incoming.source_pinned_at == existing.source_pinned_at
+        )
+        if not incoming.source_pinned_at or (
+            existing is not None
+            and incoming.source_pinned_at == existing.source_pinned_at
+            and not same_as_existing
+        ):
+            incoming.source_pinned_at = now
+        return (False, True)
+
+    if upstream_text is not None:
+        if not incoming.source_pinned_at or (
+            existing is not None and incoming.source_pinned_at == existing.source_pinned_at
+        ):
+            incoming.source_pinned_at = now
+        normalized = normalize_upstream_text(upstream_text)
+        if len(normalized.encode("utf-8")) <= MAX_UPSTREAM_TEXT_BYTES:
+            incoming.source_text_omitted = False
+            return (True, False)
+        incoming.source_text_omitted = True
+        return (False, True)
+
+    return (False, False)
+
+
+def _apply_upstream_file(
+    patch_dir: Path,
+    entry_id: str,
+    upstream_text: str | None,
+    write_upstream: bool,
+    delete_upstream: bool,
+) -> None:
+    up_path = _upstream_path(patch_dir, entry_id)
+    if write_upstream and upstream_text is not None:
+        up_path.parent.mkdir(parents=True, exist_ok=True)
+        _atomic_write_text(up_path, normalize_upstream_text(upstream_text))
+    elif delete_upstream:
+        up_path.unlink(missing_ok=True)
+
+
 def _entry_from_dict(raw: dict[str, Any]) -> PatchEntry:
     entry_id = validate_entry_id(str(raw["entry_id"]))
+    raw_origin = str(raw.get("source_pin_origin", "") or "")
+    pin_origin = raw_origin if raw_origin in _VALID_PIN_ORIGINS else ""
     return PatchEntry(
         entry_id=entry_id,
         tier="file" if raw.get("tier") == "file" else "object",
@@ -94,6 +283,11 @@ def _entry_from_dict(raw: dict[str, Any]) -> PatchEntry:
         updated_at=str(raw.get("updated_at", "")),
         source_registry_id=str(raw.get("source_registry_id", "") or ""),
         source_hash=str(raw.get("source_hash", "") or ""),
+        source_pinned_at=str(raw.get("source_pinned_at", "") or ""),
+        source_pin_origin=pin_origin,
+        source_is_binary=bool(raw.get("source_is_binary", False)),
+        source_text_omitted=bool(raw.get("source_text_omitted", False)),
+        source_frozen_ref=str(raw.get("source_frozen_ref", "") or ""),
     )
 
 
@@ -116,6 +310,7 @@ class PatchWorkspace:
     def __init__(self, root: Path) -> None:
         self.root = Path(root)
         self._known_good: dict[Path, tuple[int, int]] = {}
+        self._needs_deploy_cache: dict[tuple[str, str, str], bool] = {}
 
     @property
     def _deploy_state_path(self) -> Path:
@@ -318,6 +513,39 @@ class PatchWorkspace:
         sha = proc.stdout.strip()
         return sha or None
 
+    def _patch_needs_deploy(
+        self,
+        slug: str,
+        last_deployed_sha: str | None,
+        latest_sha: str | None,
+    ) -> bool:
+        if not last_deployed_sha:
+            return False
+        if latest_sha == last_deployed_sha:
+            return False
+        cache_key = (slug, last_deployed_sha, latest_sha or "")
+        cached = self._needs_deploy_cache.get(cache_key)
+        if cached is not None:
+            return cached
+        if not (self.root / ".git").exists():
+            result = True
+        else:
+            proc = self._run_git(
+                [
+                    "diff",
+                    "--quiet",
+                    last_deployed_sha,
+                    "HEAD",
+                    "--",
+                    f"{slug}/mod_tree",
+                    f"{slug}/patch.json",
+                ],
+                check=False,
+            )
+            result = proc.returncode != 0
+        self._needs_deploy_cache[cache_key] = result
+        return result
+
     def unreadable_patches(self) -> list[Path]:
         """`patch.json` files that `list_patches` skips because they cannot be read."""
         paths = (
@@ -345,9 +573,7 @@ class PatchWorkspace:
             dep = deploy_state.get(meta.slug, {})
             last_deployed_sha = dep.get("last_deployed_sha")
             deployed = bool(last_deployed_sha)
-            needs_deploy = bool(
-                last_deployed_sha and latest_sha and latest_sha != last_deployed_sha
-            )
+            needs_deploy = self._patch_needs_deploy(meta.slug, last_deployed_sha, latest_sha)
             patches.append(
                 {
                     "slug": meta.slug,
@@ -375,9 +601,7 @@ class PatchWorkspace:
         deploy_state = self.get_deploy_state()
         last_deployed_sha = deploy_state.get(slug, {}).get("last_deployed_sha")
         deployed = bool(last_deployed_sha)
-        needs_deploy = bool(
-            last_deployed_sha and latest_sha and latest_sha != last_deployed_sha
-        )
+        needs_deploy = self._patch_needs_deploy(slug, last_deployed_sha, latest_sha)
         return {
             "meta": asdict(meta),
             "entries": [asdict(e) for e in entries],
@@ -511,11 +735,34 @@ class PatchWorkspace:
         validate_entry_id(entry_id)
         return (self._patch_dir(validate_slug(slug)) / "entries" / f"{entry_id}.json").is_file()
 
+    def _load_existing_entry(self, patch_dir: Path, entry_id: str) -> PatchEntry | None:
+        entry_path = patch_dir / "entries" / f"{entry_id}.json"
+        if not entry_path.is_file():
+            return None
+        try:
+            data = json.loads(entry_path.read_text(encoding="utf-8"))
+            return _entry_from_dict(data)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return None
+
+    def read_upstream_text(self, slug: str, entry_id: str) -> str | None:
+        """Read normalized upstream baseline text for an entry, or None if absent."""
+        slug = validate_slug(slug)
+        entry_id = validate_entry_id(entry_id)
+        up_path = _upstream_path(self._patch_dir(slug), entry_id)
+        if not up_path.is_file():
+            return None
+        raw = up_path.read_bytes()
+        return normalize_upstream_text(raw.decode("utf-8-sig", errors="replace"))
+
     def upsert_entry(
         self,
         slug: str,
         entry: PatchEntry,
         blob_bytes: bytes | None = None,
+        *,
+        upstream_text: str | None = None,
+        clear_source_pin: bool = False,
     ) -> PatchEntry:
         self._ensure_repo()
         slug = validate_slug(slug)
@@ -524,14 +771,25 @@ class PatchWorkspace:
         patch_dir = self._patch_dir(slug)
         meta = self._load_meta(slug)
 
+        now = _utc_now_iso()
+        existing = self._load_existing_entry(patch_dir, entry.entry_id)
+        write_up, delete_up = _merge_existing_source_pin(
+            existing,
+            entry,
+            upstream_text,
+            clear_source_pin=clear_source_pin,
+            now=now,
+        )
+
         snap = self._snapshot_files([
             patch_dir / "entries" / f"{entry.entry_id}.json",
             patch_dir / "blobs" / f"{entry.entry_id}.bin",
+            _upstream_path(patch_dir, entry.entry_id),
             patch_dir / "patch.json",
         ])
-        now = _utc_now_iso()
         try:
             self._write_entry_to_disk(patch_dir, entry, now, blob_bytes=blob_bytes)
+            _apply_upstream_file(patch_dir, entry.entry_id, upstream_text, write_up, delete_up)
 
             meta.updated_at = now
             _atomic_write_json(patch_dir / "patch.json", asdict(meta))
@@ -551,6 +809,9 @@ class PatchWorkspace:
         slug: str,
         entries: list[PatchEntry],
         commit_message: str | None = None,
+        *,
+        upstream_texts: Mapping[str, str | None] | None = None,
+        clear_source_pins: Collection[str] = (),
     ) -> list[PatchEntry]:
         slug = validate_slug(slug)
         if not entries:
@@ -563,16 +824,33 @@ class PatchWorkspace:
         patch_dir = self._patch_dir(slug)
         meta = self._load_meta(slug)
 
+        now = _utc_now_iso()
+        up_map = upstream_texts or {}
+        clear_set = set(clear_source_pins)
+        decisions: list[tuple[PatchEntry, str | None, bool, bool]] = []
+        for entry in entries:
+            existing = self._load_existing_entry(patch_dir, entry.entry_id)
+            up_text = up_map.get(entry.entry_id)
+            write_up, delete_up = _merge_existing_source_pin(
+                existing,
+                entry,
+                up_text,
+                clear_source_pin=(entry.entry_id in clear_set),
+                now=now,
+            )
+            decisions.append((entry, up_text, write_up, delete_up))
+
         watched = [patch_dir / "patch.json"]
         for entry in entries:
             watched.append(patch_dir / "entries" / f"{entry.entry_id}.json")
             watched.append(patch_dir / "blobs" / f"{entry.entry_id}.bin")
+            watched.append(_upstream_path(patch_dir, entry.entry_id))
         snap = self._snapshot_files(watched)
 
-        now = _utc_now_iso()
         try:
-            for entry in entries:
+            for entry, up_text, write_up, delete_up in decisions:
                 self._write_entry_to_disk(patch_dir, entry, now)
+                _apply_upstream_file(patch_dir, entry.entry_id, up_text, write_up, delete_up)
 
             meta.updated_at = now
             _atomic_write_json(patch_dir / "patch.json", asdict(meta))
@@ -586,6 +864,109 @@ class PatchWorkspace:
         self._run_git(["add", "-A", "--", f"{slug}/"])
         self._commit_if_staged(commit_message or f"patch({slug}): upsert {len(entries)} entries")
         return entries
+
+    def pin_entry_sources(
+        self,
+        slug: str,
+        pins: Sequence[SourcePinInput],
+        *,
+        commit_message: str | None = None,
+    ) -> list[PatchEntry]:
+        """Atomically update source pins and ``upstream/*.txt`` baselines in one commit.
+
+        Commits any pre-existing dirt under ``<slug>/`` first so unrelated pending edits are
+        isolated. Never modifies ``patch.json`` or ``mod_tree/``, and never changes
+        ``source_mod`` or ``source_relpath``.
+        """
+        slug = validate_slug(slug)
+        patch_dir = self._patch_dir(slug)
+        if not (patch_dir / "patch.json").is_file():
+            raise FileNotFoundError(f"Patch not found: {slug}")
+        if not pins:
+            return []
+
+        seen_ids: set[str] = set()
+        duplicate_ids: list[str] = []
+        for pin in pins:
+            validate_entry_id(pin.entry_id)
+            if pin.entry_id in seen_ids:
+                duplicate_ids.append(pin.entry_id)
+            seen_ids.add(pin.entry_id)
+        if duplicate_ids:
+            raise ValueError(f"Duplicate entry_id(s) in pin batch: {', '.join(sorted(set(duplicate_ids)))}")
+
+        loaded: list[tuple[SourcePinInput, PatchEntry]] = []
+        missing_ids: list[str] = []
+        for pin in pins:
+            existing = self._load_existing_entry(patch_dir, pin.entry_id)
+            if existing is None:
+                missing_ids.append(pin.entry_id)
+            else:
+                loaded.append((pin, existing))
+        if missing_ids:
+            raise FileNotFoundError(
+                f"Entry(ies) not found in patch '{slug}': {', '.join(missing_ids)}"
+            )
+
+        self._ensure_repo()
+        status_proc = self._run_git(["status", "--porcelain", "--", f"{slug}/"], check=False)
+        if status_proc.returncode == 0 and status_proc.stdout.strip():
+            self._run_git(["add", "-A", "--", f"{slug}/"])
+            self._commit_if_staged(f"chore({slug}): recover pending workspace changes")
+
+        watched: list[Path] = []
+        for pin, _entry in loaded:
+            watched.append(patch_dir / "entries" / f"{pin.entry_id}.json")
+            watched.append(_upstream_path(patch_dir, pin.entry_id))
+        snap = self._snapshot_files(watched)
+
+        now = _utc_now_iso()
+        updated: list[PatchEntry] = []
+        try:
+            for pin, entry in loaded:
+                if pin.source_pin_origin == "new_in_patch":
+                    entry.source_registry_id = ""
+                    entry.source_hash = ""
+                    entry.source_is_binary = False
+                    entry.source_text_omitted = False
+                    entry.source_frozen_ref = ""
+                    entry.source_pin_origin = "new_in_patch"
+                    entry.source_pinned_at = pin.source_pinned_at or now
+                    _apply_upstream_file(patch_dir, entry.entry_id, None, False, True)
+                else:
+                    entry.source_registry_id = pin.source_registry_id
+                    entry.source_hash = pin.source_hash
+                    entry.source_pin_origin = pin.source_pin_origin
+                    entry.source_pinned_at = pin.source_pinned_at or now
+                    entry.source_is_binary = bool(pin.source_is_binary)
+                    entry.source_frozen_ref = pin.source_frozen_ref
+                    if entry.source_is_binary or pin.source_text_omitted:
+                        entry.source_text_omitted = bool(pin.source_text_omitted) and not entry.source_is_binary
+                        _apply_upstream_file(patch_dir, entry.entry_id, None, False, True)
+                    elif pin.upstream_text is not None:
+                        normalized = normalize_upstream_text(pin.upstream_text)
+                        if len(normalized.encode("utf-8")) <= MAX_UPSTREAM_TEXT_BYTES:
+                            entry.source_text_omitted = False
+                            _apply_upstream_file(patch_dir, entry.entry_id, normalized, True, False)
+                        else:
+                            entry.source_text_omitted = True
+                            _apply_upstream_file(patch_dir, entry.entry_id, None, False, True)
+                    else:
+                        entry.source_text_omitted = False
+                        _apply_upstream_file(patch_dir, entry.entry_id, None, False, True)
+
+                entry_path = patch_dir / "entries" / f"{entry.entry_id}.json"
+                _atomic_write_json(entry_path, asdict(entry))
+                updated.append(entry)
+        except Exception:
+            self._restore_snapshot(snap)
+            raise
+
+        self._run_git(["add", "-A", "--", f"{slug}/"])
+        self._commit_if_staged(
+            commit_message or f"patch({slug}): pin sources for {len(updated)} entries"
+        )
+        return updated
 
     def delete_entry(self, slug: str, entry_id: str) -> str:
         """Delete one entry (or one corrupt entry file) and rebuild the patch tree.
@@ -607,11 +988,14 @@ class PatchWorkspace:
         stem = entry_path.stem
 
         blob_file = patch_dir / "blobs" / f"{stem}.bin"
-        snap = self._snapshot_files([entry_path, blob_file, patch_dir / "patch.json"])
+        upstream_file = _upstream_path(patch_dir, stem)
+        snap = self._snapshot_files([entry_path, blob_file, upstream_file, patch_dir / "patch.json"])
         try:
             entry_path.unlink()
             if blob_file.exists():
                 blob_file.unlink()
+            if upstream_file.exists():
+                upstream_file.unlink()
 
             meta.updated_at = _utc_now_iso()
             _atomic_write_json(patch_dir / "patch.json", asdict(meta))

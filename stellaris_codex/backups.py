@@ -50,6 +50,7 @@ _STALE_PARTIAL_SECONDS = 3600.0
 _SQLITE_ATTEMPTS = 3
 _SQLITE_RETRY_DELAY = 1.0
 _CODEX_FILES = ("mod_records.json", "campaign_records.json")
+_OPTIONAL_CODEX_FILES = ("tracked_patches.json",)
 
 
 class BackupError(Exception):
@@ -448,6 +449,13 @@ def make_backup(
                     shutil.copy2(src, codex_dst / filename)
                 else:
                     missing.append(f"codex/{filename}")
+            for filename in _OPTIONAL_CODEX_FILES:
+                src = data_root / filename
+                if src.is_file():
+                    shutil.copy2(src, codex_dst / filename)
+            tracked_dir = data_root / "tracked_patches"
+            if tracked_dir.is_dir():
+                _copytree(tracked_dir, codex_dst / "tracked_patches")
 
         user_dst = partial / "stellaris-user"
         user_dst.mkdir()

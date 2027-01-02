@@ -504,6 +504,7 @@ def update_playset(
                             explicitly_enabled_patch_ids=combined_overrides,
                             steam_items_cache=steam_items,
                             fork_upstream_map=fork_upstream_map,
+                            external_store=state.external_patch_store,
                         )
                         ps.missing_dep_override_patch_ids = reconcile_missing_dep_overrides(
                             ps.items,
@@ -512,6 +513,7 @@ def update_playset(
                             combined_overrides,
                             user_dir=state.paths.user_dir,
                             fork_upstream_map=fork_upstream_map,
+                            external_store=state.external_patch_store,
                         )
                         auto_disabled_patches = [d.to_dict() for d in disabled]
                     except Exception as exc:

@@ -12,7 +12,12 @@ from typing import Any, Literal
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse
 
-from stellaris_codex.api.deps import _patch_http_errors, _validate_slug_or_400, get_codex_state
+from stellaris_codex.api.deps import (
+    _patch_http_errors,
+    _utc_now_iso,
+    _validate_slug_or_400,
+    get_codex_state,
+)
 from stellaris_codex.api.routers.playsets import (
     _is_text_relpath,
     _is_within_real_root,
@@ -23,6 +28,7 @@ from stellaris_codex.api.schemas import (
     CreatePatchEntryRequest,
     CreatePatchRequest,
     PatchesListResponse,
+    PinSourcesRequest,
     ResolveConflictRequest,
     RevertPatchRequest,
     TechLayoutRequest,
@@ -34,11 +40,12 @@ from stellaris_codex.catalog import detect_cycle_from_nodes, rewrite_tech_block
 from stellaris_codex.formats.workshop_sync import _normalize_zip_entry_name
 from stellaris_codex.frozen_mods import _long_path
 from stellaris_codex.index.cache import is_non_mod_relpath
+from stellaris_codex.index.resolver import read_layer_bytes, read_layer_lines
 from stellaris_codex.index.rules import lookup_folder_rule
 from stellaris_codex.model.types import ModDescriptor
 from stellaris_codex.patch.deploy import deploy_patch, undeploy_patch
 from stellaris_codex.patch.entry_builder import (
-    build_patch_entry,
+    build_patch_entry_with_upstream,
     conflict_for_object,
     target_filename_for,
 )
@@ -50,8 +57,17 @@ from stellaris_codex.patch.materializer import (
     choose_target_filename,
     reject_blocked_object_rule,
 )
+from stellaris_codex.patch.source_tracking import (
+    MAX_UPSTREAM_TEXT_BYTES,
+    _norm_relpath,
+    evaluate_source_hash,
+    is_codex_patch_registry_id,
+    normalize_upstream_text,
+    sha256_bytes,
+)
 from stellaris_codex.patch.staleness import check_entry_staleness
-from stellaris_codex.patch.workspace import validate_entry_id
+from stellaris_codex.patch.upstream_diff import compute_upstream_diff, suggest_patch_sources
+from stellaris_codex.patch.workspace import SourcePinInput, validate_entry_id
 from stellaris_codex.playsets.mod_records import (
     ModRecordsSchemaError,
     ModRecordsUnavailableError,
@@ -254,6 +270,7 @@ def resolve_conflict_to_patch(
     with _patch_http_errors():
         with state._lock:
             world_index = state.world_index
+            frozen_refs = state.active_frozen_refs()
         conflict = next(
             (c for c in world_index.conflicts if c.conflict_id == req.conflict_id),
             None,
@@ -261,7 +278,7 @@ def resolve_conflict_to_patch(
         if conflict is None:
             raise HTTPException(status_code=404, detail=f"Conflict not found: {req.conflict_id}")
 
-        entry, blob_bytes = build_patch_entry(
+        entry, blob_bytes, upstream_text = build_patch_entry_with_upstream(
             world_index,
             valid,
             conflict,
@@ -270,11 +287,17 @@ def resolve_conflict_to_patch(
             custom_content=req.custom_content,
             extra_source_layers=req.extra_source_layers,
             target_filename=req.target_filename,
+            frozen_refs=frozen_refs,
         )
         validate_entry_id(entry.entry_id)
         with state._lock:
             replaced = state.workspace.has_entry(valid, entry.entry_id)
-            saved = state.workspace.upsert_entry(valid, entry, blob_bytes=blob_bytes)
+            saved = state.workspace.upsert_entry(
+                valid,
+                entry,
+                blob_bytes=blob_bytes,
+                upstream_text=upstream_text,
+            )
             patch_detail = state.workspace.get_patch(valid)
             return {"entry": asdict(saved), "patch": patch_detail, "replaced": replaced}
 
@@ -330,6 +353,11 @@ def create_patch_entry(
             resolved = _resolve_entry_relpath(entry, valid)
             reject_blocked_object_rule(rule, category, resolved_relpath=resolved)
         with state._lock:
+            if state.workspace.has_entry(valid, entry.entry_id):
+                raise HTTPException(
+                    status_code=409,
+                    detail="This object is already in the patch; edit or delete that entry first.",
+                )
             saved = state.workspace.upsert_entry(valid, entry)
             patch_detail = state.workspace.get_patch(valid)
             return {"entry": asdict(saved), "patch": patch_detail}
@@ -489,6 +517,27 @@ def create_patch_entry_from_mod(
 
     tracked_source_reg = source_reg_id if is_active_layer else ""
     tracked_source_hash = hashlib.sha256(raw_bytes).hexdigest() if is_active_layer else ""
+    source_pin_origin = ""
+    source_pinned_at = ""
+    source_is_binary = False
+    source_text_omitted = False
+    source_frozen_ref = ""
+    upstream_text: str | None = None
+
+    if is_active_layer:
+        with state._lock:
+            frozen_refs = state.active_frozen_refs()
+        source_pin_origin = "creation"
+        source_pinned_at = _utc_now_iso()
+        source_is_binary = content_kind == "binary"
+        source_frozen_ref = frozen_refs.get(source_reg_id, "")
+        if content_kind == "text":
+            norm_up = normalize_upstream_text(decoded_text)
+            if len(norm_up.encode("utf-8")) > MAX_UPSTREAM_TEXT_BYTES:
+                source_text_omitted = True
+                upstream_text = None
+            else:
+                upstream_text = norm_up
 
     with _patch_http_errors(), state._lock:
         existing_entries = state.workspace.load_entries(valid)
@@ -529,11 +578,18 @@ def create_patch_entry_from_mod(
             content=decoded_text if content_kind == "text" else "",
             source_registry_id=tracked_source_reg,
             source_hash=tracked_source_hash,
+            source_pinned_at=source_pinned_at,
+            source_pin_origin=source_pin_origin,
+            source_is_binary=source_is_binary,
+            source_text_omitted=source_text_omitted,
+            source_frozen_ref=source_frozen_ref,
         )
         saved = state.workspace.upsert_entry(
             valid,
             entry,
             blob_bytes=raw_bytes if content_kind == "binary" else None,
+            upstream_text=upstream_text,
+            clear_source_pin=not is_active_layer,
         )
         patch_detail = state.workspace.get_patch(valid)
         return {"entry": asdict(saved), "patch": patch_detail, "replaced": match is not None}
@@ -623,6 +679,283 @@ def delete_patch_entry(
         return {"deleted": deleted, "slug": valid, "patch": patch_detail}
 
 
+@router.get("/api/patches/{slug}/pin-sources/preview")
+def preview_pin_sources(
+    slug: str,
+    state: CodexState = Depends(get_codex_state),
+) -> dict[str, Any]:
+    valid = _validate_slug_or_400(slug)
+    with _patch_http_errors():
+        with state._lock:
+            state.workspace._load_meta(valid)
+            world_index = state.world_index
+            active_ps = state.get_active_playset()
+            frozen_refs = state.active_frozen_refs(active_ps)
+            acyclic_links, _ = state.load_acyclic_links_safe()
+            patch_link_targets = set(acyclic_links.get(f"mod/codex_patch_{valid}.mod", ()))
+            entries = state.workspace.load_entries(valid)
+
+        suggestions = suggest_patch_sources(
+            entries,
+            world_index,
+            frozen_refs=frozen_refs,
+            patch_link_targets=patch_link_targets,
+        )
+        available_sources = [
+            {
+                "registry_id": layer.registry_id,
+                "mod_name": layer.mod_name,
+                "is_frozen": bool(frozen_refs.get(layer.registry_id)),
+                "frozen_ref": frozen_refs.get(layer.registry_id, ""),
+            }
+            for layer in world_index.layers
+            if not is_codex_patch_registry_id(layer.registry_id)
+        ]
+        return {
+            "slug": valid,
+            "untracked_count": len(suggestions.untracked),
+            "new_in_patch_count": len(suggestions.new_in_patch),
+            "untracked": [s.to_dict() for s in suggestions.untracked],
+            "new_in_patch": [s.to_dict() for s in suggestions.new_in_patch],
+            "grouped_by_source": {k: list(v) for k, v in suggestions.grouped_by_source.items()},
+            "available_sources": available_sources,
+        }
+
+
+@router.post("/api/patches/{slug}/pin-sources")
+def pin_patch_sources(
+    slug: str,
+    req: PinSourcesRequest,
+    state: CodexState = Depends(get_codex_state),
+) -> dict[str, Any]:
+    if state.read_only:
+        raise HTTPException(
+            status_code=403,
+            detail="Pinning patch sources is disabled in read-only mode.",
+        )
+    valid = _validate_slug_or_400(slug)
+    with _patch_http_errors():
+        if not req.pins:
+            raise HTTPException(status_code=400, detail="No pin entries provided.")
+
+        seen_ids: set[str] = set()
+        dup_ids: list[str] = []
+        for item in req.pins:
+            eid = item.entry_id.strip()
+            if not eid:
+                raise HTTPException(status_code=400, detail="entry_id must not be empty.")
+            validate_entry_id(eid)
+            if eid in seen_ids:
+                dup_ids.append(eid)
+            seen_ids.add(eid)
+            if item.source_registry_id is not None and not item.source_registry_id.strip():
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"source_registry_id must not be empty for entry '{eid}'.",
+                )
+            if item.mark_new_in_patch and item.source_registry_id is not None:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Entry '{eid}' cannot set both mark_new_in_patch=true and source_registry_id.",
+                )
+            if not item.mark_new_in_patch and item.source_registry_id is None:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Entry '{eid}' requires source_registry_id when mark_new_in_patch is false.",
+                )
+        if dup_ids:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Duplicate entry_id(s) in pin request: {', '.join(sorted(set(dup_ids)))}",
+            )
+
+        with state._lock:
+            state.workspace._load_meta(valid)
+            entries_by_id = {e.entry_id: e for e in state.workspace.load_entries(valid)}
+            world_index = state.world_index
+            active_ps = state.get_active_playset()
+            frozen_refs = state.active_frozen_refs(active_ps)
+            fork_upstream_map = state.active_fork_upstream_map_for_playset(active_ps)
+            digest_cache = state._digest_cache
+
+        unknown_ids = [item.entry_id.strip() for item in req.pins if item.entry_id.strip() not in entries_by_id]
+        if unknown_ids:
+            raise HTTPException(
+                status_code=404,
+                detail=f"Entry(ies) not found in patch '{valid}': {', '.join(unknown_ids)}",
+            )
+
+        layers_by_id = {layer.registry_id: layer for layer in world_index.layers}
+        raw_cache: dict[tuple[int, str], bytes] = {}
+        failing_ids: list[str] = []
+        failing_reasons: list[str] = []
+        pin_inputs: list[SourcePinInput] = []
+        now = _utc_now_iso()
+
+        for item in req.pins:
+            eid = item.entry_id.strip()
+            entry = entries_by_id[eid]
+            if item.mark_new_in_patch:
+                pin_inputs.append(
+                    SourcePinInput(
+                        entry_id=eid,
+                        source_pin_origin="new_in_patch",
+                        source_pinned_at=now,
+                    )
+                )
+                continue
+
+            src_id = (item.source_registry_id or "").strip()
+            layer = layers_by_id.get(src_id)
+            if layer is None:
+                fork_id = fork_upstream_map.get(src_id)
+                if fork_id:
+                    layer = layers_by_id.get(fork_id)
+            if layer is None:
+                failing_ids.append(eid)
+                failing_reasons.append(f"{eid}: source layer '{src_id}' is not active")
+                continue
+
+            norm_rel = _norm_relpath(entry.source_relpath)
+            fe = layer.manifest.files.get(norm_rel)
+            if fe is None:
+                failing_ids.append(eid)
+                failing_reasons.append(
+                    f"{eid}: source file '{entry.source_relpath}' not found in '{layer.registry_id}'"
+                )
+                continue
+
+            hash_result = evaluate_source_hash(
+                entry.tier,
+                entry.key,
+                "",
+                layer,
+                fe,
+                digest_cache,
+            )
+            if entry.tier == "object" and not hash_result.found:
+                failing_ids.append(eid)
+                failing_reasons.append(
+                    f"{eid}: object '{entry.key}' not found in '{entry.source_relpath}'"
+                )
+                continue
+
+            cache_key = (layer.layer_index, norm_rel)
+            if cache_key not in raw_cache:
+                try:
+                    raw_cache[cache_key] = read_layer_bytes(layer, fe.relpath)
+                except (OSError, KeyError, zipfile.BadZipFile) as exc:
+                    failing_ids.append(eid)
+                    failing_reasons.append(f"{eid}: failed to read '{entry.source_relpath}' ({exc})")
+                    continue
+            raw_bytes = raw_cache[cache_key]
+
+            if entry.tier == "object":
+                src_hash = hash_result.new_hash
+                if not src_hash:
+                    failing_ids.append(eid)
+                    failing_reasons.append(f"{eid}: source digest unavailable for '{entry.key}'")
+                    continue
+                is_binary = False
+                try:
+                    obj = hash_result.objects[0]
+                    sliced = read_layer_lines(layer, fe.relpath, obj.start_line, obj.end_line)
+                except (OSError, KeyError, zipfile.BadZipFile) as exc:
+                    failing_ids.append(eid)
+                    failing_reasons.append(f"{eid}: failed to slice '{entry.key}' ({exc})")
+                    continue
+                norm_text = normalize_upstream_text(sliced)
+                if len(norm_text.encode("utf-8")) > MAX_UPSTREAM_TEXT_BYTES:
+                    upstream_text: str | None = None
+                    source_text_omitted = True
+                else:
+                    upstream_text = norm_text
+                    source_text_omitted = False
+            else:
+                src_hash = sha256_bytes(raw_bytes)
+                is_binary = b"\x00" in raw_bytes
+                if not is_binary:
+                    try:
+                        decoded = raw_bytes.decode("utf-8")
+                    except UnicodeDecodeError:
+                        is_binary = True
+                        decoded = ""
+                else:
+                    decoded = ""
+                if is_binary:
+                    upstream_text = None
+                    source_text_omitted = False
+                else:
+                    norm_text = normalize_upstream_text(decoded)
+                    if len(norm_text.encode("utf-8")) > MAX_UPSTREAM_TEXT_BYTES:
+                        upstream_text = None
+                        source_text_omitted = True
+                    else:
+                        upstream_text = norm_text
+                        source_text_omitted = False
+
+            pin_inputs.append(
+                SourcePinInput(
+                    entry_id=eid,
+                    source_registry_id=src_id,
+                    source_hash=src_hash,
+                    upstream_text=upstream_text,
+                    source_pin_origin="manual_live",
+                    source_pinned_at=now,
+                    source_is_binary=is_binary,
+                    source_text_omitted=source_text_omitted,
+                    source_frozen_ref=frozen_refs.get(layer.registry_id, ""),
+                )
+            )
+
+        if failing_ids:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"Cannot pin sources; failing entry_id(s): {', '.join(failing_ids)}. "
+                    + "; ".join(failing_reasons)
+                ),
+            )
+
+        with state._lock:
+            state.workspace.pin_entry_sources(valid, pin_inputs)
+            patch_detail = state.workspace.get_patch(valid)
+        return {"pinned_count": len(pin_inputs), "patch": patch_detail}
+
+
+@router.get("/api/patches/{slug}/entries/{entry_id}/upstream-diff")
+def get_patch_entry_upstream_diff(
+    slug: str,
+    entry_id: str,
+    state: CodexState = Depends(get_codex_state),
+) -> dict[str, Any]:
+    valid = _validate_slug_or_400(slug)
+    with _patch_http_errors():
+        valid_eid = validate_entry_id(entry_id)
+        with state._lock:
+            state.workspace._load_meta(valid)
+            entries = state.workspace.load_entries(valid)
+            entry = next((e for e in entries if e.entry_id == valid_eid), None)
+            if entry is None:
+                raise FileNotFoundError(f"Entry '{valid_eid}' not found in patch '{valid}'.")
+            old_text = state.workspace.read_upstream_text(valid, valid_eid)
+            world_index = state.world_index
+            active_ps = state.get_active_playset()
+            frozen_refs = state.active_frozen_refs(active_ps)
+            fork_upstream_map = state.active_fork_upstream_map_for_playset(active_ps)
+            digest_cache = state._digest_cache
+
+        result = compute_upstream_diff(
+            entry,
+            world_index,
+            old_text=old_text,
+            fork_upstream_map=fork_upstream_map,
+            frozen_refs=frozen_refs,
+            digest_cache=digest_cache,
+        )
+        return asdict(result)
+
+
 @router.post("/api/patches/{slug}/deploy")
 def deploy_patch_endpoint(
     slug: str,
@@ -683,6 +1016,7 @@ def apply_tech_layout(
     with state._lock:
         world_index = state.world_index
         compat_version = state._compat_version()
+        frozen_refs = state.active_frozen_refs()
 
     # Validate edits & complex prerequisites guard
     seen_tech_ids: set[str] = set()
@@ -725,6 +1059,7 @@ def apply_tech_layout(
         existing_by_id = {e["entry_id"]: e for e in existing_patch.get("entries", [])}
 
         entries_to_upsert: list[PatchEntry] = []
+        upstream_texts: dict[str, str | None] = {}
         for edit in req.edits:
             wo = world_index.winning_objects[("common/technology", edit.tech_id)]
             conflict = conflict_for_object(world_index, wo, compat_version)
@@ -747,7 +1082,10 @@ def apply_tech_layout(
                     valid, conflict, entry.rule, entry.source_relpath
                 )
             else:
-                entry, _ = build_patch_entry(world_index, valid, conflict)
+                entry, _, up_text = build_patch_entry_with_upstream(
+                    world_index, valid, conflict, frozen_refs=frozen_refs
+                )
+                upstream_texts[entry.entry_id] = up_text
             entry.conflict_id = wo.conflict_id
             entry.content = rewrite_tech_block(
                 entry.content,
@@ -764,6 +1102,7 @@ def apply_tech_layout(
                 valid,
                 entries_to_upsert,
                 commit_message=commit_msg,
+                upstream_texts=upstream_texts,
             )
             patch_detail = state.workspace.get_patch(valid)
         return {

@@ -477,4 +477,121 @@ describe("api client error handling (M7)", () => {
       detail: "File already exists.",
     });
   });
+
+  it("calls all 9 Q6 pin-sources, upstream-diff, and external-patches endpoints with expected URL/verb/body", async () => {
+    const fetchMock = vi.fn().mockImplementation(() =>
+      Promise.resolve(
+        new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      ),
+    );
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    await api.getPinSourcesPreview("my patch");
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      "/api/patches/my%20patch/pin-sources/preview",
+      expect.objectContaining({
+        headers: expect.objectContaining({ "X-Codex-Request": "1" }),
+      }),
+    );
+
+    await api.pinPatchSources("my patch", {
+      pins: [{ entry_id: "e1", mark_new_in_patch: true }],
+    });
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      "/api/patches/my%20patch/pin-sources",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({ pins: [{ entry_id: "e1", mark_new_in_patch: true }] }),
+      }),
+    );
+
+    await api.getNativeUpstreamDiff("my patch", "e/1");
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      "/api/patches/my%20patch/entries/e%2F1/upstream-diff",
+      expect.objectContaining({
+        headers: expect.objectContaining({ "X-Codex-Request": "1" }),
+      }),
+    );
+
+    await api.listExternalPatches();
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      "/api/external-patches",
+      expect.objectContaining({
+        headers: expect.objectContaining({ "X-Codex-Request": "1" }),
+      }),
+    );
+
+    await api.createExternalPatch({
+      registry_id: "mod/ext.mod",
+      name: "Ext",
+      entries: [
+        {
+          entry_id: "abc1234567890123",
+          tier: "file",
+          category: "common/buildings",
+          key: "common/buildings/a.txt",
+          rule: "LOAD_ORDER",
+          source_registry_id: "vanilla",
+          source_relpath: "common/buildings/a.txt",
+        },
+      ],
+    });
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      "/api/external-patches",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({
+          registry_id: "mod/ext.mod",
+          name: "Ext",
+          entries: [
+            {
+              entry_id: "abc1234567890123",
+              tier: "file",
+              category: "common/buildings",
+              key: "common/buildings/a.txt",
+              rule: "LOAD_ORDER",
+              source_registry_id: "vanilla",
+              source_relpath: "common/buildings/a.txt",
+            },
+          ],
+        }),
+      }),
+    );
+
+    await api.pinExternalPatch("my ext", {
+      entries: [{ entry_id: "abc1234567890123", source_registry_id: "vanilla" }],
+    });
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      "/api/external-patches/my%20ext/pin",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({
+          entries: [{ entry_id: "abc1234567890123", source_registry_id: "vanilla" }],
+        }),
+      }),
+    );
+
+    await api.getExternalUpstreamDiff("my ext", "e/1");
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      "/api/external-patches/my%20ext/entries/e%2F1/upstream-diff",
+      expect.objectContaining({
+        headers: expect.objectContaining({ "X-Codex-Request": "1" }),
+      }),
+    );
+
+    await api.deleteExternalPatch("my ext");
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      "/api/external-patches/my%20ext",
+      expect.objectContaining({ method: "DELETE" }),
+    );
+
+    await api.resetExternalPatches();
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      "/api/external-patches/reset",
+      expect.objectContaining({ method: "POST" }),
+    );
+  });
 });

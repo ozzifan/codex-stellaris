@@ -4,6 +4,9 @@
 /backups/
 /vanilla_snapshots/
 /knowledge/
+/tracked_patches.json
+/tracked_patches.json.corrupt-*
+/tracked_patches/
 /backup_settings.json
 /frozen_mods/
 /frozen_launch_guard.json

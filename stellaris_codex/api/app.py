@@ -15,6 +15,7 @@ from stellaris_codex.api.routers import (
     backups,
     catalog,
     conflicts,
+    external_patches,
     frozen_mods,
     mod_records,
     patches,
@@ -151,6 +152,7 @@ def create_app(
     _mount_router(app, playsets.router)
     _mount_router(app, conflicts.router)
     _mount_router(app, patches.router)
+    _mount_router(app, external_patches.router)
     _mount_router(app, catalog.router)
     _mount_router(app, patches.tech_layout_router)
     _mount_router(app, validate.router)

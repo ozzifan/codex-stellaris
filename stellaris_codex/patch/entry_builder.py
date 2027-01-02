@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import zipfile
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from datetime import datetime, timezone
 from pathlib import Path
 
 from stellaris_codex.index.resolver import (
@@ -24,6 +25,8 @@ from stellaris_codex.patch.materializer import (
     reject_blocked_object_rule,
 )
 from stellaris_codex.patch.source_tracking import (
+    MAX_UPSTREAM_TEXT_BYTES,
+    normalize_upstream_text,
     object_hash_in_layer,
     pick_source_provenance,
     sha256_bytes,
@@ -96,7 +99,11 @@ def _participant(conflict: ConflictRecord, layer_index: int) -> ProvenanceEntry 
     return next((e for e in conflict.timeline if e.layer_index == layer_index), None)
 
 
-def build_patch_entry(
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def build_patch_entry_with_upstream(
     world_index: WorldIndex,
     slug: str,
     conflict: ConflictRecord,
@@ -106,11 +113,12 @@ def build_patch_entry(
     custom_content: str | None = None,
     extra_source_layers: Sequence[int] = (),
     target_filename: str | None = None,
-) -> tuple[PatchEntry, bytes | None]:
-    """Build the entry that makes `source_layer` win `conflict`, plus its bytes when binary.
+    frozen_refs: Mapping[str, str] | None = None,
+) -> tuple[PatchEntry, bytes | None, str | None]:
+    """Build a patch entry, optional binary blob bytes, and normalized upstream baseline text.
 
-    Without `source_layer` the current winner is used. `whole_file` turns an object conflict into
-    a full-file override of the source file.
+    Upstream text is always read from the ``tracked`` layer (skipping Codex patch layers)
+    so the saved baseline matches ``entry.source_hash``.
     """
     if source_layer is None:
         source = next(e for e in conflict.timeline if e.status == "winner")
@@ -178,17 +186,67 @@ def build_patch_entry(
     # Track the mod the content comes from; for a Codex patch layer, the mod below it.
     tracked = pick_source_provenance(conflict.timeline, source.layer_index)
     source_hash = ""
-    if tracked is not None and not is_file:
-        source_hash = tracked.normalized_hash or ""
-    elif tracked is source:
-        source_hash = sha256_bytes(raw_bytes)
-    elif tracked is not None:
+    upstream_text: str | None = None
+    source_is_binary = False
+    source_text_omitted = False
+    source_pin_origin = ""
+    source_pinned_at = ""
+    source_frozen_ref = ""
+
+    if tracked is not None:
+        source_pin_origin = "creation"
+        source_pinned_at = _utc_now_iso()
+        source_frozen_ref = (frozen_refs or {}).get(tracked.registry_id, "")
         try:
-            source_hash = sha256_bytes(
-                read_layer_bytes(_layer(world_index, tracked.layer_index), tracked.relpath)
-            )
+            if tracked is source:
+                tracked_layer = layer
+                tracked_bytes = raw_bytes
+                tracked_binary = is_binary
+            else:
+                tracked_layer = _layer(world_index, tracked.layer_index)
+                tracked_bytes = read_layer_bytes(tracked_layer, tracked.relpath)
+                tracked_binary = b"\x00" in tracked_bytes
+                if is_file and not tracked_binary:
+                    try:
+                        tracked_bytes.decode("utf-8")
+                    except UnicodeDecodeError:
+                        tracked_binary = True
+
+            if not is_file:
+                source_hash = tracked.normalized_hash or ""
+            else:
+                source_hash = sha256_bytes(tracked_bytes)
+
+            if tracked_binary:
+                source_is_binary = True
+                upstream_text = None
+            elif is_file:
+                decoded = normalize_upstream_text(
+                    tracked_bytes.decode("utf-8-sig", errors="replace")
+                )
+                if len(decoded.encode("utf-8")) > MAX_UPSTREAM_TEXT_BYTES:
+                    source_text_omitted = True
+                    upstream_text = None
+                else:
+                    upstream_text = decoded
+            else:
+                sliced = read_layer_lines(
+                    tracked_layer, tracked.relpath, tracked.start_line, tracked.end_line
+                )
+                decoded = normalize_upstream_text(sliced)
+                if len(decoded.encode("utf-8")) > MAX_UPSTREAM_TEXT_BYTES:
+                    source_text_omitted = True
+                    upstream_text = None
+                else:
+                    upstream_text = decoded
         except (OSError, KeyError, zipfile.BadZipFile):
-            pass
+            if not is_file:
+                source_hash = tracked.normalized_hash or ""
+
+    if not source_hash:
+        source_pinned_at = ""
+        source_pin_origin = ""
+        source_frozen_ref = ""
 
     recorded = tracked if tracked is not None else source
     entry = PatchEntry(
@@ -206,8 +264,42 @@ def build_patch_entry(
         content=content,
         source_registry_id=tracked.registry_id if tracked is not None else "",
         source_hash=source_hash,
+        source_pinned_at=source_pinned_at,
+        source_pin_origin=source_pin_origin,
+        source_is_binary=source_is_binary,
+        source_text_omitted=source_text_omitted,
+        source_frozen_ref=source_frozen_ref,
     )
     if not is_file:
         resolved = _resolve_entry_relpath(entry, slug)
         reject_blocked_object_rule(rule, conflict.category, resolved_relpath=resolved)
+    return entry, blob_bytes, upstream_text
+
+
+def build_patch_entry(
+    world_index: WorldIndex,
+    slug: str,
+    conflict: ConflictRecord,
+    source_layer: int | None = None,
+    *,
+    whole_file: bool = False,
+    custom_content: str | None = None,
+    extra_source_layers: Sequence[int] = (),
+    target_filename: str | None = None,
+) -> tuple[PatchEntry, bytes | None]:
+    """Build the entry that makes `source_layer` win `conflict`, plus its bytes when binary.
+
+    Without `source_layer` the current winner is used. `whole_file` turns an object conflict into
+    a full-file override of the source file.
+    """
+    entry, blob_bytes, _upstream_text = build_patch_entry_with_upstream(
+        world_index,
+        slug,
+        conflict,
+        source_layer,
+        whole_file=whole_file,
+        custom_content=custom_content,
+        extra_source_layers=extra_source_layers,
+        target_filename=target_filename,
+    )
     return entry, blob_bytes
