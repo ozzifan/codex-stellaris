@@ -394,17 +394,16 @@ class ExternalPatchStore:
     def _write_patch_with_rollback(
         self,
         patches: dict[str, TrackedExternalPatch],
-        track_id: str,
         text_ops: Sequence[tuple[Path, str | None, bool]],
     ) -> None:
         touched_paths = [p for p, _txt, _unlink in text_ops]
         snapshot = _snapshot_files(touched_paths)
-        for path, text_to_write, unlink_text in text_ops:
-            if text_to_write is not None:
-                atomic_write_text(path, text_to_write)
-            elif unlink_text:
-                path.unlink(missing_ok=True)
         try:
+            for path, text_to_write, unlink_text in text_ops:
+                if text_to_write is not None:
+                    atomic_write_text(path, text_to_write)
+                elif unlink_text:
+                    path.unlink(missing_ok=True)
             atomic_write_json(self.registry_path, _serialize_registry(patches))
         except BaseException:
             _restore_files(snapshot)
@@ -456,6 +455,9 @@ class ExternalPatchStore:
             )
             final_entries.append(final_entry)
             text_ops.append((self._text_path(track_id, entry.entry_id), text_to_write, unlink_text))
+        for old_id in existing_entries:
+            if old_id not in seen_ids:
+                text_ops.append((self._text_path(track_id, old_id), None, True))
 
         patch = TrackedExternalPatch(
             track_id=track_id,
@@ -466,7 +468,7 @@ class ExternalPatchStore:
             entries=final_entries,
         )
         patches[track_id] = patch
-        self._write_patch_with_rollback(patches, track_id, text_ops)
+        self._write_patch_with_rollback(patches, text_ops)
         return patch
 
     def pin_entries(
@@ -527,7 +529,7 @@ class ExternalPatchStore:
             entries=[by_id[eid] for eid in order],
         )
         patches[track_id] = updated
-        self._write_patch_with_rollback(patches, track_id, text_ops)
+        self._write_patch_with_rollback(patches, text_ops)
         return updated
 
     def delete_patch(self, track_id: str) -> None:
