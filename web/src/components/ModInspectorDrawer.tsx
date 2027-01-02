@@ -5,10 +5,12 @@ import {
   Check,
   ExternalLink,
   FilePlus2,
+  FileSearch,
   FolderArchive,
   FolderOpen,
   GitFork,
   Globe,
+  Info,
   Lightbulb,
   Link2,
   Plus,
@@ -26,11 +28,13 @@ import type {
   ModSummary,
   PatchSummary,
   SteamLinkSuggestionDto,
+  VersionDetail,
   VersionStatus,
 } from "../api/types";
 import { ForkModModal } from "./ForkModModal";
 import { WholeFilePatchModal } from "./WholeFilePatchModal";
 import { formatPairOutcomeToast } from "../utils/modRecords";
+import { isCodexPatch } from "../utils/patchRules";
 import {
   resolveSteamWorkshopId,
   steamClientLinkHandlers,
@@ -53,14 +57,33 @@ interface ModInspectorDrawerProps {
   onViewConflicts: (registryId: string) => void;
   onNotify?: (kind: "ok" | "err" | "warn", text: string) => void;
   simpleMode?: boolean;
+  enabledModIds?: ReadonlySet<string>;
+  busy?: boolean;
+  onCheckAgainstSave?: (registryId: string) => void;
 }
 
-function versionBadgeClasses(status: VersionStatus): { label: string; cls: string } {
-  switch (status) {
+function versionBadgeClasses(
+  status: VersionStatus,
+  versionDetail?: VersionDetail,
+): { label: string; cls: string; title?: string } {
+  const effective = versionDetail ?? status;
+  switch (effective) {
     case "compatible":
       return {
         label: "Compatible",
         cls: "border-emerald-500/40 bg-emerald-500/15 text-emerald-300",
+      };
+    case "major_older":
+      return {
+        label: "Major Outdated",
+        cls: "border-rose-500/45 bg-rose-500/15 text-rose-300",
+        title: "Targets an older major game version",
+      };
+    case "minor_older":
+      return {
+        label: "Older Minor Version",
+        cls: "border-slate-700 bg-slate-800/80 text-slate-400",
+        title: "Targets an older minor game version",
       };
     case "older":
       return {
@@ -85,11 +108,23 @@ function versionBadgeClasses(status: VersionStatus): { label: string; cls: strin
   }
 }
 
-function formatEpoch(ts: number | string | null | undefined): string {
-  if (ts === null || ts === undefined || ts === "") return "—";
-  const num = Number(ts);
-  if (!Number.isFinite(num) || num <= 0) return String(ts);
-  return new Date(num * 1000).toLocaleString();
+function formatSteamUpdateInfo(raw: number | string | null | undefined): {
+  shortDate: string;
+  fullTimestamp: string;
+} | null {
+  if (raw === null || raw === undefined || raw === "") return null;
+  const num = Number(raw);
+  if (!Number.isFinite(num) || num <= 0) return null;
+  const d = new Date(num * 1000);
+  if (Number.isNaN(d.getTime())) return null;
+  return {
+    shortDate: d.toLocaleDateString(undefined, {
+      year: "numeric",
+      month: "short",
+      day: "numeric",
+    }),
+    fullTimestamp: d.toLocaleString(),
+  };
 }
 
 export function ModInspectorDrawer({
@@ -107,6 +142,9 @@ export function ModInspectorDrawer({
   onViewConflicts,
   onNotify,
   simpleMode = false,
+  enabledModIds,
+  busy = false,
+  onCheckAgainstSave,
 }: ModInspectorDrawerProps) {
   const [detail, setDetail] = useState<ModDetail | null>(fallbackMod);
   const [loading, setLoading] = useState(false);
@@ -206,7 +244,10 @@ export function ModInspectorDrawer({
 
   const mod = detail ?? fallbackMod;
   const workshopId = resolveSteamWorkshopId(registryId, mod);
-  const vBadge = mod ? versionBadgeClasses(mod.version_status) : null;
+  const vBadge = mod ? versionBadgeClasses(mod.version_status, mod.version_detail) : null;
+  const steamUpdateInfo = mod
+    ? formatSteamUpdateInfo(mod.steam_updated_at ?? mod.steam?.time_updated)
+    : null;
   const loadAfter = modRecord?.load_after ?? [];
   const loadBefore = modRecord?.load_before ?? [];
   const suggestions = modSuggestions?.suggestions ?? [];
@@ -731,10 +772,20 @@ export function ModInspectorDrawer({
               <div className="flex flex-wrap items-center gap-2">
                 {vBadge && (
                   <span
+                    title={vBadge.title}
                     className={`rounded-full border px-2.5 py-0.5 font-medium ${vBadge.cls}`}
                   >
                     {vBadge.label}
                     {mod.supported_version ? ` (${mod.supported_version})` : ""}
+                  </span>
+                )}
+                {mod.steam_delisted && (
+                  <span
+                    title="Steam Workshop returned result=9 — item may be removed, hidden, or unlisted."
+                    className="inline-flex items-center gap-1 rounded-full border border-amber-500/50 bg-amber-500/20 px-2.5 py-0.5 font-medium text-amber-200"
+                  >
+                    <AlertTriangle className="h-3 w-3 text-amber-300" />
+                    Unavailable on Workshop
                   </span>
                 )}
                 {mod.is_outdated && (
@@ -768,6 +819,29 @@ export function ModInspectorDrawer({
                 )}
               </div>
 
+              {mod.author_warning && (
+                <div className="space-y-1 rounded-lg border border-sky-500/35 bg-sky-950/25 px-3 py-2 text-[11px] text-sky-200">
+                  <div className="inline-flex items-center gap-1.5 font-semibold text-sky-300">
+                    <Info className="h-3.5 w-3.5 shrink-0" />
+                    Author notice
+                  </div>
+                  {mod.warning_snippet && (
+                    <p className="text-slate-300">{mod.warning_snippet}</p>
+                  )}
+                </div>
+              )}
+
+              {mod.confirmed_for_game && (
+                <div className="space-y-1 rounded-lg border border-slate-700 bg-slate-900/70 px-3 py-2 text-[11px] text-slate-300">
+                  <div className="font-medium text-slate-200">
+                    Mentions {mod.confirmed_match || "current version"}
+                  </div>
+                  {mod.confirmed_snippet && (
+                    <p className="text-slate-400">{`"${mod.confirmed_snippet}"`}</p>
+                  )}
+                </div>
+              )}
+
               {/* Action bar */}
               <div className="flex flex-wrap gap-2">
                 {!simpleMode && (
@@ -780,6 +854,17 @@ export function ModInspectorDrawer({
                   >
                     <Swords className="h-3.5 w-3.5" />
                     View Mod Conflicts ({mod.win_count + mod.loss_count})
+                  </button>
+                )}
+                {enabledModIds?.has(registryId) && !isCodexPatch(registryId) && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => onCheckAgainstSave?.(registryId)}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-50"
+                  >
+                    <FileSearch className="h-3.5 w-3.5 text-cyan-400" />
+                    Check against save
                   </button>
                 )}
                 {workshopId && !modRecord?.upstream_workshop_id && (
@@ -927,8 +1012,11 @@ export function ModInspectorDrawer({
                     <dt className="text-slate-400">Workshop Title</dt>
                     <dd className="text-slate-200">{mod.steam.title || "—"}</dd>
                     <dt className="text-slate-400">Updated</dt>
-                    <dd className="text-slate-200">
-                      {formatEpoch(mod.steam.time_updated)}
+                    <dd
+                      className="text-slate-200"
+                      title={steamUpdateInfo?.fullTimestamp}
+                    >
+                      {steamUpdateInfo ? steamUpdateInfo.shortDate : "—"}
                     </dd>
                   </dl>
                   {mod.steam.description && (

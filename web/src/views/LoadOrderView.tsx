@@ -12,6 +12,7 @@ import {
   Crosshair,
   ExternalLink,
   FileJson,
+  FileSearch,
   FolderInput,
   FolderSymlink,
   GitCompare,
@@ -19,6 +20,7 @@ import {
   GripVertical,
   Hash,
   History,
+  Info,
   Layers,
   Lightbulb,
   Link2,
@@ -45,6 +47,7 @@ import type {
   PlaysetDetail,
   PlaysetItemDto,
   PlaysetSummary,
+  VersionDetail,
   VersionStatus,
 } from "../api/types";
 import { appendLinkMovesSummary, formatPairOutcomeToast } from "../utils/modRecords";
@@ -92,6 +95,7 @@ interface LoadOrderViewProps {
   frozenModsLoaded?: boolean;
   onChangeFrozenRef?: (registryId: string, frozenRef: string | null) => Promise<void> | void;
   onSetAllLive?: () => Promise<void> | void;
+  onCheckAgainstSave?: () => void;
 }
 
 const SEPARATOR_COLORS: Record<
@@ -150,12 +154,35 @@ function getSeparatorTheme(color: string | null | undefined) {
   return SEPARATOR_COLORS[color ?? "cyan"] ?? SEPARATOR_COLORS.cyan;
 }
 
-function renderVersionBadge(status: VersionStatus, supportedVersion: string) {
+function renderVersionBadge(
+  status: VersionStatus,
+  supportedVersion: string,
+  versionDetail?: VersionDetail,
+) {
   const ver = supportedVersion || "?";
-  switch (status) {
+  const effective = versionDetail ?? status;
+  switch (effective) {
     case "compatible":
       return (
         <span className="rounded border border-emerald-500/35 bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[11px] text-emerald-300">
+          {ver}
+        </span>
+      );
+    case "major_older":
+      return (
+        <span
+          title={`Targets an older major game version (${ver})`}
+          className="rounded border border-rose-500/45 bg-rose-500/15 px-1.5 py-0.5 font-mono text-[11px] font-medium text-rose-300"
+        >
+          Major Outdated ({ver})
+        </span>
+      );
+    case "minor_older":
+      return (
+        <span
+          title={`Targets an older minor game version (${ver})`}
+          className="rounded border border-slate-700 bg-slate-800/80 px-1.5 py-0.5 font-mono text-[11px] text-slate-400"
+        >
           {ver}
         </span>
       );
@@ -184,6 +211,25 @@ function renderVersionBadge(status: VersionStatus, supportedVersion: string) {
         </span>
       );
   }
+}
+
+function formatSteamUpdateInfo(raw: number | string | null | undefined): {
+  shortDate: string;
+  fullTimestamp: string;
+} | null {
+  if (raw === null || raw === undefined || raw === "") return null;
+  const ts = Number(raw);
+  if (!Number.isFinite(ts) || ts <= 0) return null;
+  const d = new Date(ts * 1000);
+  if (Number.isNaN(d.getTime())) return null;
+  return {
+    shortDate: d.toLocaleDateString(undefined, {
+      year: "numeric",
+      month: "short",
+      day: "numeric",
+    }),
+    fullTimestamp: d.toLocaleString(),
+  };
 }
 
 function getModTags(mod: ModSummary | undefined): string[] {
@@ -233,6 +279,7 @@ export function LoadOrderView({
   frozenModsLoaded = false,
   onChangeFrozenRef,
   onSetAllLive,
+  onCheckAgainstSave,
 }: LoadOrderViewProps) {
   const pinnedCount = countPinnedMods(playset?.items);
   const lockedTitle = finalized ? "Un-finalize playset to edit" : undefined;
@@ -432,7 +479,12 @@ export function LoadOrderView({
       }
       if (
         quickFilter === "outdated" &&
-        (!mod || (mod.version_status !== "older" && !mod.is_outdated))
+        (!mod ||
+          !(
+            mod.version_detail === "major_older" ||
+            (mod.version_detail == null && mod.version_status === "older") ||
+            Boolean(mod.is_outdated)
+          ))
       ) {
         return;
       }
@@ -828,6 +880,17 @@ export function LoadOrderView({
           >
             <GitCompare className="h-3.5 w-3.5 text-cyan-400" />
             Compare
+          </button>
+
+          <button
+            type="button"
+            disabled={!playset || busyAction !== null}
+            onClick={() => onCheckAgainstSave?.()}
+            title="Check which enabled mod objects appear in a save file"
+            className="inline-flex h-8 items-center gap-1.5 rounded-md border border-slate-700 bg-slate-800 px-2.5 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-50"
+          >
+            <FileSearch className="h-3.5 w-3.5 text-cyan-400" />
+            Check against save
           </button>
 
           <button
@@ -1519,7 +1582,34 @@ export function LoadOrderView({
                         </div>
                       )}
 
-                      {mod && renderVersionBadge(mod.version_status, mod.supported_version)}
+                      {mod &&
+                        renderVersionBadge(
+                          mod.version_status,
+                          mod.supported_version,
+                          mod.version_detail,
+                        )}
+
+                      {mod?.steam_delisted && (
+                        <span
+                          title="Steam Workshop returned result=9 — item may be removed, hidden, or unlisted."
+                          className="inline-flex items-center gap-1 rounded border border-amber-500/50 bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-200"
+                        >
+                          <AlertTriangle className="h-3 w-3 text-amber-300" />
+                          Unavailable on Workshop
+                        </span>
+                      )}
+
+                      {mod?.author_warning && (
+                        <span
+                          title={
+                            mod.warning_snippet || "Author notice in Steam title or description"
+                          }
+                          className="inline-flex items-center gap-1 rounded border border-sky-500/35 bg-sky-500/10 px-1.5 py-0.5 text-[10px] font-medium text-sky-300"
+                        >
+                          <Info className="h-3 w-3" />
+                          Author notice
+                        </span>
+                      )}
 
                       {!simpleMode && mod && mod.replace_path.length > 0 && (
                         <span
@@ -1601,6 +1691,20 @@ export function LoadOrderView({
                       <span className="truncate font-mono text-[11px] text-slate-500">
                         {regId}
                       </span>
+                      {(() => {
+                        const updateInfo = formatSteamUpdateInfo(
+                          mod?.steam_updated_at ?? mod?.steam?.time_updated,
+                        );
+                        if (!updateInfo) return null;
+                        return (
+                          <span
+                            title={updateInfo.fullTimestamp}
+                            className="text-[11px] text-slate-400"
+                          >
+                            Updated {updateInfo.shortDate}
+                          </span>
+                        );
+                      })()}
                       {modTags.slice(0, 4).map((tag) => {
                         const isActiveTag = selectedTag.toLowerCase() === tag.toLowerCase();
                         return (
