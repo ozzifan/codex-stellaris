@@ -12,8 +12,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 from stellaris_codex.index.rules import lookup_folder_rule
-from stellaris_codex.index.vfs import DigestCache, _lazy_file_sha256
+from stellaris_codex.index.vfs import DigestCache
 from stellaris_codex.patch.materializer import PatchEntry
+from stellaris_codex.patch.source_tracking import evaluate_source_hash
 from stellaris_codex.patch.workspace import GitUnavailableError, PatchWorkspace
 
 if TYPE_CHECKING:
@@ -288,6 +289,20 @@ def reconcile_missing_dep_overrides(
     return sorted(kept)
 
 
+def _source_changed_since_phrase(entry: PatchEntry) -> str:
+    date_str = entry.source_pinned_at[:10] if entry.source_pinned_at else ""
+    frozen_suffix = " (frozen copy)" if entry.source_frozen_ref else ""
+    if entry.source_pin_origin == "manual_live":
+        if date_str:
+            return f"since it was pinned on {date_str}{frozen_suffix}"
+        return f"since it was pinned{frozen_suffix}"
+    if entry.source_pin_origin == "caller":
+        if date_str:
+            return f"since it was supplied by caller on {date_str}{frozen_suffix}"
+        return f"since it was supplied by caller{frozen_suffix}"
+    return f"since this entry was created{frozen_suffix}"
+
+
 def check_entry_staleness(
     entry: PatchEntry,
     world_index: WorldIndex,
@@ -309,6 +324,10 @@ def check_entry_staleness(
                 detail=f"Folder rule is now {live_rule} (entry was written for {entry.rule}).",
                 live_rule=live_rule,
             )
+
+    # 1b. Entries explicitly marked as new in this patch have no upstream source to track
+    if entry.source_pin_origin == "new_in_patch":
+        return None
 
     # 2. Missing source tracking fields
     if not entry.source_registry_id or not entry.source_hash:
@@ -351,33 +370,39 @@ def check_entry_staleness(
             detail=f"Source file '{entry.source_relpath}' is missing from '{entry.source_registry_id}'.",
         )
 
+    # 6. Evaluate object or file source hash via shared helper
+    hash_result = evaluate_source_hash(
+        entry.tier,
+        entry.key,
+        entry.source_hash,
+        layer,
+        fe,
+        digest_cache,
+    )
+    since_phrase = _source_changed_since_phrase(entry)
     if entry.tier == "object":
-        matches = [obj for obj in fe.objects if obj.object_id == entry.key]
-        if not matches:
+        if not hash_result.found:
             return EntryStaleness(
                 status="source_object_missing",
                 detail=f"Object '{entry.key}' is missing from '{entry.source_relpath}'.",
             )
-        # 6a. Object content hash changed
-        if not any((obj.normalized_hash or "") == entry.source_hash for obj in matches):
+        if hash_result.changed:
             return EntryStaleness(
                 status="source_changed",
-                detail=f"Source object '{entry.key}' has changed since this entry was created.",
-                current_hash=matches[0].normalized_hash or "",
+                detail=f"Source object '{entry.key}' has changed {since_phrase}.",
+                current_hash=hash_result.new_hash,
             )
         return None
 
-    # 6b. File tier SHA-256 digest changed
-    current = _lazy_file_sha256(layer, fe, digest_cache)
-    if not current:
+    if not hash_result.new_hash:
         return EntryStaleness(
             status="unknown",
             detail="Source digest unavailable.",
         )
-    if current != entry.source_hash:
+    if hash_result.changed:
         return EntryStaleness(
             status="source_changed",
-            detail=f"Source file '{entry.source_relpath}' has changed since this entry was created.",
-            current_hash=current,
+            detail=f"Source file '{entry.source_relpath}' has changed {since_phrase}.",
+            current_hash=hash_result.new_hash,
         )
     return None

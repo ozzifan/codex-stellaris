@@ -904,8 +904,7 @@ def compute_staleness_warnings(
             patch_name = str(patch.get("name") or slug)
             entry_count = int(patch.get("entry_count") or 0)
             last_deployed_sha = patch.get("last_deployed_sha")
-            latest_sha = patch.get("latest_sha")
-            if entry_count > 0 and (last_deployed_sha is None or last_deployed_sha != latest_sha):
+            if entry_count > 0 and (last_deployed_sha is None or patch.get("needs_deploy")):
                 warnings.append(
                     ErrorLogWarning(
                         code="patch_undeployed",
