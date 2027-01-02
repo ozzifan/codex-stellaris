@@ -658,3 +658,29 @@ def test_explicit_override_and_fork_map_for_native_and_external(tmp_path: Path) 
     )
     assert disabled_fork == []
     assert items_fork[1].enabled is True
+
+
+def test_quarantine_refuses_healthy_store(tmp_path: Path) -> None:
+    store = ExternalPatchStore(tmp_path)
+    store.upsert_patch(
+        "ext-healthy",
+        "mod/ext_healthy.mod",
+        "Healthy Ext",
+        [
+            TrackedExternalEntry(
+                entry_id="e1",
+                tier="file",
+                category="common/buildings",
+                key="common/buildings/a.txt",
+                rule="LOAD_ORDER",
+                source_registry_id="mod/ugc_111.mod",
+                source_relpath="common/buildings/a.txt",
+                source_hash="h1",
+                source_pinned_at="2027-01-01T00:00:00Z",
+                source_pin_origin="manual_live",
+            )
+        ],
+    )
+    with pytest.raises(ValueError, match="healthy"):
+        store.quarantine_corrupt_store()
+    assert store.registry_path.is_file()

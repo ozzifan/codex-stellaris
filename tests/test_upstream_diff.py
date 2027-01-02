@@ -980,3 +980,82 @@ def test_pin_entry_sources_without_text_removes_stale_baseline(tmp_path: Path) -
         ],
     )
     assert ws.read_upstream_text("pin-no-text", "e_pin") is None
+
+
+def test_edit_omitted_entry_preserves_source_pinned_at(tmp_path: Path) -> None:
+    ws = PatchWorkspace(tmp_path / "codex_patches")
+    ws.create_patch("Keep Date")
+    e1 = _file_entry(
+        "e_omit_keep",
+        source_registry_id="mod/ugc_111.mod",
+        source_hash="h_big",
+        source_pin_origin="caller",
+        source_pinned_at="2026-01-01T00:00:00Z",
+        source_text_omitted=True,
+    )
+    ws.upsert_entry("keep-date", e1, upstream_text=None)
+    e2 = _file_entry(
+        "e_omit_keep",
+        source_registry_id="mod/ugc_111.mod",
+        source_hash="h_big",
+        source_pin_origin="caller",
+        source_pinned_at="2026-01-01T00:00:00Z",
+        source_text_omitted=True,
+        content="edited content\n",
+    )
+    ws.upsert_entry("keep-date", e2, upstream_text=None)
+    loaded = ws.load_entries("keep-date")[0]
+    assert loaded.source_pinned_at == "2026-01-01T00:00:00Z"
+
+
+def test_suggest_unmatched_named_mod_marks_path_and_vanilla_ambiguous(tmp_path: Path) -> None:
+    world = _make_world(
+        [
+            _make_layer(tmp_path, 0, "vanilla", "Vanilla", {"common/only_v.txt": b"x = 1\n"}),
+            _make_layer(tmp_path, 1, "mod/ugc_222.mod", "BetaMod", {"common/only_b.txt": b"x = 2\n"}),
+        ]
+    )
+    entries = [
+        _file_entry("e_b", source_mod="AlphaMod", source_relpath="common/only_b.txt"),
+        _file_entry("e_v", source_mod="AlphaMod", source_relpath="common/only_v.txt"),
+    ]
+    res = suggest_patch_sources(entries, world)
+    by_id = {s.entry_id: s for s in res.untracked}
+    assert by_id["e_b"].best_confidence == "ambiguous"
+    assert by_id["e_v"].best_confidence == "ambiguous"
+
+
+def test_compute_upstream_diff_comment_only_reports_unchanged(tmp_path: Path) -> None:
+    world = _make_world(
+        [
+            _make_layer(
+                tmp_path,
+                1,
+                "mod/ugc_111.mod",
+                "Mod Alpha",
+                {"common/buildings/00_a.txt": b"b_1 = {\n\t# new comment\n\tcost = 100\n}\n"},
+            )
+        ]
+    )
+    fe = world.layers[0].manifest.files["common/buildings/00_a.txt"]
+    orig_hash = fe.objects[0].normalized_hash
+    entry = PatchEntry(
+        entry_id="e_cmt",
+        tier="object",
+        category="common/buildings",
+        key="b_1",
+        rule="LIOS",
+        source_mod="Mod Alpha",
+        source_relpath="common/buildings/00_a.txt",
+        source_registry_id="mod/ugc_111.mod",
+        source_hash=orig_hash,
+        source_pin_origin="caller",
+    )
+    diff = compute_upstream_diff(
+        entry,
+        world,
+        old_text="b_1 = {\n\t# old comment\n\tcost = 100\n}\n",
+    )
+    assert diff.available is True
+    assert diff.changed is False
+    assert diff.message == "Only comments changed."

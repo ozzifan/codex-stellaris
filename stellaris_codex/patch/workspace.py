@@ -183,23 +183,51 @@ def _merge_existing_source_pin(
         incoming.source_is_binary = False
         incoming.source_text_omitted = False
         incoming.source_frozen_ref = ""
+        same_as_existing = (
+            existing is not None
+            and existing.source_pin_origin == "new_in_patch"
+            and bool(incoming.source_pinned_at)
+            and incoming.source_pinned_at == existing.source_pinned_at
+        )
         if not incoming.source_pinned_at or (
-            existing is not None and incoming.source_pinned_at == existing.source_pinned_at
+            existing is not None
+            and incoming.source_pinned_at == existing.source_pinned_at
+            and not same_as_existing
         ):
             incoming.source_pinned_at = now
         return (False, True)
 
     if incoming.source_is_binary:
+        same_as_existing = (
+            existing is not None
+            and existing.source_is_binary
+            and incoming.source_registry_id == existing.source_registry_id
+            and incoming.source_hash == existing.source_hash
+            and bool(incoming.source_pinned_at)
+            and incoming.source_pinned_at == existing.source_pinned_at
+        )
         if not incoming.source_pinned_at or (
-            existing is not None and incoming.source_pinned_at == existing.source_pinned_at
+            existing is not None
+            and incoming.source_pinned_at == existing.source_pinned_at
+            and not same_as_existing
         ):
             incoming.source_pinned_at = now
         incoming.source_text_omitted = False
         return (False, True)
 
     if incoming.source_text_omitted:
+        same_as_existing = (
+            existing is not None
+            and existing.source_text_omitted
+            and incoming.source_registry_id == existing.source_registry_id
+            and incoming.source_hash == existing.source_hash
+            and bool(incoming.source_pinned_at)
+            and incoming.source_pinned_at == existing.source_pinned_at
+        )
         if not incoming.source_pinned_at or (
-            existing is not None and incoming.source_pinned_at == existing.source_pinned_at
+            existing is not None
+            and incoming.source_pinned_at == existing.source_pinned_at
+            and not same_as_existing
         ):
             incoming.source_pinned_at = now
         return (False, True)

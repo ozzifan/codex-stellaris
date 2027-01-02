@@ -829,3 +829,41 @@ def test_real_route_auto_disable_wiring_for_external_patches(tmp_path: Path):
     saved_after = state.store.get_playset(slug)
     ext_after = next(it for it in saved_after.items if it.registry_id == ext_reg)
     assert ext_after.enabled is False
+
+
+def test_external_post_duplicate_same_mod_returns_409(tmp_path: Path) -> None:
+    game, user, data, _m1, _m2 = _setup_env(tmp_path)
+    ext_root = tmp_path / "ext" / "ext_dup"
+    ext_reg = _make_mod(
+        user,
+        ext_root,
+        "ext_dup.mod",
+        "Ext Dup",
+        {"common/extra/ext.txt": "ext = 1\n"},
+    )
+    (user / "dlc_load.json").write_text(
+        json.dumps(
+            {
+                "disabled_dlcs": [],
+                "enabled_mods": ["mod/ugc_111111.mod", "mod/ugc_222222.mod", ext_reg],
+            }
+        ),
+        encoding="utf-8",
+    )
+    _app, _state, client = _make_client(game, user, data)
+    payload = {
+        "registry_id": ext_reg,
+        "track_id": "ext-dup",
+        "entries": [
+            {
+                "entry_id": "e1",
+                "source_registry_id": "mod/ugc_111111.mod",
+                "source_relpath": "common/extra/alpha_note.txt",
+            }
+        ],
+    }
+    r1 = client.post("/api/external-patches", json=payload)
+    assert r1.status_code == 200
+    r2 = client.post("/api/external-patches", json=payload)
+    assert r2.status_code == 409
+    assert "/pin" in r2.json()["detail"]

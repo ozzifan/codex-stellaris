@@ -250,6 +250,7 @@ export function PatchBuilderView({
   const [externalPatches, setExternalPatches] = useState<TrackedExternalPatchDto[]>([]);
   const [eligibleExternalMods, setEligibleExternalMods] = useState<EligibleExternalModDto[]>([]);
   const [externalStoreError, setExternalStoreError] = useState<string | null>(null);
+  const [externalLoadError, setExternalLoadError] = useState<string | null>(null);
   const [externalLoading, setExternalLoading] = useState(false);
   const [trackModalState, setTrackModalState] = useState<{
     open: boolean;
@@ -263,8 +264,10 @@ export function PatchBuilderView({
       setExternalPatches(res.tracked ?? []);
       setEligibleExternalMods(res.eligible_mods ?? []);
       setExternalStoreError(res.store_error ?? null);
+      setExternalLoadError(null);
     } catch (err) {
-      setExternalStoreError(
+      setExternalStoreError(null);
+      setExternalLoadError(
         err instanceof ApiError ? err.detail : "Failed to load tracked external mods.",
       );
     } finally {
@@ -1831,6 +1834,15 @@ export function PatchBuilderView({
 
           {externalExpanded && (
             <div className="space-y-3 border-t border-slate-800 p-4 text-xs">
+              {externalLoadError && !externalStoreError && (
+                <div
+                  role="alert"
+                  className="rounded-lg border border-rose-500/40 bg-rose-950/30 px-3 py-2 text-rose-200"
+                >
+                  {externalLoadError}
+                </div>
+              )}
+
               {externalStoreError && (
                 <div
                   role="alert"

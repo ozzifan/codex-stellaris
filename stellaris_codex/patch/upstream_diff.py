@@ -308,7 +308,10 @@ def compute_upstream_diff(
 
     try:
         if entry.tier == "object":
-            obj = hash_result.objects[0]
+            obj = next(
+                (o for o in hash_result.objects if (o.normalized_hash or "") == entry.source_hash),
+                hash_result.objects[0],
+            )
             current_raw = read_layer_lines(layer, fe.relpath, obj.start_line, obj.end_line)
         else:
             current_raw = read_layer_bytes(layer, fe.relpath).decode("utf-8-sig", errors="replace")
@@ -366,6 +369,20 @@ def compute_upstream_diff(
         )
     )
     unified, truncated = _clip_diff("\n".join(diff_lines), diff_max_bytes)
+    if not hash_result.changed:
+        return _make_result(
+            entry,
+            available=True,
+            reason=None,
+            message="Only comments changed." if norm_old != norm_new else "Upstream is unchanged.",
+            is_binary=False,
+            changed=False,
+            current_is_frozen=current_is_frozen,
+            new_hash=hash_result.new_hash,
+            unified_diff=unified,
+            diff_truncated=truncated,
+        )
+
     return _make_result(
         entry,
         available=True,
@@ -520,7 +537,8 @@ def _suggest_for_entry(
                 path_matches.append(_cand(layer, "path_match", cur_hash, is_bin))
 
         has_tiebreaker = bool(candidates or link_matches or name_matches)
-        if not has_tiebreaker and len(path_matches) > 1:
+        unmatched_named_mod = bool(source_mod_cf) and not has_tiebreaker
+        if (not has_tiebreaker and len(path_matches) > 1) or unmatched_named_mod:
             path_matches = [
                 SourceSuggestionCandidate(
                     registry_id=c.registry_id,
@@ -544,7 +562,8 @@ def _suggest_for_entry(
             entry, vanilla_layer, norm_rel, file_info_cache
         )
         if exists:
-            candidates.append(_cand(vanilla_layer, "vanilla", cur_hash, is_bin))
+            vanilla_conf: SuggestionConfidence = "ambiguous" if source_mod_cf else "vanilla"
+            candidates.append(_cand(vanilla_layer, vanilla_conf, cur_hash, is_bin))
 
     candidates.sort(key=lambda c: _CONFIDENCE_RANK.get(c.confidence, 99))
     best_confidence: SuggestionConfidence = candidates[0].confidence if candidates else "none"

@@ -393,12 +393,20 @@ def create_external_patch(
                 existing = state.external_patch_store.get_patch(track_id)
             except FileNotFoundError:
                 existing = None
-            if existing is not None and existing.registry_id != reg_id:
+            if existing is not None:
+                if existing.registry_id != reg_id:
+                    raise HTTPException(
+                        status_code=409,
+                        detail=(
+                            f"track_id '{track_id}' is already bound to '{existing.registry_id}', "
+                            f"cannot rebind to '{reg_id}'."
+                        ),
+                    )
                 raise HTTPException(
                     status_code=409,
                     detail=(
-                        f"track_id '{track_id}' is already bound to '{existing.registry_id}', "
-                        f"cannot rebind to '{reg_id}'."
+                        f"External mod '{reg_id}' is already tracked under '{track_id}'. "
+                        f"Use POST /api/external-patches/{track_id}/pin to add or re-pin entries."
                     ),
                 )
             saved = state.external_patch_store.upsert_patch(

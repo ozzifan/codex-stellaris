@@ -550,6 +550,14 @@ class ExternalPatchStore:
         self._require_writable()
         if not self.registry_path.exists():
             raise FileNotFoundError(f"No sidecar file to quarantine at {self.registry_path}")
+        try:
+            self._load_registry()
+        except ExternalTrackingStoreError:
+            pass
+        else:
+            raise ValueError(
+                f"Sidecar file '{self.registry_path}' is valid; refusing to quarantine a healthy store."
+            )
         target = self.data_root / f"{TRACKED_PATCHES_FILE}.corrupt-{_corrupt_stamp()}"
         rename_with_retry(self.registry_path, target)
         return target

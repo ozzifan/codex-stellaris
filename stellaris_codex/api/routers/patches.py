@@ -353,6 +353,11 @@ def create_patch_entry(
             resolved = _resolve_entry_relpath(entry, valid)
             reject_blocked_object_rule(rule, category, resolved_relpath=resolved)
         with state._lock:
+            if state.workspace.has_entry(valid, entry.entry_id):
+                raise HTTPException(
+                    status_code=409,
+                    detail="This object is already in the patch; edit or delete that entry first.",
+                )
             saved = state.workspace.upsert_entry(valid, entry)
             patch_detail = state.workspace.get_patch(valid)
             return {"entry": asdict(saved), "patch": patch_detail}
@@ -584,6 +589,7 @@ def create_patch_entry_from_mod(
             entry,
             blob_bytes=raw_bytes if content_kind == "binary" else None,
             upstream_text=upstream_text,
+            clear_source_pin=not is_active_layer,
         )
         patch_detail = state.workspace.get_patch(valid)
         return {"entry": asdict(saved), "patch": patch_detail, "replaced": match is not None}
