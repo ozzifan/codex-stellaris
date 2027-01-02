@@ -136,8 +136,9 @@ class CodexState:
         self.workspace = PatchWorkspace(self.data_root / "codex_patches")
         self.external_patch_store = ExternalPatchStore(self.data_root, read_only=self.read_only)
         self.steam_client = SteamWorkshopClient(self.cache_dir / "steam_meta.json")
-        self._version_signal_cache: dict[tuple[Any, ...], VersionSignal] = {}
-        self._version_signal_steam_ref: dict[str, dict[str, Any]] | None = None
+        self._version_signal_memo: tuple[
+            dict[str, dict[str, Any]] | None, dict[tuple[Any, ...], VersionSignal]
+        ] = (None, {})
         self._lock = threading.RLock()
         self._progress_lock = threading.Lock()
 
@@ -1107,18 +1108,19 @@ class CodexState:
         steam_items: dict[str, dict[str, Any]],
         game_version: GameVersionInfo | None,
     ) -> VersionSignal:
-        if steam_items is not self._version_signal_steam_ref:
-            self._version_signal_cache = {}
-            self._version_signal_steam_ref = steam_items
+        steam_ref, cache = self._version_signal_memo
+        if steam_items is not steam_ref:
+            cache = {}
+            self._version_signal_memo = (steam_items, cache)
         compat_version = game_version.mods_compatibility_version if game_version else None
         codename = extract_game_codename(game_version)
         key = (desc.registry_id, compat_version, codename, desc.supported_version, desc.name)
-        cached = self._version_signal_cache.get(key)
+        cached = cache.get(key)
         if cached is not None:
             return cached
         steam_entry = steam_items.get(desc.remote_file_id) if desc.remote_file_id else None
         sig = analyze_version_signals(desc, game_version, steam_entry)
-        self._version_signal_cache[key] = sig
+        cache[key] = sig
         return sig
 
     def _serialize_mod(
