@@ -91,7 +91,7 @@ Single sensible approach: reuse `analyze_version_signals()` from `stellaris_code
    - `confirmed_snippet: str`
    - `steam_updated_at: int | None`
    - **Codename guard:** `extract_game_codename()` in `validate/rules.py` must ignore the synthetic `"target"` prefix produced by `effective_game_version()` (`"Target v4.5"`), so descriptions containing the word `"target"` do not trigger false version mentions.
-   - **Memoization on `CodexState`:** Cache `VersionSignal` results on `CodexState` keyed by `(registry_id, steam_cache_stamp, compat_version, codename, desc.supported_version, desc.name)` (using `SteamWorkshopClient`'s cache file `(st_mtime_ns, st_size)` stamp) so `/api/mods` refreshes after playset toggles do not re-run regex passes over every Steam description.
+   - **Memoization on `CodexState`:** Cache `VersionSignal` results on `CodexState` lock-free, clearing the dict whenever the `steam_items` dict object returned by `SteamWorkshopClient.cached_items()` changes identity (using a strong reference to the last `steam_items` object), and keying entries by `(desc.registry_id, compat_version, codename, desc.supported_version, desc.name)` so `/api/mods` refreshes after playset toggles do not re-run regex passes over every Steam description and never serve stale signals across concurrent Steam cache writes.
 2. **`baseline.py` (`audit_baseline`)**:
    - Keep `workshop_delisted` at **`info`** severity (do not bump to `warning`). Update its title/detail text to clarify that `result=9` means the Workshop item may be removed, hidden, or unlisted (keeping `code="workshop_delisted"` for triage compatibility).
    - Add `author_warning` finding when `sig.author_warning` is `True`:
