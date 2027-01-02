@@ -21,6 +21,9 @@ All notable changes to **Codex: Stellaris** will be documented in this file.
 - Updated `workshop_delisted` Baseline Health wording (`validate/baseline.py`) to `"Unavailable on Workshop"` (clarifying `result=9` may mean removed, hidden, or unlisted).
 - **Load Order & Mod Inspector Q7 warning refinements (`web/src/views/LoadOrderView.tsx`, `web/src/components/ModInspectorDrawer.tsx`):** Distinguished prominent **Major Outdated** (`major_older`) from quiet `minor_older` version badges (excluding `minor_older` from the **Outdated** quick filter), added amber **Unavailable on Workshop** badges, quiet **Author notice** pills/callouts with Steam snippets, plain Steam update dates (replacing the Inspector's `Updated` row without `"abandoned"` wording), and neutral `"Mentions <match>"` notes in **Mod Inspector** without green confirmation badges.
 
+### Fixed
+- **Steam load-order suggestions (`playsets/steam_suggestions.py`):** Lists under a "Load order" heading that says "bottom to top", "reverse" or "changelog" are no longer read as a top-to-bottom load order, so they can't produce backwards suggestions. Tips that call the mod "this fix", "this hotfix" or "this submod", or say "immediately/directly/right after", are now recognised, and quoted list numbers keep the author's numbering.
+
 ## [0.1.0-beta.11] - 2027-01-02
 
 Eleventh public pre-release, for testing. Python package version `0.1.0b11`.
