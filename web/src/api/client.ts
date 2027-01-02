@@ -70,6 +70,7 @@ import type {
   RestorePlaysetSnapshotResponse,
   ResumeCampaignResponse,
   RevertPatchResponse,
+  SaveContentUsageResponse,
   ScriptDocReportDto,
   ScriptImpactReportDto,
   SendCatalogToPatchRequest,
@@ -1081,6 +1082,21 @@ export const api = {
         save_filename: saveFilename,
       }),
     });
+  },
+
+  getSaveContentUsage(params?: {
+    campaign_dir?: string;
+    save_filename?: string;
+    registry_id?: string;
+  }): Promise<SaveContentUsageResponse> {
+    const qs = new URLSearchParams();
+    if (params?.campaign_dir) qs.set("campaign_dir", params.campaign_dir);
+    if (params?.save_filename) qs.set("save_filename", params.save_filename);
+    if (params?.registry_id) qs.set("registry_id", params.registry_id);
+    const query = qs.toString();
+    return requestJson<SaveContentUsageResponse>(
+      `/api/saves/content-usage${query ? `?${query}` : ""}`,
+    );
   },
 
   getFrozenMods(): Promise<FrozenModsListResponse> {
