@@ -4,6 +4,10 @@ All notable changes to **Codex: Stellaris** will be documented in this file.
 
 ## [Unreleased]
 
+## [0.1.0-beta.11] - 2027-01-02
+
+Eleventh public pre-release, for testing. Python package version `0.1.0b11`.
+
 ### Added
 - **Game Update Report & Migration Knowledge Scanner (`validate/vanilla_diff.py`, `validate/migration_rules.py`, `stellaris_codex/knowledge/4.6.json`, `api/routers/validate.py`, `web/src/components/validate/GameUpdatePanel.tsx`):**
   - Added the **Game Update** sub-tab under **Validate**, showing strictly factual signals without `"Probably fine"`, `"Safe"`, `"Compatible"`, or `"Up to date"` labels.

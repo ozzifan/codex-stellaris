@@ -164,3 +164,20 @@ characters, and the release check refuses them.
 [*]Many smaller fixes.
 [/list]
 ```
+
+## [0.1.0-beta.11]
+
+```text
+[b]0.1.0-beta.11[/b]
+[list]
+[*][b]Finalize a playset before a long campaign.[/b] Codex keeps its own copy of every enabled Workshop mod and deployed Codex patch, and locks the load order, so a Workshop update can't change your game halfway through. You can unlock it again at any time.
+[*]Pick between the live version and a saved copy for each mod, and manage the copies on the new [b]Frozen Mods[/b] tab in the Backups window. Codex warns you when Stellaris has updated since you finalized.
+[*]New [b]Game Update[/b] tab in Validate: compare two Stellaris versions and see which of your mods touch game files that changed, or use script that changed in the 4.x updates.
+[*][b]Fork Locally...[/b] makes your own editable copy of a Workshop mod, puts it in the same place in your load order, and tells you when the original is updated.
+[*]Patch Builder can now add a whole file from any mod, including images and other non-text files.
+[*]The Launch menu now starts the game directly by default. [b]Launch via Steam[/b] is now called [b]Update Launcher[/b].
+[*]Fixed: resuming a campaign now loads straight into your save instead of stopping at the main menu.
+[*]Fixed: updating Codex from the power menu no longer hangs when the download stalls, and gives clearer advice when an update can't finish.
+[*]Many smaller fixes.
+[/list]
+```
