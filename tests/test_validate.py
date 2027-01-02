@@ -948,6 +948,8 @@ def test_candidate_metadata_separation_and_risk_tiers(tmp_path: Path):
     assert caution.confirmed_for_game is True
     assert caution.author_warning is True
     assert caution.steam_delisted is True
+    assert "No Workshop details (may be unlisted, hidden or removed)" in caution.reasons
+    assert not any("Delisted" in r for r in caution.reasons)
     assert caution.is_outdated is True
     assert caution.in_playset is True
 
@@ -3207,8 +3209,9 @@ def test_baseline_workshop_unavailable_and_author_warning_info(tmp_path: Path):
     delisted = [f for f in report.findings if f.code == "workshop_delisted"]
     assert len(delisted) == 1
     assert delisted[0].severity == "info"
-    assert "Unavailable on Workshop" in delisted[0].title
-    assert "removed, hidden, or unlisted" in delisted[0].detail
+    assert "No Workshop details" in delisted[0].title
+    assert "Steam's public API returns no details" in delisted[0].detail
+    assert "unlisted, hidden or removed" in delisted[0].detail
 
     author_warnings = {f.registry_ids: f for f in report.findings if f.code == "author_warning"}
     assert set(author_warnings) == {(mod_b_id,), (mod_c_id,)}

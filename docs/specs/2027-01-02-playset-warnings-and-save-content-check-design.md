@@ -19,7 +19,7 @@ Both Simple-mode and Advanced-mode users need clearer, strictly factual signals 
 - **Q7:**
   - Surface `version_detail` (`major_older` vs `minor_older`), `steam_delisted`, `author_warning` + `warning_snippet`, `confirmed_for_game` + `confirmed_snippet`, and `steam_updated_at` on active playset mod rows (`LoadOrderView`) and in `ModInspectorDrawer`.
   - Distinguish major version gaps (prominent warning) from minor version gaps (quiet/muted pill) in Load Order.
-  - Make Workshop `result=9` prominent in Load Order and `ModInspectorDrawer` as an **amber** **"Unavailable on Workshop"** badge with tooltip *"Steam Workshop returned result=9 — item may be removed, hidden, or unlisted."* Keep Baseline Health `workshop_delisted` at **`info`** severity (avoiding noisy warnings for live unlisted sub-mods).
+  - Surface Workshop `result=9` in Load Order and `ModInspectorDrawer` as a neutral **"No Workshop details"** badge with tooltip *"Steam's public API returns no details for this mod. It may be unlisted, hidden or removed, so Codex can't check it for updates."* Keep Baseline Health `workshop_delisted` at **`info`** severity without telling the user to replace or remove the mod.
   - Show the last Workshop update as a plain date (no "abandoned" label).
   - Add an `author_warning` Baseline Health finding at **`info`** severity showing the matched snippet.
   - Never present `confirmed_for_game` as a confirmation badge; at most show neutral `"Mentions <ver>"` (or `"Mentions <codename>"`) with the matched snippet.
@@ -93,7 +93,7 @@ Single sensible approach: reuse `analyze_version_signals()` from `stellaris_code
    - **Codename guard:** `extract_game_codename()` in `validate/rules.py` must ignore the synthetic `"target"` prefix produced by `effective_game_version()` (`"Target v4.5"`), so descriptions containing the word `"target"` do not trigger false version mentions.
    - **Memoization on `CodexState`:** Cache `VersionSignal` results on `CodexState` lock-free, clearing the dict whenever the `steam_items` dict object returned by `SteamWorkshopClient.cached_items()` changes identity (using a strong reference to the last `steam_items` object), and keying entries by `(desc.registry_id, compat_version, codename, desc.supported_version, desc.name)` so `/api/mods` refreshes after playset toggles do not re-run regex passes over every Steam description and never serve stale signals across concurrent Steam cache writes.
 2. **`baseline.py` (`audit_baseline`)**:
-   - Keep `workshop_delisted` at **`info`** severity (do not bump to `warning`). Update its title/detail text to clarify that `result=9` means the Workshop item may be removed, hidden, or unlisted (keeping `code="workshop_delisted"` for triage compatibility).
+   - Keep `workshop_delisted` at **`info`** severity (do not bump to `warning`). Update its title/detail text to neutral `"No Workshop details"` clarifying that Steam's public API returns no details (it may be unlisted, hidden or removed, so Codex can't check it for updates; keeping `code="workshop_delisted"` for triage compatibility and never telling the user to replace or remove the mod).
    - Add `author_warning` finding when `sig.author_warning` is `True`:
      - `code="author_warning"`, `severity="info"`, `category="versions"`
      - `title=f"Author notice in title/description: {desc.name}"`
@@ -111,14 +111,14 @@ Single sensible approach: reuse `analyze_version_signals()` from `stellaris_code
      - `newer`: sky pill `Newer Version ({ver})`.
      - `invalid`: rose pill `Invalid Version ({ver})`.
      - `unknown`: muted slate pill `{ver}`.
-   - **Unavailable on Workshop badge:** When `mod.steam_delisted` is `true`, render a prominent **amber** badge labeled **`Unavailable on Workshop`** with tooltip `"Steam Workshop returned result=9 — item may be removed, hidden, or unlisted."`
+   - **No Workshop details badge:** When `mod.steam_delisted` is `true`, render a neutral slate badge labeled **`No Workshop details`** with tooltip `"Steam's public API returns no details for this mod. It may be unlisted, hidden or removed, so Codex can't check it for updates."`
    - **Last Workshop update date:** When `mod.steam_updated_at` (or `mod.steam?.time_updated`) is present, render a quiet muted date label (e.g. `Updated Mar 14, 2023` with full timestamp tooltip) — **never** use the word `"abandoned"`.
    - **Author notice:** When `mod.author_warning` is `true`, render a quiet slate/sky info pill (`Author notice`) whose tooltip shows `mod.warning_snippet`.
    - **Game version mention:** Do **not** render a green "Confirmed" badge. At most show neutral `"Mentions <confirmed_match>"` (or `"Mentions current version"` if `confirmed_match` is empty) with `mod.confirmed_snippet` in tooltip / `ModInspectorDrawer`.
    - **Outdated quick filter:** Update the existing `"Outdated"` quick filter in `LoadOrderView.tsx` to match `mod.version_detail === "major_older" || (mod.version_detail == null && mod.version_status === "older") || mod.is_outdated`, so quiet `minor_older` rows do not show up under `"Outdated"` with no visible warning pill.
 2. **`ModInspectorDrawer.tsx`**:
    - Accept `enabledModIds?: ReadonlySet<string>` (passed from `App.tsx`) so the drawer can accurately determine whether to show `"Check against save"` for enabled non-patch mods.
-   - Show the same `version_detail` badge, prominent amber `Unavailable on Workshop` badge + tooltip, `Author notice` info note with `warning_snippet`, and neutral `"Mentions <confirmed_match>"` note with `confirmed_snippet` when present.
+   - Show the same `version_detail` badge, neutral `No Workshop details` badge + tooltip, `Author notice` info note with `warning_snippet`, and neutral `"Mentions <confirmed_match>"` note with `confirmed_snippet` when present.
    - Replace the existing `<dt>Updated</dt>` row in the Steam Workshop Info section with the plain formatted update date (do not add a duplicate date row).
 3. **`BaselineAuditPanel.tsx`**:
    - Render `author_warning` cleanly at `info` severity with its snippet detail, and keep `workshop_delisted` at `info` severity.
@@ -284,7 +284,7 @@ A pure, server-free module alongside `saves.py`:
   - **Q8 — Lock discipline:** Assert from a second thread (`threading.Thread` calling `state._lock.acquire(blocking=False)`) that `state._lock` is not held during `extract_save_tokens()` (since `state._lock` is a re-entrant `RLock`).
   - **Q8 — Real-save smoke check:** During live smoke check on a copied user folder, record per-category which listed categories actually occur as values vs. only as quoted keys in a real 4.x save.
 - **Frontend tests (Vitest):**
-  - **Q7:** `LoadOrderView` separates `major_older` (prominent) from `minor_older` (quiet), updates `"Outdated"` quick filter to exclude quiet `minor_older` rows, renders amber `Unavailable on Workshop` with the removed/hidden/unlisted tooltip, renders plain update date without `"abandoned"`, never renders `confirmed_for_game` as a confirmation badge; `ModInspectorDrawer` replaces the existing `Updated` row and shows `author_warning` snippet and neutral `"Mentions <confirmed_match>"` text; `BaselineAuditPanel` does not show a Disable button for `author_warning`.
+  - **Q7:** `LoadOrderView` separates `major_older` (prominent) from `minor_older` (quiet), updates `"Outdated"` quick filter to exclude quiet `minor_older` rows, renders neutral `No Workshop details` with the unlisted/hidden/removed tooltip, renders plain update date without `"abandoned"`, never renders `confirmed_for_game` as a confirmation badge; `ModInspectorDrawer` replaces the existing `Updated` row and shows `author_warning` snippet and neutral `"Mentions <confirmed_match>"` text; `BaselineAuditPanel` does not show a Disable button for `author_warning`.
   - **Q8:** `SaveContentCheckModal` shows a loading state while scanning, filters by mod name or ID, hides mods only when all three match counts are zero while keeping shared-only and ship-design-only mods visible (with `"Show mods with 0 matches"` toggle), renders matched IDs visibly, separates `"Also defined by other mods"` from the primary count, collapses `"Ship designs"` by default, renders patch attribution notes, keeps the save dropdown usable on scan error, and shows the `"not checked"` caveat even on zero matches; toggling a mod in `LoadOrderView` does **not** trigger a save scan.
 - **Docs & static bundle:** Update `CHANGELOG.md` (`## [Unreleased]`), `ARCHITECTURE.md`, and `README.md`, and commit the rebuilt `stellaris_codex/static/` bundle.
 

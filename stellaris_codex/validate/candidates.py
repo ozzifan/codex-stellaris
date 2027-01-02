@@ -314,7 +314,7 @@ def score_candidates_from_manifests(
         if vs.author_warning:
             reasons.append("Author deprecation/obsolete warning")
         if vs.steam_delisted:
-            reasons.append("Delisted or unavailable on Steam Workshop")
+            reasons.append("No Workshop details (may be unlisted, hidden or removed)")
         if disabled_deps:
             reasons.append(f"{len(disabled_deps)} disabled dependency hint(s)")
         if desc.parse_warnings:

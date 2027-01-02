@@ -986,8 +986,8 @@ def audit_baseline(
                 code="workshop_delisted",
                 severity="info",
                 category="launcher",
-                title=f"Unavailable on Workshop: {desc.name}",
-                detail=f"Steam Workshop returned result=9 for {desc.name} (Workshop ID {desc.remote_file_id}); this item may be removed, hidden, or unlisted.",
+                title=f"No Workshop details: {desc.name}",
+                detail=f"Steam's public API returns no details for {desc.name} (Workshop ID {desc.remote_file_id}). It may be unlisted, hidden or removed, so Codex can't check it for updates.",
                 registry_ids=(reg_id,),
                 evidence_hash=make_evidence_hash(
                     "workshop_delisted",

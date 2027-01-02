@@ -2617,6 +2617,24 @@ describe("Views smoke tests", () => {
       expect(onInspectMod).toHaveBeenCalledTimes(3);
     });
 
+    it("labels steam_delisted candidates with a neutral No Workshop details badge, not Delisted", async () => {
+      vi.mocked(api.fetchValidateCandidates).mockResolvedValue(
+        makeReport([makeCandidate({ steam_delisted: true })]),
+      );
+
+      renderTriage();
+      await screen.findByRole("button", { name: "Disabled Mod A" });
+
+      const badge = screen.getByText("No Workshop details");
+      expect(badge).toHaveAttribute(
+        "title",
+        "Steam's public API returns no details for this mod. It may be unlisted, hidden or removed, so Codex can't check it for updates.",
+      );
+      expect(badge.className).toMatch(/slate/);
+      expect(badge.className).not.toMatch(/rose/);
+      expect(screen.queryByText("Delisted")).not.toBeInTheDocument();
+    });
+
     it("per-card Enable calls onEnableMods([id]) without inspecting and disables with tooltips when missing on disk or without activePlayset", async () => {
       const onInspectMod = vi.fn();
       const onEnableMods = vi.fn().mockResolvedValue(true);
