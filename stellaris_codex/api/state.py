@@ -56,6 +56,7 @@ from stellaris_codex.playsets.paradox_sync import (
     import_from_dlc_load,
     import_from_sqlite,
 )
+from stellaris_codex.playsets.save_content import SaveTokenCache, collect_dlc_vanilla_ids
 from stellaris_codex.playsets.saves import CampaignRecordStore
 from stellaris_codex.playsets.steam_api import SteamWorkshopClient
 from stellaris_codex.playsets.store import PlaysetStore, _atomic_write_json, _slugify_name
@@ -67,6 +68,11 @@ from stellaris_codex.playsets.triage import (
 from stellaris_codex.validate.baseline import ErrorLogCache
 from stellaris_codex.validate.candidates import CandidatesReport
 from stellaris_codex.validate.error_log import ErrorBaselineStore
+from stellaris_codex.validate.rules import (
+    VersionSignal,
+    analyze_version_signals,
+    extract_game_codename,
+)
 from stellaris_codex.validate.script_check import ScriptDocReport
 from stellaris_codex.validate.script_impact import ScriptImpactReport
 from stellaris_codex.vanilla_snapshots import VanillaSnapshotStore
@@ -131,6 +137,9 @@ class CodexState:
         self.workspace = PatchWorkspace(self.data_root / "codex_patches")
         self.external_patch_store = ExternalPatchStore(self.data_root, read_only=self.read_only)
         self.steam_client = SteamWorkshopClient(self.cache_dir / "steam_meta.json")
+        self._version_signal_memo: tuple[
+            dict[str, dict[str, Any]] | None, dict[tuple[Any, ...], VersionSignal]
+        ] = (None, {})
         self._lock = threading.RLock()
         self._progress_lock = threading.Lock()
 
@@ -183,6 +192,8 @@ class CodexState:
         # Steam items, descriptors and mod records that the suggestion bundles were computed from.
         self.suggestions_cache: tuple[Any, Any, Any, dict[str, Any]] | None = None
         self._auto_disable_event: tuple[int, str | None, list[dict[str, Any]]] = (0, None, [])
+        self.save_token_cache = SaveTokenCache(max_entries=4)
+        self._dlc_vanilla_ids_cache: tuple[Path | None, dict[str, frozenset[str]], list[str]] | None = None
 
         self._maybe_sync_workshop_descriptors()
         self.manifest_warnings = list(self.workshop_sync_warnings)
@@ -578,6 +589,17 @@ class CodexState:
         self.loca_store = None
         self.tech_graph = None
         self._catalog_epoch += 1
+
+    def get_dlc_vanilla_ids_for(
+        self, game_dir: Path | None
+    ) -> tuple[dict[str, frozenset[str]], list[str]]:
+        """Return cached per-category DLC object IDs for ``game_dir`` without acquiring ``_lock``."""
+        cached = self._dlc_vanilla_ids_cache
+        if cached is not None and cached[0] == game_dir:
+            return cached[1], list(cached[2])
+        dlc_ids, warnings = collect_dlc_vanilla_ids(game_dir)
+        self._dlc_vanilla_ids_cache = (game_dir, dlc_ids, list(warnings))
+        return dlc_ids, list(warnings)
 
     def get_loca_store(self) -> LocaStore:
         with self._lock:
@@ -1094,6 +1116,27 @@ class CodexState:
                     losses[lose_reg] = losses.get(lose_reg, 0) + 1
         return wins, losses
 
+    def _version_signal_for(
+        self,
+        desc: ModDescriptor,
+        steam_items: dict[str, dict[str, Any]],
+        game_version: GameVersionInfo | None,
+    ) -> VersionSignal:
+        steam_ref, cache = self._version_signal_memo
+        if steam_items is not steam_ref:
+            cache = {}
+            self._version_signal_memo = (steam_items, cache)
+        compat_version = game_version.mods_compatibility_version if game_version else None
+        codename = extract_game_codename(game_version)
+        key = (desc.registry_id, compat_version, codename, desc.supported_version, desc.name)
+        cached = cache.get(key)
+        if cached is not None:
+            return cached
+        steam_entry = steam_items.get(desc.remote_file_id) if desc.remote_file_id else None
+        sig = analyze_version_signals(desc, game_version, steam_entry)
+        cache[key] = sig
+        return sig
+
     def _serialize_mod(
         self,
         desc: ModDescriptor,
@@ -1102,6 +1145,7 @@ class CodexState:
         loss_count: int,
         include_description: bool = False,
     ) -> dict[str, Any]:
+        sig = self._version_signal_for(desc, steam_items, self.effective_game_version())
         return build_mod_summary_payload(
             desc,
             user_dir=self.paths.user_dir,
@@ -1111,4 +1155,5 @@ class CodexState:
             win_count=win_count,
             loss_count=loss_count,
             include_description=include_description,
+            version_signal=sig,
         )

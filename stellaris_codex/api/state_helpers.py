@@ -8,6 +8,7 @@ from typing import Any
 
 from stellaris_codex.formats.vdf import parse_vdf
 from stellaris_codex.model.types import ModDescriptor
+from stellaris_codex.validate.rules import VersionSignal, classify_version_detail
 
 _TARGET_VERSION_RE = re.compile(r"^(\d+)\.(\d+)(?:\.(\d+))?$")
 _COMMON_TARGET_VERSIONS = ("4.6", "4.5", "4.4", "4.3", "4.2", "4.1", "4.0", "3.14")
@@ -81,6 +82,7 @@ def build_mod_summary_payload(
     win_count: int,
     loss_count: int,
     include_description: bool = False,
+    version_signal: VersionSignal | None = None,
 ) -> dict[str, Any]:
     """Serialize a `ModDescriptor` and its Steam/conflict metadata for API responses."""
     wid = desc.remote_file_id
@@ -118,11 +120,25 @@ def build_mod_summary_payload(
         if include_description:
             steam_payload["description"] = steam_entry.get("description", "")
 
+    sig = (
+        version_signal
+        if version_signal is not None
+        else VersionSignal(version_detail=classify_version_detail(desc.supported_version, None))
+    )
+
     return {
         "registry_id": desc.registry_id,
         "name": desc.name,
         "supported_version": desc.supported_version,
         "version_status": desc.version_status,
+        "version_detail": sig.version_detail,
+        "steam_delisted": sig.steam_delisted,
+        "author_warning": sig.author_warning,
+        "warning_snippet": sig.warning_snippet,
+        "confirmed_for_game": sig.confirmed_for_game,
+        "confirmed_match": sig.confirmed_match,
+        "confirmed_snippet": sig.confirmed_snippet,
+        "steam_updated_at": sig.steam_updated_at,
         "remote_file_id": desc.remote_file_id,
         "tags": desc.tags,
         "picture": desc.picture,

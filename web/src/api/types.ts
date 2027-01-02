@@ -194,6 +194,14 @@ export interface ModSummary {
   name: string;
   supported_version: string;
   version_status: VersionStatus;
+  version_detail?: VersionDetail;
+  steam_delisted?: boolean;
+  author_warning?: boolean;
+  warning_snippet?: string;
+  confirmed_for_game?: boolean;
+  confirmed_match?: string;
+  confirmed_snippet?: string;
+  steam_updated_at?: number | null;
   remote_file_id: string | null;
   tags: string[];
   picture: string | null;
@@ -1945,4 +1953,51 @@ export interface PinExternalPatchRequest {
 
 export interface ResetExternalPatchesResponse {
   quarantined_path: string;
+}
+
+export interface SaveContentMatchItem {
+  id: string;
+  also_defined_by: string[];
+  also_in_patches: string[];
+}
+
+export interface SaveContentCategoryGroup {
+  category: string;
+  label: string;
+  matches: SaveContentMatchItem[];
+}
+
+export interface SaveContentModResult {
+  registry_id: string;
+  name: string;
+  primary_match_count: number;
+  shared_match_count: number;
+  ship_design_match_count: number;
+  primary_categories: SaveContentCategoryGroup[];
+  shared_categories: SaveContentCategoryGroup[];
+  ship_design_categories: SaveContentCategoryGroup[];
+  checked_id_count: number;
+  unchecked_id_count: number;
+}
+
+export interface SaveContentAvailableSave {
+  campaign_dir: string;
+  save_filename: string;
+  empire_name: string;
+  in_game_date: string;
+  game_version: string;
+  mtime_epoch: number;
+  linked_to_playset: boolean;
+}
+
+export interface SaveContentUsageResponse {
+  available_saves: SaveContentAvailableSave[];
+  selected_save: SaveContentAvailableSave | null;
+  selection_reason: "linked_campaign" | "most_recent" | "explicit" | "none";
+  cache_hit: boolean;
+  token_count: number;
+  scan_ms: number;
+  caveat: string;
+  mods: SaveContentModResult[];
+  warnings: string[];
 }

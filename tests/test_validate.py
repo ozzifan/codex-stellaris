@@ -3091,6 +3091,138 @@ def test_whatif_participant_count_excludes_truncated():
     assert _serialize_conflict_summary(c)["participant_count"] == 1
 
 
+def test_extract_game_codename_ignores_synthetic_target_prefix():
+    gv = GameVersionInfo(
+        version="Target v4.5",
+        raw_version="4.5",
+        mods_compatibility_version="4.5",
+    )
+    assert extract_game_codename(gv) is None
 
+    desc = ModDescriptor(registry_id="mod/target.mod", name="Target Test", supported_version="v4.4.*")
+    sig = analyze_version_signals(desc, gv, {"description": "Target audience: everyone"})
+    assert sig.confirmed_for_game is False
+    assert sig.confirmed_match == ""
+
+
+def test_analyze_version_signals_sets_confirmed_match_for_version_and_codename():
+    desc = ModDescriptor(registry_id="mod/compat.mod", name="Compat Test", supported_version="v4.5.*")
+
+    gv_ver = GameVersionInfo(
+        version="Stellaris v4.6.0",
+        raw_version="4.6.0",
+        mods_compatibility_version="4.6",
+    )
+    sig_ver = analyze_version_signals(desc, gv_ver, {"description": "Known issue: broken in 4.6 right now."})
+    assert sig_ver.confirmed_for_game is True
+    assert sig_ver.confirmed_match == "4.6"
+    assert "broken in 4.6" in sig_ver.confirmed_snippet
+
+    gv_code = GameVersionInfo(
+        version="Stellaris v4.6.0 (Cygnus)",
+        raw_version="4.6.0",
+        mods_compatibility_version="4.6",
+    )
+    sig_code = analyze_version_signals(desc, gv_code, {"description": "Fully updated for Cygnus!"})
+    assert sig_code.confirmed_for_game is True
+    assert sig_code.confirmed_match == "Cygnus"
+
+
+def test_baseline_workshop_unavailable_and_author_warning_info(tmp_path: Path):
+    from stellaris_codex.index.resolver import WorldIndex
+    from stellaris_codex.index.vfs import VfsLayerInput
+    from stellaris_codex.model.types import Playset, PlaysetItem
+    from stellaris_codex.validate.baseline import audit_baseline
+
+    mod_a_id = "mod/ugc_1001.mod"
+    mod_b_id = "mod/ugc_1002.mod"
+    mod_c_id = "mod/local_c.mod"
+
+    dir_a = tmp_path / "mod_a"
+    dir_b = tmp_path / "mod_b"
+    dir_c = tmp_path / "mod_c"
+    for d in (dir_a, dir_b, dir_c):
+        d.mkdir(parents=True)
+
+    descriptors = {
+        mod_a_id: ModDescriptor(
+            registry_id=mod_a_id,
+            name="Mod A",
+            path=dir_a,
+            remote_file_id="1001",
+            supported_version="4.5.*",
+        ),
+        mod_b_id: ModDescriptor(
+            registry_id=mod_b_id,
+            name="Legacy Mod",
+            path=dir_b,
+            remote_file_id="1002",
+            supported_version="4.5.*",
+        ),
+        mod_c_id: ModDescriptor(
+            registry_id=mod_c_id,
+            name="[OBSOLETE] Local Only",
+            path=dir_c,
+            remote_file_id=None,
+            supported_version="4.5.*",
+        ),
+    }
+    playset = Playset(
+        slug="main",
+        name="Main",
+        source="manual",
+        updated_at="",
+        items=[
+            PlaysetItem(type="mod", registry_id=mod_a_id, enabled=True),
+            PlaysetItem(type="mod", registry_id=mod_b_id, enabled=True),
+            PlaysetItem(type="mod", registry_id=mod_c_id, enabled=True),
+        ],
+    )
+    wi = WorldIndex(
+        layers=[
+            VfsLayerInput(0, "vanilla", "Vanilla", None, None, (), LayerManifest("vanilla", "dir")),
+            VfsLayerInput(1, mod_a_id, "Mod A", dir_a, None, (), LayerManifest(mod_a_id, "dir")),
+            VfsLayerInput(2, mod_b_id, "Legacy Mod", dir_b, None, (), LayerManifest(mod_b_id, "dir")),
+            VfsLayerInput(3, mod_c_id, "[OBSOLETE] Local Only", dir_c, None, (), LayerManifest(mod_c_id, "dir")),
+        ],
+        active_files={},
+        conflicts=[],
+    )
+    steam_items = {
+        "1001": {"publishedfileid": "1001", "result": 9, "title": "Mod A"},
+        "1002": {"publishedfileid": "1002", "result": 1, "title": "[OBSOLETE] Legacy Mod"},
+    }
+    gv = GameVersionInfo("Cygnus v4.5.4", "4.5.4", "4.5")
+
+    report, _ = audit_baseline(
+        playset=playset,
+        world_index=wi,
+        descriptors=descriptors,
+        steam_items=steam_items,
+        game_version=gv,
+        user_dir=tmp_path,
+        include_error_log=False,
+    )
+
+    delisted = [f for f in report.findings if f.code == "workshop_delisted"]
+    assert len(delisted) == 1
+    assert delisted[0].severity == "info"
+    assert "Unavailable on Workshop" in delisted[0].title
+    assert "removed, hidden, or unlisted" in delisted[0].detail
+
+    author_warnings = {f.registry_ids: f for f in report.findings if f.code == "author_warning"}
+    assert set(author_warnings) == {(mod_b_id,), (mod_c_id,)}
+
+    warn_b = author_warnings[(mod_b_id,)]
+    assert warn_b.severity == "info"
+    assert warn_b.category == "versions"
+    assert warn_b.registry_ids == (mod_b_id,)
+    assert warn_b.suggested_action == ""
+    assert "OBSOLETE" in warn_b.detail
+
+    warn_c = author_warnings[(mod_c_id,)]
+    assert warn_c.severity == "info"
+    assert warn_c.registry_ids == (mod_c_id,)
+    assert "OBSOLETE" in warn_c.detail
 
 

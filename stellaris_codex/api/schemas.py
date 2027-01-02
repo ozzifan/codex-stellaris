@@ -706,5 +706,53 @@ class PinExternalPatchRequest(BaseModel):
     entries: list[ExternalPatchPinEntryRequest]
 
 
+class SaveContentMatchItem(BaseModel):
+    id: str
+    also_defined_by: list[str] = Field(default_factory=list)
+    also_in_patches: list[str] = Field(default_factory=list)
+
+
+class SaveContentCategoryGroup(BaseModel):
+    category: str
+    label: str
+    matches: list[SaveContentMatchItem] = Field(default_factory=list)
+
+
+class SaveContentModResult(BaseModel):
+    registry_id: str
+    name: str
+    primary_match_count: int
+    shared_match_count: int
+    ship_design_match_count: int
+    primary_categories: list[SaveContentCategoryGroup] = Field(default_factory=list)
+    shared_categories: list[SaveContentCategoryGroup] = Field(default_factory=list)
+    ship_design_categories: list[SaveContentCategoryGroup] = Field(default_factory=list)
+    checked_id_count: int
+    unchecked_id_count: int
+
+
+class SaveContentAvailableSave(BaseModel):
+    campaign_dir: str
+    save_filename: str
+    empire_name: str
+    in_game_date: str
+    game_version: str
+    mtime_epoch: float
+    linked_to_playset: bool = False
+
+
+class SaveContentUsageResponse(BaseModel):
+    available_saves: list[SaveContentAvailableSave] = Field(default_factory=list)
+    selected_save: SaveContentAvailableSave | None = None
+    selection_reason: Literal["linked_campaign", "most_recent", "explicit", "none"]
+    cache_hit: bool = False
+    token_count: int = 0
+    scan_ms: int = 0
+    caveat: str
+    mods: list[SaveContentModResult] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+
+
+
 
 

@@ -39,3 +39,8 @@ export function isNonPatchableObjectTarget(
     NON_PATCHABLE_RULES.has((rule ?? "").trim().toUpperCase()) || isTruncationFolder(category)
   );
 }
+
+/** Whether a registry ID belongs to an internal Codex: Stellaris patch mod. */
+export function isCodexPatch(registryId: string): boolean {
+  return registryId.startsWith("mod/codex_patch_") && registryId.endsWith(".mod");
+}
