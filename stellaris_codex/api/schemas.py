@@ -674,5 +674,37 @@ class FinalizePlaysetResponse(BaseModel):
     copied_files: int = 0
 
 
+class PinSourceItemRequest(BaseModel):
+    entry_id: str
+    source_registry_id: str | None = None
+    mark_new_in_patch: bool = False
+
+
+class PinSourcesRequest(BaseModel):
+    pins: list[PinSourceItemRequest]
+
+
+class ExternalPatchPinEntryRequest(BaseModel):
+    entry_id: str
+    tier: Literal["file", "object"] | None = None
+    category: str | None = None
+    key: str | None = None
+    rule: str | None = None
+    source_registry_id: str | None = None
+    source_relpath: str | None = None
+    mark_new_in_patch: bool = False
+
+
+class CreateExternalPatchRequest(BaseModel):
+    registry_id: str
+    name: str | None = None
+    track_id: str | None = None
+    entries: list[ExternalPatchPinEntryRequest]
+
+
+class PinExternalPatchRequest(BaseModel):
+    entries: list[ExternalPatchPinEntryRequest]
+
+
 
 
