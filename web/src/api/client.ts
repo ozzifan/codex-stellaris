@@ -782,6 +782,8 @@ export const api = {
     old_snapshot_id: string;
     new_snapshot_id: string;
     vanilla_relpath: string;
+    old_vanilla_relpath?: string | null;
+    new_vanilla_relpath?: string | null;
     mod_relpath: string;
     mod_registry_id: string;
     object_id?: string | null;
@@ -793,6 +795,12 @@ export const api = {
       mod_relpath: params.mod_relpath,
       mod_registry_id: params.mod_registry_id,
     });
+    if (params.old_vanilla_relpath) {
+      qs.set("old_vanilla_relpath", params.old_vanilla_relpath);
+    }
+    if (params.new_vanilla_relpath) {
+      qs.set("new_vanilla_relpath", params.new_vanilla_relpath);
+    }
     if (params.object_id) {
       qs.set("object_id", params.object_id);
     }

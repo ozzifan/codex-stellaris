@@ -657,3 +657,257 @@ def test_load_overlap_diff_security_and_error_guards(tmp_path: Path) -> None:
             "common/buildings/zz_mod.txt",
             "mod_one",
         )
+
+
+def test_load_overlap_diff_removed_and_added_object_in_surviving_file(
+    tmp_path: Path,
+) -> None:
+    store = VanillaSnapshotStore(tmp_path)
+    old_txt = (
+        "b_sibling = {\n\tcost = 50\n}\n"
+        "b_removed = {\n\tcost = 100\n}\n"
+    )
+    new_txt = (
+        "b_sibling = {\n\tcost = 50\n}\n"
+        "b_added = {\n\tcost = 250\n}\n"
+    )
+    mod_removed_txt = "b_removed = {\n\tcost = 100\n}\n"
+    mod_added_txt = "b_added = {\n\tcost = 300\n}\n"
+
+    _write_snapshot_zip(store, "4.6.1-1000", {"common/buildings/00_cap.txt": old_txt})
+    _write_snapshot_zip(store, "4.6.2-2000", {"common/buildings/00_cap.txt": new_txt})
+
+    vanilla = _make_layer(
+        tmp_path, 0, "vanilla", "Vanilla", {"common/buildings/00_cap.txt": new_txt}
+    )
+    mod = _make_layer(
+        tmp_path,
+        1,
+        "mod_one",
+        "Mod One",
+        {
+            "common/buildings/zz_removed.txt": mod_removed_txt,
+            "common/buildings/zz_added.txt": mod_added_txt,
+        },
+    )
+    world_index = resolve_world_index([vanilla, mod])
+
+    removed_res = load_overlap_diff(
+        store,
+        world_index,
+        "4.6.1-1000",
+        "4.6.2-2000",
+        "common/buildings/00_cap.txt",
+        "common/buildings/zz_removed.txt",
+        "mod_one",
+        object_id="b_removed",
+    )
+    assert removed_res.object_slice_fallback is False
+    assert "-b_removed = {" in removed_res.old_vs_new_diff
+    assert "b_sibling" not in removed_res.old_vs_new_diff
+    assert "b_sibling" not in removed_res.new_vs_mod_diff
+
+    added_res = load_overlap_diff(
+        store,
+        world_index,
+        "4.6.1-1000",
+        "4.6.2-2000",
+        "common/buildings/00_cap.txt",
+        "common/buildings/zz_added.txt",
+        "mod_one",
+        object_id="b_added",
+    )
+    assert added_res.object_slice_fallback is False
+    assert "+b_added = {" in added_res.old_vs_new_diff
+    assert "b_sibling" not in added_res.old_vs_new_diff
+    assert "b_sibling" not in added_res.new_vs_mod_diff
+
+
+def test_moved_and_modified_object_diff_uses_old_and_new_vanilla_paths(
+    tmp_path: Path,
+) -> None:
+    store = VanillaSnapshotStore(tmp_path)
+    old_files = {
+        "common/buildings/00_b.txt": "b_moved = {\n\tcost = 100\n}\n",
+    }
+    new_files = {
+        "common/buildings/01_c.txt": "b_moved = {\n\tcost = 200\n}\n",
+    }
+    _write_snapshot_zip(store, "4.6.1-1000", old_files)
+    _write_snapshot_zip(store, "4.6.2-2000", new_files)
+
+    vanilla = _make_layer(tmp_path, 0, "vanilla", "Vanilla", new_files)
+    mod = _make_layer(
+        tmp_path,
+        1,
+        "mod_one",
+        "Mod One",
+        {"common/buildings/zz_mod.txt": "b_moved = {\n\tcost = 300\n}\n"},
+    )
+    world_index = resolve_world_index([vanilla, mod])
+
+    report = analyze_vanilla_overlap(store, world_index, "4.6.1-1000", "4.6.2-2000")
+    hits = [i for i in report.items if i.object_id == "b_moved"]
+    assert len(hits) == 1
+    item = hits[0]
+    assert item.old_vanilla_relpath == "common/buildings/00_b.txt"
+    assert item.new_vanilla_relpath == "common/buildings/01_c.txt"
+    assert item.vanilla_relpath == "common/buildings/01_c.txt"
+
+    diff = load_overlap_diff(
+        store,
+        world_index,
+        "4.6.1-1000",
+        "4.6.2-2000",
+        item.vanilla_relpath,
+        item.mod_relpath,
+        item.registry_id,
+        object_id=item.object_id,
+        old_vanilla_relpath=item.old_vanilla_relpath,
+        new_vanilla_relpath=item.new_vanilla_relpath,
+    )
+    assert diff.object_slice_fallback is False
+    assert "-\tcost = 100" in diff.old_vs_new_diff
+    assert "+\tcost = 200" in diff.old_vs_new_diff
+    assert "-\tcost = 200" in diff.new_vs_mod_diff
+    assert "+\tcost = 300" in diff.new_vs_mod_diff
+
+
+def test_fios_truncate_dropped_key_is_marked_overridden(tmp_path: Path) -> None:
+    from stellaris_codex.model.types import TruncatedFileRecord
+
+    vanilla = _make_layer(tmp_path, 0, "vanilla", "Vanilla", {})
+    mod_a = _make_layer(
+        tmp_path,
+        1,
+        "mod_a",
+        "Mod A",
+        {
+            "common/buildings/00_a.txt": (
+                "b_trigger = {\n\tcost = 10\n}\n"
+                "b_dropped = {\n\tcost = 20\n}\n"
+            ),
+        },
+    )
+    base_index = resolve_world_index([vanilla, mod_a])
+    trunc_rec = TruncatedFileRecord(
+        category="common/buildings",
+        truncated_layer=1,
+        truncated_mod="Mod A",
+        truncated_registry_id="mod_a",
+        truncated_relpath="common/buildings/00_a.txt",
+        trigger_key="b_trigger",
+        trigger_line=1,
+        earlier_layer=0,
+        earlier_mod="Earlier Mod",
+        earlier_registry_id="earlier",
+        earlier_relpath="common/buildings/00_earlier.txt",
+        dropped_keys=("b_dropped",),
+        lost_keys=(),
+    )
+    from dataclasses import replace
+
+    # Remove b_dropped from winning_objects to ensure truncated_objects alone handles it.
+    winning_without_dropped = {
+        k: v for k, v in base_index.winning_objects.items() if k[1] != "b_dropped"
+    }
+    index = replace(
+        base_index,
+        winning_objects=winning_without_dropped,
+        truncated_files=(trunc_rec,),
+    )
+    lookup = build_winner_lookup(index)
+    fe = mod_a.manifest.files["common/buildings/00_a.txt"]
+    gc, rs = group_category_for_relpath(fe.relpath)
+
+    is_win, reason = classify_hit_winner(
+        index, lookup, mod_a, fe, group_category=gc, rule_spec=rs, object_id="b_dropped"
+    )
+    assert is_win is False
+    assert reason == "truncated by Earlier Mod (b_trigger)"
+
+
+def test_new_vanilla_object_lost_to_same_path_mod_file_emits_file_row(
+    tmp_path: Path,
+) -> None:
+    store = VanillaSnapshotStore(tmp_path)
+    old_files = {
+        "common/buildings/a.txt": "x = {\n\tcost = 100\n}\n",
+    }
+    new_files = {
+        "common/buildings/a.txt": (
+            "x = {\n\tcost = 200\n}\n"
+            "y_new = {\n\tcost = 300\n}\n"
+        ),
+    }
+    _write_snapshot_zip(store, "4.6.1-1000", old_files)
+    _write_snapshot_zip(store, "4.6.2-2000", new_files)
+
+    vanilla = _make_layer(tmp_path, 0, "vanilla", "Vanilla", new_files)
+    mod = _make_layer(
+        tmp_path,
+        1,
+        "mod_one",
+        "Mod One",
+        {"common/buildings/a.txt": "x = {\n\tcost = 150\n}\n"},
+    )
+    world_index = resolve_world_index([vanilla, mod])
+    report = analyze_vanilla_overlap(store, world_index, "4.6.1-1000", "4.6.2-2000")
+
+    obj_rows = [
+        i
+        for i in report.items
+        if i.overlap_scope == "object" and i.object_id == "x"
+    ]
+    file_rows = [
+        i
+        for i in report.items
+        if i.overlap_scope == "file" and i.mod_relpath == "common/buildings/a.txt"
+    ]
+    assert len(obj_rows) == 1
+    assert len(file_rows) == 1
+    assert file_rows[0].vanilla_change == "modified"
+
+
+def test_moved_into_file_vanilla_object_lost_to_same_path_mod_file_emits_file_row(
+    tmp_path: Path,
+) -> None:
+    store = VanillaSnapshotStore(tmp_path)
+    old_files = {
+        "common/buildings/a.txt": "x = {\n\tcost = 100\n}\n",
+        "common/buildings/b.txt": "z = {\n\tcost = 50\n}\n",
+    }
+    new_files = {
+        "common/buildings/a.txt": (
+            "x = {\n\tcost = 200\n}\n"
+            "z = {\n\tcost = 50\n}\n"
+        ),
+        "common/buildings/b.txt": "",
+    }
+    _write_snapshot_zip(store, "4.6.1-1000", old_files)
+    _write_snapshot_zip(store, "4.6.2-2000", new_files)
+
+    vanilla = _make_layer(tmp_path, 0, "vanilla", "Vanilla", new_files)
+    mod = _make_layer(
+        tmp_path,
+        1,
+        "mod_one",
+        "Mod One",
+        {"common/buildings/a.txt": "x = {\n\tcost = 150\n}\n"},
+    )
+    world_index = resolve_world_index([vanilla, mod])
+    report = analyze_vanilla_overlap(store, world_index, "4.6.1-1000", "4.6.2-2000")
+
+    obj_rows = [
+        i
+        for i in report.items
+        if i.overlap_scope == "object" and i.object_id == "x"
+    ]
+    file_rows = [
+        i
+        for i in report.items
+        if i.overlap_scope == "file" and i.mod_relpath == "common/buildings/a.txt"
+    ]
+    assert len(obj_rows) == 1
+    assert len(file_rows) == 1
+    assert file_rows[0].vanilla_change == "modified"

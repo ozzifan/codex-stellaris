@@ -27,6 +27,8 @@ interface ScriptDocPanelProps {
   onClearFocusedMod?: () => void;
   backLabel?: string | null;
   onBack?: () => void;
+  /** Incremented by callers (e.g. Game Update jump) to reveal uncertain findings. */
+  forceShowUncertainToken?: number;
 }
 
 const KIND_LABELS: Record<ScriptDocProblem, { label: string; cls: string }> = {
@@ -136,6 +138,7 @@ export function ScriptDocPanel({
   onClearFocusedMod,
   backLabel = null,
   onBack,
+  forceShowUncertainToken = 0,
 }: ScriptDocPanelProps) {
   const [report, setReport] = useState<ScriptDocReportDto | null>(null);
   const [loading, setLoading] = useState(false);
@@ -146,6 +149,12 @@ export function ScriptDocPanel({
   const [kindFilter, setKindFilter] = useState<ScriptDocProblem | "all">("all");
   const [showUncertain, setShowUncertain] = useState(false);
   const [searchText, setSearchText] = useState("");
+
+  useEffect(() => {
+    if (forceShowUncertainToken > 0) {
+      setShowUncertain(true);
+    }
+  }, [forceShowUncertainToken]);
 
   const loadSeqRef = useRef(0);
   const scanSeqRef = useRef(0);

@@ -349,4 +349,36 @@ describe("ScriptDocPanel", () => {
     await screen.findByText(/checks effect and trigger names only/i);
     expect(api.fetchScriptDocs).toHaveBeenCalledTimes(1);
   });
+
+  it("enables Show Uncertain when forceShowUncertainToken increments", async () => {
+    vi.mocked(api.fetchScriptDocs).mockResolvedValue(
+      makeReport({
+        scanned: true,
+        total_findings: 1,
+        summary: {
+          total: 1,
+          certain: 0,
+          uncertain: 1,
+          unknown: 0,
+          wrong_kind: 0,
+          capitalisation: 1,
+          unsure: 0,
+          elsewhere: 0,
+          bom: 0,
+        },
+        findings: [sampleFindings[1]],
+      }),
+    );
+
+    const { rerender } = render(
+      <ScriptDocPanel activePlaysetSlug="room" forceShowUncertainToken={0} />,
+    );
+    await screen.findByText(/no findings match the current filters/i);
+    expect(screen.queryByText("Add_Resource")).not.toBeInTheDocument();
+
+    rerender(
+      <ScriptDocPanel activePlaysetSlug="room" forceShowUncertainToken={1} />,
+    );
+    await screen.findByText("Add_Resource");
+  });
 });

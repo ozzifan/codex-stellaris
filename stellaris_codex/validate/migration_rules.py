@@ -117,16 +117,52 @@ def strip_comments(text: str) -> str:
     return COMMENT_RE.sub(lambda m: m[0] if m[0][0] == '"' else "", text)
 
 
+def _iter_top_level_blocks(text: str) -> list[tuple[int, int]]:
+    """Return ``(start, end)`` spans for top-level ``{ ... }`` blocks in comment-stripped text."""
+    blocks: list[tuple[int, int]] = []
+    in_quotes = False
+    escaped = False
+    depth = 0
+    block_start: int | None = None
+    prev_end = 0
+
+    for i, ch in enumerate(text):
+        if in_quotes:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_quotes = False
+            continue
+
+        if ch == '"':
+            in_quotes = True
+        elif ch == "{":
+            if depth == 0:
+                line_start = text.rfind("\n", 0, i) + 1
+                block_start = max(line_start, prev_end)
+            depth += 1
+        elif ch == "}" and depth > 0:
+            depth -= 1
+            if depth == 0 and block_start is not None:
+                blocks.append((block_start, i + 1))
+                prev_end = i + 1
+                block_start = None
+
+    return blocks
+
+
 def find_rule_offsets(rule: MigrationRule, stripped_text: str) -> list[int]:
     """Return file-absolute match offsets for ``rule`` in comment-stripped text."""
     if rule.compiled_without is None:
         return [m.start(rule.at_group) for m in rule.compiled_old.finditer(stripped_text)]
 
     offsets: list[int] = []
-    for m_block in BLOCK_RE.finditer(stripped_text):
-        if rule.compiled_without.search(m_block.group(0)) is not None:
+    for start, end in _iter_top_level_blocks(stripped_text):
+        if rule.compiled_without.search(stripped_text, start, end) is not None:
             continue
-        for m in rule.compiled_old.finditer(stripped_text, m_block.start(), m_block.end()):
+        for m in rule.compiled_old.finditer(stripped_text, start, end):
             offsets.append(m.start(rule.at_group))
     return offsets
 

@@ -1646,6 +1646,8 @@ export interface GameUpdateOverlapItem {
   registry_id: string;
   mod_name: string;
   vanilla_relpath: string;
+  old_vanilla_relpath?: string | null;
+  new_vanilla_relpath?: string | null;
   mod_relpath: string;
   display_path: string;
   category: string;

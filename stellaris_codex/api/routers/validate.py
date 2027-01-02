@@ -923,6 +923,8 @@ def validate_game_update_diff(
     mod_relpath: str = Query(...),
     mod_registry_id: str = Query(...),
     object_id: str | None = Query(default=None),
+    old_vanilla_relpath: str | None = Query(default=None),
+    new_vanilla_relpath: str | None = Query(default=None),
     state: CodexState = Depends(get_codex_state),
 ) -> dict[str, Any]:
     with state._lock:
@@ -939,6 +941,8 @@ def validate_game_update_diff(
             mod_relpath,
             mod_registry_id,
             object_id=object_id,
+            old_vanilla_relpath=old_vanilla_relpath,
+            new_vanilla_relpath=new_vanilla_relpath,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

@@ -55,6 +55,8 @@ class ModOverlapItem:
     object_change: Literal["modified", "removed", "added"] | None
     is_winner: bool
     overridden_by: str | None
+    old_vanilla_relpath: str | None = None
+    new_vanilla_relpath: str | None = None
 
 
 @dataclass(frozen=True)
@@ -100,6 +102,7 @@ class WinnerLookup:
     layer_name_by_idx: dict[int, str]
     replace_path_suppressors: dict[str, str]
     loca_conflicts: dict[tuple[str, str], ConflictRecord]
+    truncated_objects: dict[tuple[int, str, str], str]
 
 
 def _normalize_relpath(relpath: str) -> str:
@@ -130,7 +133,7 @@ def group_category_for_relpath(
 
 
 def build_winner_lookup(world_index: WorldIndex) -> WinnerLookup:
-    """Precompute layer-name, ``replace_path``, and localisation conflict lookups."""
+    """Precompute layer-name, ``replace_path``, localisation, and truncation lookups."""
     layer_name_by_idx = {
         layer.layer_index: layer.mod_name for layer in world_index.layers
     }
@@ -143,10 +146,18 @@ def build_winner_lookup(world_index: WorldIndex) -> WinnerLookup:
             )
         if conflict.category.startswith("localisation"):
             loca_conflicts[(conflict.category, conflict.key)] = conflict
+    truncated_objects: dict[tuple[int, str, str], str] = {}
+    for rec in world_index.truncated_files:
+        reason = f"truncated by {rec.earlier_mod} ({rec.trigger_key})"
+        for key in rec.dropped_keys:
+            truncated_objects[(rec.truncated_layer, rec.truncated_relpath, key)] = reason
+        for key in rec.lost_keys:
+            truncated_objects[(rec.truncated_layer, rec.truncated_relpath, key)] = reason
     return WinnerLookup(
         layer_name_by_idx=layer_name_by_idx,
         replace_path_suppressors=replace_path_suppressors,
         loca_conflicts=loca_conflicts,
+        truncated_objects=truncated_objects,
     )
 
 
@@ -168,6 +179,11 @@ def classify_hit_winner(
         return (False, lookup.layer_name_by_idx.get(active[0], "another mod"))
     if object_id is None:
         return (True, None)
+    trunc_reason = lookup.truncated_objects.get(
+        (layer.layer_index, fe.relpath, object_id)
+    )
+    if trunc_reason is not None:
+        return (False, trunc_reason)
     if rule_spec.rule in ("MERGE", "DUPL"):
         return (True, None)
     if group_category.startswith("localisation"):
@@ -438,16 +454,54 @@ def analyze_vanilla_overlap(
                             object_change=changed_obj.change,
                             is_winner=is_winner,
                             overridden_by=overridden_by,
+                            old_vanilla_relpath=changed_obj.old_relpath,
+                            new_vanilla_relpath=changed_obj.new_relpath,
                         )
                     )
                     emitted_object_overlap = True
 
             if fe.relpath in file_changes:
                 vchange = file_changes[fe.relpath]
+                has_missing_new_to_file_object = False
+                if (
+                    vchange == "modified"
+                    and rule_spec.rule != "FILE_ONLY"
+                    and emitted_object_overlap
+                ):
+                    mod_object_keys = {
+                        (obj.object_id, obj.kind) for obj in fe.objects
+                    }
+                    old_entry = old_text.get(fe.relpath)
+                    old_file_keys: set[tuple[str, str]] = set()
+                    if isinstance(old_entry, dict):
+                        for obj in old_entry.get("objects") or ():
+                            if not isinstance(obj, dict):
+                                continue
+                            obj_id = obj.get("object_id")
+                            kind = obj.get("kind")
+                            if isinstance(obj_id, str) and isinstance(kind, str):
+                                old_file_keys.add((obj_id, kind))
+                    new_entry = new_text.get(fe.relpath)
+                    if isinstance(new_entry, dict):
+                        for obj in new_entry.get("objects") or ():
+                            if not isinstance(obj, dict):
+                                continue
+                            obj_id = obj.get("object_id")
+                            kind = obj.get("kind")
+                            if not isinstance(obj_id, str) or not isinstance(kind, str):
+                                continue
+                            key_pair = (obj_id, kind)
+                            if (
+                                key_pair not in old_file_keys
+                                and key_pair not in mod_object_keys
+                            ):
+                                has_missing_new_to_file_object = True
+                                break
                 if (
                     rule_spec.rule == "FILE_ONLY"
                     or vchange in ("removed", "added")
                     or not emitted_object_overlap
+                    or has_missing_new_to_file_object
                 ):
                     is_winner, overridden_by = classify_hit_winner(
                         world_index,
@@ -473,6 +527,8 @@ def analyze_vanilla_overlap(
                             object_change=None,
                             is_winner=is_winner,
                             overridden_by=overridden_by,
+                            old_vanilla_relpath=None if vchange == "added" else fe.relpath,
+                            new_vanilla_relpath=None if vchange == "removed" else fe.relpath,
                         )
                     )
 
@@ -521,9 +577,11 @@ def _slice_vanilla_object(
 ) -> tuple[str, bool]:
     if not text:
         return ("", False)
-    objs, _ = parse_manifest_file_objects(text.encode("utf-8"), norm_relpath)
+    objs, warnings = parse_manifest_file_objects(text.encode("utf-8"), norm_relpath)
     match = next((o for o in objs if o.object_id == object_id), None)
     if match is None:
+        if objs or not warnings:
+            return ("", False)
         return (text, True)
     sliced = _slice_lines(text, match.start_line, match.end_line)
     if sliced is None:
@@ -566,6 +624,8 @@ def load_overlap_diff(
     mod_registry_id: str,
     *,
     object_id: str | None = None,
+    old_vanilla_relpath: str | None = None,
+    new_vanilla_relpath: str | None = None,
     read_max_bytes: int = DEFAULT_READ_MAX_BYTES,
     diff_max_bytes: int = DEFAULT_DIFF_MAX_BYTES,
 ) -> OverlapDiffResult:
@@ -586,6 +646,20 @@ def load_overlap_diff(
 
     norm_mod = _normalize_relpath(mod_relpath)
     norm_vanilla = _normalize_relpath(vanilla_relpath)
+    if old_vanilla_relpath is None and new_vanilla_relpath is None:
+        norm_old_vanilla: str | None = norm_vanilla
+        norm_new_vanilla: str | None = norm_vanilla
+    else:
+        norm_old_vanilla = (
+            _normalize_relpath(old_vanilla_relpath)
+            if old_vanilla_relpath is not None
+            else None
+        )
+        norm_new_vanilla = (
+            _normalize_relpath(new_vanilla_relpath)
+            if new_vanilla_relpath is not None
+            else None
+        )
     fe = layer.manifest.files.get(norm_mod)
     if fe is None:
         raise FileNotFoundError(
@@ -597,19 +671,25 @@ def load_overlap_diff(
         if not zip_path.is_file():
             raise FileNotFoundError(f"Vanilla snapshot not found: {key}")
 
-    try:
-        old_text, old_truncated = store.read_snapshot_text(
-            old_key, norm_vanilla, max_bytes=read_max_bytes
-        )
-    except FileNotFoundError:
+    if norm_old_vanilla is None:
         old_text, old_truncated = ("", False)
+    else:
+        try:
+            old_text, old_truncated = store.read_snapshot_text(
+                old_key, norm_old_vanilla, max_bytes=read_max_bytes
+            )
+        except FileNotFoundError:
+            old_text, old_truncated = ("", False)
 
-    try:
-        new_text, new_truncated = store.read_snapshot_text(
-            new_key, norm_vanilla, max_bytes=read_max_bytes
-        )
-    except FileNotFoundError:
+    if norm_new_vanilla is None:
         new_text, new_truncated = ("", False)
+    else:
+        try:
+            new_text, new_truncated = store.read_snapshot_text(
+                new_key, norm_new_vanilla, max_bytes=read_max_bytes
+            )
+        except FileNotFoundError:
+            new_text, new_truncated = ("", False)
 
     mod_raw = read_layer_bytes(layer, norm_mod)
     mod_truncated = len(mod_raw) > read_max_bytes
@@ -619,8 +699,16 @@ def load_overlap_diff(
 
     object_slice_fallback = False
     if object_id is not None:
-        old_text, old_fb = _slice_vanilla_object(old_text, norm_vanilla, object_id)
-        new_text, new_fb = _slice_vanilla_object(new_text, norm_vanilla, object_id)
+        old_text, old_fb = (
+            _slice_vanilla_object(old_text, norm_old_vanilla, object_id)
+            if norm_old_vanilla is not None
+            else ("", False)
+        )
+        new_text, new_fb = (
+            _slice_vanilla_object(new_text, norm_new_vanilla, object_id)
+            if norm_new_vanilla is not None
+            else ("", False)
+        )
         mod_text, mod_fb = _slice_mod_object(mod_text, fe, object_id)
         object_slice_fallback = old_fb or new_fb or mod_fb
 
@@ -628,12 +716,15 @@ def load_overlap_diff(
     new_lines = new_text.splitlines()
     mod_lines = mod_text.splitlines()
 
+    old_display_path = norm_old_vanilla or norm_vanilla
+    new_display_path = norm_new_vanilla or norm_vanilla
+
     old_vs_new_raw = "\n".join(
         difflib.unified_diff(
             old_lines,
             new_lines,
-            fromfile=f"vanilla/{old_key}/{norm_vanilla}",
-            tofile=f"vanilla/{new_key}/{norm_vanilla}",
+            fromfile=f"vanilla/{old_key}/{old_display_path}",
+            tofile=f"vanilla/{new_key}/{new_display_path}",
             lineterm="",
         )
     )
@@ -641,7 +732,7 @@ def load_overlap_diff(
         difflib.unified_diff(
             new_lines,
             mod_lines,
-            fromfile=f"vanilla/{new_key}/{norm_vanilla}",
+            fromfile=f"vanilla/{new_key}/{new_display_path}",
             tofile=f"mod/{mod_registry_id}/{norm_mod}",
             lineterm="",
         )

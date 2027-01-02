@@ -193,6 +193,8 @@ function OverlapDiffModal({
         old_snapshot_id: oldSnapshotId,
         new_snapshot_id: newSnapshotId,
         vanilla_relpath: item.vanilla_relpath,
+        old_vanilla_relpath: item.old_vanilla_relpath ?? null,
+        new_vanilla_relpath: item.new_vanilla_relpath ?? null,
         mod_relpath: item.mod_relpath,
         mod_registry_id: item.registry_id,
         object_id: item.object_id,
@@ -219,12 +221,19 @@ function OverlapDiffModal({
     oldSnapshotId,
     newSnapshotId,
     item.vanilla_relpath,
+    item.old_vanilla_relpath,
+    item.new_vanilla_relpath,
     item.mod_relpath,
     item.registry_id,
     item.object_id,
   ]);
 
   const pathsDiffer = item.vanilla_relpath !== item.mod_relpath;
+  const vanillaMoved = Boolean(
+    item.old_vanilla_relpath &&
+      item.new_vanilla_relpath &&
+      item.old_vanilla_relpath !== item.new_vanilla_relpath,
+  );
   const truncationParts: string[] = [];
   if (diff?.old_vanilla_truncated) truncationParts.push("old vanilla file");
   if (diff?.new_vanilla_truncated) truncationParts.push("new vanilla file");
@@ -251,10 +260,24 @@ function OverlapDiffModal({
             )}
           </div>
           <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
-            <span className="font-mono text-slate-200">
-              {pathsDiffer ? `Vanilla: ${item.vanilla_relpath}` : item.vanilla_relpath}
-            </span>
-            <CopyPathButton path={item.vanilla_relpath} label="Copy vanilla path" />
+            {vanillaMoved ? (
+              <>
+                <span className="font-mono text-slate-200">
+                  Old: {item.old_vanilla_relpath} → New: {item.new_vanilla_relpath}
+                </span>
+                <CopyPathButton
+                  path={item.new_vanilla_relpath ?? item.vanilla_relpath}
+                  label="Copy vanilla path"
+                />
+              </>
+            ) : (
+              <>
+                <span className="font-mono text-slate-200">
+                  {pathsDiffer ? `Vanilla: ${item.vanilla_relpath}` : item.vanilla_relpath}
+                </span>
+                <CopyPathButton path={item.vanilla_relpath} label="Copy vanilla path" />
+              </>
+            )}
             {pathsDiffer && (
               <>
                 <span className="text-slate-600">•</span>
@@ -465,15 +488,18 @@ export function GameUpdatePanel({
 
   const loadSeqRef = useRef(0);
   const scanSeqRef = useRef(0);
+  const userPickedOldRef = useRef(false);
+  const userPickedNewRef = useRef(false);
+  const prevPlaysetSlugRef = useRef(activePlaysetSlug);
 
   const applyResponseDefaults = useCallback((res: GameUpdateResponse) => {
     const validSnapIds = new Set(res.snapshots.map((s) => s.snapshot_id));
     setOldSnapshotId((prev) => {
-      if (prev && validSnapIds.has(prev)) return prev;
+      if (userPickedOldRef.current && prev && validSnapIds.has(prev)) return prev;
       return res.default_old_snapshot_id ?? "";
     });
     setNewSnapshotId((prev) => {
-      if (prev && validSnapIds.has(prev)) return prev;
+      if (userPickedNewRef.current && prev && validSnapIds.has(prev)) return prev;
       return res.default_new_snapshot_id ?? "";
     });
     const validPackIds = new Set(res.rule_packs.map((p) => p.pack_id));
@@ -512,6 +538,11 @@ export function GameUpdatePanel({
   }, [applyResponseDefaults]);
 
   useEffect(() => {
+    if (prevPlaysetSlugRef.current !== activePlaysetSlug) {
+      prevPlaysetSlugRef.current = activePlaysetSlug;
+      userPickedOldRef.current = false;
+      userPickedNewRef.current = false;
+    }
     scanSeqRef.current += 1;
     setScanning(false);
     setDiffTarget(null);
@@ -746,7 +777,10 @@ export function GameUpdatePanel({
             <select
               aria-label="From (Old Vanilla)"
               value={oldSnapshotId}
-              onChange={(e) => setOldSnapshotId(e.target.value)}
+              onChange={(e) => {
+                userPickedOldRef.current = true;
+                setOldSnapshotId(e.target.value);
+              }}
               disabled={!hasTwoSnapshots}
               className="w-full rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-100 focus:border-cyan-500 focus:outline-none disabled:opacity-50"
             >
@@ -768,7 +802,10 @@ export function GameUpdatePanel({
             <select
               aria-label="To (New Vanilla)"
               value={newSnapshotId}
-              onChange={(e) => setNewSnapshotId(e.target.value)}
+              onChange={(e) => {
+                userPickedNewRef.current = true;
+                setNewSnapshotId(e.target.value);
+              }}
               disabled={!hasTwoSnapshots}
               className="w-full rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-100 focus:border-cyan-500 focus:outline-none disabled:opacity-50"
             >
@@ -1195,6 +1232,8 @@ export function GameUpdatePanel({
                                 {modOverlaps.map((item, idx) => {
                                   const pathsDiffer =
                                     item.vanilla_relpath !== item.mod_relpath;
+                                  const rowChange =
+                                    item.object_change ?? item.vanilla_change;
                                   return (
                                     <div
                                       key={`${item.registry_id}-${item.vanilla_relpath}-${item.mod_relpath}-${item.object_id ?? "file"}-${idx}`}
@@ -1202,9 +1241,9 @@ export function GameUpdatePanel({
                                     >
                                       <div className="flex flex-wrap items-center gap-1.5">
                                         <span
-                                          className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold uppercase ${CHANGE_BADGE_CLS[item.vanilla_change]}`}
+                                          className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold uppercase ${CHANGE_BADGE_CLS[rowChange]}`}
                                         >
-                                          {item.vanilla_change}
+                                          {rowChange}
                                         </span>
                                         {item.is_winner ? (
                                           <span className="rounded border border-cyan-500/40 bg-cyan-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-cyan-200">
