@@ -986,8 +986,8 @@ def audit_baseline(
                 code="workshop_delisted",
                 severity="info",
                 category="launcher",
-                title=f"Workshop item delisted: {desc.name}",
-                detail=f"Cached Steam metadata for {desc.name} (Workshop ID {desc.remote_file_id}) returned result=9 (delisted/unavailable).",
+                title=f"Unavailable on Workshop: {desc.name}",
+                detail=f"Steam Workshop returned result=9 for {desc.name} (Workshop ID {desc.remote_file_id}); this item may be removed, hidden, or unlisted.",
                 registry_ids=(reg_id,),
                 evidence_hash=make_evidence_hash(
                     "workshop_delisted",
@@ -998,6 +998,19 @@ def audit_baseline(
                     desc.version or "",
                     desc.supported_version or "",
                 ),
+            )
+
+        if sig.author_warning:
+            _add_finding(
+                findings,
+                code="author_warning",
+                severity="info",
+                category="versions",
+                title=f"Author notice in title/description: {desc.name}",
+                detail=f'Matched text: "{sig.warning_snippet}"',
+                registry_ids=(reg_id,),
+                suggested_action="",
+                evidence_hash=make_evidence_hash("author_warning", reg_id, sig.warning_snippet),
             )
 
     # Error log attribution
