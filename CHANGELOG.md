@@ -4,6 +4,10 @@ All notable changes to **Codex: Stellaris** will be documented in this file.
 
 ## [Unreleased]
 
+## [1.0.0-rc.1] - 2027-01-02
+
+First release candidate for 1.0.0, for testing. Python package version `1.0.0rc1`.
+
 ### Added
 - **Patch source pinning, upstream diffs & tracked external mods (`patch/upstream_diff.py`, `patch/external_tracking.py`, `api/routers/patches.py`, `api/routers/external_patches.py`, `web/src/components/patches/`):**
   - Native patch entries now save UTF-8 upstream baselines inside `codex_patches/<slug>/upstream/<entry_id>.txt` (2 MB cap; binary files store SHA-256 only; never deployed to `<user_dir>/mod/`).

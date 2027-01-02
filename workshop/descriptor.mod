@@ -1,4 +1,4 @@
-version="0.1.0-beta.11"
+version="1.0.0-rc.1"
 tags={
 	"Utilities"
 }

@@ -181,3 +181,18 @@ characters, and the release check refuses them.
 [*]Many smaller fixes.
 [/list]
 ```
+
+## [1.0.0-rc.1]
+
+```text
+[b]1.0.0-rc.1: release candidate for 1.0[/b]
+[list]
+[*][b]Check a save before you remove a mod.[/b] [b]Check against save[/b] in Load Order and the Mod Inspector shows which of your mods' content appears in a save game. It only reads the save. Some things can't be checked, so no matches doesn't prove a mod is safe to remove.
+[*][b]See what changed in the mods you patched.[/b] Patch Builder can remember the original text behind each patch entry ([b]Pin Sources[/b]) and show you what the mod's author has changed since ([b]View Upstream Diff[/b]).
+[*]Patch Builder can also track patch mods you made outside Codex and warn you when the mods they are based on change.
+[*]Un-finalizing a playset can now switch every frozen mod back to its installed version in one step. [b]Set All to Live[/b] in Load Order does the same later, and Undo brings the frozen versions back.
+[*]Clearer mod warnings: mods made for a much older Stellaris version stand out, small version differences stay quiet, and notices from a mod's author are shown with the text they came from.
+[*]Mods that Steam gives no details for now say [b]No Workshop details[/b] instead of "Delisted", because they may only be unlisted or hidden.
+[*]Fixed: load order tips from Steam no longer read "bottom to top" lists the wrong way round, and more ways of writing a tip are recognised.
+[/list]
+```

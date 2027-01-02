@@ -36,7 +36,7 @@ Flip between [b]Simple[/b] and [b]Advanced[/b] mode at any time from the top bar
 [*][b]Catalog & Tech Whiteboard:[/b] browse your load-order-resolved game objects in English, send entries straight to a patch, or open the pop-out Tech Whiteboard to drag tech tiers and rewire prerequisites.
 [/list]
 
-[h2]Beta: please read[/h2]
+[h2]Release candidate: please read[/h2]
 [list]
 [*]It can write to your launcher files. Codex makes a first backup of them for you when it first starts, but please also keep your own copy of [i]launcher-v2.sqlite[/i] and [i]dlc_load.json[/i] before using [b]Apply to Paradox[/b].
 [*]The installer is for 64-bit Windows and is mainly tested on Windows 11.
