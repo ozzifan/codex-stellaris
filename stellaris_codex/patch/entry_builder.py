@@ -243,6 +243,11 @@ def build_patch_entry_with_upstream(
             if not is_file:
                 source_hash = tracked.normalized_hash or ""
 
+    if not source_hash:
+        source_pinned_at = ""
+        source_pin_origin = ""
+        source_frozen_ref = ""
+
     recorded = tracked if tracked is not None else source
     entry = PatchEntry(
         entry_id=conflict.conflict_id,

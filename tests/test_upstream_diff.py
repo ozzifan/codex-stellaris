@@ -924,3 +924,59 @@ def test_suggest_patch_sources_hints_and_groups(tmp_path: Path) -> None:
 
     assert [s.entry_id for s in res.new_in_patch] == ["e_nip"]
     assert "e_exact" in res.grouped_by_source["mod/ugc_111.mod"]
+
+
+def test_upsert_text_omitted_replaces_existing_baseline_and_refreshes_date(tmp_path: Path) -> None:
+    ws = PatchWorkspace(tmp_path / "codex_patches")
+    ws.create_patch("Omit Test")
+    e1 = _file_entry(
+        "e_omit",
+        source_registry_id="mod/ugc_111.mod",
+        source_hash="h_old",
+        source_pin_origin="caller",
+        source_pinned_at="2026-01-01T00:00:00Z",
+    )
+    ws.upsert_entry("omit-test", e1, upstream_text="old text\n")
+    assert ws.read_upstream_text("omit-test", "e_omit") == "old text\n"
+
+    e2 = _file_entry(
+        "e_omit",
+        source_registry_id="mod/ugc_111.mod",
+        source_hash="h_big",
+        source_pin_origin="caller",
+        source_pinned_at="2026-01-01T00:00:00Z",
+        source_text_omitted=True,
+    )
+    ws.upsert_entry("omit-test", e2, upstream_text=None)
+    loaded = ws.load_entries("omit-test")[0]
+    assert loaded.source_hash == "h_big"
+    assert loaded.source_text_omitted is True
+    assert loaded.source_pinned_at != "2026-01-01T00:00:00Z"
+    assert ws.read_upstream_text("omit-test", "e_omit") is None
+
+
+def test_pin_entry_sources_without_text_removes_stale_baseline(tmp_path: Path) -> None:
+    ws = PatchWorkspace(tmp_path / "codex_patches")
+    ws.create_patch("Pin No Text")
+    e1 = _file_entry(
+        "e_pin",
+        source_registry_id="mod/ugc_111.mod",
+        source_hash="h_old",
+        source_pin_origin="caller",
+    )
+    ws.upsert_entry("pin-no-text", e1, upstream_text="old text\n")
+    assert ws.read_upstream_text("pin-no-text", "e_pin") == "old text\n"
+
+    ws.pin_entry_sources(
+        "pin-no-text",
+        [
+            SourcePinInput(
+                entry_id="e_pin",
+                source_registry_id="mod/ugc_222.mod",
+                source_hash="h_new",
+                source_pin_origin="caller",
+                upstream_text=None,
+            )
+        ],
+    )
+    assert ws.read_upstream_text("pin-no-text", "e_pin") is None

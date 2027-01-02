@@ -197,6 +197,13 @@ def _merge_existing_source_pin(
         incoming.source_text_omitted = False
         return (False, True)
 
+    if incoming.source_text_omitted:
+        if not incoming.source_pinned_at or (
+            existing is not None and incoming.source_pinned_at == existing.source_pinned_at
+        ):
+            incoming.source_pinned_at = now
+        return (False, True)
+
     if upstream_text is not None:
         if not incoming.source_pinned_at or (
             existing is not None and incoming.source_pinned_at == existing.source_pinned_at
@@ -918,6 +925,7 @@ class PatchWorkspace:
                             _apply_upstream_file(patch_dir, entry.entry_id, None, False, True)
                     else:
                         entry.source_text_omitted = False
+                        _apply_upstream_file(patch_dir, entry.entry_id, None, False, True)
 
                 entry_path = patch_dir / "entries" / f"{entry.entry_id}.json"
                 _atomic_write_json(entry_path, asdict(entry))
