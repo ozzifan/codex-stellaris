@@ -997,13 +997,15 @@ export function TopBar({
       )}
 
       {/* Create / Clone Playset Dialog */}
-      {showCreateDialog && (
-        <ModalShell
-          ariaLabel={createMode === "clone" ? "Clone Active Playset" : "Create New Playset"}
-          onClose={() => setShowCreateDialog(false)}
-          backdropClassName="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm"
-          panelClassName="w-full max-w-md rounded-xl border border-slate-700 bg-slate-900 p-5 shadow-2xl"
-        >
+      {/* Portalled: the header's backdrop blur would otherwise pin a fixed overlay to the header. */}
+      {showCreateDialog &&
+        createPortal(
+          <ModalShell
+            ariaLabel={createMode === "clone" ? "Clone Active Playset" : "Create New Playset"}
+            onClose={() => setShowCreateDialog(false)}
+            backdropClassName="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm"
+            panelClassName="w-full max-w-md rounded-xl border border-slate-700 bg-slate-900 p-5 shadow-2xl"
+          >
           <form onSubmit={(e) => void handleCreateSubmit(e)}>
             <h2 className="text-sm font-semibold text-slate-100">
               {createMode === "clone" ? "Clone Active Playset" : "Create New Playset"}
@@ -1044,15 +1046,19 @@ export function TopBar({
               </button>
             </div>
           </form>
-        </ModalShell>
-      )}
+        </ModalShell>,
+          document.body,
+        )}
       {/* Finalize Playset Confirmation Dialog */}
-      {finalizeDialogOpen && activeSlug && (
-        <ModalShell
-          ariaLabel="Finalize Playset"
-          onClose={() => setFinalizeDialogOpen(false)}
-          closeDisabled={busyAction === "finalize"}
-          backdropClassName="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm"
+      {/* Portalled: the header's backdrop blur would otherwise pin a fixed overlay to the header. */}
+      {finalizeDialogOpen &&
+        activeSlug &&
+        createPortal(
+          <ModalShell
+            ariaLabel="Finalize Playset"
+            onClose={() => setFinalizeDialogOpen(false)}
+            closeDisabled={busyAction === "finalize"}
+            backdropClassName="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm"
           panelClassName="w-full max-w-md rounded-xl border border-slate-700 bg-slate-900 p-5 shadow-2xl"
         >
           <h2 className="text-sm font-semibold text-slate-100">
@@ -1201,15 +1207,18 @@ export function TopBar({
               {busyAction === "finalize" ? "Finalizing…" : "Finalize Playset"}
             </button>
           </div>
-        </ModalShell>
-      )}
+        </ModalShell>,
+          document.body,
+        )}
 
       {/* Update Launcher Confirmation Dialog */}
-      {updateLauncherConfirmOpen && (
-        <ModalShell
-          ariaLabel="Update Launcher"
-          onClose={() => setUpdateLauncherConfirmOpen(false)}
-          backdropClassName="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm"
+      {/* Portalled: the header's backdrop blur would otherwise pin a fixed overlay to the header. */}
+      {updateLauncherConfirmOpen &&
+        createPortal(
+          <ModalShell
+            ariaLabel="Update Launcher"
+            onClose={() => setUpdateLauncherConfirmOpen(false)}
+            backdropClassName="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm"
           panelClassName="w-full max-w-md rounded-xl border border-slate-700 bg-slate-900 p-5 shadow-2xl"
         >
           <h2 className="text-sm font-semibold text-slate-100">Update Launcher</h2>
@@ -1236,8 +1245,9 @@ export function TopBar({
               Open Paradox Launcher
             </button>
           </div>
-        </ModalShell>
-      )}
+        </ModalShell>,
+          document.body,
+        )}
 
       {/* Un-finalize Playset Confirmation Dialog */}
       {/* Portalled for the same reason as Backups below. */}
