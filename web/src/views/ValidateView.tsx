@@ -11,6 +11,7 @@ import {
   FileWarning,
   FlaskConical,
   GitCompareArrows,
+  Info,
   Loader2,
   Play,
   Search,
@@ -1173,8 +1174,12 @@ export function ValidateView({
                             )}
 
                             {c.steam_delisted && (
-                              <span className="rounded border border-rose-500/40 bg-rose-500/15 px-1.5 py-0.5 text-[10px] font-medium text-rose-300">
-                                Delisted
+                              <span
+                                title="Steam's public API returns no details for this mod. It may be unlisted, hidden or removed, so Codex can't check it for updates."
+                                className="inline-flex items-center gap-1 rounded border border-slate-600/70 bg-slate-800/80 px-1.5 py-0.5 text-[10px] font-medium text-slate-300"
+                              >
+                                <Info className="h-3 w-3 text-slate-400" />
+                                No Workshop details
                               </span>
                             )}
 
