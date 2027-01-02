@@ -25,6 +25,7 @@ from stellaris_codex.api.routers.mod_records import enforce_links_and_save
 from stellaris_codex.api.routers.playsets import materialize_frozen_descriptors_for_playset
 from stellaris_codex.frozen_mods import (
     remove_unused_frozen_descriptors,
+    resolve_descriptors_for_playset,
     resolve_frozen_root,
     save_skipped_frozen_items,
 )
@@ -34,6 +35,11 @@ from stellaris_codex.api.schemas import (
     RestoreCampaignResponse,
     ResumeCampaignResponse,
     SaveCampaignRequest,
+    SaveContentAvailableSave,
+    SaveContentCategoryGroup,
+    SaveContentMatchItem,
+    SaveContentModResult,
+    SaveContentUsageResponse,
 )
 from stellaris_codex.api.state import CodexState
 from stellaris_codex.model.types import Playset, PlaysetItem
@@ -42,6 +48,13 @@ from stellaris_codex.playsets.paradox_sync import (
     SchemaMismatchError,
     apply_playset_to_paradox,
     find_launcher_playset,
+)
+from stellaris_codex.playsets.save_content import (
+    SAVE_CONTENT_CAVEAT,
+    SaveContentCategory,
+    compute_playset_save_usage,
+    find_disabled_save_mods,
+    select_default_save,
 )
 from stellaris_codex.playsets.saves import (
     CampaignRecord,
@@ -816,3 +829,218 @@ def resume_campaign(
                 apply_result.get("skipped_unregistered_mods", [])
             ),
         }
+
+
+def _to_available_save(meta: SaveMeta, *, linked: bool) -> SaveContentAvailableSave:
+    return SaveContentAvailableSave(
+        campaign_dir=meta.campaign_dir,
+        save_filename=meta.save_filename,
+        empire_name=meta.empire_name,
+        in_game_date=meta.in_game_date,
+        game_version=meta.game_version,
+        mtime_epoch=meta.mtime_epoch,
+        linked_to_playset=linked,
+    )
+
+
+def _serialize_save_categories(
+    categories: tuple[SaveContentCategory, ...],
+) -> list[SaveContentCategoryGroup]:
+    return [
+        SaveContentCategoryGroup(
+            category=cat.category,
+            label=cat.label,
+            matches=[
+                SaveContentMatchItem(
+                    id=m.id,
+                    also_defined_by=list(m.also_defined_by),
+                    also_in_patches=list(m.also_in_patches),
+                )
+                for m in cat.matches
+            ],
+        )
+        for cat in categories
+    ]
+
+
+@router.get("/api/saves/content-usage", response_model=SaveContentUsageResponse)
+def get_save_content_usage(
+    campaign_dir: str | None = Query(default=None),
+    save_filename: str | None = Query(default=None),
+    registry_id: str | None = Query(default=None),
+    state: CodexState = Depends(get_codex_state),
+) -> SaveContentUsageResponse:
+    if (campaign_dir is None) != (save_filename is None):
+        raise HTTPException(
+            status_code=400,
+            detail="campaign_dir and save_filename must both be provided together.",
+        )
+
+    with state._lock:
+        user_dir = state.paths.user_dir
+        game_dir = state.paths.game_dir
+        active_playset = state.get_active_playset()
+        playsets = state.store.list_playsets()
+        world_index = state.world_index
+        descriptors = dict(state.descriptor_map)
+        compat_version = state._compat_version()
+        frozen_root = resolve_frozen_root(state.data_root)[0]
+        records_data = state.campaign_store.load()
+        save_token_cache = state.save_token_cache
+
+    if user_dir is None:
+        return SaveContentUsageResponse(
+            available_saves=[],
+            selected_save=None,
+            selection_reason="none",
+            cache_hit=False,
+            token_count=0,
+            scan_ms=0,
+            caveat=SAVE_CONTENT_CAVEAT,
+            mods=[],
+            warnings=[*records_data.warnings, "Stellaris user_dir is not configured."],
+        )
+
+    warnings = list(records_data.warnings)
+    metas, scan_warnings = scan_recent_campaigns(user_dir, limit=25)
+    warnings.extend(scan_warnings)
+
+    default_meta, default_reason, linked_map = select_default_save(
+        metas,
+        records_data,
+        playsets,
+        active_playset,
+        descriptors,
+        compat_version=compat_version,
+        frozen_root=frozen_root,
+    )
+    available_saves = [
+        _to_available_save(
+            m,
+            linked=linked_map.get((m.campaign_dir, m.save_filename), False),
+        )
+        for m in metas
+    ]
+
+    if campaign_dir is not None and save_filename is not None:
+        try:
+            sav_path = validate_save_path(user_dir, campaign_dir, save_filename)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        if not sav_path.is_file():
+            raise HTTPException(
+                status_code=404,
+                detail=f"Save file not found: {campaign_dir}/{save_filename}",
+            )
+
+        selected_meta, meta_err = read_save_meta(sav_path, campaign_dir, save_filename)
+        if selected_meta is None:
+            if not sav_path.is_file():
+                raise HTTPException(
+                    status_code=404,
+                    detail=meta_err or f"Save file not found: {campaign_dir}/{save_filename}",
+                )
+            raise HTTPException(
+                status_code=422,
+                detail=meta_err or f"Could not read save metadata: {campaign_dir}/{save_filename}",
+            )
+        selection_reason: str = "explicit"
+        selected_linked = linked_map.get((campaign_dir, save_filename), False)
+    else:
+        selected_meta = default_meta
+        selection_reason = default_reason
+        if selected_meta is None:
+            return SaveContentUsageResponse(
+                available_saves=available_saves,
+                selected_save=None,
+                selection_reason="none",
+                cache_hit=False,
+                token_count=0,
+                scan_ms=0,
+                caveat=SAVE_CONTENT_CAVEAT,
+                mods=[],
+                warnings=warnings,
+            )
+        sav_path = user_dir / "save games" / selected_meta.campaign_dir / selected_meta.save_filename
+        selected_linked = linked_map.get(
+            (selected_meta.campaign_dir, selected_meta.save_filename), False
+        )
+
+    try:
+        tokens, cache_hit, scan_ms = save_token_cache.get_or_scan(sav_path)
+    except FileNotFoundError as exc:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Save file not found: {selected_meta.campaign_dir}/{selected_meta.save_filename}",
+        ) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    dlc_ids, dlc_warnings = state.get_dlc_vanilla_ids_for(game_dir)
+    warnings.extend(dlc_warnings)
+
+    if active_playset is not None and frozen_root is not None:
+        eff_descriptors, _ = resolve_descriptors_for_playset(
+            active_playset,
+            descriptors,
+            frozen_root,
+            compat_version=compat_version,
+        )
+    else:
+        eff_descriptors = descriptors
+
+    enabled_mod_ids = _enabled_mod_ids(active_playset) if active_playset is not None else []
+    enabled_mod_names = [
+        eff_descriptors[rid].name
+        for rid in enabled_mod_ids
+        if rid in eff_descriptors and eff_descriptors[rid].name
+    ]
+    disabled_save_mods = find_disabled_save_mods(selected_meta.mod_names, enabled_mod_names)
+    if disabled_save_mods:
+        warnings.append(
+            f"{len(disabled_save_mods)} mod(s) listed in this save are not enabled in the active playset "
+            "and were not checked."
+        )
+
+    effective_registry_id = registry_id.strip() if registry_id and registry_id.strip() else None
+    usage = compute_playset_save_usage(
+        world_index,
+        eff_descriptors,
+        tokens,
+        dlc_vanilla_ids=dlc_ids,
+        compat_version=compat_version,
+        registry_id_filter=effective_registry_id,
+    )
+    if effective_registry_id is not None and not usage:
+        warnings.append(
+            f"Requested mod '{effective_registry_id}' is not enabled in the active playset or is not a non-patch mod."
+        )
+
+    mods_payload = [
+        SaveContentModResult(
+            registry_id=u.registry_id,
+            name=u.name,
+            primary_match_count=u.primary_match_count,
+            shared_match_count=u.shared_match_count,
+            ship_design_match_count=u.ship_design_match_count,
+            primary_categories=_serialize_save_categories(u.primary_categories),
+            shared_categories=_serialize_save_categories(u.shared_categories),
+            ship_design_categories=_serialize_save_categories(u.ship_design_categories),
+            checked_id_count=u.checked_id_count,
+            unchecked_id_count=u.unchecked_id_count,
+        )
+        for u in usage
+    ]
+
+    return SaveContentUsageResponse(
+        available_saves=available_saves,
+        selected_save=_to_available_save(selected_meta, linked=selected_linked),
+        selection_reason=selection_reason,  # type: ignore[arg-type]
+        cache_hit=cache_hit,
+        token_count=len(tokens),
+        scan_ms=scan_ms,
+        caveat=SAVE_CONTENT_CAVEAT,
+        mods=mods_payload,
+        warnings=warnings,
+    )

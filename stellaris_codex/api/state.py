@@ -56,6 +56,7 @@ from stellaris_codex.playsets.paradox_sync import (
     import_from_dlc_load,
     import_from_sqlite,
 )
+from stellaris_codex.playsets.save_content import SaveTokenCache, collect_dlc_vanilla_ids
 from stellaris_codex.playsets.saves import CampaignRecordStore
 from stellaris_codex.playsets.steam_api import SteamWorkshopClient
 from stellaris_codex.playsets.store import PlaysetStore, _atomic_write_json, _slugify_name
@@ -191,6 +192,8 @@ class CodexState:
         # Steam items, descriptors and mod records that the suggestion bundles were computed from.
         self.suggestions_cache: tuple[Any, Any, Any, dict[str, Any]] | None = None
         self._auto_disable_event: tuple[int, str | None, list[dict[str, Any]]] = (0, None, [])
+        self.save_token_cache = SaveTokenCache(max_entries=4)
+        self._dlc_vanilla_ids_cache: tuple[Path | None, dict[str, frozenset[str]], list[str]] | None = None
 
         self._maybe_sync_workshop_descriptors()
         self.manifest_warnings = list(self.workshop_sync_warnings)
@@ -586,6 +589,17 @@ class CodexState:
         self.loca_store = None
         self.tech_graph = None
         self._catalog_epoch += 1
+
+    def get_dlc_vanilla_ids_for(
+        self, game_dir: Path | None
+    ) -> tuple[dict[str, frozenset[str]], list[str]]:
+        """Return cached per-category DLC object IDs for ``game_dir`` without acquiring ``_lock``."""
+        cached = self._dlc_vanilla_ids_cache
+        if cached is not None and cached[0] == game_dir:
+            return cached[1], list(cached[2])
+        dlc_ids, warnings = collect_dlc_vanilla_ids(game_dir)
+        self._dlc_vanilla_ids_cache = (game_dir, dlc_ids, list(warnings))
+        return dlc_ids, list(warnings)
 
     def get_loca_store(self) -> LocaStore:
         with self._lock:
