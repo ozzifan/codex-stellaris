@@ -4748,3 +4748,167 @@ def test_system_shutdown_and_restart_endpoints(tmp_path: Path, monkeypatch: pyte
     )
     assert cmd_tray[:3] == [sys.executable, "-m", "stellaris_codex.tray"]
     assert cmd_tray[-3:] == ["--port", "8765", "--no-open"]
+
+
+def test_mod_summary_exposes_q7_version_signals(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    game, user, data = _setup_fixture_env(tmp_path)
+
+    # 1. major_older mod (3.14.* vs 4.5) with delisted Steam result=9 and "broken in 4.5"
+    mod1_root = tmp_path / "ws" / "683230077"
+    (user / "mod" / "ugc_683230077.mod").write_text(
+        f'name="NSC3"\npath="{mod1_root.as_posix()}"\nremote_file_id="683230077"\nsupported_version="3.14.*"\n',
+        encoding="utf-8",
+    )
+
+    # 2. minor_older mod (4.4.* vs 4.5)
+    mod2_root = tmp_path / "ws" / "999999999"
+    (user / "mod" / "ugc_999999999.mod").write_text(
+        f'name="OtherMod"\npath="{mod2_root.as_posix()}"\nremote_file_id="999999999"\nsupported_version="4.4.*"\n',
+        encoding="utf-8",
+    )
+
+    # 3. mod titled "[OBSOLETE] Old Mod"
+    mod3_root = tmp_path / "ws" / "111111111"
+    mod3_root.mkdir(parents=True, exist_ok=True)
+    (user / "mod" / "ugc_111111111.mod").write_text(
+        f'name="[OBSOLETE] Old Mod"\npath="{mod3_root.as_posix()}"\nremote_file_id="111111111"\nsupported_version="4.5.*"\n',
+        encoding="utf-8",
+    )
+
+    # 4. local-only mod with no Workshop ID
+    local_root = tmp_path / "local_only"
+    local_root.mkdir(parents=True, exist_ok=True)
+    (user / "mod" / "local_only.mod").write_text(
+        f'name="Local Only Mod"\npath="{local_root.as_posix()}"\nsupported_version="4.5.*"\n',
+        encoding="utf-8",
+    )
+
+    app = create_app(paths=discover_paths(game_dir=game, user_dir=user), data_root=data)
+    steam_items = {
+        "683230077": {
+            "publishedfileid": "683230077",
+            "title": "NSC3",
+            "result": 9,
+            "time_updated": 1700000000,
+            "description": "broken in 4.5",
+        },
+        "999999999": {
+            "publishedfileid": "999999999",
+            "title": "OtherMod",
+            "result": 1,
+            "description": "Regular description",
+        },
+        "111111111": {
+            "publishedfileid": "111111111",
+            "title": "[OBSOLETE] Old Mod",
+            "result": 1,
+            "time_updated": 1650000000,
+            "description": "",
+        },
+    }
+    monkeypatch.setattr(app.state.codex.steam_client, "cached_items", lambda: steam_items)
+
+    client = TestClient(app, base_url="http://127.0.0.1:8765", headers={"X-Codex-Request": "1"})
+    resp = client.get("/api/mods")
+    assert resp.status_code == 200
+    mods = {m["registry_id"]: m for m in resp.json()["mods"]}
+
+    m1 = mods["mod/ugc_683230077.mod"]
+    assert m1["version_detail"] == "major_older"
+    assert m1["steam_delisted"] is True
+    assert m1["author_warning"] is False
+    assert m1["warning_snippet"] == ""
+    assert m1["confirmed_for_game"] is True
+    assert m1["confirmed_match"] == "4.5"
+    assert m1["confirmed_snippet"] == "broken in 4.5"
+    assert m1["steam_updated_at"] == 1700000000
+
+    m2 = mods["mod/ugc_999999999.mod"]
+    assert m2["version_detail"] == "minor_older"
+    assert m2["steam_delisted"] is False
+    assert m2["author_warning"] is False
+    assert m2["warning_snippet"] == ""
+    assert m2["confirmed_for_game"] is False
+    assert m2["confirmed_match"] == ""
+    assert m2["confirmed_snippet"] == ""
+    assert m2["steam_updated_at"] is None
+
+    m3 = mods["mod/ugc_111111111.mod"]
+    assert m3["version_detail"] == "compatible"
+    assert m3["steam_delisted"] is False
+    assert m3["author_warning"] is True
+    assert "OBSOLETE" in m3["warning_snippet"]
+    assert m3["confirmed_for_game"] is False
+    assert m3["confirmed_match"] == ""
+    assert m3["confirmed_snippet"] == ""
+    assert m3["steam_updated_at"] == 1650000000
+
+    m4 = mods["mod/local_only.mod"]
+    assert m4["version_detail"] == "compatible"
+    assert m4["steam_delisted"] is False
+    assert m4["author_warning"] is False
+    assert m4["warning_snippet"] == ""
+    assert m4["confirmed_for_game"] is False
+    assert m4["confirmed_match"] == ""
+    assert m4["confirmed_snippet"] == ""
+    assert m4["steam_updated_at"] is None
+
+
+def test_version_signal_memoization_and_invalidation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    import stellaris_codex.api.state as state_mod
+
+    game, user, data = _setup_fixture_env(tmp_path)
+    app = create_app(paths=discover_paths(game_dir=game, user_dir=user), data_root=data)
+    client = TestClient(app, base_url="http://127.0.0.1:8765", headers={"X-Codex-Request": "1"})
+    state = app.state.codex
+    desc = state.descriptor_map["mod/ugc_683230077.mod"]
+
+    call_count = 0
+    orig_analyze = state_mod.analyze_version_signals
+
+    def spy_analyze(*args, **kwargs):
+        nonlocal call_count
+        call_count += 1
+        return orig_analyze(*args, **kwargs)
+
+    monkeypatch.setattr(state_mod, "analyze_version_signals", spy_analyze)
+
+    # 1. Two calls with identical steam_items dict object and game version -> called once
+    steam_items_1 = {
+        "683230077": {
+            "publishedfileid": "683230077",
+            "title": "NSC3",
+            "result": 9,
+            "time_updated": 1700000000,
+            "description": "",
+        }
+    }
+    first = state._serialize_mod(desc, steam_items=steam_items_1, win_count=0, loss_count=0)
+    second = state._serialize_mod(desc, steam_items=steam_items_1, win_count=0, loss_count=0)
+    assert call_count == 1
+    assert first["version_detail"] == "compatible"
+    assert first["steam_delisted"] is True
+    assert first["author_warning"] is False
+    assert second == first
+
+    # 2. New steam_items dict clears cache, fires spy, flips steam_delisted/author_warning
+    steam_items_2 = {
+        "683230077": {
+            "publishedfileid": "683230077",
+            "title": "[OBSOLETE] Now deprecated",
+            "result": 1,
+            "description": "[OBSOLETE] Now deprecated",
+        }
+    }
+    third = state._serialize_mod(desc, steam_items=steam_items_2, win_count=0, loss_count=0)
+    assert call_count == 2
+    assert third["steam_delisted"] is False
+    assert third["author_warning"] is True
+
+    # 3. Switching target game version via API updates version_detail and fires spy again
+    res = client.put("/api/system/target-version", json={"target_version": "v4.6.*"})
+    assert res.status_code == 200
+    monkeypatch.setattr(state.steam_client, "cached_items", lambda: steam_items_2)
+    mods = {m["registry_id"]: m for m in client.get("/api/mods").json()["mods"]}
+    assert call_count >= 3
+    assert mods["mod/ugc_683230077.mod"]["version_detail"] == "minor_older"

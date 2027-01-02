@@ -67,6 +67,11 @@ from stellaris_codex.playsets.triage import (
 from stellaris_codex.validate.baseline import ErrorLogCache
 from stellaris_codex.validate.candidates import CandidatesReport
 from stellaris_codex.validate.error_log import ErrorBaselineStore
+from stellaris_codex.validate.rules import (
+    VersionSignal,
+    analyze_version_signals,
+    extract_game_codename,
+)
 from stellaris_codex.validate.script_check import ScriptDocReport
 from stellaris_codex.validate.script_impact import ScriptImpactReport
 from stellaris_codex.vanilla_snapshots import VanillaSnapshotStore
@@ -131,6 +136,8 @@ class CodexState:
         self.workspace = PatchWorkspace(self.data_root / "codex_patches")
         self.external_patch_store = ExternalPatchStore(self.data_root, read_only=self.read_only)
         self.steam_client = SteamWorkshopClient(self.cache_dir / "steam_meta.json")
+        self._version_signal_cache: dict[tuple[Any, ...], VersionSignal] = {}
+        self._version_signal_steam_ref: dict[str, dict[str, Any]] | None = None
         self._lock = threading.RLock()
         self._progress_lock = threading.Lock()
 
@@ -1094,6 +1101,26 @@ class CodexState:
                     losses[lose_reg] = losses.get(lose_reg, 0) + 1
         return wins, losses
 
+    def _version_signal_for(
+        self,
+        desc: ModDescriptor,
+        steam_items: dict[str, dict[str, Any]],
+        game_version: GameVersionInfo | None,
+    ) -> VersionSignal:
+        if steam_items is not self._version_signal_steam_ref:
+            self._version_signal_cache = {}
+            self._version_signal_steam_ref = steam_items
+        compat_version = game_version.mods_compatibility_version if game_version else None
+        codename = extract_game_codename(game_version)
+        key = (desc.registry_id, compat_version, codename, desc.supported_version, desc.name)
+        cached = self._version_signal_cache.get(key)
+        if cached is not None:
+            return cached
+        steam_entry = steam_items.get(desc.remote_file_id) if desc.remote_file_id else None
+        sig = analyze_version_signals(desc, game_version, steam_entry)
+        self._version_signal_cache[key] = sig
+        return sig
+
     def _serialize_mod(
         self,
         desc: ModDescriptor,
@@ -1102,6 +1129,7 @@ class CodexState:
         loss_count: int,
         include_description: bool = False,
     ) -> dict[str, Any]:
+        sig = self._version_signal_for(desc, steam_items, self.effective_game_version())
         return build_mod_summary_payload(
             desc,
             user_dir=self.paths.user_dir,
@@ -1111,4 +1139,5 @@ class CodexState:
             win_count=win_count,
             loss_count=loss_count,
             include_description=include_description,
+            version_signal=sig,
         )
