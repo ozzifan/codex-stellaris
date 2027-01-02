@@ -43,6 +43,7 @@ import { ImportModal, type ImportMode } from "./components/ImportModal";
 import { IndexingProgressCard } from "./components/IndexingProgressCard";
 import { LauncherPlaysetDialog } from "./components/LauncherPlaysetDialog";
 import { ModInspectorDrawer } from "./components/ModInspectorDrawer";
+import { SaveContentCheckModal } from "./components/SaveContentCheckModal";
 import { TopBar } from "./components/TopBar";
 import { CatalogView } from "./views/CatalogView";
 import { ConflictsView } from "./views/ConflictsView";
@@ -401,6 +402,8 @@ function MainApp({ onTriggerReindex, readyEpoch = 0, onWaitForReindex }: MainApp
   const [importOpen, setImportOpen] = useState(false);
   const [importMode, setImportMode] = useState<ImportMode>("paradox");
   const [resumeOpen, setResumeOpen] = useState(false);
+  const [saveCheckOpen, setSaveCheckOpen] = useState(false);
+  const [saveCheckRegistryId, setSaveCheckRegistryId] = useState<string | null>(null);
   const [launcherQuestion, setLauncherQuestion] = useState<{
     slug: string;
     matches: LauncherPlaysetMatch[];
@@ -2035,6 +2038,10 @@ function MainApp({ onTriggerReindex, readyEpoch = 0, onWaitForReindex }: MainApp
             onSetAllLive={
               activePlayset ? () => handleUnfinalizePlayset(activePlayset.slug, true) : undefined
             }
+            onCheckAgainstSave={() => {
+              setSaveCheckRegistryId(null);
+              setSaveCheckOpen(true);
+            }}
           />
         ) : activeTab === "conflicts" ? (
           <ConflictsView
@@ -2136,6 +2143,12 @@ function MainApp({ onTriggerReindex, readyEpoch = 0, onWaitForReindex }: MainApp
         }}
         onNotify={showToast}
         simpleMode={simpleMode}
+        enabledModIds={enabledModIds}
+        busy={busyAction !== null}
+        onCheckAgainstSave={(regId) => {
+          setSaveCheckRegistryId(regId);
+          setSaveCheckOpen(true);
+        }}
       />
 
       <ConflictDiffDrawer
@@ -2175,6 +2188,14 @@ function MainApp({ onTriggerReindex, readyEpoch = 0, onWaitForReindex }: MainApp
       />
 
       {/* After the drawers: ModalShell gives the keyboard to the last dialog in the page. */}
+      <SaveContentCheckModal
+        open={saveCheckOpen}
+        registryId={saveCheckRegistryId}
+        activePlaysetSlug={activePlayset?.slug ?? null}
+        onClose={() => setSaveCheckOpen(false)}
+        onClearRegistryFilter={() => setSaveCheckRegistryId(null)}
+      />
+
       {launcherQuestion && (
         <LauncherPlaysetDialog
           playsetName={
