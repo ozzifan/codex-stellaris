@@ -547,6 +547,8 @@ describe("GameUpdatePanel", () => {
     const fromSelect = await screen.findByLabelText("From (Old Vanilla)");
     const toSelect = screen.getByLabelText("To (New Vanilla)");
     const scanBtn = screen.getByRole("button", { name: /Run Game Update Scan/i });
+    // The selects render before the snapshot list loads; wait for it so the change events stick.
+    await waitFor(() => expect(fromSelect).not.toBeDisabled());
 
     // Identical snapshots -> warning + disabled scan
     fireEvent.change(fromSelect, { target: { value: "4.6.2-200" } });
