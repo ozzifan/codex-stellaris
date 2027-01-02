@@ -172,6 +172,8 @@ class CodexState:
         self._script_impact_epoch: int = 0
         self.script_doc_report: ScriptDocReport | None = None
         self._script_doc_epoch: int = 0
+        self.game_update_report: dict[str, Any] | None = None
+        self._game_update_epoch: int = 0
         self.loca_store: LocaStore | None = None
         self.tech_graph: TechGraph | None = None
         self._catalog_epoch: int = 0
@@ -566,6 +568,10 @@ class CodexState:
         self.script_doc_report = None
         self._script_doc_epoch += 1
 
+    def invalidate_game_update(self) -> None:
+        self.game_update_report = None
+        self._game_update_epoch += 1
+
     def invalidate_catalog(self) -> None:
         self.loca_store = None
         self.tech_graph = None
@@ -910,6 +916,7 @@ class CodexState:
             self.invalidate_candidates()
             self.invalidate_script_impact()
             self.invalidate_script_docs()
+            self.invalidate_game_update()
             self.invalidate_catalog()
             return self.world_index
 

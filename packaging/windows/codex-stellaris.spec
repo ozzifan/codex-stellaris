@@ -8,6 +8,7 @@ ICON_PATH = REPO_ROOT / "packaging" / "windows" / "codex.ico"
 
 common_datas = [
     (str(REPO_ROOT / "stellaris_codex" / "static"), "stellaris_codex/static"),
+    (str(REPO_ROOT / "stellaris_codex" / "knowledge"), "stellaris_codex/knowledge"),
     (str(ICON_PATH), "packaging/windows"),
 ]
 

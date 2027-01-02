@@ -8,7 +8,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse
 
-from stellaris_codex.api.deps import get_codex_state, resolve_paradox_status_fn
+from stellaris_codex.api.deps import _utc_now_iso, get_codex_state, resolve_paradox_status_fn
 from stellaris_codex.api.error_log_capture import (
     _enabled_mod_ids,
     _stat_file_sig,
@@ -17,8 +17,13 @@ from stellaris_codex.api.error_log_capture import (
     resolve_active_baseline,
     warm_error_log_cache,
 )
+from stellaris_codex.api.routers.backups import (
+    _current_vanilla_snapshot_id,
+    _is_vanilla_snapshot_capturing,
+)
 from stellaris_codex.api.schemas import (
     ErrorLogReportResponse,
+    GameUpdateScanRequest,
     PinErrorLogRequest,
     ValidateIgnoreRequest,
     WhatIfRequestPayload,
@@ -36,6 +41,11 @@ from stellaris_codex.validate.error_log import (
     ErrorBaselineSchemaError,
     compute_staleness_warnings,
 )
+from stellaris_codex.validate.migration_rules import (
+    RulePackInfo,
+    analyze_migration_rules,
+    discover_rule_packs,
+)
 from stellaris_codex.validate.script_check import (
     analyze_playset_script_docs,
     make_unscanned_report,
@@ -47,12 +57,19 @@ from stellaris_codex.validate.script_impact import (
     script_impact_evidence_hash,
     unscanned_script_impact_report,
 )
+from stellaris_codex.validate.vanilla_diff import (
+    VanillaOverlapReport,
+    analyze_vanilla_overlap,
+    load_overlap_diff,
+    parse_snapshot_version_tuple,
+)
 from stellaris_codex.validate.whatif import (
     WhatIfAddMod,
     WhatIfReorder,
     WhatIfRequest,
     simulate_whatif,
 )
+from stellaris_codex.vanilla_snapshots import validate_snapshot_key
 
 router = APIRouter()
 
@@ -564,6 +581,371 @@ def validate_script_docs_scan(
             state.script_doc_report = report if report.scanned else None
 
     return asdict(report)
+
+
+def _snapshot_defaults_and_warnings(
+    snapshots: list[dict[str, Any]],
+    current_id: str | None,
+) -> tuple[str | None, str | None, bool, list[str]]:
+    default_new: str | None = None
+    for snap in snapshots:
+        if snap.get("is_current"):
+            default_new = str(snap["snapshot_id"])
+            break
+    if default_new is None and snapshots:
+        default_new = str(snapshots[0]["snapshot_id"])
+
+    default_new_is_current = bool(
+        default_new is not None and current_id is not None and default_new == current_id
+    )
+
+    default_old: str | None = None
+    if default_new is not None:
+        for snap in snapshots:
+            sid = str(snap["snapshot_id"])
+            if sid != default_new:
+                default_old = sid
+                break
+
+    warnings: list[str] = []
+    if default_old is not None and default_new is not None:
+        old_ver = parse_snapshot_version_tuple(default_old)
+        new_ver = parse_snapshot_version_tuple(default_new)
+        if old_ver is not None and new_ver is not None and old_ver > new_ver:
+            warnings.append(
+                f"Default From snapshot ({default_old}) is newer than To snapshot "
+                f"({default_new}); added/removed labels will be inverted."
+            )
+
+    return default_old, default_new, default_new_is_current, warnings
+
+
+def _serialize_pack_summary(pack: RulePackInfo) -> dict[str, Any]:
+    return {
+        "pack_id": pack.pack_id,
+        "source": pack.source,
+        "rule_count": pack.rule_count,
+        "confirmed_count": pack.confirmed_count,
+        "lead_count": pack.lead_count,
+        "warnings": list(pack.warnings),
+    }
+
+
+def _build_game_update_payload(
+    state: CodexState,
+    *,
+    cached_report: dict[str, Any] | None,
+    snapshots: list[dict[str, Any]],
+    current_id: str | None,
+    packs: list[RulePackInfo],
+) -> dict[str, Any]:
+    with state._lock:
+        playset_slug = state.active_slug
+        world_index = state.world_index
+        script_doc_report = state.script_doc_report
+        capturing = _is_vanilla_snapshot_capturing(state)
+        snapshot_status = state.vanilla_snapshot_store.last_status
+
+    default_old, default_new, default_new_is_current, snapshot_warnings = (
+        _snapshot_defaults_and_warnings(snapshots, current_id)
+    )
+
+    mod_names: dict[str, str] = {}
+    for layer in world_index.layers:
+        if layer.layer_index > 0:
+            mod_names[layer.registry_id] = layer.mod_name
+
+    overlap_counts: dict[str, dict[str, int]] = {}
+    migration_counts: dict[str, dict[str, int]] = {}
+    if cached_report is not None:
+        overlap_section = cached_report.get("overlap")
+        if isinstance(overlap_section, dict):
+            raw_ov = overlap_section.get("per_mod_counts")
+            if isinstance(raw_ov, dict):
+                overlap_counts = raw_ov
+        migration_section = cached_report.get("migration")
+        if isinstance(migration_section, dict):
+            raw_mig = migration_section.get("per_mod_counts")
+            if isinstance(raw_mig, dict):
+                migration_counts = raw_mig
+
+    script_docs_scanned = False
+    script_docs_truncated = False
+    script_doc_counts: dict[str, dict[str, int]] = {}
+    if script_doc_report is not None and script_doc_report.scanned:
+        script_docs_scanned = True
+        script_docs_truncated = bool(script_doc_report.truncated)
+        for finding in script_doc_report.findings:
+            reg_id = finding.registry_id
+            if not reg_id:
+                continue
+            if reg_id not in mod_names and finding.mod_name:
+                mod_names[reg_id] = finding.mod_name
+            bucket = script_doc_counts.setdefault(
+                reg_id, {"total": 0, "certain": 0, "uncertain": 0, "bom": 0}
+            )
+            bucket["total"] += 1
+            if finding.kind == "bom":
+                bucket["bom"] += 1
+            elif finding.uncertain:
+                bucket["uncertain"] += 1
+            else:
+                bucket["certain"] += 1
+
+    error_log_report = build_error_log_report(state, compare="auto")
+    error_log_available = bool(error_log_report.get("log_available", False))
+    error_log_compare_mode = str(error_log_report.get("compare_mode", "all"))
+    error_log_counts: dict[str, dict[str, int]] = {}
+    for mg in error_log_report.get("mod_groups", []):
+        if not isinstance(mg, dict):
+            continue
+        reg_id = mg.get("registry_id")
+        if not reg_id:
+            continue
+        if reg_id not in mod_names and mg.get("mod_name"):
+            mod_names[reg_id] = str(mg["mod_name"])
+        new_unique = int(mg.get("new_unique", 0))
+        unchanged_unique = int(mg.get("unchanged_unique", 0))
+        error_log_counts[reg_id] = {
+            "new_unique": new_unique,
+            "total": new_unique + unchanged_unique,
+        }
+
+    all_mod_ids = (
+        set(mod_names.keys())
+        | set(overlap_counts.keys())
+        | set(migration_counts.keys())
+        | set(script_doc_counts.keys())
+        | set(error_log_counts.keys())
+    )
+
+    mod_rollup: list[dict[str, Any]] = []
+    for reg_id in all_mod_ids:
+        ov = overlap_counts.get(reg_id, {})
+        mig = migration_counts.get(reg_id, {})
+        sd = script_doc_counts.get(reg_id, {})
+        el = error_log_counts.get(reg_id, {})
+        mod_rollup.append(
+            {
+                "registry_id": reg_id,
+                "mod_name": mod_names.get(reg_id, reg_id),
+                "overlap_active": int(ov.get("active", 0)),
+                "overlap_overridden": int(ov.get("overridden", 0)),
+                "migration_active": int(mig.get("active", 0)),
+                "migration_overridden": int(mig.get("overridden", 0)),
+                "migration_confirmed": int(mig.get("confirmed", 0)),
+                "migration_lead": int(mig.get("lead", 0)),
+                "migration_silent": int(mig.get("silent", 0)),
+                "migration_active_confirmed": int(mig.get("active_confirmed", 0)),
+                "migration_active_lead": int(mig.get("active_lead", 0)),
+                "migration_active_silent": int(mig.get("active_silent", 0)),
+                "script_docs_total": int(sd.get("total", 0)),
+                "script_docs_certain": int(sd.get("certain", 0)),
+                "script_docs_uncertain": int(sd.get("uncertain", 0)),
+                "script_docs_bom": int(sd.get("bom", 0)),
+                "error_log_new_unique": int(el.get("new_unique", 0)),
+                "error_log_total": int(el.get("total", 0)),
+            }
+        )
+
+    mod_rollup.sort(
+        key=lambda row: (
+            -(
+                row["overlap_active"]
+                + row["migration_active"]
+                + row["script_docs_total"]
+                + row["error_log_new_unique"]
+            ),
+            str(row["mod_name"]).casefold(),
+        )
+    )
+
+    return {
+        "scanned": cached_report is not None,
+        "playset_slug": playset_slug,
+        "current_snapshot_id": current_id,
+        "vanilla_snapshot_capturing": capturing,
+        "vanilla_snapshot_status": snapshot_status,
+        "snapshots": snapshots,
+        "default_old_snapshot_id": default_old,
+        "default_new_snapshot_id": default_new,
+        "default_new_is_current": default_new_is_current,
+        "snapshot_warnings": snapshot_warnings,
+        "rule_packs": [_serialize_pack_summary(p) for p in packs],
+        "script_docs_scanned": script_docs_scanned,
+        "script_docs_truncated": script_docs_truncated,
+        "error_log_available": error_log_available,
+        "error_log_compare_mode": error_log_compare_mode,
+        "report": cached_report,
+        "mod_rollup": mod_rollup,
+    }
+
+
+@router.get("/api/validate/game-update")
+def validate_game_update_cached(
+    state: CodexState = Depends(get_codex_state),
+) -> dict[str, Any]:
+    with state._lock:
+        cached = state.game_update_report
+        data_root = state.data_root
+        store = state.vanilla_snapshot_store
+        current_id = _current_vanilla_snapshot_id(state)
+
+    snapshots = store.list_vanilla_snapshots(current_snapshot_id=current_id)
+    packs = discover_rule_packs(data_root)
+    return _build_game_update_payload(
+        state,
+        cached_report=cached,
+        snapshots=snapshots,
+        current_id=current_id,
+        packs=packs,
+    )
+
+
+@router.post("/api/validate/game-update/scan")
+def validate_game_update_scan(
+    req: GameUpdateScanRequest | None = None,
+    state: CodexState = Depends(get_codex_state),
+) -> dict[str, Any]:
+    body = req if req is not None else GameUpdateScanRequest()
+
+    # Phase 1: brief snapshot under state._lock.
+    with state._lock:
+        scan_epoch = state._game_update_epoch
+        world_index = state.world_index
+        active_slug = state.active_slug
+        data_root = state.data_root
+        store = state.vanilla_snapshot_store
+        compat_version = state._compat_version()
+        current_id = _current_vanilla_snapshot_id(state)
+
+    # Phase 2: validate, diff, and scan outside state._lock.
+    packs = discover_rule_packs(data_root)
+    packs_by_id = {p.pack_id: p for p in packs}
+
+    if body.pack_ids is None:
+        selected_packs = [p for p in packs if p.rule_count > 0]
+    else:
+        if len(body.pack_ids) == 0:
+            raise HTTPException(status_code=400, detail="Select at least one rule pack.")
+        seen_pack_ids: set[str] = set()
+        selected_packs = []
+        for pid in body.pack_ids:
+            if pid not in packs_by_id:
+                raise HTTPException(status_code=400, detail=f"Unknown rule pack: {pid}")
+            if pid not in seen_pack_ids:
+                seen_pack_ids.add(pid)
+                selected_packs.append(packs_by_id[pid])
+
+    snapshots = store.list_vanilla_snapshots(current_snapshot_id=current_id)
+    default_old, default_new, _default_new_is_current, _warnings = (
+        _snapshot_defaults_and_warnings(snapshots, current_id)
+    )
+    resolved_old = body.old_snapshot_id if body.old_snapshot_id is not None else default_old
+    resolved_new = body.new_snapshot_id if body.new_snapshot_id is not None else default_new
+
+    try:
+        if resolved_old is not None:
+            resolved_old = validate_snapshot_key(resolved_old)
+        if resolved_new is not None:
+            resolved_new = validate_snapshot_key(resolved_new)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    if resolved_old is not None and resolved_new is not None and resolved_old == resolved_new:
+        raise HTTPException(
+            status_code=400, detail="Old and new snapshot IDs must differ."
+        )
+
+    if resolved_old is not None and resolved_new is not None:
+        overlap_report = analyze_vanilla_overlap(
+            store,
+            world_index,
+            resolved_old,
+            resolved_new,
+            compat_version=compat_version,
+        )
+    else:
+        overlap_report = VanillaOverlapReport(
+            available=False,
+            reason="Need at least two vanilla snapshots to compare game versions.",
+            old_snapshot_id=resolved_old,
+            new_snapshot_id=resolved_new,
+            changed_vanilla_file_count=0,
+            modified_vanilla_file_count=0,
+            removed_vanilla_file_count=0,
+            added_vanilla_file_count=0,
+            total_overlaps=0,
+            active_overlaps=0,
+            overridden_overlaps=0,
+            warnings=[],
+            truncated=False,
+            total_items=0,
+            per_mod_counts={},
+            items=[],
+        )
+
+    migration_report = analyze_migration_rules(
+        world_index,
+        selected_packs,
+        compat_version=compat_version,
+    )
+
+    report: dict[str, Any] = {
+        "playset_slug": active_slug,
+        "old_snapshot_id": resolved_old,
+        "new_snapshot_id": resolved_new,
+        "pack_ids": [p.pack_id for p in selected_packs],
+        "generated_at": _utc_now_iso(),
+        "overlap": asdict(overlap_report),
+        "migration": asdict(migration_report),
+    }
+
+    # Phase 3: cache only if no invalidation occurred during the scan.
+    with state._lock:
+        if state._game_update_epoch == scan_epoch:
+            state.game_update_report = report
+
+    return _build_game_update_payload(
+        state,
+        cached_report=report,
+        snapshots=snapshots,
+        current_id=current_id,
+        packs=packs,
+    )
+
+
+@router.get("/api/validate/game-update/diff")
+def validate_game_update_diff(
+    old_snapshot_id: str = Query(...),
+    new_snapshot_id: str = Query(...),
+    vanilla_relpath: str = Query(...),
+    mod_relpath: str = Query(...),
+    mod_registry_id: str = Query(...),
+    object_id: str | None = Query(default=None),
+    state: CodexState = Depends(get_codex_state),
+) -> dict[str, Any]:
+    with state._lock:
+        world_index = state.world_index
+        store = state.vanilla_snapshot_store
+
+    try:
+        result = load_overlap_diff(
+            store,
+            world_index,
+            old_snapshot_id,
+            new_snapshot_id,
+            vanilla_relpath,
+            mod_relpath,
+            mod_registry_id,
+            object_id=object_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    return asdict(result)
 
 
 @router.post("/api/validate/ignore")

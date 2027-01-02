@@ -10,6 +10,7 @@ import {
   Code2,
   FileWarning,
   FlaskConical,
+  GitCompareArrows,
   Loader2,
   Play,
   Search,
@@ -21,6 +22,7 @@ import { api, ApiError } from "../api/client";
 import { ScriptImpactPanel } from "../components/ScriptImpactPanel";
 import { BaselineAuditPanel } from "../components/validate/BaselineAuditPanel";
 import { ErrorLogPanel } from "../components/validate/ErrorLogPanel";
+import { GameUpdatePanel } from "../components/validate/GameUpdatePanel";
 import { ScriptDocPanel } from "../components/validate/ScriptDocPanel";
 import type {
   AuditFinding,
@@ -45,7 +47,8 @@ export type ValidateSubTab =
   | "triage"
   | "whatif"
   | "script-impact"
-  | "script-docs";
+  | "script-docs"
+  | "game-update";
 
 /** The What-If sandbox queue and its last report, kept by the parent across tab changes. */
 export interface WhatIfState {
@@ -193,13 +196,21 @@ export function ValidateView({
   const [errorLogDeduped, setErrorLogDeduped] = useState(true);
   const [focusedErrorModId, setFocusedErrorModId] = useState<string | null>(null);
   const [cameFromBaseline, setCameFromBaseline] = useState(false);
+  const [errorLogBackTarget, setErrorLogBackTarget] = useState<ValidateSubTab | null>(null);
+  const [focusedScriptDocModId, setFocusedScriptDocModId] = useState<string | null>(null);
+  const [scriptDocBackTarget, setScriptDocBackTarget] = useState<ValidateSubTab | null>(null);
   const errorLogReqSeqRef = useRef(0);
   const skipNextErrorLogFetchRef = useRef(false);
 
   const setSubTab = (tab: ValidateSubTab) => {
     if (tab !== "error-log") {
       setCameFromBaseline(false);
+      setErrorLogBackTarget(null);
       setFocusedErrorModId(null);
+    }
+    if (tab !== "script-docs") {
+      setFocusedScriptDocModId(null);
+      setScriptDocBackTarget(null);
     }
     if (controlledSubTab === undefined) {
       setLocalSubTab(tab);
@@ -418,12 +429,30 @@ export function ValidateView({
 
   const handleJumpToErrorLog = (registryId: string) => {
     setCameFromBaseline(true);
+    setErrorLogBackTarget("baseline");
     setFocusedErrorModId(registryId);
     const matchingGroup = errorLogReport?.mod_groups.find((g) => g.registry_id === registryId);
     if (matchingGroup && matchingGroup.new_unique === 0) {
       setErrorLogShowUnchanged(true);
     }
     setSubTab("error-log");
+  };
+
+  const handleJumpToErrorLogFromGameUpdate = (registryId: string) => {
+    setCameFromBaseline(true);
+    setErrorLogBackTarget("game-update");
+    setFocusedErrorModId(registryId);
+    const matchingGroup = errorLogReport?.mod_groups.find((g) => g.registry_id === registryId);
+    if (matchingGroup && matchingGroup.new_unique === 0) {
+      setErrorLogShowUnchanged(true);
+    }
+    setSubTab("error-log");
+  };
+
+  const handleJumpToScriptDocsFromGameUpdate = (registryId: string) => {
+    setScriptDocBackTarget("game-update");
+    setFocusedScriptDocModId(registryId);
+    setSubTab("script-docs");
   };
 
   const errorLogTabBadge = useMemo(() => {
@@ -804,6 +833,19 @@ export function ValidateView({
             <BookOpen className="h-3.5 w-3.5" />
             Script Docs
           </button>
+
+          <button
+            type="button"
+            onClick={() => setSubTab("game-update")}
+            className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition ${
+              subTab === "game-update"
+                ? "bg-cyan-500/20 text-cyan-200 ring-1 ring-cyan-500/40"
+                : "text-slate-400 hover:bg-slate-800 hover:text-slate-200"
+            }`}
+          >
+            <GitCompareArrows className="h-3.5 w-3.5" />
+            Game Update
+          </button>
         </div>
 
         <div className="text-[11px] text-slate-400">
@@ -867,7 +909,10 @@ export function ValidateView({
           focusedModId={focusedErrorModId}
           onClearFocusedMod={() => setFocusedErrorModId(null)}
           cameFromBaseline={cameFromBaseline}
-          onBackToBaseline={() => setSubTab("baseline")}
+          onBackToBaseline={() => setSubTab(errorLogBackTarget ?? "baseline")}
+          backLabel={
+            errorLogBackTarget === "game-update" ? "Back to Game Update" : undefined
+          }
         />
       )}
 
@@ -1648,6 +1693,25 @@ export function ValidateView({
           activePlaysetSlug={activePlayset?.slug ?? null}
           refreshToken={indexEpoch}
           onInspectMod={onInspectMod}
+          focusedModId={focusedScriptDocModId}
+          onClearFocusedMod={() => setFocusedScriptDocModId(null)}
+          backLabel={
+            scriptDocBackTarget === "game-update" ? "Back to Game Update" : null
+          }
+          onBack={
+            scriptDocBackTarget ? () => setSubTab(scriptDocBackTarget) : undefined
+          }
+        />
+      )}
+
+      {subTab === "game-update" && (
+        <GameUpdatePanel
+          activePlaysetSlug={activePlayset?.slug ?? null}
+          activePlaysetKey={activePlayset?.updated_at ?? null}
+          refreshToken={indexEpoch}
+          onInspectMod={onInspectMod}
+          onJumpToScriptDocs={handleJumpToScriptDocsFromGameUpdate}
+          onJumpToErrorLog={handleJumpToErrorLogFromGameUpdate}
         />
       )}
     </div>

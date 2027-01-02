@@ -755,6 +755,71 @@ class VanillaSnapshotStore:
             self._capturing = False
             self._capture_lock.release()
 
+    def read_snapshot_index(self, snapshot_id: str) -> dict[str, Any]:
+        """Read and validate ``index.json`` from the snapshot archive for ``snapshot_id``."""
+        key = validate_snapshot_key(snapshot_id)
+        target = self.snapshots_dir / f"{key}.zip"
+        with self._io_lock:
+            if not target.is_file():
+                raise FileNotFoundError(f"Vanilla snapshot not found: {key}")
+            try:
+                with zipfile.ZipFile(target, "r") as zf:
+                    raw = zf.read(INDEX_MEMBER)
+                data = json.loads(raw.decode("utf-8-sig"))
+            except (
+                zipfile.BadZipFile,
+                RuntimeError,
+                KeyError,
+                UnicodeDecodeError,
+                json.JSONDecodeError,
+            ) as exc:
+                raise ValueError(
+                    f"Corrupt vanilla snapshot index for {key}: {exc}"
+                ) from exc
+        if (
+            not isinstance(data, dict)
+            or not isinstance(data.get("text_files"), dict)
+            or not isinstance(data.get("binary_files"), dict)
+        ):
+            raise ValueError(f"Malformed vanilla snapshot index schema for {key}")
+        return data
+
+    def read_snapshot_text(
+        self,
+        snapshot_id: str,
+        norm_relpath: str,
+        *,
+        max_bytes: int = 2_000_000,
+    ) -> tuple[str, bool]:
+        """Read a ``game/<relpath>`` text member from ``snapshot_id`` without parsing ``index.json``."""
+        key = validate_snapshot_key(snapshot_id)
+        norm = norm_relpath.replace("\\", "/").lstrip("/").lower()
+        target_member_norm = f"game/{norm}"
+        target = self.snapshots_dir / f"{key}.zip"
+        with self._io_lock:
+            if not target.is_file():
+                raise FileNotFoundError(f"Vanilla snapshot not found: {key}")
+            with zipfile.ZipFile(target, "r") as zf:
+                member = next(
+                    (
+                        name
+                        for name in zf.namelist()
+                        if name.replace("\\", "/").lstrip("/").lower()
+                        == target_member_norm
+                    ),
+                    None,
+                )
+                if member is None:
+                    raise FileNotFoundError(
+                        f"Snapshot member not found in {key}: {norm}"
+                    )
+                with zf.open(member, "r") as fh:
+                    raw = fh.read(max_bytes + 1)
+        truncated = len(raw) > max_bytes
+        if truncated:
+            raw = raw[:max_bytes]
+        return raw.decode("utf-8-sig", errors="replace"), truncated
+
     def delete_snapshot(self, snapshot_id: str) -> None:
         """Delete the snapshot archive for ``snapshot_id``."""
         if self.read_only:

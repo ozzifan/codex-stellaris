@@ -38,7 +38,7 @@ codex-stellaris = "stellaris_codex.cli:main"
 include = ["stellaris_codex*"]
 
 [tool.setuptools.package-data]
-stellaris_codex = ["static/**/*", "static/*"]
+stellaris_codex = ["static/**/*", "static/*", "knowledge/*.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

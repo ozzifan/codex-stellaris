@@ -1615,3 +1615,174 @@ export interface CreatePatchEntryFromModResponse {
   patch: PatchDetail;
   replaced: boolean;
 }
+
+export interface GameUpdateSnapshotSummary {
+  snapshot_id: string;
+  filename: string;
+  game_version: string;
+  raw_version: string;
+  build_id: string | null;
+  mods_compatibility_version: string;
+  captured_at: string;
+  updated_at: string;
+  size: number;
+  text_file_count: number;
+  binary_file_count: number;
+  object_count: number;
+  script_docs_included: boolean;
+  is_current: boolean;
+}
+
+export interface GameUpdateRulePackSummary {
+  pack_id: string;
+  source: "bundled" | "user";
+  rule_count: number;
+  confirmed_count: number;
+  lead_count: number;
+  warnings: string[];
+}
+
+export interface GameUpdateOverlapItem {
+  registry_id: string;
+  mod_name: string;
+  vanilla_relpath: string;
+  mod_relpath: string;
+  display_path: string;
+  category: string;
+  vanilla_change: "modified" | "removed" | "added";
+  overlap_scope: "file" | "object";
+  object_id: string | null;
+  object_kind: string | null;
+  object_change: "modified" | "removed" | "added" | null;
+  is_winner: boolean;
+  overridden_by: string | null;
+}
+
+export interface GameUpdateOverlapReport {
+  available: boolean;
+  reason: string | null;
+  old_snapshot_id: string | null;
+  new_snapshot_id: string | null;
+  changed_vanilla_file_count: number;
+  modified_vanilla_file_count: number;
+  removed_vanilla_file_count: number;
+  added_vanilla_file_count: number;
+  total_overlaps: number;
+  active_overlaps: number;
+  overridden_overlaps: number;
+  warnings: string[];
+  truncated: boolean;
+  total_items: number;
+  per_mod_counts: Record<string, Record<string, number>>;
+  items: GameUpdateOverlapItem[];
+}
+
+export interface GameUpdateMigrationFinding {
+  rule_id: string;
+  pack_id: string;
+  status: "confirmed" | "lead";
+  logged: boolean | null;
+  registry_id: string;
+  mod_name: string;
+  relpath: string;
+  display_path: string;
+  line: number;
+  snippet: string;
+  new_recipe: string;
+  when: string;
+  evidence: string;
+  source: string;
+  overridden: boolean;
+  overridden_by: string | null;
+}
+
+export interface GameUpdateMigrationReport {
+  pack_ids: string[];
+  scanned_mod_count: number;
+  scanned_file_count: number;
+  skipped_file_count: number;
+  total_findings: number;
+  active_findings: number;
+  overridden_findings: number;
+  confirmed_findings: number;
+  lead_findings: number;
+  silent_findings: number;
+  warnings: string[];
+  truncated: boolean;
+  per_mod_counts: Record<string, Record<string, number>>;
+  findings: GameUpdateMigrationFinding[];
+}
+
+export interface GameUpdateCachedReport {
+  playset_slug: string | null;
+  old_snapshot_id: string | null;
+  new_snapshot_id: string | null;
+  pack_ids: string[];
+  generated_at: string;
+  overlap: GameUpdateOverlapReport;
+  migration: GameUpdateMigrationReport;
+}
+
+export interface GameUpdateModRollupRow {
+  registry_id: string;
+  mod_name: string;
+  overlap_active: number;
+  overlap_overridden: number;
+  migration_active: number;
+  migration_overridden: number;
+  migration_confirmed: number;
+  migration_lead: number;
+  migration_silent: number;
+  migration_active_confirmed: number;
+  migration_active_lead: number;
+  migration_active_silent: number;
+  script_docs_total: number;
+  script_docs_certain: number;
+  script_docs_uncertain: number;
+  script_docs_bom: number;
+  error_log_new_unique: number;
+  error_log_total: number;
+}
+
+export interface GameUpdateResponse {
+  scanned: boolean;
+  playset_slug: string | null;
+  current_snapshot_id: string | null;
+  vanilla_snapshot_capturing: boolean;
+  vanilla_snapshot_status: string | null;
+  snapshots: GameUpdateSnapshotSummary[];
+  default_old_snapshot_id: string | null;
+  default_new_snapshot_id: string | null;
+  default_new_is_current: boolean;
+  snapshot_warnings: string[];
+  rule_packs: GameUpdateRulePackSummary[];
+  script_docs_scanned: boolean;
+  script_docs_truncated: boolean;
+  error_log_available: boolean;
+  error_log_compare_mode: string;
+  report: GameUpdateCachedReport | null;
+  mod_rollup: GameUpdateModRollupRow[];
+}
+
+export interface GameUpdateScanRequest {
+  old_snapshot_id?: string | null;
+  new_snapshot_id?: string | null;
+  pack_ids?: string[] | null;
+}
+
+export interface GameUpdateDiffResponse {
+  vanilla_relpath: string;
+  mod_relpath: string;
+  object_id: string | null;
+  mod_registry_id: string;
+  mod_name: string;
+  old_snapshot_id: string;
+  new_snapshot_id: string;
+  old_vs_new_diff: string;
+  new_vs_mod_diff: string;
+  old_vanilla_truncated: boolean;
+  new_vanilla_truncated: boolean;
+  mod_truncated: boolean;
+  diff_truncated: boolean;
+  object_slice_fallback: boolean;
+}

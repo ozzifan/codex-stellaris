@@ -576,6 +576,12 @@ class PinErrorLogRequest(BaseModel):
     force: bool = False
 
 
+class GameUpdateScanRequest(BaseModel):
+    old_snapshot_id: str | None = None
+    new_snapshot_id: str | None = None
+    pack_ids: list[str] | None = None
+
+
 class UpdateCheckResponse(BaseModel):
     checked_at: str
     update_available: bool
